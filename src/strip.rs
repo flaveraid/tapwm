@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 /// Fraction of the screen a swipe has to cover to move to the next window.
-const COMMIT_FRACTION: f64 = 0.25;
+const COMMIT_FRACTION: f64 = 0.1;
 /// How far ahead, in seconds, the release velocity is projected.
-const PROJECTION: f64 = 0.15;
+const PROJECTION: f64 = 0.25;
 /// How much of the finger's movement is kept past either end of the strip.
 const RUBBER_BAND: f64 = 0.3;
 /// Stiffness of the settling animation. Higher settles faster.
@@ -283,7 +283,7 @@ mod tests {
     fn long_drag_moves_one_window_and_short_drag_returns() {
         let mut s = strip(3);
         s.drag_begin();
-        s.drag_to(200.0);
+        s.drag_to(80.0);
         s.drag_end(0.0, T0);
         settle(&mut s);
         assert_eq!(s.focused(), Some(&2));
@@ -293,6 +293,15 @@ mod tests {
         s.drag_end(3000.0, T0);
         settle(&mut s);
         assert_eq!(on_screen(&s), [(1, 0.0)]);
+    }
+
+    #[test]
+    fn slow_short_swipe_is_enough() {
+        let mut s = strip(2);
+        s.drag_begin();
+        s.drag_to(130.0);
+        s.drag_end(0.0, T0);
+        assert_eq!(s.focused(), Some(&0));
     }
 
     #[test]

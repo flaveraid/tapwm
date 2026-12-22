@@ -19,7 +19,7 @@ use smithay::{
     reexports::wayland_server::Resource,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{backend::Backend, gesture::Action, state::App};
 
@@ -109,7 +109,15 @@ impl App {
             }
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), micros(event.time())),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
-            InputEvent::TouchCancel { .. } => self.touch_cancelled(),
+            InputEvent::TouchCancel { event } => {
+                // The device gave up on one finger. During a gesture that is no
+                // different from losing it, so the others keep going.
+                if self.recognizer.is_captured() {
+                    self.touch_up(event.slot(), micros(event.time()));
+                } else {
+                    self.touch_cancelled();
+                }
+            }
             _ => {}
         }
     }
@@ -168,7 +176,13 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: Duration) {
-        match self.recognizer.up(slot, time) {
+        let captured = self.recognizer.is_captured();
+        let action = self.recognizer.up(slot, time);
+        if captured {
+            // Shows whether the touchscreen drops fingers mid-swipe.
+            debug!(?slot, ?time, ?action, "finger lifted during gesture");
+        }
+        match action {
             Action::Forward => {
                 let touch = self.touch.clone();
                 touch.up(

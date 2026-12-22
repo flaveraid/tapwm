@@ -479,11 +479,44 @@ fn short_swipe_springs_back() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
     let green = rig.open(GREEN);
-    rig.three_finger_drag(60.0);
+    rig.three_finger_drag(40.0);
     rig.time += Duration::from_millis(500);
     rig.lift();
     rig.until("the green window", |rig| rig.colors() == [GREEN]);
     assert!(green.focused());
+}
+
+#[test]
+fn slow_swipe_with_a_finger_dropping_out_keeps_hold() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+
+    for i in 0..3 {
+        rig.down(i, 200.0 + 50.0 * f64::from(i), 200.0);
+    }
+    // 100 pixels in two seconds. The middle finger is lost a third of the way
+    // through and comes back a little later.
+    for step in 1..=20 {
+        rig.time += Duration::from_millis(100);
+        for i in 0..3 {
+            let x = 200.0 + 50.0 * f64::from(i) + 5.0 * f64::from(step);
+            match (i, step) {
+                (1, 7) => rig.up(1),
+                (1, 8..=9) => {}
+                (1, 10) => rig.down(1, x, 200.0),
+                _ => rig.motion(i, x, 200.0),
+            }
+        }
+        assert!(
+            step < 5 || rig.app.strip.is_dragging(),
+            "lost hold of the window at step {step}"
+        );
+    }
+    rig.time += Duration::from_millis(500);
+    rig.lift();
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus to move", |_| red.focused() && !green.focused());
 }
 
 #[test]
