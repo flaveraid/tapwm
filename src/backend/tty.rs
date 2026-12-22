@@ -28,7 +28,10 @@ use smithay::{
     reexports::{
         drm::control::{connector, crtc, Device as _, Mode as DrmMode, ModeTypeFlags},
         input::{
-            event::{DeviceEvent, EventTrait},
+            event::{
+                switch::{Switch, SwitchState},
+                DeviceEvent, EventTrait, SwitchEvent,
+            },
             Device as InputDevice, DeviceCapability, Event as LibinputEvent, Libinput,
         },
         rustix::fs::OFlags,
@@ -126,7 +129,6 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     libinput
         .udev_assign_seat(&seat)
         .map_err(|()| "could not open input devices")?;
-    configure_new_devices(&mut libinput);
 
     app.loop_handle
         .insert_source(card.events, |event, _, app| app.screen_event(event))
@@ -151,6 +153,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         libinput,
         active: true,
     })));
+    app.handle_waiting_devices();
+    app.check_keyboards();
     Ok(())
 }
 
@@ -255,15 +259,13 @@ fn configure_device(device: &mut InputDevice) {
     }
 }
 
-/// Handle devices that were found while opening the seat. libinput queues these
-/// without waking the event loop, so they would otherwise wait for the first
-/// touch or key press.
-fn configure_new_devices(libinput: &mut Libinput) {
-    for event in libinput {
-        if let LibinputEvent::Device(DeviceEvent::Added(event)) = event {
-            configure_device(&mut event.device());
-        }
-    }
+/// Whether this is a keyboard to type on, rather than volume buttons.
+fn has_letters(device: &InputDevice) -> bool {
+    // Codes from linux/input-event-codes.h: Q, A, Z and space.
+    device.has_capability(DeviceCapability::Keyboard)
+        && [16, 30, 44, 57]
+            .iter()
+            .all(|key| device.keyboard_has_key(*key) == Ok(true))
 }
 
 impl App {
@@ -284,14 +286,65 @@ impl App {
 
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
         match event {
-            InputEvent::DeviceAdded { mut device } => configure_device(&mut device),
-            InputEvent::DeviceRemoved { device } => {
-                info!(name = %device.name(), "input device removed");
-                if device.has_capability(DeviceCapability::Touch) {
-                    self.touch_cancelled();
+            InputEvent::DeviceAdded { device } => self.device_added(device),
+            InputEvent::DeviceRemoved { device } => self.device_removed(&device),
+            InputEvent::SwitchToggle { event } => {
+                if event.switch() == Some(Switch::TabletMode) {
+                    self.keyboard_folded(event.switch_state() == SwitchState::On);
                 }
             }
             event => self.process_input(event),
+        }
+    }
+
+    fn device_added(&mut self, mut device: InputDevice) {
+        configure_device(&mut device);
+        if has_letters(&device) {
+            let name = device.name();
+            if self.config.ignore_keyboards.iter().any(|n| *n == name) {
+                info!(%name, "keyboard ignored");
+                return;
+            }
+            info!(%name, "keyboard found");
+            self.keyboard_added(device.sysname().to_string());
+        }
+    }
+
+    fn device_removed(&mut self, device: &InputDevice) {
+        info!(name = %device.name(), "input device removed");
+        if device.has_capability(DeviceCapability::Touch) {
+            self.touch_cancelled();
+        }
+        self.keyboard_removed(device.sysname());
+        if device.has_capability(DeviceCapability::Switch) {
+            // The switch leaves along with the keyboard cover it is in.
+            self.keyboard_folded(false);
+        }
+    }
+
+    /// Handle devices that were found while opening the seat. libinput queues
+    /// these without waking the event loop, so they would otherwise wait for the
+    /// first touch or key press.
+    fn handle_waiting_devices(&mut self) {
+        let Some(Backend::Tty(tty)) = &mut self.backend else {
+            return;
+        };
+        let events: Vec<_> = tty.libinput.by_ref().collect();
+        for event in events {
+            match event {
+                LibinputEvent::Device(DeviceEvent::Added(event)) => {
+                    self.device_added(event.device());
+                }
+                LibinputEvent::Device(DeviceEvent::Removed(event)) => {
+                    self.device_removed(&event.device());
+                }
+                LibinputEvent::Switch(SwitchEvent::Toggle(event))
+                    if event.switch() == Some(Switch::TabletMode) =>
+                {
+                    self.keyboard_folded(event.switch_state() == SwitchState::On);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -313,19 +366,24 @@ impl App {
                 if tty.libinput.resume().is_err() {
                     warn!("could not reopen input devices");
                 }
-                configure_new_devices(&mut tty.libinput);
                 if let Err(err) = tty.manager.activate(false) {
                     warn!(%err, "could not take the screen back");
                 }
                 tty.active = true;
                 self.frame_pending = false;
                 self.needs_redraw = true;
+                self.handle_waiting_devices();
+                self.check_keyboards_soon();
             }
         }
     }
 }
 
 impl Tty {
+    pub fn is_paused(&self) -> bool {
+        !self.active
+    }
+
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
         if !self.active {
             return Ok(false);

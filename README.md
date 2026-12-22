@@ -4,7 +4,7 @@ A touch-first scrolling Wayland compositor for Linux tablets, written in Rust on
 [Smithay](https://github.com/Smithay/smithay). It is an early prototype.
 
 Each window fills the screen, and windows sit side by side on a strip. Swipe left
-or right with three fingers to move along it.
+or right with three fingers to move along it, or up to put two of them side by side.
 
 ## Build
 
@@ -36,7 +36,7 @@ desktop does not claim three-finger swipes itself. Otherwise use the shortcuts.
 
 ## Run it on the tablet
 
-Keep the keyboard attached, because there is no touch gesture to quit yet.
+There is no touch gesture to quit yet, so attach the keyboard again for that.
 
 1. Press Ctrl+Alt+F3 for a text console and log in.
 2. Run `./target/release/tapwm -e foot -e foot`.
@@ -58,13 +58,18 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 |---|---|
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe down | Close the window |
+| Three-finger swipe up | Put the window next to its neighbour, or back on its own |
+| Drag the separator between two windows | Resize them |
 | Four-finger tap | Open a terminal (`foot`) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
+| Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 | Tap outside the launcher | Close the launcher |
 | Any other one or two finger touch | Goes to the app |
 | Super+Left, Super+Right | Move between windows |
 | Super+Return | Open a terminal |
 | Super+D | Open the launcher |
+| Super+S | Put two windows side by side, or undo it |
+| Super+K | Show or hide the on-screen keyboard |
 | Super+Q | Close the window |
 | Super+Shift+E | Quit |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
@@ -90,18 +95,33 @@ tapwm picks up changes when you save the file. It skips entries with mistakes, a
 
 tapwm handles the screen, input, gestures and window placement. Launchers, panels,
 on-screen keyboards and notifications are separate programs that connect through the
-layer-shell protocol. The same goes for the
-wallpaper, and without one the background is dark gray. To start `swaybg` along with
-tapwm, add this to the settings file:
+layer-shell protocol. Panels can list, switch and close windows through the
+wlr-foreign-toplevel-management protocol.
+
+The wallpaper is a separate program too, and without one the background is dark gray.
+To start `swaybg` along with tapwm, change this line in the settings file:
 
 ```toml
 startup = ["swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg"]
 ```
 
+## Keyboards
+
+When the keyboard is detached or folded back, tapwm starts the on-screen keyboard, and
+stops it when the keyboard returns. The default is
+[wvkbd](https://github.com/jjsullivan5196/wvkbd), which you install separately. Set
+`on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
+it only with the gesture.
+
+If nothing happens when you detach the keyboard, run
+`./target/release/tapwm 2>&1 | tee tapwm.log` and look for "keyboard found". Some
+tablets report a second keyboard that does not exist. Add its name to
+`ignore-keyboards`.
+
 ## Not there yet
 
-- Two windows side by side
-- Reacting to the keyboard being detached, and an on-screen keyboard
+- Locking the screen
+- Suggestion pop-ups from input methods
 - Screen rotation, external monitors, and X11 apps
 
 ## Code
@@ -112,6 +132,9 @@ startup = ["swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg"]
 | `src/config.rs` | The settings file |
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
+| `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
+| `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
+| `src/toplevels.rs` | The window list for panels |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |

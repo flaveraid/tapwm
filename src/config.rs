@@ -54,6 +54,9 @@ pub enum Command {
     CloseWindow,
     Terminal,
     Launcher,
+    /// Put two windows side by side, or back on their own.
+    Split,
+    OnScreenKeyboard,
     Quit,
     Run(String),
 }
@@ -141,6 +144,15 @@ pub struct Config {
     pub launcher: String,
     /// Programs to start along with tapwm.
     pub startup: Vec<String>,
+    /// Program that shows a keyboard for as long as it runs. May be empty.
+    pub on_screen_keyboard: String,
+    /// Show it whenever the physical keyboard is detached.
+    pub on_screen_keyboard_auto: bool,
+    /// Names of devices that look like a keyboard but are not one.
+    pub ignore_keyboards: Vec<String>,
+    /// Commands to run when the physical keyboard comes and goes. May be empty.
+    pub keyboard_attached: String,
+    pub keyboard_detached: String,
     pub scale: Option<i32>,
     pub gestures: Gestures,
 }
@@ -151,6 +163,11 @@ struct File {
     terminal: Option<String>,
     launcher: Option<String>,
     startup: Option<Vec<String>>,
+    on_screen_keyboard: Option<String>,
+    on_screen_keyboard_auto: Option<bool>,
+    ignore_keyboards: Option<Vec<String>>,
+    keyboard_attached: Option<String>,
+    keyboard_detached: Option<String>,
     /// No longer used. Accepted so that an older file still works.
     wallpaper: Option<toml::Value>,
     scale: Option<i32>,
@@ -183,6 +200,8 @@ enum ActionName {
     CloseWindow,
     Terminal,
     Launcher,
+    Split,
+    OnScreenKeyboard,
     Quit,
     None,
 }
@@ -193,6 +212,11 @@ impl Default for Config {
             terminal: String::new(),
             launcher: String::new(),
             startup: Vec::new(),
+            on_screen_keyboard: String::new(),
+            on_screen_keyboard_auto: false,
+            ignore_keyboards: Vec::new(),
+            keyboard_attached: String::new(),
+            keyboard_detached: String::new(),
             scale: None,
             gestures: Gestures::default(),
         };
@@ -219,11 +243,23 @@ impl Config {
         };
         let mut problems = Vec::new();
 
-        if let Some(terminal) = file.terminal {
-            self.terminal = terminal;
+        let strings = [
+            (&mut self.terminal, file.terminal),
+            (&mut self.launcher, file.launcher),
+            (&mut self.on_screen_keyboard, file.on_screen_keyboard),
+            (&mut self.keyboard_attached, file.keyboard_attached),
+            (&mut self.keyboard_detached, file.keyboard_detached),
+        ];
+        for (setting, value) in strings {
+            if let Some(value) = value {
+                *setting = value;
+            }
         }
-        if let Some(launcher) = file.launcher {
-            self.launcher = launcher;
+        if let Some(auto) = file.on_screen_keyboard_auto {
+            self.on_screen_keyboard_auto = auto;
+        }
+        if let Some(names) = file.ignore_keyboards {
+            self.ignore_keyboards = names;
         }
         if let Some(startup) = file.startup {
             self.startup = startup;
@@ -321,6 +357,8 @@ impl RawGesture {
                 ActionName::CloseWindow => Some(Command::CloseWindow),
                 ActionName::Terminal => Some(Command::Terminal),
                 ActionName::Launcher => Some(Command::Launcher),
+                ActionName::Split => Some(Command::Split),
+                ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
                 ActionName::Quit => Some(Command::Quit),
                 ActionName::None => None,
             },

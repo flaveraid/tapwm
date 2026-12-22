@@ -29,6 +29,11 @@ impl Backend {
         }
     }
 
+    /// Whether another virtual terminal is showing.
+    pub fn is_paused(&self) -> bool {
+        matches!(self, Backend::Tty(tty) if tty.is_paused())
+    }
+
     /// Whether a buffer shared by an app can be drawn.
     pub fn can_import(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {

@@ -499,7 +499,10 @@ mod tests {
 
     #[test]
     fn swipes_without_a_gesture_do_nothing() {
-        let mut r = three_down();
+        let mut r = with("[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'none'");
+        for i in 0..3 {
+            r.down(i, (100.0 * f64::from(i + 1), 100.0), ms(0));
+        }
         drag(&mut r, 0.0, -80.0, 10);
         assert_eq!(lift(&mut r, 400), Action::Swallow);
     }
@@ -571,14 +574,34 @@ mod tests {
         assert_eq!(r.up(0, ms(900)), Action::Forward);
 
         // Two fingers, when only one-finger gestures start there.
+        let mut r = one_finger_edge();
         r.down(0, landed, ms(1000));
         assert_eq!(r.down(1, (600.0, 500.0), ms(1010)), Action::Release);
         assert_eq!(r.held().len(), 2);
     }
 
+    /// The bottom edge without its two-finger gesture.
+    fn one_finger_edge() -> Recognizer<u32> {
+        with("[[gesture]]\nfingers = 2\nswipe = 'up'\nedge = 'bottom'\naction = 'none'")
+    }
+
+    #[test]
+    fn two_fingers_up_from_the_bottom_edge() {
+        let mut r = recognizer();
+        assert_eq!(r.down(0, (500.0, 595.0), ms(0)), Action::Hold);
+        assert_eq!(r.down(1, (600.0, 595.0), ms(20)), Action::Swallow);
+        for y in (400..590).rev().step_by(10) {
+            r.motion(0, (500.0, y.into()), ms(30));
+            r.motion(1, (600.0, y.into()), ms(30));
+        }
+        assert_eq!(r.up(0, ms(400)), Action::Swallow);
+        let done = Action::Trigger(Command::OnScreenKeyboard);
+        assert_eq!(r.up(1, ms(410)), done);
+    }
+
     #[test]
     fn three_finger_scroll_can_start_at_an_edge() {
-        let mut r = recognizer();
+        let mut r = one_finger_edge();
         assert_eq!(r.down(0, (100.0, 595.0), ms(0)), Action::Hold);
         assert_eq!(r.down(1, (200.0, 500.0), ms(5)), Action::Release);
         assert_eq!(r.down(2, (300.0, 500.0), ms(9)), Action::TakeOver);

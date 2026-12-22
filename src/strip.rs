@@ -30,12 +30,48 @@ enum Motion {
     },
 }
 
-/// Windows in left-to-right order plus the current scroll position.
+/// Narrowest a window can get next to another one, as a fraction of the screen.
+const MIN_SHARE: f64 = 0.2;
+
+/// One screenful: a single window, or two side by side.
+#[derive(Debug)]
+struct Page<T> {
+    windows: Vec<T>,
+    /// Which of the windows has focus.
+    active: usize,
+    /// How much of the width goes to the left one of two windows.
+    share: f64,
+}
+
+impl<T> Page<T> {
+    fn single(item: T) -> Self {
+        Self {
+            windows: vec![item],
+            active: 0,
+            share: 0.5,
+        }
+    }
+
+    fn is_split(&self) -> bool {
+        self.windows.len() == 2
+    }
+}
+
+/// A window and where it goes on the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed<'a, T> {
+    pub item: &'a T,
+    /// Left edge, relative to the screen.
+    pub x: f64,
+    pub width: i32,
+}
+
+/// Pages in left-to-right order plus the current scroll position.
 #[derive(Debug)]
 pub struct Strip<T> {
-    items: Vec<T>,
+    pages: Vec<Page<T>>,
     focus: usize,
-    /// Scroll position in logical pixels. 0 shows the first window.
+    /// Scroll position in logical pixels. 0 shows the first page.
     view: f64,
     motion: Motion,
     width: f64,
@@ -45,7 +81,7 @@ pub struct Strip<T> {
 impl<T: PartialEq> Strip<T> {
     pub fn new(width: i32, gap: i32) -> Self {
         Self {
-            items: Vec::new(),
+            pages: Vec::new(),
             focus: 0,
             view: 0.0,
             motion: Motion::Idle,
@@ -54,16 +90,14 @@ impl<T: PartialEq> Strip<T> {
         }
     }
 
-    pub fn items(&self) -> &[T] {
-        &self.items
+    /// All windows, left to right.
+    pub fn items(&self) -> impl Iterator<Item = &T> {
+        self.pages.iter().flat_map(|page| &page.windows)
     }
 
     pub fn focused(&self) -> Option<&T> {
-        self.items.get(self.focus)
-    }
-
-    pub fn focus_index(&self) -> usize {
-        self.focus
+        let page = self.pages.get(self.focus)?;
+        page.windows.get(page.active)
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -75,7 +109,7 @@ impl<T: PartialEq> Strip<T> {
         matches!(self.motion, Motion::Settling { .. })
     }
 
-    /// Distance between the left edges of neighbouring windows.
+    /// Distance between the left edges of neighbouring pages.
     fn stride(&self) -> f64 {
         self.width + self.gap
     }
@@ -84,53 +118,110 @@ impl<T: PartialEq> Strip<T> {
         self.focus as f64 * self.stride()
     }
 
-    /// Left edge of the window at `index`, relative to the screen.
-    pub fn offset(&self, index: usize) -> f64 {
-        index as f64 * self.stride() - self.view
+    /// Left edge of a page, relative to the screen.
+    fn offset(&self, page: usize) -> f64 {
+        page as f64 * self.stride() - self.view
     }
 
-    /// Windows that are at least partly on screen, with their left edges.
-    pub fn visible(&self) -> impl Iterator<Item = (&T, f64)> {
-        self.items
+    /// Width of the left window on a split page.
+    fn left_width(&self, page: &Page<T>) -> f64 {
+        ((self.width - self.gap) * page.share).round().max(1.0)
+    }
+
+    /// Every window with its position and width.
+    pub fn placed(&self) -> impl Iterator<Item = Placed<'_, T>> {
+        self.pages
             .iter()
             .enumerate()
-            .map(|(i, item)| (item, self.offset(i)))
-            .filter(|(_, x)| *x < self.width && *x > -self.width)
+            .flat_map(move |(index, page)| {
+                let x = self.offset(index);
+                let left = self.left_width(page);
+                page.windows.iter().enumerate().map(move |(side, item)| {
+                    let (x, width) = match (page.is_split(), side) {
+                        (false, _) => (x, self.width),
+                        (true, 0) => (x, left),
+                        (true, _) => (x + left + self.gap, self.width - self.gap - left),
+                    };
+                    Placed {
+                        item,
+                        x,
+                        width: width.max(1.0) as i32,
+                    }
+                })
+            })
+    }
+
+    /// Windows that are at least partly on screen.
+    pub fn visible(&self) -> impl Iterator<Item = Placed<'_, T>> {
+        self.placed()
+            .filter(|p| p.x < self.width && p.x + f64::from(p.width) > 0.0)
+    }
+
+    /// Centres of the separators between windows that share a page, for pages
+    /// on screen.
+    pub fn separators(&self) -> impl Iterator<Item = f64> + '_ {
+        self.pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.is_split())
+            .map(|(index, page)| self.offset(index) + self.left_width(page) + self.gap / 2.0)
+            .filter(|x| *x > -self.gap && *x < self.width + self.gap)
+    }
+
+    /// Centre of the separator that can be dragged right now.
+    pub fn separator(&self) -> Option<f64> {
+        if self.motion != Motion::Idle {
+            return None;
+        }
+        let page = self.pages.get(self.focus).filter(|page| page.is_split())?;
+        Some(self.left_width(page) + self.gap / 2.0)
+    }
+
+    /// Move the centre of the focused page's separator to `x`.
+    pub fn move_separator(&mut self, x: f64) {
+        let share = (x - self.gap / 2.0) / (self.width - self.gap).max(1.0);
+        if let Some(page) = self.pages.get_mut(self.focus) {
+            page.share = share.clamp(MIN_SHARE, 1.0 - MIN_SHARE);
+        }
     }
 
     pub fn resize(&mut self, width: i32) {
+        if self.width == f64::from(width) {
+            return;
+        }
         self.width = width.into();
         self.motion = Motion::Idle;
         self.view = self.target();
     }
 
-    /// Insert a window to the right of the focused one and move to it.
+    /// Insert a window to the right of the focused page and move to it.
     pub fn insert(&mut self, item: T, now: Duration) {
-        if self.items.is_empty() {
-            self.items.push(item);
+        if self.pages.is_empty() {
+            self.pages.push(Page::single(item));
             return;
         }
         self.focus += 1;
-        self.items.insert(self.focus, item);
+        self.pages.insert(self.focus, Page::single(item));
         self.follow_focus(now);
     }
 
-    /// Remove a window. If it had focus, focus moves to its left neighbour,
-    /// which is normally the window that opened it.
+    /// Remove a window. The other window on its page gets the whole page. If it
+    /// was alone and had focus, focus moves to the left, which is normally
+    /// where the window that opened it is.
     pub fn remove(&mut self, item: &T, now: Duration) -> bool {
-        let Some(index) = self.items.iter().position(|i| i == item) else {
+        let Some((index, side)) = self.find(item) else {
             return false;
         };
-        self.items.remove(index);
+        let page = &mut self.pages[index];
+        page.windows.remove(side);
+        page.active = 0;
+        page.share = 0.5;
+        if !page.windows.is_empty() {
+            return true;
+        }
+        self.pages.remove(index);
         if index < self.focus {
-            // Everything shifted left by one, so shift the view with it. The
-            // user sees no movement.
-            let stride = self.stride();
-            self.focus -= 1;
-            self.view -= stride;
-            if let Motion::Dragging { origin } = &mut self.motion {
-                *origin -= stride;
-            }
+            self.pages_shifted(-1);
         } else if index == self.focus && index > 0 {
             self.focus -= 1;
             self.follow_focus(now);
@@ -138,19 +229,122 @@ impl<T: PartialEq> Strip<T> {
         true
     }
 
+    /// Pages were added or removed left of the focused one. Move the view along
+    /// so that the user sees no movement.
+    fn pages_shifted(&mut self, by: isize) {
+        let distance = by as f64 * self.stride();
+        self.focus = self.focus.saturating_add_signed(by);
+        self.view += distance;
+        if let Motion::Dragging { origin } = &mut self.motion {
+            *origin += distance;
+        }
+    }
+
+    fn find(&self, item: &T) -> Option<(usize, usize)> {
+        self.pages.iter().enumerate().find_map(|(index, page)| {
+            let side = page.windows.iter().position(|w| w == item)?;
+            Some((index, side))
+        })
+    }
+
+    /// Put the focused window next to its right neighbour, or its left one if
+    /// it is the last. If it already shares the page, give both a page of their
+    /// own again. Returns false if there is only one window.
+    pub fn toggle_split(&mut self) -> bool {
+        let Some(page) = self.pages.get_mut(self.focus) else {
+            return false;
+        };
+        if page.is_split() {
+            let right = page.windows.remove(1);
+            let right_was_active = std::mem::take(&mut page.active) == 1;
+            page.share = 0.5;
+            self.pages.insert(self.focus + 1, Page::single(right));
+            if right_was_active {
+                self.pages_shifted(1);
+            }
+            return true;
+        }
+
+        let from_right = self.focus + 1 < self.pages.len();
+        if !from_right && self.focus == 0 {
+            return false;
+        }
+        let neighbour = if from_right {
+            self.focus + 1
+        } else {
+            self.focus - 1
+        };
+        let other = &mut self.pages[neighbour];
+        let taken = other.windows.remove(if from_right {
+            0
+        } else {
+            other.windows.len() - 1
+        });
+        other.active = 0;
+        other.share = 0.5;
+        let emptied = other.windows.is_empty();
+
+        let page = &mut self.pages[self.focus];
+        page.share = 0.5;
+        if from_right {
+            page.windows.push(taken);
+        } else {
+            page.windows.insert(0, taken);
+            page.active = 1;
+        }
+        if emptied {
+            self.pages.remove(neighbour);
+            if !from_right {
+                self.pages_shifted(-1);
+            }
+        }
+        true
+    }
+
     /// Move focus by `step` windows, stopping at the ends.
     pub fn move_focus(&mut self, step: isize, now: Duration) {
-        self.focus = self.clamped(step);
+        let Some(page) = self.pages.get(self.focus) else {
+            return;
+        };
+        let before: usize = self.pages[..self.focus]
+            .iter()
+            .map(|page| page.windows.len())
+            .sum();
+        let wanted = (before + page.active)
+            .saturating_add_signed(step)
+            .min(self.items().count() - 1);
+        let mut first = 0;
+        for (index, page) in self.pages.iter_mut().enumerate() {
+            if wanted < first + page.windows.len() {
+                page.active = wanted - first;
+                self.focus = index;
+                break;
+            }
+            first += page.windows.len();
+        }
         self.settle(0.0, now);
     }
 
-    fn clamped(&self, step: isize) -> usize {
-        self.focus
-            .saturating_add_signed(step)
-            .min(self.items.len().saturating_sub(1))
+    /// Go to a window.
+    pub fn focus(&mut self, item: &T, now: Duration) {
+        if let Some((index, side)) = self.find(item) {
+            self.pages[index].active = side;
+            self.focus = index;
+            self.follow_focus(now);
+        }
     }
 
-    /// Animate to the focused window, unless fingers are holding the strip. In
+    /// Give focus to a window that was touched. This does nothing for windows
+    /// on other pages, which are only on screen while they slide out.
+    pub fn focus_touched(&mut self, item: &T) {
+        if let Some((index, side)) = self.find(item) {
+            if index == self.focus {
+                self.pages[index].active = side;
+            }
+        }
+    }
+
+    /// Animate to the focused page, unless fingers are holding the strip. In
     /// that case the animation starts when they let go.
     fn follow_focus(&mut self, now: Duration) {
         if !self.is_dragging() {
@@ -176,14 +370,14 @@ impl<T: PartialEq> Strip<T> {
         let Motion::Dragging { origin } = self.motion else {
             return;
         };
-        let end = self.items.len().saturating_sub(1) as f64 * self.stride();
+        let end = self.pages.len().saturating_sub(1) as f64 * self.stride();
         let wanted = origin - dx;
         let inside = wanted.clamp(0.0, end);
         self.view = inside + (wanted - inside) * RUBBER_BAND;
     }
 
     /// Let go of the strip. `velocity` is the finger speed in pixels per
-    /// second, positive to the right. Moves by at most one window.
+    /// second, positive to the right. Moves by at most one page.
     pub fn drag_end(&mut self, velocity: f64, now: Duration) {
         if !self.is_dragging() {
             return;
@@ -197,11 +391,14 @@ impl<T: PartialEq> Strip<T> {
         } else {
             0
         };
-        self.focus = self.clamped(step);
+        self.focus = self
+            .focus
+            .saturating_add_signed(step)
+            .min(self.pages.len().saturating_sub(1));
         self.settle(-velocity, now);
     }
 
-    /// Give up on a drag and return to the focused window.
+    /// Give up on a drag and return to the focused page.
     pub fn drag_cancel(&mut self, now: Duration) {
         if self.is_dragging() {
             self.settle(0.0, now);
@@ -257,7 +454,7 @@ mod tests {
     }
 
     fn on_screen(s: &Strip<u32>) -> Vec<(u32, f64)> {
-        s.visible().map(|(i, x)| (*i, x)).collect()
+        s.visible().map(|p| (*p.item, p.x)).collect()
     }
 
     #[test]
@@ -267,7 +464,7 @@ mod tests {
         s.move_focus(-2, T0);
         s.insert(9, T0);
         settle(&mut s);
-        assert_eq!(s.items(), [0, 9, 1, 2]);
+        assert_eq!(s.items().collect::<Vec<_>>(), [&0, &9, &1, &2]);
         assert_eq!(on_screen(&s), [(9, 0.0)]);
     }
 
@@ -397,5 +594,90 @@ mod tests {
         let mut s = strip(3);
         s.resize(600);
         assert_eq!(on_screen(&s), [(2, 0.0)]);
+    }
+
+    fn widths(s: &Strip<u32>) -> Vec<(u32, f64, i32)> {
+        s.visible().map(|p| (*p.item, p.x, p.width)).collect()
+    }
+
+    #[test]
+    fn splitting_pairs_with_the_right_neighbour_and_back() {
+        let mut s = strip(3);
+        s.move_focus(-2, T0);
+        settle(&mut s);
+        assert!(s.toggle_split());
+        assert_eq!(widths(&s), [(0, 0.0, 490), (1, 510.0, 490)]);
+        assert_eq!(s.focused(), Some(&0));
+        assert_eq!(s.separator(), Some(500.0));
+        s.focus_touched(&1);
+        // The window with focus stays put and grows.
+        assert!(s.toggle_split());
+        assert_eq!(widths(&s), [(1, 0.0, 1000)]);
+        assert_eq!(s.items().collect::<Vec<_>>(), [&0, &1, &2]);
+    }
+
+    #[test]
+    fn splitting_the_last_window_uses_the_left_neighbour() {
+        let mut s = strip(3);
+        assert!(s.toggle_split());
+        assert_eq!(widths(&s), [(1, 0.0, 490), (2, 510.0, 490)]);
+        assert_eq!(s.focused(), Some(&2));
+        // The next one takes a single window out of a pair.
+        s.move_focus(-2, T0);
+        settle(&mut s);
+        assert!(s.toggle_split());
+        assert_eq!(widths(&s), [(0, 0.0, 490), (1, 510.0, 490)]);
+        assert_eq!(s.pages.len(), 2);
+        assert!(!strip(1).toggle_split());
+        assert!(!strip(0).toggle_split());
+    }
+
+    #[test]
+    fn separator_moves_within_limits() {
+        let mut s = strip(2);
+        assert_eq!(s.separator(), None);
+        s.move_separator(300.0);
+        s.toggle_split();
+        s.move_separator(304.0);
+        assert_eq!(widths(&s), [(0, 0.0, 294), (1, 314.0, 686)]);
+        s.move_separator(-50.0);
+        assert_eq!(widths(&s), [(0, 0.0, 196), (1, 216.0, 784)]);
+        s.drag_begin();
+        assert_eq!(s.separator(), None);
+    }
+
+    #[test]
+    fn swipes_move_whole_pages_and_arrows_visit_each_window() {
+        let mut s = strip(3);
+        s.toggle_split();
+        s.drag_begin();
+        s.drag_to(500.0);
+        s.drag_end(0.0, T0);
+        settle(&mut s);
+        assert_eq!(s.focused(), Some(&0));
+        s.move_focus(1, T0);
+        assert_eq!(s.focused(), Some(&1));
+        s.move_focus(1, T0);
+        assert_eq!(s.focused(), Some(&2));
+        s.move_focus(1, T0);
+        assert_eq!(s.focused(), Some(&2));
+    }
+
+    #[test]
+    fn closing_one_of_two_gives_the_other_the_screen() {
+        let mut s = strip(2);
+        s.toggle_split();
+        s.remove(&1, T0);
+        assert_eq!(widths(&s), [(0, 0.0, 1000)]);
+        assert_eq!(s.focused(), Some(&0));
+    }
+
+    #[test]
+    fn touching_a_window_that_slides_out_does_not_go_back_to_it() {
+        let mut s = strip(2);
+        s.focus_touched(&0);
+        assert_eq!(s.focused(), Some(&1));
+        s.focus(&0, T0);
+        assert_eq!(s.focused(), Some(&0));
     }
 }

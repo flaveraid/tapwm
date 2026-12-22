@@ -18,9 +18,10 @@ use smithay::{
     },
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
-        wayland_server::Resource,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
+    wayland::compositor::get_parent,
 };
 use tracing::{debug, warn};
 
@@ -28,8 +29,20 @@ use crate::{
     backend::Backend,
     config::Command,
     gesture::{Action, HOLD_TIME},
+    layers::ABOVE,
     state::App,
 };
+
+/// Half the width of the strip in which a touch grabs the separator. It is a
+/// little wider than the visible gap, for fingers.
+const SEPARATOR_REACH: f64 = 20.0;
+
+/// What is holding the separator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Holder {
+    Finger(TouchSlot),
+    Mouse,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Shortcut {
@@ -68,6 +81,14 @@ impl App {
                 self.pointer_moved(event.position_transformed(size), event.time_msec());
             }
             InputEvent::PointerButton { event } => {
+                let pressed = event.state() == ButtonState::Pressed;
+                let at = self.pointer.current_location();
+                if pressed && self.grab_separator(Holder::Mouse, at) {
+                    return;
+                }
+                if !pressed && self.release_separator(Holder::Mouse) {
+                    return;
+                }
                 let pointer = self.pointer.clone();
                 pointer.button(
                     self,
@@ -79,11 +100,12 @@ impl App {
                     },
                 );
                 pointer.frame(self);
-                if event.state() == ButtonState::Pressed {
+                if pressed {
                     let under = self.surface_under(pointer.current_location());
                     let surface = under.as_ref().map(|(surface, _)| surface);
                     self.focus_touched_layer(surface);
                     self.dismiss_launcher_outside(surface);
+                    self.focus_touched_window(surface);
                     self.show_cursor(true);
                 }
             }
@@ -132,7 +154,11 @@ impl App {
     }
 
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let under = self.surface_under(pos);
+        let under = if self.drag_separator(Holder::Mouse, pos) {
+            None
+        } else {
+            self.surface_under(pos)
+        };
         let pointer = self.pointer.clone();
         pointer.motion(
             self,
@@ -206,7 +232,10 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
+        } else if self.grab_separator(Holder::Finger(slot), pos) {
+            return;
         }
+        self.focus_touched_window(under.as_ref().map(|(surface, _)| surface));
         let touch = self.touch.clone();
         touch.down(
             self,
@@ -220,7 +249,67 @@ impl App {
         );
     }
 
+    /// Start dragging the separator if it is at this point.
+    fn grab_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        if self.separator_drag.is_some()
+            || !self.usable.to_f64().contains(pos)
+            || self.layer_surface_under(&ABOVE, pos).is_some()
+        {
+            return false;
+        }
+        let Some(centre) = self.strip.separator() else {
+            return false;
+        };
+        let offset = pos.x - f64::from(self.usable.loc.x) - centre;
+        if offset.abs() > SEPARATOR_REACH {
+            return false;
+        }
+        self.separator_drag = Some((holder, offset));
+        self.needs_redraw = true;
+        true
+    }
+
+    /// Returns false if this is not what holds the separator.
+    fn drag_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        match self.separator_drag {
+            Some((by, offset)) if by == holder => {
+                self.strip
+                    .move_separator(pos.x - f64::from(self.usable.loc.x) - offset);
+                self.needs_redraw = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn release_separator(&mut self, holder: Holder) -> bool {
+        let held = self.separator_drag.is_some_and(|(by, _)| by == holder);
+        if held {
+            self.separator_drag = None;
+            self.needs_redraw = true;
+        }
+        held
+    }
+
+    /// Give focus to a window next to the focused one when it is touched.
+    fn focus_touched_window(&mut self, touched: Option<&WlSurface>) {
+        let Some(touched) = touched else { return };
+        let mut root = touched.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let window = self
+            .root_window_surface(&root)
+            .and_then(|root| self.window_for(&root).cloned());
+        if let Some(window) = window {
+            self.strip.focus_touched(&window);
+        }
+    }
+
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
+        if self.release_separator(Holder::Finger(slot)) {
+            return;
+        }
         let touch = self.touch.clone();
         touch.up(
             self,
@@ -233,6 +322,9 @@ impl App {
     }
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        if self.drag_separator(Holder::Finger(slot), pos) {
+            return;
+        }
         let under = self.surface_under(pos);
         let touch = self.touch.clone();
         touch.motion(
@@ -267,6 +359,7 @@ impl App {
             .collect();
         for (slot, pos) in fingers {
             self.forward_motion(slot, pos.into(), time);
+            self.release_separator(Holder::Finger(slot));
         }
     }
 
@@ -335,10 +428,7 @@ impl App {
     /// Touching anything that is not part of the app with an open menu closes
     /// the menu. Smithay does this for the mouse but not for touch. Touches
     /// inside the app are left for the app to handle.
-    fn dismiss_popups_outside(
-        &mut self,
-        touched: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
-    ) {
+    fn dismiss_popups_outside(&mut self, touched: Option<&WlSurface>) {
         let menu = self
             .popup_grab
             .as_ref()
@@ -403,6 +493,11 @@ impl App {
                 self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
             Command::Launcher => self.spawn(&self.config.launcher),
+            Command::Split => {
+                self.strip.toggle_split();
+                self.needs_redraw = true;
+            }
+            Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Quit => self.quit(),
             Command::Run(command) => self.spawn(command),
         }
@@ -450,6 +545,8 @@ fn shortcut(
         Keysym::Return => Command::Terminal,
         Keysym::d => Command::Launcher,
         Keysym::q => Command::CloseWindow,
+        Keysym::s => Command::Split,
+        Keysym::k => Command::OnScreenKeyboard,
         Keysym::e if modifiers.shift => Command::Quit,
         _ => return None,
     };

@@ -7,9 +7,9 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_input_method_manager,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
+    delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, space::SpaceElement, PopupKeyboardGrab, PopupKind,
         PopupPointerGrab, Window,
@@ -18,6 +18,7 @@ use smithay::{
         pointer::{CursorImageStatus, Focus},
         Seat, SeatHandler, SeatState,
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
@@ -30,7 +31,7 @@ use smithay::{
             Client, Resource,
         },
     },
-    utils::Serial,
+    utils::{Logical, Rectangle, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -38,6 +39,7 @@ use smithay::{
             CompositorState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        input_method::{InputMethodHandler, PopupSurface as InputMethodPopup},
         output::OutputHandler,
         selection::{
             data_device::{
@@ -333,7 +335,26 @@ impl PrimarySelectionHandler for App {
     }
 }
 
-impl OutputHandler for App {}
+impl OutputHandler for App {
+    fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
+        self.toplevels.output_bound(&wl_output);
+    }
+}
+
+// On-screen keyboards type through these. Most of them only appear when the app
+// says that a text field has focus.
+impl InputMethodHandler for App {
+    // Suggestion windows next to the text cursor. Not supported yet.
+    fn new_popup(&mut self, _surface: InputMethodPopup) {}
+    fn dismiss_popup(&mut self, _surface: InputMethodPopup) {}
+    fn popup_repositioned(&mut self, _surface: InputMethodPopup) {}
+
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        self.window_for(parent)
+            .map(|window| window.geometry())
+            .unwrap_or_default()
+    }
+}
 
 delegate_compositor!(App);
 delegate_shm!(App);
@@ -345,3 +366,5 @@ delegate_data_device!(App);
 delegate_primary_selection!(App);
 delegate_output!(App);
 delegate_viewporter!(App);
+delegate_input_method_manager!(App);
+delegate_text_input_manager!(App);

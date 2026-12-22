@@ -19,7 +19,7 @@ use tapwm::{
     App, Options,
 };
 use wayland_client::{
-    delegate_noop,
+    delegate_noop, event_created_child,
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm,
         wl_shm_pool, wl_surface, wl_touch,
@@ -28,6 +28,10 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
@@ -47,6 +51,10 @@ struct Log {
     events: Vec<String>,
     size: (i32, i32),
     focused: bool,
+    /// Open windows as a taskbar sees them: title, and whether it is active.
+    windows: Vec<(ZwlrForeignToplevelHandleV1, String, bool)>,
+    /// A window for the taskbar to switch to.
+    switch_to: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +66,8 @@ enum Kind {
     Panel,
     /// Fills the screen, below everything.
     Wallpaper,
+    /// No surface, only lists windows.
+    Taskbar,
 }
 
 struct Client {
@@ -74,6 +84,9 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
+    toplevels: Option<ZwlrForeignToplevelManagerV1>,
+    seat: Option<wl_seat::WlSeat>,
+    kind: Kind,
     surface: Option<wl_surface::WlSurface>,
 }
 
@@ -101,6 +114,16 @@ impl Client {
 
     fn events(&self) -> Vec<String> {
         self.log.lock().unwrap().events.clone()
+    }
+
+    fn size(&self) -> (i32, i32) {
+        self.log.lock().unwrap().size
+    }
+
+    /// Windows seen by a taskbar.
+    fn windows(&self) -> Vec<(String, bool)> {
+        let log = self.log.lock().unwrap();
+        log.windows.iter().map(|w| (w.1.clone(), w.2)).collect()
     }
 
     fn focused(&self) -> bool {
@@ -141,14 +164,20 @@ fn run_client(
         shm: None,
         wm_base: None,
         layer_shell: None,
+        toplevels: None,
+        seat: None,
+        kind,
         surface: None,
     };
     queue.roundtrip(&mut state).unwrap();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    if let Kind::Window = kind {
+    if let Kind::Taskbar = kind {
+        // Binding the manager is all it takes.
+    } else if let Kind::Window = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
-        xdg.get_toplevel(&qh, ());
+        let toplevel = xdg.get_toplevel(&qh, ());
+        toplevel.set_title(format!("{color:06x}"));
     } else {
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
@@ -168,6 +197,13 @@ fn run_client(
     surface.commit();
     state.surface = Some(surface);
     while !stop.load(Ordering::SeqCst) {
+        {
+            let mut log = state.log.lock().unwrap();
+            if let Some(title) = log.switch_to.take() {
+                let window = log.windows.iter().find(|w| w.1 == title).unwrap();
+                window.0.activate(state.seat.as_ref().unwrap());
+            }
+        }
         if queue.roundtrip(&mut state).is_err() {
             return;
         }
@@ -196,7 +232,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => {
-                registry.bind::<wl_seat::WlSeat, _, _>(name, 5, qh, ());
+                state.seat = Some(registry.bind(name, 5, qh, ()));
+            }
+            "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
+                state.toplevels = Some(registry.bind(name, 3, qh, ()));
             }
             _ => {}
         }
@@ -345,6 +384,50 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     }
 }
 
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
+            let window = (toplevel, String::new(), false);
+            state.log.lock().unwrap().windows.push(window);
+        }
+    }
+
+    event_created_child!(ClientState, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        handle: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwlr_foreign_toplevel_handle_v1::Event;
+        let mut log = state.log.lock().unwrap();
+        let index = log.windows.iter().position(|w| w.0 == *handle).unwrap();
+        match event {
+            Event::Title { title } => log.windows[index].1 = title,
+            Event::State { state } => log.windows[index].2 = !state.is_empty(),
+            Event::Closed => {
+                log.windows.remove(index);
+                handle.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(ClientState: ZwlrLayerShellV1);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
@@ -481,6 +564,19 @@ impl Rig {
                 self.motion(i, x, 200.0);
             }
         }
+    }
+
+    fn three_finger_swipe_up(&mut self) {
+        for i in 0..3 {
+            self.down(i, 250.0 + 50.0 * f64::from(i), 300.0);
+        }
+        for step in 1..=10 {
+            for i in 0..3 {
+                let y = 300.0 - 20.0 * f64::from(step);
+                self.motion(i, 250.0 + 50.0 * f64::from(i), y);
+            }
+        }
+        self.lift();
     }
 
     fn lift(&mut self) {
@@ -777,7 +873,7 @@ fn app_crash_during_a_swipe_is_survived() {
         let colors = rig.colors();
         !rig.app.strip.is_settling() && (colors == [RED] || colors == [BLUE])
     });
-    assert_eq!(rig.app.strip.items().len(), 2);
+    assert_eq!(rig.app.strip.items().count(), 2);
     assert!(red.focused() || blue.focused());
 }
 
@@ -786,10 +882,162 @@ fn closing_every_window_leaves_an_empty_screen() {
     let mut rig = Rig::new(1);
     let mut red = rig.open(RED);
     red.kill();
-    rig.until("the window to go", |rig| rig.app.strip.items().is_empty());
+    rig.until("the window to go", |rig| {
+        rig.app.strip.items().next().is_none()
+    });
     rig.settle();
     assert!(!rig.colors().contains(&RED));
     rig.three_finger_drag(300.0);
     rig.lift();
     rig.open(GREEN);
+}
+
+#[test]
+fn two_windows_share_the_screen_and_the_separator_resizes_them() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    // 24 pixels between them, and the handle in the middle of that.
+    rig.until("half the screen each", |_| {
+        red.size() == (288, HEIGHT) && green.size() == (288, HEIGHT)
+    });
+    rig.settle();
+    assert_eq!((rig.color_at(287, 9), rig.color_at(312, 9)), (RED, GREEN));
+    let gap = rig.color_at(300, 9);
+    let handle = rig.color_at(300, 200);
+    assert!(![RED, GREEN, handle].contains(&gap));
+    assert!(![RED, GREEN].contains(&handle));
+
+    // Grab it slightly off centre. It must not jump.
+    rig.down(0, 310.0, 200.0);
+    for step in 1..=10 {
+        rig.motion(0, 310.0 + 10.0 * f64::from(step), 200.0);
+    }
+    rig.up(0);
+    rig.settle();
+    assert_eq!((rig.color_at(387, 9), rig.color_at(412, 9)), (RED, GREEN));
+    assert_eq!((red.size().0, green.size().0), (388, 188));
+    assert_eq!(red.events(), Vec::<String>::new(), "it saw the drag");
+}
+
+#[test]
+fn touching_a_shared_window_gives_it_focus() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| {
+        red.size().0 == 288 && green.size().0 == 288
+    });
+    rig.settle();
+    let before = red.events().len();
+    rig.down(0, 100.0, 50.0);
+    rig.up(0);
+    rig.until("focus to move", |_| red.focused() && !green.focused());
+    rig.until("the tap", |_| {
+        red.events()[before..] == ["down 0 100 50", "up 0"]
+    });
+
+    // Swiping up again keeps that window on screen.
+    rig.three_finger_swipe_up();
+    rig.until("the whole screen", |rig| rig.colors() == [RED]);
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
+}
+
+#[test]
+fn separator_drag_ends_when_more_fingers_land() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| red.size().0 == 288);
+    rig.settle();
+    rig.down(0, 300.0, 200.0);
+    assert!(rig.app.separator_drag.is_some());
+    rig.down(1, 100.0, 200.0);
+    rig.down(2, 500.0, 200.0);
+    assert!(rig.app.separator_drag.is_none());
+    for i in 0..3 {
+        rig.up(i);
+    }
+    rig.settle();
+    assert_eq!(red.size().0, 288);
+}
+
+#[test]
+fn panels_can_list_and_switch_windows() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let taskbar = Client::start_as(&rig.app, 0, Kind::Taskbar);
+    let window = |color: u32, active| (format!("{color:06x}"), active);
+    rig.until("the open window", |_| {
+        taskbar.windows() == [window(RED, true)]
+    });
+    let mut green = rig.open(GREEN);
+    rig.until("the new window", |_| {
+        taskbar.windows() == [window(RED, false), window(GREEN, true)]
+    });
+    taskbar.log.lock().unwrap().switch_to = Some(format!("{RED:06x}"));
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus", |_| {
+        red.focused() && taskbar.windows() == [window(RED, true), window(GREEN, false)]
+    });
+    green.kill();
+    rig.until("the window to go", |_| {
+        taskbar.windows() == [window(RED, true)]
+    });
+}
+
+#[test]
+fn touching_an_on_screen_keyboard_leaves_the_launcher_open() {
+    let mut rig = Rig::new(1);
+    let keyboard = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the keyboard", |rig| rig.color_at(300, 20) == GREEN);
+    let launcher = Client::start_as(&rig.app, BLUE, Kind::Launcher);
+    rig.until("the launcher", |_| launcher.focused());
+    rig.down(0, 300.0, 30.0);
+    rig.up(0);
+    rig.until("the tap", |_| {
+        keyboard.events() == ["down 0 300 30", "up 0"]
+    });
+    rig.settle();
+    assert!(launcher.focused());
+    assert_eq!(launcher.events(), Vec::<String>::new());
+}
+
+#[test]
+fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let pid_file = dir.path().join("pid");
+    let command = format!("echo $$ > {}; sleep 100; true", pid_file.display());
+    std::fs::write(&path, format!("on-screen-keyboard = '{command}'")).unwrap();
+    let running = || {
+        let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        !pid.trim().is_empty() && Path::new("/proc").join(pid.trim()).exists()
+    };
+
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    rig.settle();
+    assert!(!pid_file.exists());
+
+    // Reconnecting straight away changes nothing.
+    rig.app.keyboard_removed("cover");
+    rig.app.keyboard_added("cover".into());
+    std::thread::sleep(Duration::from_millis(600));
+    rig.settle();
+    assert!(!pid_file.exists());
+
+    rig.app.keyboard_removed("cover");
+    rig.until("the on-screen keyboard", |_| running());
+    rig.app.keyboard_added("cover".into());
+    rig.until("it to stop", |_| !running());
+    rig.app.keyboard_folded(true);
+    rig.until("the on-screen keyboard when folded", |_| running());
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("it to stop", |_| !running());
 }

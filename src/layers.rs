@@ -15,6 +15,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::with_states,
+        seat::WaylandFocus,
         shell::{
             wlr_layer::{
                 KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
@@ -162,14 +163,22 @@ impl App {
     /// Give the keyboard to a panel that was touched, if it wants it, or back
     /// to the windows.
     pub fn focus_touched_layer(&mut self, touched: Option<&WlSurface>) {
-        self.focused_layer = touched.and_then(|surface| {
-            let root = self.root_window_surface(surface)?;
-            self.layers(&ABOVE)
-                .into_iter()
-                .chain(self.layers(&BELOW))
-                .map(|(layer, _)| layer)
-                .find(|layer| *layer.wl_surface() == root && layer.can_receive_keyboard_focus())
-        });
+        match touched.and_then(|surface| self.layer_of(surface)) {
+            // It may be an on-screen keyboard, which types into whatever has
+            // focus, so leave that alone.
+            Some(layer) if !layer.can_receive_keyboard_focus() => {}
+            layer => self.focused_layer = layer,
+        }
+    }
+
+    /// The layer surface that a surface, such as its menu, belongs to.
+    fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
+        let root = self.root_window_surface(surface)?;
+        self.layers(&ABOVE)
+            .into_iter()
+            .chain(self.layers(&BELOW))
+            .map(|(layer, _)| layer)
+            .find(|layer| *layer.wl_surface() == root)
     }
 
     /// Close an open launcher if something else was touched. Returns whether
@@ -182,6 +191,16 @@ impl App {
         if touched.is_some_and(|surface| surface.id().same_client_as(&id)) {
             return false;
         }
+        // Typing into the launcher with an on-screen keyboard.
+        let typing = |layer: LayerSurface| {
+            ABOVE.contains(&layer.layer()) && !layer.can_receive_keyboard_focus()
+        };
+        if touched
+            .and_then(|surface| self.layer_of(surface))
+            .is_some_and(typing)
+        {
+            return false;
+        }
         layer.layer_surface().send_close();
         true
     }
@@ -192,6 +211,13 @@ impl App {
         let origin = find_popup_root_surface(popup)
             .ok()
             .and_then(|root| {
+                let window = self
+                    .strip
+                    .placed()
+                    .find(|p| p.item.wl_surface().as_deref() == Some(&root));
+                if let Some(placed) = window {
+                    return Some(self.slot(&placed).loc.to_i32_round());
+                }
                 let output = self.output.as_ref()?;
                 let map = layer_map_for_output(output);
                 let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;

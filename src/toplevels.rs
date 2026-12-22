@@ -1,0 +1,254 @@
+//! Tells panels which windows are open and lets them switch to or close one
+//! (the wlr-foreign-toplevel-management protocol).
+
+use smithay::{
+    desktop::Window,
+    output::Output,
+    reexports::{
+        wayland_protocols_wlr::foreign_toplevel::v1::server::{
+            zwlr_foreign_toplevel_handle_v1::{self as handle, ZwlrForeignToplevelHandleV1},
+            zwlr_foreign_toplevel_manager_v1::{self as manager, ZwlrForeignToplevelManagerV1},
+        },
+        wayland_server::{
+            backend::ClientId, protocol::wl_output::WlOutput, Client, DataInit, Dispatch,
+            DisplayHandle, GlobalDispatch, New, Resource,
+        },
+    },
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use tracing::debug;
+
+use crate::state::App;
+
+const VERSION: u32 = 3;
+
+/// What a panel is told about a window.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Details {
+    title: String,
+    app_id: String,
+    active: bool,
+}
+
+#[derive(Debug)]
+struct Entry {
+    window: Window,
+    details: Details,
+    handles: Vec<ZwlrForeignToplevelHandleV1>,
+}
+
+/// Windows as last announced, and who is listening.
+#[derive(Debug, Default)]
+pub struct Toplevels {
+    managers: Vec<ZwlrForeignToplevelManagerV1>,
+    entries: Vec<Entry>,
+}
+
+impl Toplevels {
+    pub fn create_global(display: &DisplayHandle) {
+        display.create_global::<App, ZwlrForeignToplevelManagerV1, _>(VERSION, ());
+    }
+
+    pub fn output_bound(&self, output: &WlOutput) {
+        for handle in self.entries.iter().flat_map(|entry| &entry.handles) {
+            if handle.id().same_client_as(&output.id()) {
+                handle.output_enter(output);
+                handle.done();
+            }
+        }
+    }
+}
+
+impl Entry {
+    fn announce(
+        &mut self,
+        display: &DisplayHandle,
+        manager: &ZwlrForeignToplevelManagerV1,
+        output: Option<&Output>,
+    ) {
+        let Some(client) = manager.client() else {
+            return;
+        };
+        let handle = match client.create_resource::<ZwlrForeignToplevelHandleV1, _, App>(
+            display,
+            manager.version(),
+            (),
+        ) {
+            Ok(handle) => handle,
+            Err(err) => {
+                debug!(%err, "could not announce a window");
+                return;
+            }
+        };
+        manager.toplevel(&handle);
+        for output in output.iter().flat_map(|o| o.client_outputs(&client)) {
+            handle.output_enter(&output);
+        }
+        send(&handle, None, &self.details);
+        self.handles.push(handle);
+    }
+}
+
+/// Send what changed since `old`, or everything.
+fn send(handle: &ZwlrForeignToplevelHandleV1, old: Option<&Details>, new: &Details) {
+    if old.map(|old| &old.title) != Some(&new.title) {
+        handle.title(new.title.clone());
+    }
+    if old.map(|old| &old.app_id) != Some(&new.app_id) {
+        handle.app_id(new.app_id.clone());
+    }
+    if old.map(|old| old.active) != Some(new.active) {
+        let activated = handle::State::Activated as u32;
+        handle.state(if new.active {
+            activated.to_ne_bytes().to_vec()
+        } else {
+            Vec::new()
+        });
+    }
+    handle.done();
+}
+
+fn details(window: &Window, active: bool) -> Details {
+    let mut details = Details {
+        active,
+        ..Details::default()
+    };
+    if let Some(toplevel) = window.toplevel() {
+        with_states(toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>();
+            if let Some(data) = data.and_then(|data| data.lock().ok()) {
+                details.title = data.title.clone().unwrap_or_default();
+                details.app_id = data.app_id.clone().unwrap_or_default();
+            }
+        });
+    }
+    details
+}
+
+impl App {
+    /// Bring panels up to date with the windows on the strip. This keeps count
+    /// even when none are listening, so that a new one gets the full list at once.
+    pub fn update_toplevels(&mut self) {
+        let strip = &self.strip;
+        self.toplevels.entries.retain(|entry| {
+            let open = strip.items().any(|window| *window == entry.window);
+            if !open {
+                entry.handles.iter().for_each(|handle| handle.closed());
+            }
+            open
+        });
+        for window in strip.items() {
+            let details = details(window, strip.focused() == Some(window));
+            let entries = &mut self.toplevels.entries;
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.window == *window) {
+                if entry.details != details {
+                    for handle in &entry.handles {
+                        send(handle, Some(&entry.details), &details);
+                    }
+                    entry.details = details;
+                }
+                continue;
+            }
+            let mut entry = Entry {
+                window: window.clone(),
+                details,
+                handles: Vec::new(),
+            };
+            for manager in &self.toplevels.managers {
+                entry.announce(&self.display, manager, self.output.as_ref());
+            }
+            entries.push(entry);
+        }
+    }
+}
+
+impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
+    fn bind(
+        app: &mut Self,
+        display: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZwlrForeignToplevelManagerV1>,
+        _data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let manager = data_init.init(resource, ());
+        for entry in &mut app.toplevels.entries {
+            entry.announce(display, &manager, app.output.as_ref());
+        }
+        app.toplevels.managers.push(manager);
+    }
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
+    fn request(
+        app: &mut Self,
+        _client: &Client,
+        resource: &ZwlrForeignToplevelManagerV1,
+        request: manager::Request,
+        _data: &(),
+        _display: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let manager::Request::Stop = request {
+            app.toplevels.managers.retain(|m| m != resource);
+            resource.finished();
+        }
+    }
+
+    fn destroyed(
+        app: &mut Self,
+        _client: ClientId,
+        resource: &ZwlrForeignToplevelManagerV1,
+        _data: &(),
+    ) {
+        app.toplevels.managers.retain(|m| m != resource);
+    }
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
+    fn request(
+        app: &mut Self,
+        _client: &Client,
+        resource: &ZwlrForeignToplevelHandleV1,
+        request: handle::Request,
+        _data: &(),
+        _display: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        let entry = app
+            .toplevels
+            .entries
+            .iter()
+            .find(|entry| entry.handles.contains(resource));
+        // The window may have closed in the meantime.
+        let Some(window) = entry.map(|entry| entry.window.clone()) else {
+            return;
+        };
+        match request {
+            handle::Request::Activate { .. } => {
+                let now = app.now();
+                app.strip.focus(&window, now);
+                app.focused_layer = None;
+                app.needs_redraw = true;
+            }
+            handle::Request::Close => {
+                if let Some(toplevel) = window.toplevel() {
+                    toplevel.send_close();
+                }
+            }
+            // Windows always fill their place, and cannot be minimized.
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        app: &mut Self,
+        _client: ClientId,
+        resource: &ZwlrForeignToplevelHandleV1,
+        _data: &(),
+    ) {
+        for entry in &mut app.toplevels.entries {
+            entry.handles.retain(|handle| handle != resource);
+        }
+    }
+}

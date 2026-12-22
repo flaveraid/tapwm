@@ -26,13 +26,17 @@ Usage: tapwm [OPTIONS]
 Gestures, which the settings file can change:
   Three-finger swipe left or right    Move between windows
   Three-finger swipe down             Close the window
+  Three-finger swipe up               Put two windows side by side, or undo it
   Four-finger tap                     Open a terminal
   Swipe up from the bottom edge       Open the launcher
+  Two-finger swipe up from the bottom Show or hide the on-screen keyboard
 
 Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+Left, Super+Right   Move between windows
   Super+Return              Open a terminal
   Super+D                   Open the launcher
+  Super+S                   Put two windows side by side, or undo it
+  Super+K                   Show or hide the on-screen keyboard
   Super+Q                   Close the window
   Super+Shift+E             Quit
   Ctrl+Alt+F1 to F12        Switch virtual terminal

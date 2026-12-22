@@ -1,8 +1,6 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
-use std::{
-    error::Error, ffi::OsString, path::PathBuf, process::Command, sync::Arc, time::Duration,
-};
+use std::{error::Error, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
 use smithay::{
     backend::input::TouchSlot,
@@ -35,6 +33,7 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::DmabufState,
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
         seat::WaylandFocus,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -44,21 +43,26 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
 use tracing::{info, warn};
 
+use crate::input::Holder;
 use crate::{
     backend::Backend,
     config::{Config, ConfigFile},
     gesture::Recognizer,
+    keyboards::Keyboards,
     layers::{ABOVE, BELOW},
-    render::Cursor,
-    strip::Strip,
+    render::{Cursor, Separator},
+    strip::{Placed, Strip},
+    toplevels::Toplevels,
 };
 
-/// Space between neighbouring windows, seen only while swiping.
+/// Space between neighbouring windows, and the width of the separator.
 const GAP: i32 = 24;
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
@@ -100,6 +104,10 @@ pub struct App {
     pub popup_grab: Option<PopupGrab<App>>,
     /// A panel that was touched and wants the keyboard.
     pub focused_layer: Option<LayerSurface>,
+    /// What is dragging the separator, and how far from its centre it is.
+    pub separator_drag: Option<(Holder, f64)>,
+    pub keyboards: Keyboards,
+    pub toplevels: Toplevels,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -113,6 +121,9 @@ pub struct App {
     _output_manager_state: OutputManagerState,
     _decoration_state: XdgDecorationState,
     _viewporter_state: ViewporterState,
+    _text_input_state: TextInputManagerState,
+    _input_method_state: InputMethodManagerState,
+    _virtual_keyboard_state: VirtualKeyboardManagerState,
 
     pub seat: Seat<App>,
     pub keyboard: KeyboardHandle<App>,
@@ -122,6 +133,7 @@ pub struct App {
     /// Runs out when fingers have been held back from the app for too long.
     pub hold_timer: Option<RegistrationToken>,
     pub cursor: Cursor,
+    pub separator: Separator,
     pub cursor_status: CursorImageStatus,
     /// Keys whose press was a shortcut, so the release is not sent to the app.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
@@ -168,6 +180,8 @@ impl App {
         let pointer = seat.add_pointer();
         let touch = seat.add_touch();
 
+        Toplevels::create_global(&dh);
+
         let config = Config::default();
         Ok(Self {
             options,
@@ -177,6 +191,9 @@ impl App {
             config_file: None,
             usable: Rectangle::from_size((1, 1).into()),
             focused_layer: None,
+            separator_drag: None,
+            keyboards: Keyboards::default(),
+            toplevels: Toplevels::default(),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),
             loop_handle,
             loop_signal: event_loop.get_signal(),
@@ -199,12 +216,16 @@ impl App {
             _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
+            _text_input_state: TextInputManagerState::new::<App>(&dh),
+            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, |_| true),
+            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, |_| true),
             seat_state,
             seat,
             keyboard,
             pointer,
             touch,
             cursor: Cursor::new(),
+            separator: Separator::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
             display: dh,
@@ -264,13 +285,11 @@ impl App {
         self.resize_windows();
     }
 
-    /// Fit all windows to the usable part of the screen.
+    /// Fit all windows to the usable part of the screen. Those on the strip get
+    /// their new size from `update_focus`.
     pub fn resize_windows(&mut self) {
         let size = self.usable.size;
         self.strip.resize(size.w);
-        for window in self.strip.items() {
-            configure_size(window, size);
-        }
         for window in self.unmapped.iter().filter(|w| is_configured(w)) {
             configure_size(window, size);
         }
@@ -316,10 +335,18 @@ impl App {
             .unwrap_or_else(|| (1, 1).into())
     }
 
-    /// Where the window's surface sits on screen, given the left edge of its
-    /// slot. A window may draw shadows outside its geometry, so the two differ.
-    pub fn surface_origin(&self, window: &Window, x: f64) -> Point<f64, Logical> {
-        self.usable.loc.to_f64() + Point::from((x, 0.0)) - window.geometry().loc.to_f64()
+    /// The part of the screen that belongs to a window.
+    pub fn slot(&self, placed: &Placed<Window>) -> Rectangle<f64, Logical> {
+        Rectangle::new(
+            self.usable.loc.to_f64() + Point::from((placed.x, 0.0)),
+            Size::from((placed.width, self.usable.size.h)).to_f64(),
+        )
+    }
+
+    /// Where the window's surface sits on screen. A window may draw shadows
+    /// outside its geometry, so this can be outside its slot.
+    pub fn surface_origin(&self, placed: &Placed<Window>) -> Point<f64, Logical> {
+        self.slot(placed).loc - placed.item.geometry().loc.to_f64()
     }
 
     /// The surface under a point on screen, and where that surface starts.
@@ -327,16 +354,27 @@ impl App {
         &self,
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let window = || {
-            self.strip.visible().find_map(|(window, x)| {
-                let origin = self.surface_origin(window, x);
-                let (surface, offset) =
-                    window.surface_under(point - origin, WindowSurfaceType::ALL)?;
-                Some((surface, origin + offset.to_f64()))
-            })
+        let window = |placed: Placed<Window>, kind| {
+            let origin = self.surface_origin(&placed);
+            let (surface, offset) = placed.item.surface_under(point - origin, kind)?;
+            Some((surface, origin + offset.to_f64()))
+        };
+        // Menus may reach over the window next to theirs, but nothing else does.
+        let menu = || {
+            self.strip
+                .visible()
+                .find_map(|placed| window(placed, WindowSurfaceType::POPUP))
+        };
+        let body = || {
+            let kind = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
+            self.strip
+                .visible()
+                .filter(|placed| self.slot(placed).contains(point))
+                .find_map(|placed| window(placed, kind))
         };
         self.layer_surface_under(&ABOVE, point)
-            .or_else(window)
+            .or_else(menu)
+            .or_else(body)
             .or_else(|| self.layer_surface_under(&BELOW, point))
     }
 
@@ -344,7 +382,6 @@ impl App {
     pub fn window_for(&self, surface: &WlSurface) -> Option<&Window> {
         self.strip
             .items()
-            .iter()
             .chain(&self.unmapped)
             .find(|w| w.wl_surface().as_deref() == Some(surface))
     }
@@ -390,8 +427,14 @@ impl App {
     /// Make the focused window the active one and give it the keyboard.
     fn update_focus(&mut self) {
         let focused = self.strip.focused().cloned();
-        for window in self.strip.items() {
+        for placed in self.strip.placed() {
+            let window = placed.item;
             window.set_activated(Some(window) == focused.as_ref());
+            // While the separator moves, let slow apps finish one size before
+            // asking for the next.
+            if self.separator_drag.is_none() || has_caught_up(window) {
+                set_size(window, (placed.width, self.usable.size.h).into());
+            }
             if let Some(toplevel) = window.toplevel() {
                 toplevel.send_pending_configure();
             }
@@ -445,6 +488,7 @@ impl App {
         }
         self.update_usable_area();
         self.update_focus();
+        self.update_toplevels();
         self.draw_if_needed();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
@@ -496,8 +540,10 @@ impl App {
     fn send_visible_frames(&self) {
         let Some(output) = &self.output else { return };
         let now = self.now();
-        for (window, _) in self.strip.visible() {
-            window.send_frame(output, now, None, |_, _| Some(output.clone()));
+        for placed in self.strip.visible() {
+            placed
+                .item
+                .send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
@@ -523,13 +569,7 @@ impl App {
 
     /// Start a program as a client of this compositor.
     pub fn spawn(&self, command: &str) {
-        let child = Command::new("/bin/sh")
-            .args(["-c", command])
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "tapwm")
-            .env_remove("DISPLAY")
-            .spawn();
+        let child = self.shell(command).spawn();
         match child {
             // Wait on a thread so finished programs do not linger as zombies.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
@@ -561,14 +601,28 @@ fn is_configured(window: &Window) -> bool {
         .is_some_and(|toplevel| toplevel.is_initial_configure_sent())
 }
 
-/// Ask a window to fill the screen.
-pub fn configure_size(window: &Window, size: Size<i32, Logical>) {
+/// Whether the window has drawn itself at the last size it was given.
+fn has_caught_up(window: &Window) -> bool {
+    window.toplevel().is_none_or(|toplevel| {
+        let wanted = toplevel.with_pending_state(|state| state.size);
+        toplevel.current_state().size == wanted
+    })
+}
+
+fn set_size(window: &Window, size: Size<i32, Logical>) {
     if let Some(toplevel) = window.toplevel() {
         toplevel.with_pending_state(|state| {
             state.size = Some(size);
             state.bounds = Some(size);
             state.states.set(xdg_toplevel::State::Maximized);
         });
+    }
+}
+
+/// Tell a window how much of the screen to fill.
+pub fn configure_size(window: &Window, size: Size<i32, Logical>) {
+    set_size(window, size);
+    if let Some(toplevel) = window.toplevel() {
         toplevel.send_pending_configure();
     }
 }
