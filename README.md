@@ -13,7 +13,7 @@ Install Rust and the development libraries. On Fedora:
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel foot
+    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel
 ```
 
 `systemd-devel` is only there for `libudev`. On a distro without systemd, use its
@@ -57,22 +57,44 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 | Input | Action |
 |---|---|
 | Three-finger swipe left or right | Move between windows |
-| One or two fingers | Goes to the app |
+| Three-finger swipe down | Close the window |
+| Four-finger tap | Open a terminal (`foot`) |
+| Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
+| Tap outside the launcher | Close the launcher |
+| Any other one or two finger touch | Goes to the app |
 | Super+Left, Super+Right | Move between windows |
-| Super+Return | Open a terminal (`foot`, or `--terminal`) |
+| Super+Return | Open a terminal |
+| Super+D | Open the launcher |
 | Super+Q | Close the window |
 | Super+Shift+E | Quit |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
-To use your own wallpaper, add `--wallpaper picture.jpg`. JPEG and PNG work, and the
-picture is cropped to fill the screen.
-
 When tapwm runs in a window, use Alt in place of Super. `tapwm --help` lists the
 command-line options.
 
+## Settings
+
+Gestures, regions of the screen with their own gestures, programs and the wallpaper
+are set in `~/.config/tapwm/config.toml`. Start from the defaults, which explain every
+setting:
+
+```sh
+mkdir -p ~/.config/tapwm
+./target/release/tapwm --print-config > ~/.config/tapwm/config.toml
+```
+
+tapwm picks up changes when you save the file. It skips entries with mistakes, and
+`tapwm --check-config` explains what is wrong with them.
+
+## What tapwm leaves to other programs
+
+tapwm handles the screen, input, gestures and window placement. Launchers, panels,
+on-screen keyboards and notifications are separate programs that connect through the
+layer-shell protocol. The built-in wallpaper is a fallback: a wallpaper program such as
+`swaybg` draws over it.
+
 ## Not there yet
 
-- Taps, edge swipes, custom regions and a config file
 - Two windows side by side
 - Reacting to the keyboard being detached, and an on-screen keyboard
 - Screen rotation, external monitors, and X11 apps
@@ -81,7 +103,9 @@ command-line options.
 
 | File | What it does |
 |---|---|
-| `src/gesture.rs` | Decides whether a touch belongs to tapwm or the app |
+| `src/gesture.rs` | Recognizes gestures and decides which touches the app gets |
+| `src/config.rs` | The settings file |
+| `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |

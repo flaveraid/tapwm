@@ -1,0 +1,486 @@
+//! Settings file: programs, gestures and custom regions.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use serde::Deserialize;
+
+/// The built-in settings, which double as the documentation for the file.
+pub const DEFAULT: &str = include_str!("../assets/config.toml");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// The movement that sets off a gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Tap,
+    Swipe(Direction),
+}
+
+/// Where a gesture has to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Region(String),
+    Edge(Edge),
+    Anywhere,
+}
+
+/// What a gesture does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// The windows follow the fingers.
+    Scroll,
+    FocusLeft,
+    FocusRight,
+    CloseWindow,
+    Terminal,
+    Launcher,
+    Quit,
+    Run(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Binding {
+    fingers: usize,
+    trigger: Trigger,
+    place: Place,
+    command: Command,
+}
+
+/// A rectangle in percent of the screen.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    name: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// All gestures, and the places they refer to.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Gestures {
+    bindings: Vec<Binding>,
+    regions: Vec<Region>,
+    edge_size: f64,
+}
+
+impl Gestures {
+    /// Edges and regions that contain a point on a screen of the given size.
+    pub fn places(&self, (x, y): (f64, f64), (width, height): (f64, f64)) -> Vec<Place> {
+        let edges = [
+            (Edge::Left, x < self.edge_size),
+            (Edge::Right, x >= width - self.edge_size),
+            (Edge::Top, y < self.edge_size),
+            (Edge::Bottom, y >= height - self.edge_size),
+        ];
+        let (px, py) = (100.0 * x / width, 100.0 * y / height);
+        let regions = self
+            .regions
+            .iter()
+            .filter(|r| (r.x..r.x + r.width).contains(&px) && (r.y..r.y + r.height).contains(&py));
+        regions
+            .map(|r| Place::Region(r.name.clone()))
+            .chain(
+                edges
+                    .into_iter()
+                    .filter(|(_, hit)| *hit)
+                    .map(|(edge, _)| Place::Edge(edge)),
+            )
+            .collect()
+    }
+
+    /// The command for a gesture. Regions win over edges, and both win over
+    /// gestures that work anywhere.
+    pub fn find(&self, fingers: usize, trigger: Trigger, places: &[Place]) -> Option<&Command> {
+        let rank = |place: &Place| match place {
+            Place::Region(_) => 0,
+            Place::Edge(_) => 1,
+            Place::Anywhere => 2,
+        };
+        self.bindings
+            .iter()
+            .filter(|b| b.fingers == fingers && b.trigger == trigger)
+            .filter(|b| b.place == Place::Anywhere || places.contains(&b.place))
+            .min_by_key(|b| rank(&b.place))
+            .map(|b| &b.command)
+    }
+
+    /// Whether a one or two finger gesture, with at least this many fingers,
+    /// could start in one of these places.
+    pub fn may_start(&self, fingers: usize, places: &[Place]) -> bool {
+        self.bindings
+            .iter()
+            .any(|b| (fingers..=2).contains(&b.fingers) && places.contains(&b.place))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub terminal: String,
+    pub launcher: String,
+    pub wallpaper: Option<PathBuf>,
+    pub scale: Option<i32>,
+    pub gestures: Gestures,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct File {
+    terminal: Option<String>,
+    launcher: Option<String>,
+    wallpaper: Option<String>,
+    scale: Option<i32>,
+    edge_size: Option<f64>,
+    #[serde(default)]
+    gesture: Vec<RawGesture>,
+    #[serde(default)]
+    region: Vec<Region>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGesture {
+    fingers: usize,
+    swipe: Option<Direction>,
+    #[serde(default)]
+    tap: bool,
+    edge: Option<Edge>,
+    region: Option<String>,
+    action: Option<ActionName>,
+    run: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ActionName {
+    Scroll,
+    FocusLeft,
+    FocusRight,
+    CloseWindow,
+    Terminal,
+    Launcher,
+    Quit,
+    None,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut config = Self {
+            terminal: String::new(),
+            launcher: String::new(),
+            wallpaper: None,
+            scale: None,
+            gestures: Gestures::default(),
+        };
+        let problems = config.apply(DEFAULT);
+        debug_assert_eq!(problems, Vec::<String>::new());
+        config
+    }
+}
+
+impl Config {
+    /// The defaults with a user's file on top, and anything wrong with the
+    /// file. Bad entries are skipped, so a typo never leaves the tablet
+    /// without gestures.
+    pub fn parse(text: &str) -> (Self, Vec<String>) {
+        let mut config = Self::default();
+        let problems = config.apply(text);
+        (config, problems)
+    }
+
+    fn apply(&mut self, text: &str) -> Vec<String> {
+        let file: File = match toml::from_str(text) {
+            Ok(file) => file,
+            Err(err) => return vec![err.to_string().trim_end().to_string()],
+        };
+        let mut problems = Vec::new();
+
+        if let Some(terminal) = file.terminal {
+            self.terminal = terminal;
+        }
+        if let Some(launcher) = file.launcher {
+            self.launcher = launcher;
+        }
+        self.wallpaper = file.wallpaper.map(|path| expand_home(&path));
+        match file.scale {
+            Some(scale) if !(1..=8).contains(&scale) => {
+                problems.push(format!("scale must be from 1 to 8, not {scale}"));
+            }
+            scale => self.scale = scale,
+        }
+        match file.edge_size {
+            Some(size) if !(1.0..=200.0).contains(&size) => {
+                problems.push(format!("edge-size must be from 1 to 200, not {size}"));
+            }
+            Some(size) => self.gestures.edge_size = size,
+            None => {}
+        }
+
+        let mut names = HashSet::new();
+        for region in file.region {
+            let fits = |start: f64, size: f64| start >= 0.0 && size > 0.0 && start + size <= 100.0;
+            if !names.insert(region.name.clone()) {
+                problems.push(format!("there are two regions called {:?}", region.name));
+            } else if !fits(region.x, region.width) || !fits(region.y, region.height) {
+                problems.push(format!(
+                    "region {:?} does not fit on the screen, which goes from 0 to 100",
+                    region.name
+                ));
+            } else {
+                self.gestures.regions.push(region);
+            }
+        }
+
+        for (index, raw) in file.gesture.into_iter().enumerate() {
+            match raw.check(&self.gestures.regions) {
+                Ok((fingers, trigger, place, command)) => {
+                    self.gestures
+                        .bindings
+                        .retain(|b| (b.fingers, b.trigger, &b.place) != (fingers, trigger, &place));
+                    if let Some(command) = command {
+                        self.gestures.bindings.push(Binding {
+                            fingers,
+                            trigger,
+                            place,
+                            command,
+                        });
+                    }
+                }
+                Err(problem) => problems.push(format!("gesture {}: {problem}", index + 1)),
+            }
+        }
+        problems
+    }
+}
+
+impl RawGesture {
+    fn check(self, regions: &[Region]) -> Result<(usize, Trigger, Place, Option<Command>), String> {
+        if !(1..=4).contains(&self.fingers) {
+            return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
+        }
+        let trigger = match (self.swipe, self.tap) {
+            (Some(direction), false) => Trigger::Swipe(direction),
+            (None, true) => Trigger::Tap,
+            _ => return Err("needs either a swipe direction or tap = true".into()),
+        };
+        let place = match (self.edge, self.region) {
+            (Some(_), Some(_)) => return Err("can have an edge or a region, not both".into()),
+            (Some(edge), None) => Place::Edge(edge),
+            (None, Some(name)) if regions.iter().any(|r| r.name == name) => Place::Region(name),
+            (None, Some(name)) => return Err(format!("there is no usable region called {name:?}")),
+            (None, None) if self.fingers < 3 => {
+                return Err("one and two finger gestures need an edge or a region".into())
+            }
+            (None, None) => Place::Anywhere,
+        };
+        let command = match (self.action, self.run) {
+            (None, Some(run)) => Some(Command::Run(run)),
+            (Some(action), None) => match action {
+                ActionName::Scroll => {
+                    let sideways = [Direction::Left, Direction::Right].map(Trigger::Swipe);
+                    if !sideways.contains(&trigger) {
+                        return Err("scroll only works with a left or right swipe".into());
+                    }
+                    Some(Command::Scroll)
+                }
+                ActionName::FocusLeft => Some(Command::FocusLeft),
+                ActionName::FocusRight => Some(Command::FocusRight),
+                ActionName::CloseWindow => Some(Command::CloseWindow),
+                ActionName::Terminal => Some(Command::Terminal),
+                ActionName::Launcher => Some(Command::Launcher),
+                ActionName::Quit => Some(Command::Quit),
+                ActionName::None => None,
+            },
+            _ => return Err("needs either an action or a command to run".into()),
+        };
+        Ok((self.fingers, trigger, place, command))
+    }
+}
+
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => path.into(),
+    }
+}
+
+/// `~/.config/tapwm/config.toml`, or its equivalent.
+pub fn default_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
+    Some(base.join("tapwm/config.toml"))
+}
+
+/// Watches the settings file for changes.
+#[derive(Debug)]
+pub struct ConfigFile {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl ConfigFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            modified: None,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's text if it changed since the last call. A missing file counts
+    /// as empty.
+    pub fn poll(&mut self) -> Option<Result<String, std::io::Error>> {
+        let modified = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
+        if modified == self.modified {
+            return None;
+        }
+        self.modified = modified;
+        Some(match modified {
+            Some(_) => std::fs::read_to_string(&self.path),
+            None => Ok(String::new()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: (f64, f64) = (1000.0, 500.0);
+
+    fn find(text: &str, fingers: usize, trigger: Trigger, at: (f64, f64)) -> Option<Command> {
+        let (config, problems) = Config::parse(text);
+        assert_eq!(problems, Vec::<String>::new());
+        let places = config.gestures.places(at, SCREEN);
+        config.gestures.find(fingers, trigger, &places).cloned()
+    }
+
+    #[test]
+    fn defaults_apply_and_can_be_replaced_or_turned_off() {
+        let down = Trigger::Swipe(Direction::Down);
+        let middle = (500.0, 250.0);
+        assert_eq!(find("", 3, down, middle), Some(Command::CloseWindow));
+        let changed = "[[gesture]]\nfingers = 3\nswipe = 'down'\nrun = 'grim'";
+        assert_eq!(
+            find(changed, 3, down, middle),
+            Some(Command::Run("grim".into()))
+        );
+        let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
+        assert_eq!(find(off, 3, down, middle), None);
+        assert_eq!(find(off, 4, Trigger::Tap, middle), Some(Command::Terminal));
+    }
+
+    #[test]
+    fn places_are_matched_by_position() {
+        let up = Trigger::Swipe(Direction::Up);
+        assert_eq!(find("", 1, up, (500.0, 495.0)), Some(Command::Launcher));
+        assert_eq!(find("", 1, up, (500.0, 470.0)), None);
+
+        let region = "
+            [[region]]
+            name = 'corner'
+            x = 90
+            y = 0
+            width = 10
+            height = 10
+            [[gesture]]
+            fingers = 1
+            tap = true
+            region = 'corner'
+            action = 'quit'";
+        assert_eq!(
+            find(region, 1, Trigger::Tap, (950.0, 40.0)),
+            Some(Command::Quit)
+        );
+        assert_eq!(find(region, 1, Trigger::Tap, (950.0, 60.0)), None);
+    }
+
+    #[test]
+    fn mistakes_are_explained_and_the_rest_still_works() {
+        let cases = [
+            (
+                "[[gesture]]\nfingers = 1\ntap = true\naction = 'quit'",
+                "need an edge or a region",
+            ),
+            (
+                "[[gesture]]\nfingers = 5\ntap = true\naction = 'quit'",
+                "from 1 to 4",
+            ),
+            (
+                "[[gesture]]\nfingers = 3\naction = 'quit'",
+                "swipe direction or tap",
+            ),
+            (
+                "[[gesture]]\nfingers = 3\ntap = true",
+                "action or a command",
+            ),
+            (
+                "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'scroll'",
+                "left or right",
+            ),
+            (
+                "[[gesture]]\nfingers = 1\ntap = true\nregion = 'x'\nrun = 'y'",
+                "called \"x\"",
+            ),
+            (
+                "[[region]]\nname='r'\nx=50\ny=0\nwidth=60\nheight=5",
+                "does not fit",
+            ),
+            ("scale = 0", "from 1 to 8"),
+            ("edge-size = 0", "from 1 to 200"),
+            ("teminal = 'foot'", "unknown field"),
+            (
+                "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",
+                "line 3",
+            ),
+            ("not toml", "line 1"),
+        ];
+        for (text, expected) in cases {
+            let (config, problems) = Config::parse(text);
+            assert_eq!(problems.len(), 1, "{text}");
+            assert!(problems[0].contains(expected), "{text}: {}", problems[0]);
+            assert_eq!(config, Config::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn file_changes_are_noticed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = ConfigFile::new(path.clone());
+        assert!(file.poll().is_none());
+        std::fs::write(&path, "scale = 2").unwrap();
+        assert_eq!(file.poll().unwrap().unwrap(), "scale = 2");
+        assert!(file.poll().is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(file.poll().unwrap().unwrap(), "");
+    }
+}

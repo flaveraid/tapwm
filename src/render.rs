@@ -17,12 +17,15 @@ use smithay::{
     input::pointer::{CursorImageAttributes, CursorImageStatus},
     render_elements,
     utils::{IsAlive, Scale, Transform},
-    wayland::compositor::with_states,
+    wayland::{compositor::with_states, shell::wlr_layer::Layer},
 };
 
 use tracing::warn;
 
-use crate::state::App;
+use crate::{
+    layers::{ABOVE, BELOW},
+    state::App,
+};
 
 /// Shown between windows when there is no wallpaper.
 pub const BACKGROUND: Color32F = Color32F::new(0.09, 0.10, 0.13, 1.0);
@@ -47,10 +50,20 @@ where
     };
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut elements = pointer(app, renderer, scale, own_pointer);
+    let layers = |elements: &mut Vec<Drawable<R>>, renderer: &mut R, wanted: &[Layer]| {
+        for (layer, origin) in app.layers(wanted) {
+            let origin = origin.to_f64().to_physical_precise_round(scale);
+            elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
+        }
+    };
+    layers(&mut elements, renderer, &ABOVE);
     for (window, x) in app.strip.visible() {
-        let origin = App::surface_origin(window, x).to_physical_precise_round(scale);
+        let origin = app
+            .surface_origin(window, x)
+            .to_physical_precise_round(scale);
         elements.extend(window.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
     }
+    layers(&mut elements, renderer, &BELOW);
     // Drawn last, so it is behind everything and stays put during a swipe.
     if let Some(wallpaper) = &app.wallpaper {
         match wallpaper.element(renderer, app.output_size()) {

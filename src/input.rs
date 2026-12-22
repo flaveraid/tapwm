@@ -16,19 +16,24 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
         touch::{DownEvent, MotionEvent as TouchMotion, UpEvent},
     },
-    reexports::wayland_server::Resource,
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::Resource,
+    },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use tracing::{debug, warn};
 
-use crate::{backend::Backend, gesture::Action, state::App};
+use crate::{
+    backend::Backend,
+    config::Command,
+    gesture::{Action, HOLD_TIME},
+    state::App,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Shortcut {
-    MoveFocus(isize),
-    CloseWindow,
-    Terminal,
-    Quit,
+    Command(Command),
     SwitchVt(i32),
     /// Release of a key whose press was a shortcut.
     Nothing,
@@ -75,6 +80,10 @@ impl App {
                 );
                 pointer.frame(self);
                 if event.state() == ButtonState::Pressed {
+                    let under = self.surface_under(pointer.current_location());
+                    let surface = under.as_ref().map(|(surface, _)| surface);
+                    self.focus_touched_layer(surface);
+                    self.dismiss_launcher_outside(surface);
                     self.show_cursor(true);
                 }
             }
@@ -147,31 +156,17 @@ impl App {
 
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.show_cursor(false);
-        match self.recognizer.down(slot, (pos.x, pos.y)) {
-            Action::Forward => {
-                let under = self.surface_under(pos);
-                self.dismiss_popups_outside(under.as_ref().map(|(surface, _)| surface));
-                let touch = self.touch.clone();
-                touch.down(
-                    self,
-                    under,
-                    &DownEvent {
-                        slot,
-                        location: pos,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: millis(time),
-                    },
-                );
-            }
+        match self.recognizer.down(slot, (pos.x, pos.y), time) {
+            Action::Forward => self.forward_down(slot, pos, time),
             Action::TakeOver => self.cancel_app_touches(slot, time),
-            action => self.swipe(action),
+            action => self.gesture(action, time),
         }
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         match self.recognizer.motion(slot, (pos.x, pos.y), time) {
             Action::Forward => self.forward_motion(slot, pos, time),
-            action => self.swipe(action),
+            action => self.gesture(action, time),
         }
     }
 
@@ -183,18 +178,8 @@ impl App {
             debug!(?slot, ?time, ?action, "finger lifted during gesture");
         }
         match action {
-            Action::Forward => {
-                let touch = self.touch.clone();
-                touch.up(
-                    self,
-                    &UpEvent {
-                        slot,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: millis(time),
-                    },
-                );
-            }
-            action => self.swipe(action),
+            Action::Forward => self.forward_up(slot, time),
+            action => self.gesture(action, time),
         }
     }
 
@@ -210,7 +195,41 @@ impl App {
         let touch = self.touch.clone();
         touch.cancel(self);
         let action = self.recognizer.reset();
-        self.swipe(action);
+        self.gesture(action, time);
+    }
+
+    fn forward_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        let mut under = self.surface_under(pos);
+        let surface = under.as_ref().map(|(surface, _)| surface);
+        self.dismiss_popups_outside(surface);
+        self.focus_touched_layer(surface);
+        if self.dismiss_launcher_outside(surface) {
+            // This touch only closes the launcher.
+            under = None;
+        }
+        let touch = self.touch.clone();
+        touch.down(
+            self,
+            under,
+            &DownEvent {
+                slot,
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: millis(time),
+            },
+        );
+    }
+
+    fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
+        let touch = self.touch.clone();
+        touch.up(
+            self,
+            &UpEvent {
+                slot,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: millis(time),
+            },
+        );
     }
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
@@ -251,19 +270,66 @@ impl App {
         }
     }
 
-    fn swipe(&mut self, action: Action) {
+    fn gesture(&mut self, action: Action, time: Duration) {
         let now = self.now();
         match action {
-            Action::SwipeBegin => {
+            Action::Hold => {
+                self.start_hold_timer();
+                return;
+            }
+            Action::Release | Action::ReleaseTap => {
+                self.release_held_fingers(action == Action::ReleaseTap, time);
+                return;
+            }
+            Action::Trigger(command) => {
+                debug!(?command, "gesture");
+                self.run_command(&command);
+            }
+            Action::ScrollBegin => {
                 self.dismiss_popups();
                 self.strip.drag_begin();
             }
-            Action::SwipeUpdate(dx) => self.strip.drag_to(dx),
-            Action::SwipeEnd(velocity) => self.strip.drag_end(velocity, now),
-            Action::SwipeCancel => self.strip.drag_cancel(now),
+            Action::ScrollUpdate(dx) => self.strip.drag_to(dx),
+            Action::ScrollEnd(velocity) => self.strip.drag_end(velocity, now),
+            Action::ScrollCancel => self.strip.drag_cancel(now),
             Action::Swallow | Action::Forward | Action::TakeOver => return,
         }
         self.needs_redraw = true;
+    }
+
+    /// Give the app the fingers it was not told about while they might have
+    /// been a gesture.
+    fn release_held_fingers(&mut self, lifted: bool, time: Duration) {
+        let fingers = self.recognizer.held();
+        for finger in &fingers {
+            self.forward_down(finger.slot, finger.landed.into(), time);
+        }
+        self.touch_frame();
+        for finger in fingers {
+            if lifted {
+                self.forward_up(finger.slot, time);
+            } else if finger.current != finger.landed {
+                self.forward_motion(finger.slot, finger.current.into(), time);
+            }
+        }
+    }
+
+    fn start_hold_timer(&mut self) {
+        if let Some(timer) = self.hold_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let started = self.now();
+        let timer = Timer::from_duration(HOLD_TIME);
+        let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
+            app.hold_timer = None;
+            let action = app.recognizer.give_up();
+            if action == Action::Release {
+                app.gesture(action, started + HOLD_TIME);
+                app.touch_frame();
+            }
+            TimeoutAction::Drop
+        });
+        self.hold_timer = timer.ok();
     }
 
     /// Touching anything that is not part of the app with an open menu closes
@@ -317,19 +383,34 @@ impl App {
         }
     }
 
-    fn run_shortcut(&mut self, shortcut: Shortcut) {
-        match shortcut {
-            Shortcut::MoveFocus(step) => self.move_focus(step),
-            Shortcut::CloseWindow => {
+    fn run_command(&mut self, command: &Command) {
+        match command {
+            // Handled while the fingers move.
+            Command::Scroll => {}
+            Command::FocusLeft => self.move_focus(-1),
+            Command::FocusRight => self.move_focus(1),
+            Command::CloseWindow => {
+                // An open launcher is on top, so it goes first.
+                if self.dismiss_launcher_outside(None) {
+                    return;
+                }
                 if let Some(toplevel) = self.strip.focused().and_then(|w| w.toplevel()) {
                     toplevel.send_close();
                 }
             }
-            Shortcut::Terminal => {
-                let terminal = self.options.terminal.clone();
-                self.spawn(terminal.as_deref().unwrap_or("foot"));
+            Command::Terminal => {
+                let configured = &self.config.terminal;
+                self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
-            Shortcut::Quit => self.quit(),
+            Command::Launcher => self.spawn(&self.config.launcher),
+            Command::Quit => self.quit(),
+            Command::Run(command) => self.spawn(command),
+        }
+    }
+
+    fn run_shortcut(&mut self, shortcut: Shortcut) {
+        match shortcut {
+            Shortcut::Command(command) => self.run_command(&command),
             Shortcut::SwitchVt(vt) => {
                 if let Some(Backend::Tty(tty)) = &mut self.backend {
                     if let Err(err) = tty.session.change_vt(vt) {
@@ -363,14 +444,16 @@ fn shortcut(
     if !main {
         return None;
     }
-    match plain? {
-        Keysym::Left => Some(Shortcut::MoveFocus(-1)),
-        Keysym::Right => Some(Shortcut::MoveFocus(1)),
-        Keysym::Return => Some(Shortcut::Terminal),
-        Keysym::q => Some(Shortcut::CloseWindow),
-        Keysym::e if modifiers.shift => Some(Shortcut::Quit),
-        _ => None,
-    }
+    let command = match plain? {
+        Keysym::Left => Command::FocusLeft,
+        Keysym::Right => Command::FocusRight,
+        Keysym::Return => Command::Terminal,
+        Keysym::d => Command::Launcher,
+        Keysym::q => Command::CloseWindow,
+        Keysym::e if modifiers.shift => Command::Quit,
+        _ => return None,
+    };
+    Some(Shortcut::Command(command))
 }
 
 fn micros(time: u64) -> Duration {
@@ -409,9 +492,15 @@ mod tests {
         let alt = ModifiersState { alt: true, ..NONE };
         let left =
             |m: &ModifiersState, nested| shortcut(m, Keysym::Left, Some(Keysym::Left), nested);
-        assert_eq!(left(&logo, false), Some(Shortcut::MoveFocus(-1)));
+        assert_eq!(
+            left(&logo, false),
+            Some(Shortcut::Command(Command::FocusLeft))
+        );
         assert_eq!(left(&alt, false), None);
-        assert_eq!(left(&alt, true), Some(Shortcut::MoveFocus(-1)));
+        assert_eq!(
+            left(&alt, true),
+            Some(Shortcut::Command(Command::FocusLeft))
+        );
         assert_eq!(left(&NONE, false), None);
     }
 

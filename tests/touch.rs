@@ -4,7 +4,7 @@
 use std::{
     net::Shutdown,
     os::{fd::AsFd, unix::net::UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
@@ -29,6 +29,11 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
 const WIDTH: i32 = 600;
 const HEIGHT: i32 = 400;
 
@@ -45,6 +50,15 @@ struct Log {
     focused: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Window,
+    /// 100 pixels high at the bottom, keeps the keyboard to itself.
+    Launcher,
+    /// 40 pixels high at the top, windows make room for it.
+    Panel,
+}
+
 struct Client {
     log: Arc<Mutex<Log>>,
     stop: Arc<AtomicBool>,
@@ -58,18 +72,23 @@ struct ClientState {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
+    layer_shell: Option<ZwlrLayerShellV1>,
     surface: Option<wl_surface::WlSurface>,
 }
 
 impl Client {
     fn start(app: &App, color: u32) -> Self {
+        Self::start_as(app, color, Kind::Window)
+    }
+
+    fn start_as(app: &App, color: u32, kind: Kind) -> Self {
         let stream = UnixStream::connect(runtime_dir().join(&app.socket_name)).unwrap();
         let log = Arc::new(Mutex::new(Log::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (log, stop) = (log.clone(), stop.clone());
             let stream = stream.try_clone().unwrap();
-            std::thread::spawn(move || run_client(stream, color, log, stop))
+            std::thread::spawn(move || run_client(stream, kind, color, log, stop))
         };
         Self {
             log,
@@ -103,7 +122,13 @@ impl Drop for Client {
     }
 }
 
-fn run_client(stream: UnixStream, color: u32, log: Arc<Mutex<Log>>, stop: Arc<AtomicBool>) {
+fn run_client(
+    stream: UnixStream,
+    kind: Kind,
+    color: u32,
+    log: Arc<Mutex<Log>>,
+    stop: Arc<AtomicBool>,
+) {
     let conn = Connection::from_socket(stream).unwrap();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -114,16 +139,29 @@ fn run_client(stream: UnixStream, color: u32, log: Arc<Mutex<Log>>, stop: Arc<At
         compositor: None,
         shm: None,
         wm_base: None,
+        layer_shell: None,
         surface: None,
     };
     queue.roundtrip(&mut state).unwrap();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    let xdg = state
-        .wm_base
-        .as_ref()
-        .unwrap()
-        .get_xdg_surface(&surface, &qh, ());
-    xdg.get_toplevel(&qh, ());
+    if let Kind::Window = kind {
+        let wm_base = state.wm_base.as_ref().unwrap();
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        xdg.get_toplevel(&qh, ());
+    } else {
+        let (layer, edge, height) = match kind {
+            Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
+            _ => (Layer::Top, Anchor::Top, 40),
+        };
+        let shell = state.layer_shell.as_ref().unwrap();
+        let layer = shell.get_layer_surface(&surface, None, layer, "test".into(), &qh, ());
+        layer.set_anchor(edge | Anchor::Left | Anchor::Right);
+        layer.set_size(0, height);
+        match kind {
+            Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
+            _ => layer.set_exclusive_zone(height as i32),
+        }
+    }
     surface.commit();
     state.surface = Some(surface);
     while !stop.load(Ordering::SeqCst) {
@@ -153,6 +191,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
+            "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => {
                 registry.bind::<wl_seat::WlSeat, _, _>(name, 5, qh, ());
             }
@@ -174,6 +213,42 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
             return;
         };
         xdg.ack_configure(serial);
+        state.draw(qh);
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer.ack_configure(serial);
+                state.log.lock().unwrap().size = (width as i32, height as i32);
+                state.draw(qh);
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                state.log.lock().unwrap().events.push("closed".into());
+                layer.destroy();
+                state.surface.take().unwrap().destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl ClientState {
+    fn draw(&self, qh: &QueueHandle<Self>) {
+        let state = self;
         let (w, h) = state.log.lock().unwrap().size;
         let file = tempfile::tempfile().unwrap();
         let pixels: Vec<u8> = std::iter::repeat_n(state.color.to_le_bytes(), (w * h) as usize)
@@ -202,8 +277,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            state.log.lock().unwrap().size = (width, height);
+        let mut log = state.log.lock().unwrap();
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => log.size = (width, height),
+            xdg_toplevel::Event::Close => log.events.push("close".into()),
+            _ => {}
         }
     }
 }
@@ -264,6 +342,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     }
 }
 
+delegate_noop!(ClientState: ZwlrLayerShellV1);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
@@ -296,7 +375,7 @@ impl Rig {
         let event_loop = EventLoop::try_new().unwrap();
         let options = Options {
             scale: Some(scale),
-            terminal: None,
+            ..Options::default()
         };
         let mut app = App::new(&event_loop, options).unwrap();
         backend::headless::init(&mut app, (WIDTH, HEIGHT)).unwrap();
@@ -346,12 +425,20 @@ impl Rig {
         row
     }
 
+    fn color_at(&mut self, x: i32, y: i32) -> u32 {
+        self.row_at(y)[x as usize]
+    }
+
     fn row(&mut self) -> Vec<u32> {
+        self.row_at(HEIGHT / 2)
+    }
+
+    fn row_at(&mut self, y: i32) -> Vec<u32> {
         let Some(Backend::Headless(screen)) = &mut self.app.backend else {
             panic!("not headless");
         };
         let pixels = screen.pixels().unwrap();
-        let start = (HEIGHT / 2 * WIDTH * 4) as usize;
+        let start = (y * WIDTH * 4) as usize;
         pixels[start..start + (WIDTH * 4) as usize]
             .chunks_exact(4)
             .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0]))
@@ -558,6 +645,136 @@ fn wallpaper_shows_between_windows_and_when_empty() {
     rig.three_finger_drag(300.0);
     rig.until("the wallpaper in the gap", |rig| {
         rig.colors() == [RED, 0x00ff_ffff, GREEN]
+    });
+}
+
+/// Settings where the gestures under test leave a file behind.
+fn config_file(dir: &Path, name: &str, gesture: &str) -> PathBuf {
+    let path = dir.join("config.toml");
+    let made = dir.join(name);
+    std::fs::write(
+        &path,
+        format!("[[gesture]]\n{gesture}\nrun = 'touch {}'", made.display()),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn edge_swipe_runs_a_command_and_changes_apply_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let gesture = "fingers = 1\nswipe = 'right'\nedge = 'left'";
+    rig.app
+        .watch_config(config_file(dir.path(), "first", gesture));
+    let swipe = |rig: &mut Rig| {
+        rig.down(0, 5.0, 200.0);
+        for x in 1..=20 {
+            rig.motion(0, 5.0 + 10.0 * f64::from(x), 200.0);
+        }
+        rig.up(0);
+    };
+    swipe(&mut rig);
+    rig.until("the command to run", |_| dir.path().join("first").exists());
+
+    // Longer name, and time for the clock of a coarse file system to move on.
+    std::thread::sleep(Duration::from_millis(20));
+    config_file(dir.path(), "second", gesture);
+    rig.until("the changed command to run", |rig| {
+        swipe(rig);
+        dir.path().join("second").exists()
+    });
+    assert_eq!(
+        red.events(),
+        Vec::<String>::new(),
+        "gestures leaked to the app"
+    );
+}
+
+#[test]
+fn tap_at_an_edge_still_reaches_the_app() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.down(0, 300.0, 395.0);
+    rig.settle();
+    assert_eq!(red.events(), Vec::<String>::new());
+    rig.up(0);
+    rig.until("the tap", |_| red.events() == ["down 0 300 395", "up 0"]);
+
+    // Press and hold arrives without waiting for the finger to lift.
+    rig.down(0, 200.0, 395.0);
+    rig.until("the press", |_| red.events().len() == 3);
+    rig.up(0);
+    rig.until("the release", |_| red.events().len() == 4);
+}
+
+#[test]
+fn three_finger_swipe_down_closes_the_window() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    for i in 0..3 {
+        rig.down(i, 250.0 + 50.0 * f64::from(i), 100.0);
+    }
+    for step in 1..=10 {
+        for i in 0..3 {
+            rig.motion(
+                i,
+                250.0 + 50.0 * f64::from(i),
+                100.0 + 20.0 * f64::from(step),
+            );
+        }
+    }
+    rig.lift();
+    rig.until("the close request", |_| {
+        green.events().contains(&"close".into())
+    });
+    assert!(!red.events().contains(&"close".into()));
+}
+
+#[test]
+fn launcher_draws_on_top_takes_the_keyboard_and_closes_when_tapping_outside() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let launcher = Client::start_as(&rig.app, BLUE, Kind::Launcher);
+    rig.until("the launcher", |rig| {
+        rig.color_at(300, 350) == BLUE && launcher.focused() && !red.focused()
+    });
+    assert_eq!(rig.color_at(300, 200), RED);
+
+    rig.down(0, 300.0, 350.0);
+    rig.up(0);
+    rig.until("the tap", |_| {
+        launcher.events() == ["down 0 300 50", "up 0"]
+    });
+
+    rig.down(0, 300.0, 100.0);
+    rig.up(0);
+    rig.until("the launcher to close", |rig| {
+        rig.color_at(300, 350) == RED && red.focused()
+    });
+    assert_eq!(
+        red.events(),
+        Vec::<String>::new(),
+        "the tap should only dismiss"
+    );
+}
+
+#[test]
+fn windows_make_room_for_a_panel() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let mut panel = Client::start_as(&rig.app, BLUE, Kind::Panel);
+    rig.until("the window to shrink", |rig| {
+        rig.color_at(300, 20) == BLUE && red.log.lock().unwrap().size == (WIDTH, HEIGHT - 40)
+    });
+    rig.down(0, 100.0, 140.0);
+    rig.up(0);
+    rig.until("the tap", |_| red.events() == ["down 0 100 100", "up 0"]);
+    panel.kill();
+    rig.until("the window to grow back", |rig| {
+        rig.color_at(300, 20) == RED && red.log.lock().unwrap().size == (WIDTH, HEIGHT)
     });
 }
 

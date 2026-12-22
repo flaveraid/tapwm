@@ -1,0 +1,78 @@
+# tapwm settings. These are the defaults.
+#
+# Copy this file to ~/.config/tapwm/config.toml and change what you like. Anything
+# you leave out keeps its default. tapwm notices when you save the file, so there
+# is no need to restart it (except for scale).
+
+terminal = "foot"
+launcher = "fuzzel"
+
+# wallpaper = "~/Pictures/beach.jpg"   # JPEG or PNG
+# scale = 2                            # normally chosen to suit the screen
+
+# How close to the edge an edge swipe has to start, in logical pixels.
+edge-size = 20
+
+# Gestures
+#
+#   fingers  1 to 4
+#   swipe    "left", "right", "up" or "down"; or write tap = true instead
+#   edge     "left", "right", "top" or "bottom": the swipe has to start there
+#   region   the name of a region from the end of this file, instead of an edge
+#   action   what to do, one of:
+#              "scroll"        drag the windows along (left and right swipes only)
+#              "focus-left"    go to the window on the left
+#              "focus-right"   go to the window on the right
+#              "close-window"
+#              "terminal"
+#              "launcher"
+#              "quit"
+#              "none"          turn off a default gesture
+#   run      a command to run, instead of an action
+#
+# Apps need one and two finger touches for themselves, so those gestures must have
+# an edge or a region. A gesture here replaces the default with the same fingers,
+# movement and place.
+
+[[gesture]]
+fingers = 3
+swipe = "left"
+action = "scroll"
+
+[[gesture]]
+fingers = 3
+swipe = "right"
+action = "scroll"
+
+[[gesture]]
+fingers = 3
+swipe = "down"
+action = "close-window"
+
+[[gesture]]
+fingers = 4
+tap = true
+action = "terminal"
+
+[[gesture]]
+fingers = 1
+swipe = "up"
+edge = "bottom"
+action = "launcher"
+
+# Regions are parts of the screen with gestures of their own. Position and size are
+# percentages of the screen, measured from the top left. For example, this makes a
+# two-finger tap in the top right corner take a screenshot:
+#
+# [[region]]
+# name = "corner"
+# x = 85
+# y = 0
+# width = 15
+# height = 15
+#
+# [[gesture]]
+# fingers = 2
+# tap = true
+# region = "corner"
+# run = "grim ~/screenshot.png"

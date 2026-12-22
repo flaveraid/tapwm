@@ -11,8 +11,8 @@ use smithay::{
     delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
     delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, space::SpaceElement, PopupKeyboardGrab,
-        PopupKind, PopupPointerGrab, Window,
+        find_popup_root_surface, space::SpaceElement, PopupKeyboardGrab, PopupKind,
+        PopupPointerGrab, Window,
     },
     input::{
         pointer::{CursorImageStatus, Focus},
@@ -30,7 +30,7 @@ use smithay::{
             Client, Resource,
         },
     },
-    utils::{Rectangle, Serial},
+    utils::Serial,
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -100,6 +100,10 @@ impl CompositorHandler for App {
             return;
         }
 
+        if self.commit_layer(&root) {
+            return;
+        }
+
         let Some(window) = self.window_for(&root).cloned() else {
             return;
         };
@@ -113,7 +117,7 @@ impl CompositorHandler for App {
         match (waiting, has_content) {
             (true, true) => self.map_window(window),
             (true, false) => {
-                configure_size(&window, self.output_size());
+                configure_size(&window, self.usable.size);
                 if let Some(toplevel) = window.toplevel() {
                     if !toplevel.is_initial_configure_sent() {
                         toplevel.send_configure();
@@ -254,10 +258,9 @@ fn set_state(surface: &ToplevelSurface, state: xdg_toplevel::State, on: bool) {
 
 impl App {
     /// Position a popup, moving it as needed to keep it on screen.
-    fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
+    pub fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
         let popup = PopupKind::Xdg(surface.clone());
-        let mut screen = Rectangle::from_size(self.output_size());
-        screen.loc -= get_popup_toplevel_coords(&popup);
+        let screen = self.screen_around(&popup);
         surface.with_pending_state(|state| {
             state.geometry = positioner.get_unconstrained_geometry(screen);
             state.positioner = positioner;

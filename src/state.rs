@@ -1,12 +1,14 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
-use std::{error::Error, ffi::OsString, process::Command, sync::Arc, time::Duration};
+use std::{
+    error::Error, ffi::OsString, path::PathBuf, process::Command, sync::Arc, time::Duration,
+};
 
 use smithay::{
     backend::input::TouchSlot,
     desktop::{
-        space::SpaceElement, PopupGrab, PopupManager, PopupUngrabStrategy, Window,
-        WindowSurfaceType,
+        layer_map_for_output, space::SpaceElement, LayerSurface, PopupGrab, PopupManager,
+        PopupUngrabStrategy, Window, WindowSurfaceType,
     },
     input::{
         keyboard::{KeyboardHandle, XkbConfig},
@@ -20,6 +22,7 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
+            RegistrationToken,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -28,14 +31,17 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Clock, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
+    utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::DmabufState,
         output::OutputManagerState,
         seat::WaylandFocus,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{decoration::XdgDecorationState, XdgShellState},
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{decoration::XdgDecorationState, XdgShellState},
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
@@ -44,7 +50,13 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    backend::Backend, gesture::Recognizer, render::Cursor, strip::Strip, wallpaper::Wallpaper,
+    backend::Backend,
+    config::{Config, ConfigFile},
+    gesture::Recognizer,
+    layers::{ABOVE, BELOW},
+    render::Cursor,
+    strip::Strip,
+    wallpaper::Wallpaper,
 };
 
 /// Space between neighbouring windows, seen only while swiping.
@@ -58,12 +70,16 @@ const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 pub struct Options {
     /// Output scale. Chosen from the display's pixel density when not set.
     pub scale: Option<i32>,
-    /// Program started by the terminal shortcut.
+    /// Program started by the terminal shortcut and gesture.
     pub terminal: Option<String>,
+    pub wallpaper: Option<PathBuf>,
 }
 
 pub struct App {
+    /// Command-line settings, which win over the settings file.
     pub options: Options,
+    pub config: Config,
+    config_file: Option<ConfigFile>,
     pub display: DisplayHandle,
     pub loop_handle: LoopHandle<'static, App>,
     pub loop_signal: LoopSignal,
@@ -77,14 +93,19 @@ pub struct App {
     /// A frame is on its way to the screen. Wait for it before drawing another.
     pub frame_pending: bool,
 
+    /// The part of the screen for windows, without panels.
+    pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<App>>,
+    /// A panel that was touched and wants the keyboard.
+    pub focused_layer: Option<LayerSurface>,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub seat_state: SeatState<App>,
@@ -100,6 +121,8 @@ pub struct App {
     pub pointer: PointerHandle<App>,
     pub touch: TouchHandle<App>,
     pub recognizer: Recognizer<TouchSlot>,
+    /// Runs out when fingers have been held back from the app for too long.
+    pub hold_timer: Option<RegistrationToken>,
     /// `None` shows a plain background.
     pub wallpaper: Option<Wallpaper>,
     pub cursor: Cursor,
@@ -138,6 +161,7 @@ impl App {
         )?;
         loop_handle.insert_source(Timer::from_duration(HIDDEN_FRAME_INTERVAL), |_, _, app| {
             app.send_hidden_frames();
+            app.reload_config();
             TimeoutAction::ToDuration(HIDDEN_FRAME_INTERVAL)
         })?;
 
@@ -148,8 +172,16 @@ impl App {
         let pointer = seat.add_pointer();
         let touch = seat.add_touch();
 
+        let config = Config::default();
         Ok(Self {
             options,
+            recognizer: Recognizer::new(config.gestures.clone()),
+            hold_timer: None,
+            config,
+            config_file: None,
+            usable: Rectangle::from_size((1, 1).into()),
+            focused_layer: None,
+            layer_shell_state: WlrLayerShellState::new::<App>(&dh),
             loop_handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
@@ -176,7 +208,6 @@ impl App {
             keyboard,
             pointer,
             touch,
-            recognizer: Recognizer::default(),
             wallpaper: None,
             cursor: Cursor::new(),
             cursor_status: CursorImageStatus::default_named(),
@@ -194,6 +225,7 @@ impl App {
         let scale = self
             .options
             .scale
+            .or(self.config.scale)
             .unwrap_or_else(|| default_scale(physical.size, mode.size));
         info!(%name, size = ?mode.size, scale, "using output");
         let output = Output::new(name, physical);
@@ -224,6 +256,22 @@ impl App {
 
     fn output_resized(&mut self) {
         let size = self.output_size();
+        self.recognizer
+            .set_screen(f64::from(size.w), f64::from(size.h));
+        self.usable = match &self.output {
+            Some(output) => {
+                let mut map = layer_map_for_output(output);
+                map.arrange();
+                map.non_exclusive_zone()
+            }
+            None => Rectangle::from_size(size),
+        };
+        self.resize_windows();
+    }
+
+    /// Fit all windows to the usable part of the screen.
+    pub fn resize_windows(&mut self) {
+        let size = self.usable.size;
         self.strip.resize(size.w);
         for window in self.strip.items() {
             configure_size(window, size);
@@ -231,6 +279,47 @@ impl App {
         for window in self.unmapped.iter().filter(|w| is_configured(w)) {
             configure_size(window, size);
         }
+        self.needs_redraw = true;
+    }
+
+    /// Use this settings file, now and whenever it changes.
+    pub fn watch_config(&mut self, path: PathBuf) {
+        self.config_file = Some(ConfigFile::new(path));
+        self.reload_config();
+        self.load_wallpaper();
+    }
+
+    fn reload_config(&mut self) {
+        let Some(file) = &mut self.config_file else {
+            return;
+        };
+        let text = match file.poll() {
+            Some(Ok(text)) => text,
+            Some(Err(err)) => {
+                warn!(path = ?file.path(), %err, "could not read settings");
+                return;
+            }
+            None => return,
+        };
+        let (config, problems) = Config::parse(&text);
+        for problem in problems {
+            warn!(path = ?file.path(), "problem in settings: {problem}");
+        }
+        info!(path = ?file.path(), "settings loaded");
+        self.recognizer.set_gestures(config.gestures.clone());
+        let old = std::mem::replace(&mut self.config, config);
+        if old.wallpaper != self.config.wallpaper {
+            self.load_wallpaper();
+        }
+    }
+
+    pub fn load_wallpaper(&mut self) {
+        let path = self
+            .options
+            .wallpaper
+            .as_ref()
+            .or(self.config.wallpaper.as_ref());
+        self.wallpaper = Wallpaper::load(path.map(PathBuf::as_path));
         self.needs_redraw = true;
     }
 
@@ -248,8 +337,8 @@ impl App {
 
     /// Where the window's surface sits on screen, given the left edge of its
     /// slot. A window may draw shadows outside its geometry, so the two differ.
-    pub fn surface_origin(window: &Window, x: f64) -> Point<f64, Logical> {
-        Point::from((x, 0.0)) - window.geometry().loc.to_f64()
+    pub fn surface_origin(&self, window: &Window, x: f64) -> Point<f64, Logical> {
+        self.usable.loc.to_f64() + Point::from((x, 0.0)) - window.geometry().loc.to_f64()
     }
 
     /// The surface under a point on screen, and where that surface starts.
@@ -257,11 +346,17 @@ impl App {
         &self,
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.strip.visible().find_map(|(window, x)| {
-            let origin = Self::surface_origin(window, x);
-            let (surface, offset) = window.surface_under(point - origin, WindowSurfaceType::ALL)?;
-            Some((surface, origin + offset.to_f64()))
-        })
+        let window = || {
+            self.strip.visible().find_map(|(window, x)| {
+                let origin = self.surface_origin(window, x);
+                let (surface, offset) =
+                    window.surface_under(point - origin, WindowSurfaceType::ALL)?;
+                Some((surface, origin + offset.to_f64()))
+            })
+        };
+        self.layer_surface_under(&ABOVE, point)
+            .or_else(window)
+            .or_else(|| self.layer_surface_under(&BELOW, point))
     }
 
     /// Find a window by its main surface, whether or not it is showing yet.
@@ -328,7 +423,14 @@ impl App {
         {
             self.popup_grab = None;
         }
-        let surface = focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
+        if self.focused_layer.as_ref().is_some_and(|l| !l.alive()) {
+            self.focused_layer = None;
+        }
+        let surface = self
+            .exclusive_layer()
+            .or_else(|| self.focused_layer.clone())
+            .map(|layer| layer.wl_surface().clone())
+            .or_else(|| focused.and_then(|w| w.wl_surface().map(|s| s.into_owned())));
         if let Some(grab) = &self.popup_grab {
             let root = grab
                 .current_grab()
@@ -346,7 +448,7 @@ impl App {
     }
 
     /// The window surface that a popup, or the window itself, belongs to.
-    fn root_window_surface(&self, surface: &WlSurface) -> Option<WlSurface> {
+    pub fn root_window_surface(&self, surface: &WlSurface) -> Option<WlSurface> {
         match self.popups.find_popup(surface) {
             Some(popup) => smithay::desktop::find_popup_root_surface(&popup).ok(),
             None => Some(surface.clone()),
@@ -357,6 +459,10 @@ impl App {
     /// everything to clients.
     pub fn after_dispatch(&mut self) {
         self.popups.cleanup();
+        if let Some(output) = &self.output {
+            layer_map_for_output(output).cleanup();
+        }
+        self.update_usable_area();
         self.update_focus();
         self.draw_if_needed();
         if let Err(err) = self.display.flush_clients() {
@@ -411,6 +517,9 @@ impl App {
         let now = self.now();
         for (window, _) in self.strip.visible() {
             window.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
+        for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
+            layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             smithay::desktop::utils::send_frames_surface_tree(

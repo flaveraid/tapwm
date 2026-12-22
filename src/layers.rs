@@ -1,0 +1,208 @@
+//! Launchers, panels and on-screen keyboards, which draw above or below the
+//! windows instead of going on the strip (the wlr-layer-shell protocol).
+
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    delegate_layer_shell,
+    desktop::{
+        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
+        PopupKind, WindowSurfaceType,
+    },
+    reexports::wayland_server::{
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        Resource,
+    },
+    utils::{Logical, Point, Rectangle},
+    wayland::{
+        compositor::with_states,
+        shell::{
+            wlr_layer::{
+                KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
+                WlrLayerShellHandler, WlrLayerShellState,
+            },
+            xdg::PopupSurface,
+        },
+    },
+};
+use tracing::warn;
+
+use crate::state::App;
+
+/// Layers drawn above the windows, topmost first.
+pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
+/// Layers drawn below the windows, topmost first.
+pub const BELOW: [Layer; 2] = [Layer::Bottom, Layer::Background];
+
+impl WlrLayerShellHandler for App {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        _output: Option<WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        let Some(output) = &self.output else {
+            surface.send_close();
+            return;
+        };
+        let layer = LayerSurface::new(surface, namespace);
+        if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
+            warn!(%err, "could not add a layer surface");
+        }
+    }
+
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        // It was placed before its parent was known, so place it again.
+        let positioner = popup.with_pending_state(|state| state.positioner);
+        self.place_popup(&popup, positioner);
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        if let Some(output) = &self.output {
+            let mut map = layer_map_for_output(output);
+            let layer = map
+                .layers()
+                .find(|layer| *layer.layer_surface() == surface)
+                .cloned();
+            if let Some(layer) = layer {
+                map.unmap_layer(&layer);
+            }
+        }
+        self.update_usable_area();
+        self.needs_redraw = true;
+    }
+}
+
+delegate_layer_shell!(App);
+
+impl App {
+    /// Layer surfaces on the given layers with their positions, in the order
+    /// given and newest first within a layer.
+    pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<i32, Logical>)> {
+        let Some(output) = &self.output else {
+            return Vec::new();
+        };
+        let map = layer_map_for_output(output);
+        wanted
+            .iter()
+            .flat_map(|layer| map.layers_on(*layer).rev())
+            .filter_map(|layer| Some((layer.clone(), map.layer_geometry(layer)?.loc)))
+            .collect()
+    }
+
+    pub fn layer_surface_under(
+        &self,
+        wanted: &[Layer],
+        point: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.layers(wanted).into_iter().find_map(|(layer, origin)| {
+            let (surface, offset) =
+                layer.surface_under(point - origin.to_f64(), WindowSurfaceType::ALL)?;
+            Some((surface, (origin + offset).to_f64()))
+        })
+    }
+
+    /// Handle a commit if the surface is a layer surface.
+    pub fn commit_layer(&mut self, surface: &WlSurface) -> bool {
+        let Some(output) = &self.output else {
+            return false;
+        };
+        let mut map = layer_map_for_output(output);
+        let Some(layer) = map
+            .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+            .cloned()
+        else {
+            return false;
+        };
+        map.arrange();
+        drop(map);
+        let configured = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<LayerSurfaceData>()
+                .and_then(|data| data.lock().ok().map(|data| data.initial_configure_sent))
+                .unwrap_or(true)
+        });
+        if !configured {
+            layer.layer_surface().send_configure();
+        }
+        self.update_usable_area();
+        true
+    }
+
+    /// Panels can reserve space along an edge. Fit the windows into the rest.
+    pub fn update_usable_area(&mut self) {
+        let usable = match &self.output {
+            Some(output) => layer_map_for_output(output).non_exclusive_zone(),
+            None => return,
+        };
+        // Ignore panels that claim everything.
+        if usable != self.usable && usable.size.w > 0 && usable.size.h > 0 {
+            self.usable = usable;
+            self.resize_windows();
+        }
+    }
+
+    /// The surface that wants the keyboard ahead of the windows, such as a
+    /// launcher.
+    pub fn exclusive_layer(&self) -> Option<LayerSurface> {
+        self.layers(&ABOVE)
+            .into_iter()
+            .map(|(layer, _)| layer)
+            .find(|layer| {
+                layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                    && has_content(layer.wl_surface())
+            })
+    }
+
+    /// Give the keyboard to a panel that was touched, if it wants it, or back
+    /// to the windows.
+    pub fn focus_touched_layer(&mut self, touched: Option<&WlSurface>) {
+        self.focused_layer = touched.and_then(|surface| {
+            let root = self.root_window_surface(surface)?;
+            self.layers(&ABOVE)
+                .into_iter()
+                .chain(self.layers(&BELOW))
+                .map(|(layer, _)| layer)
+                .find(|layer| *layer.wl_surface() == root && layer.can_receive_keyboard_focus())
+        });
+    }
+
+    /// Close an open launcher if something else was touched. Returns whether
+    /// there was one to close.
+    pub fn dismiss_launcher_outside(&mut self, touched: Option<&WlSurface>) -> bool {
+        let Some(layer) = self.exclusive_layer() else {
+            return false;
+        };
+        let id = layer.wl_surface().id();
+        if touched.is_some_and(|surface| surface.id().same_client_as(&id)) {
+            return false;
+        }
+        layer.layer_surface().send_close();
+        true
+    }
+
+    /// Screen area in the coordinates of the popup's parent, to keep it visible.
+    pub fn screen_around(&self, popup: &PopupKind) -> Rectangle<i32, Logical> {
+        let mut screen = Rectangle::from_size(self.output_size());
+        let origin = find_popup_root_surface(popup)
+            .ok()
+            .and_then(|root| {
+                let output = self.output.as_ref()?;
+                let map = layer_map_for_output(output);
+                let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
+                Some(map.layer_geometry(layer)?.loc)
+            })
+            .unwrap_or(self.usable.loc);
+        screen.loc -= origin + get_popup_toplevel_coords(popup);
+        screen
+    }
+}
+
+fn has_content(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}

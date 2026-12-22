@@ -40,7 +40,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         size: graphics.window_size(),
         refresh: 60_000,
     };
-    if app.options.scale.is_none() {
+    if app.options.scale.or(app.config.scale).is_none() {
         app.options.scale = Some((graphics.scale_factor().round() as i32).max(1));
     }
     app.add_output("winit".into(), virtual_output(), mode);

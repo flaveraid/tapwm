@@ -1,7 +1,11 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use smithay::reexports::calloop::EventLoop;
-use tapwm::{backend, wallpaper::Wallpaper, App, Options};
+use tapwm::{
+    backend,
+    config::{self, Config},
+    App, Options,
+};
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
@@ -11,17 +15,25 @@ Usage: tapwm [OPTIONS]
 
   -e, --exec <COMMAND>      Start a program once running. May be repeated
       --backend <BACKEND>   auto, tty or winit [default: auto]
+  -c, --config <FILE>       Settings file [default: ~/.config/tapwm/config.toml]
+      --print-config        Print the default settings file
+      --check-config        Check the settings file for mistakes
       --scale <N>           Output scale, a whole number
       --wallpaper <FILE>    JPEG or PNG shown behind the windows
       --terminal <COMMAND>  Program for the terminal shortcut [default: foot]
   -h, --help                Show this help
   -V, --version             Show the version
 
-Swipe left or right with three fingers to move between windows.
+Gestures, which the settings file can change:
+  Three-finger swipe left or right    Move between windows
+  Three-finger swipe down             Close the window
+  Four-finger tap                     Open a terminal
+  Swipe up from the bottom edge       Open the launcher
 
 Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+Left, Super+Right   Move between windows
   Super+Return              Open a terminal
+  Super+D                   Open the launcher
   Super+Q                   Close the window
   Super+Shift+E             Quit
   Ctrl+Alt+F1 to F12        Switch virtual terminal
@@ -41,6 +53,8 @@ struct Args {
     scale: Option<i32>,
     terminal: Option<String>,
     wallpaper: Option<PathBuf>,
+    config: Option<PathBuf>,
+    check_config: bool,
 }
 
 /// Returns `None` if help or the version was printed.
@@ -51,6 +65,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         scale: None,
         terminal: None,
         wallpaper: None,
+        config: None,
+        check_config: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -59,6 +75,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
             "-e" | "--exec" => parsed.exec.push(value()?),
             "--terminal" => parsed.terminal = Some(value()?),
             "--wallpaper" => parsed.wallpaper = Some(value()?.into()),
+            "-c" | "--config" => parsed.config = Some(value()?.into()),
+            "--check-config" => parsed.check_config = true,
+            "--print-config" => {
+                print!("{}", config::DEFAULT);
+                return Ok(None);
+            }
             "--backend" => {
                 parsed.backend = match value()?.as_str() {
                     "auto" => BackendChoice::Auto,
@@ -97,8 +119,13 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let options = Options {
         scale: args.scale,
         terminal: args.terminal,
+        wallpaper: args.wallpaper,
     };
     let mut app = App::new(&event_loop, options)?;
+    match args.config.or_else(config::default_path) {
+        Some(path) => app.watch_config(path),
+        None => app.load_wallpaper(),
+    }
 
     let on_desktop =
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
@@ -108,13 +135,35 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         BackendChoice::Tty | BackendChoice::Auto => backend::tty::init(&mut app)?,
     }
 
-    app.wallpaper = Wallpaper::load(args.wallpaper.as_deref());
-
     for command in &args.exec {
         app.spawn(command);
     }
     event_loop.run(None, &mut app, App::after_dispatch)?;
     Ok(())
+}
+
+fn check_config(path: Option<PathBuf>) -> ExitCode {
+    let Some(path) = path.or_else(config::default_path) else {
+        eprintln!("tapwm: no settings file");
+        return ExitCode::FAILURE;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("tapwm: {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let (_, problems) = Config::parse(&text);
+    for problem in &problems {
+        eprintln!("{}: {problem}", path.display());
+    }
+    if problems.is_empty() {
+        println!("{} is fine", path.display());
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn main() -> ExitCode {
@@ -133,6 +182,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.check_config {
+        return check_config(args.config);
+    }
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
