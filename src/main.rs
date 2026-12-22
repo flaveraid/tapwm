@@ -1,7 +1,7 @@
-use std::{error::Error, process::ExitCode};
+use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use smithay::reexports::calloop::EventLoop;
-use tapwm::{backend, App, Options};
+use tapwm::{backend, wallpaper::Wallpaper, App, Options};
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
@@ -12,6 +12,7 @@ Usage: tapwm [OPTIONS]
   -e, --exec <COMMAND>      Start a program once running. May be repeated
       --backend <BACKEND>   auto, tty or winit [default: auto]
       --scale <N>           Output scale, a whole number
+      --wallpaper <FILE>    JPEG or PNG shown behind the windows
       --terminal <COMMAND>  Program for the terminal shortcut [default: foot]
   -h, --help                Show this help
   -V, --version             Show the version
@@ -39,6 +40,7 @@ struct Args {
     backend: BackendChoice,
     scale: Option<i32>,
     terminal: Option<String>,
+    wallpaper: Option<PathBuf>,
 }
 
 /// Returns `None` if help or the version was printed.
@@ -48,6 +50,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         backend: BackendChoice::Auto,
         scale: None,
         terminal: None,
+        wallpaper: None,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -55,6 +58,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         match arg.as_str() {
             "-e" | "--exec" => parsed.exec.push(value()?),
             "--terminal" => parsed.terminal = Some(value()?),
+            "--wallpaper" => parsed.wallpaper = Some(value()?.into()),
             "--backend" => {
                 parsed.backend = match value()?.as_str() {
                     "auto" => BackendChoice::Auto,
@@ -103,6 +107,8 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         BackendChoice::Auto if on_desktop => backend::winit::init(&mut app)?,
         BackendChoice::Tty | BackendChoice::Auto => backend::tty::init(&mut app)?,
     }
+
+    app.wallpaper = Wallpaper::load(args.wallpaper.as_deref());
 
     for command in &args.exec {
         app.spawn(command);

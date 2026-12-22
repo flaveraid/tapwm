@@ -2,6 +2,7 @@
 //! fingers, then checks what is on screen and what the clients were told.
 
 use std::{
+    net::Shutdown,
     os::{fd::AsFd, unix::net::UnixStream},
     path::PathBuf,
     sync::{
@@ -15,6 +16,7 @@ use std::{
 use smithay::{backend::input::TouchSlot, reexports::calloop::EventLoop};
 use tapwm::{
     backend::{self, Backend},
+    wallpaper::Wallpaper,
     App, Options,
 };
 use wayland_client::{
@@ -46,6 +48,7 @@ struct Log {
 struct Client {
     log: Arc<Mutex<Log>>,
     stop: Arc<AtomicBool>,
+    stream: UnixStream,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -60,16 +63,18 @@ struct ClientState {
 
 impl Client {
     fn start(app: &App, color: u32) -> Self {
-        let socket = runtime_dir().join(&app.socket_name);
+        let stream = UnixStream::connect(runtime_dir().join(&app.socket_name)).unwrap();
         let log = Arc::new(Mutex::new(Log::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (log, stop) = (log.clone(), stop.clone());
-            std::thread::spawn(move || run_client(socket, color, log, stop))
+            let stream = stream.try_clone().unwrap();
+            std::thread::spawn(move || run_client(stream, color, log, stop))
         };
         Self {
             log,
             stop,
+            stream,
             thread: Some(thread),
         }
     }
@@ -85,6 +90,9 @@ impl Client {
     /// Drop the connection without any goodbye, as a crashing app would.
     fn kill(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // The client may be waiting for a reply that only comes once this
+        // thread runs the compositor again, so wake it by cutting the line.
+        let _ = self.stream.shutdown(Shutdown::Both);
         self.thread.take().map(JoinHandle::join);
     }
 }
@@ -95,8 +103,8 @@ impl Drop for Client {
     }
 }
 
-fn run_client(socket: PathBuf, color: u32, log: Arc<Mutex<Log>>, stop: Arc<AtomicBool>) {
-    let conn = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+fn run_client(stream: UnixStream, color: u32, log: Arc<Mutex<Log>>, stop: Arc<AtomicBool>) {
+    let conn = Connection::from_socket(stream).unwrap();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     conn.display().get_registry(&qh, ());
@@ -517,6 +525,40 @@ fn slow_swipe_with_a_finger_dropping_out_keeps_hold() {
     rig.lift();
     rig.until("the red window", |rig| rig.colors() == [RED]);
     rig.until("focus to move", |_| red.focused() && !green.focused());
+}
+
+#[test]
+fn wallpaper_shows_between_windows_and_when_empty() {
+    for scale in [1, 2] {
+        let mut rig = Rig::new(scale);
+        // Left half white, right half blue, and a different shape and size from
+        // the screen.
+        let picture = image::RgbImage::from_fn(300, 100, |x, _| {
+            image::Rgb(if x < 150 {
+                [255, 255, 255]
+            } else {
+                [0, 0, 255]
+            })
+        });
+        rig.app.wallpaper = Some(Wallpaper::new(picture.into()));
+        rig.app.needs_redraw = true;
+        rig.until("the wallpaper", |rig| {
+            let row = rig.row();
+            let half = WIDTH as usize / 2;
+            row[..half - 4].iter().all(|c| *c == 0x00ff_ffff)
+                && row[half + 4..].iter().all(|c| *c == BLUE)
+        });
+    }
+
+    let mut rig = Rig::new(1);
+    let white = image::RgbImage::from_pixel(8, 8, image::Rgb([255; 3]));
+    rig.app.wallpaper = Some(Wallpaper::new(white.into()));
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.three_finger_drag(300.0);
+    rig.until("the wallpaper in the gap", |rig| {
+        rig.colors() == [RED, 0x00ff_ffff, GREEN]
+    });
 }
 
 #[test]

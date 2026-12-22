@@ -8,6 +8,7 @@ repository = "https://github.com/flaveraid/tapwm"
 publish = false
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -34,6 +35,10 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 
 [lints.rust]
 unsafe_code = "deny"
+
+# Decoding the wallpaper takes seconds without this.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"

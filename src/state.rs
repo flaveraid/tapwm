@@ -43,7 +43,9 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{backend::Backend, gesture::Recognizer, render::Cursor, strip::Strip};
+use crate::{
+    backend::Backend, gesture::Recognizer, render::Cursor, strip::Strip, wallpaper::Wallpaper,
+};
 
 /// Space between neighbouring windows, seen only while swiping.
 const GAP: i32 = 24;
@@ -98,6 +100,8 @@ pub struct App {
     pub pointer: PointerHandle<App>,
     pub touch: TouchHandle<App>,
     pub recognizer: Recognizer<TouchSlot>,
+    /// `None` shows a plain background.
+    pub wallpaper: Option<Wallpaper>,
     pub cursor: Cursor,
     pub cursor_status: CursorImageStatus,
     /// Keys whose press was a shortcut, so the release is not sent to the app.
@@ -173,6 +177,7 @@ impl App {
             pointer,
             touch,
             recognizer: Recognizer::default(),
+            wallpaper: None,
             cursor: Cursor::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),

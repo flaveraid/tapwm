@@ -64,6 +64,9 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 | Super+Shift+E | Quit |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
+To use your own wallpaper, add `--wallpaper picture.jpg`. JPEG and PNG work, and the
+picture is cropped to fill the screen.
+
 When tapwm runs in a window, use Alt in place of Super. `tapwm --help` lists the
 command-line options.
 
@@ -84,6 +87,7 @@ command-line options.
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/render.rs` | What to draw |
+| `src/wallpaper.rs` | The picture behind the windows |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
