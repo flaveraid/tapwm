@@ -1,0 +1,73 @@
+//! Draws into memory. Used by the tests and the demo to run the whole
+//! compositor with real apps and pretend fingers, but no screen.
+
+use std::error::Error;
+
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            damage::OutputDamageTracker, pixman::PixmanRenderer, Bind, ExportMem, Offscreen,
+        },
+    },
+    output::Mode,
+    reexports::pixman::Image,
+    utils::Rectangle,
+};
+
+use super::Backend;
+use crate::{
+    render,
+    state::{virtual_output, App},
+};
+
+pub struct Headless {
+    renderer: PixmanRenderer,
+    image: Image<'static, 'static>,
+    damage: OutputDamageTracker,
+    size: (i32, i32),
+}
+
+pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
+    let mut renderer = PixmanRenderer::new()?;
+    let image = renderer.create_buffer(Fourcc::Xrgb8888, size.into())?;
+    let mode = Mode {
+        size: size.into(),
+        refresh: 60_000,
+    };
+    app.add_output("headless".into(), virtual_output(), mode);
+    let output = app.output.as_ref().ok_or("no output")?;
+    app.backend = Some(Backend::Headless(Box::new(Headless {
+        renderer,
+        image,
+        damage: OutputDamageTracker::from_output(output),
+        size,
+    })));
+    Ok(())
+}
+
+impl Headless {
+    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
+        let elements = render::elements(app, &mut self.renderer, true);
+        let mut target = self.renderer.bind(&mut self.image)?;
+        self.damage.render_output(
+            &mut self.renderer,
+            &mut target,
+            1,
+            &elements,
+            render::BACKGROUND,
+        )?;
+        app.wait_one_frame();
+        Ok(true)
+    }
+
+    /// The last frame drawn, as rows of blue, green, red, unused bytes.
+    pub fn pixels(&mut self) -> Result<Vec<u8>, Box<dyn Error>> {
+        let target = self.renderer.bind(&mut self.image)?;
+        let region = Rectangle::from_size(self.size.into());
+        let mapping = self
+            .renderer
+            .copy_framebuffer(&target, region, Fourcc::Xrgb8888)?;
+        Ok(self.renderer.map_texture(&mapping)?.to_vec())
+    }
+}

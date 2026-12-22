@@ -1,0 +1,344 @@
+//! Wayland protocol handlers.
+
+use std::os::fd::OwnedFd;
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    },
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_xdg_decoration, delegate_xdg_shell,
+    desktop::{
+        find_popup_root_surface, get_popup_toplevel_coords, space::SpaceElement, PopupKeyboardGrab,
+        PopupKind, PopupPointerGrab, Window,
+    },
+    input::{
+        pointer::{CursorImageStatus, Focus},
+        Seat, SeatHandler, SeatState,
+    },
+    reexports::{
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel,
+        },
+        wayland_server::{
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
+            Client, Resource,
+        },
+    },
+    utils::{Rectangle, Serial},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler,
+            CompositorState,
+        },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        output::OutputHandler,
+        selection::{
+            data_device::{
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
+            },
+            primary_selection::{
+                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+            },
+            SelectionHandler,
+        },
+        shell::xdg::{
+            decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
+            XdgShellHandler, XdgShellState,
+        },
+        shm::{ShmHandler, ShmState},
+    },
+};
+use tracing::debug;
+
+use crate::state::{configure_size, App, ClientState};
+
+impl CompositorHandler for App {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client
+            .get_data::<ClientState>()
+            .expect("every client is inserted with ClientState")
+            .compositor_state
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        self.popups.commit(surface);
+        self.needs_redraw = true;
+        if is_sync_subsurface(surface) {
+            return;
+        }
+
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(&root) {
+            if !popup.is_initial_configure_sent() {
+                if let Err(err) = popup.send_configure() {
+                    debug!(%err, "could not configure popup");
+                }
+            }
+            // Tells the popup which output it is on.
+            if let Ok(parent) = find_popup_root_surface(&PopupKind::Xdg(popup)) {
+                if let Some(window) = self.window_for(&parent) {
+                    window.refresh();
+                }
+            }
+            return;
+        }
+
+        let Some(window) = self.window_for(&root).cloned() else {
+            return;
+        };
+        window.on_commit();
+        if *surface != root {
+            return;
+        }
+        let has_content =
+            with_renderer_surface_state(&root, |state| state.buffer().is_some()).unwrap_or(false);
+        let waiting = self.unmapped.contains(&window);
+        match (waiting, has_content) {
+            (true, true) => self.map_window(window),
+            (true, false) => {
+                configure_size(&window, self.output_size());
+                if let Some(toplevel) = window.toplevel() {
+                    if !toplevel.is_initial_configure_sent() {
+                        toplevel.send_configure();
+                    }
+                }
+            }
+            (false, false) => {
+                // The app hid its window. It may show it again later.
+                self.unmap_window(&window);
+                self.unmapped.push(window);
+            }
+            (false, true) => window.refresh(),
+        }
+    }
+}
+
+impl BufferHandler for App {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl ShmHandler for App {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl DmabufHandler for App {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let imported = self
+            .backend
+            .as_mut()
+            .is_some_and(|backend| backend.can_import(&dmabuf));
+        if imported {
+            // An error means the client is already gone.
+            let _ = notifier.successful::<App>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl XdgShellHandler for App {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.unmapped.push(Window::new_wayland_window(surface));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for(surface.wl_surface()).cloned() {
+            self.unmap_window(&window);
+            self.unmapped.retain(|w| *w != window);
+        }
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        self.place_popup(&surface, positioner);
+        if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            debug!(%err, "popup appeared without a live parent");
+        }
+    }
+
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        self.place_popup(&surface, positioner);
+        surface.send_repositioned(token);
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
+        let popup = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&popup) else {
+            return;
+        };
+        let seat = self.seat.clone();
+        let Ok(grab) = self.popups.grab_popup(root, popup, &seat, serial) else {
+            return;
+        };
+        let keyboard = self.keyboard.clone();
+        keyboard.set_focus(self, grab.current_grab(), serial);
+        keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        let pointer = self.pointer.clone();
+        pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        self.popup_grab = Some(grab);
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.needs_redraw = true;
+    }
+
+    // Every window already fills the screen, so these only change what the app
+    // believes. Apps hide their own toolbars when told they are fullscreen.
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        set_state(&surface, xdg_toplevel::State::Fullscreen, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        set_state(&surface, xdg_toplevel::State::Fullscreen, false);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        set_state(&surface, xdg_toplevel::State::Maximized, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        // The protocol wants an answer even though the size stays the same.
+        set_state(&surface, xdg_toplevel::State::Maximized, true);
+    }
+}
+
+fn set_state(surface: &ToplevelSurface, state: xdg_toplevel::State, on: bool) {
+    surface.with_pending_state(|pending| {
+        if on {
+            pending.states.set(state);
+        } else {
+            pending.states.unset(state);
+        }
+    });
+    // Before the first commit the change goes out with the first configure.
+    if surface.is_initial_configure_sent() {
+        surface.send_configure();
+    }
+}
+
+impl App {
+    /// Position a popup, moving it as needed to keep it on screen.
+    fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
+        let popup = PopupKind::Xdg(surface.clone());
+        let mut screen = Rectangle::from_size(self.output_size());
+        screen.loc -= get_popup_toplevel_coords(&popup);
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_unconstrained_geometry(screen);
+            state.positioner = positioner;
+        });
+    }
+}
+
+impl XdgDecorationHandler for App {
+    // Windows fill the screen, so title bars only waste space. "Server side"
+    // tells the app not to draw one, and tapwm does not draw one either.
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+        self.unset_mode(toplevel);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+}
+
+impl SeatHandler for App {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
+        set_data_device_focus(&self.display, seat, client.clone());
+        set_primary_focus(&self.display, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
+        self.needs_redraw = true;
+    }
+}
+
+impl SelectionHandler for App {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for App {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for App {}
+impl ServerDndGrabHandler for App {
+    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
+}
+
+impl PrimarySelectionHandler for App {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+impl OutputHandler for App {}
+
+delegate_compositor!(App);
+delegate_shm!(App);
+delegate_dmabuf!(App);
+delegate_xdg_shell!(App);
+delegate_xdg_decoration!(App);
+delegate_seat!(App);
+delegate_data_device!(App);
+delegate_primary_selection!(App);
+delegate_output!(App);
+delegate_viewporter!(App);

@@ -1,0 +1,365 @@
+//! Drives the real screen and input devices from a text console.
+//!
+//! Device access goes through libseat, which talks to seatd, elogind or
+//! systemd-logind, whichever is running. Nothing here depends on systemd.
+
+use std::{error::Error, path::PathBuf};
+
+use smithay::{
+    backend::{
+        allocator::{
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            Fourcc,
+        },
+        drm::{
+            compositor::{FrameFlags, PrimaryPlaneElement},
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode, NodeType,
+        },
+        egl::{EGLContext, EGLDisplay},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{gles::GlesRenderer, ImportDma},
+        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        udev,
+    },
+    output::{Mode, PhysicalProperties, Subpixel},
+    reexports::{
+        drm::control::{connector, crtc, Device as _, Mode as DrmMode, ModeTypeFlags},
+        input::{
+            event::{DeviceEvent, EventTrait},
+            Device as InputDevice, DeviceCapability, Event as LibinputEvent, Libinput,
+        },
+        rustix::fs::OFlags,
+    },
+    utils::DeviceFd,
+    wayland::dmabuf::DmabufFeedbackBuilder,
+};
+use tracing::{info, warn};
+
+use super::Backend;
+use crate::{
+    render::{self, Drawable},
+    state::App,
+};
+
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+
+const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+
+pub struct Tty {
+    pub session: LibSeatSession,
+    pub renderer: GlesRenderer,
+    // Dropped before the manager so the screen is released in order.
+    screen: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
+    libinput: Libinput,
+    /// False while another virtual terminal is showing.
+    active: bool,
+}
+
+/// A graphics card with a connected screen.
+struct Card {
+    fd: DrmDeviceFd,
+    device: DrmDevice,
+    events: DrmDeviceNotifier,
+    connector: connector::Info,
+    crtc: crtc::Handle,
+    mode: DrmMode,
+}
+
+pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
+    let (mut session, session_events) = LibSeatSession::new().map_err(|err| {
+        format!("could not open a seat ({err}). Is seatd, elogind or systemd-logind running?")
+    })?;
+    let seat = session.seat();
+
+    let card = open_card(&mut session, &seat)?;
+    let gbm = GbmDevice::new(card.fd.clone())?;
+    let mut renderer = create_renderer(gbm.clone())?;
+    let node = DrmNode::from_file(&card.fd)?;
+    let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
+
+    let formats = renderer.dmabuf_formats();
+    let feedback =
+        DmabufFeedbackBuilder::new(render_node.unwrap_or(node).dev_id(), formats).build()?;
+    app.dmabuf_state
+        .create_global_with_default_feedback::<App>(&app.display, &feedback);
+
+    let (width, height) = card.connector.size().unwrap_or((0, 0));
+    app.add_output(
+        connector_name(&card.connector),
+        PhysicalProperties {
+            size: (width as i32, height as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Unknown".into(),
+            model: "Unknown".into(),
+        },
+        Mode::from(card.mode),
+    );
+    let output = app.output.clone().ok_or("no output")?;
+
+    let mut manager = DrmOutputManager::new(
+        card.device,
+        GbmAllocator::new(
+            gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        ),
+        GbmFramebufferExporter::new(gbm.clone(), render_node),
+        Some(gbm),
+        COLOR_FORMATS,
+        renderer.egl_context().dmabuf_render_formats().clone(),
+    );
+    let screen = manager.initialize_output(
+        card.crtc,
+        card.mode,
+        &[card.connector.handle()],
+        &output,
+        None,
+        &mut renderer,
+        &DrmOutputRenderElements::<GlesRenderer, Drawable<GlesRenderer>>::new(),
+    )?;
+
+    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+    libinput
+        .udev_assign_seat(&seat)
+        .map_err(|()| "could not open input devices")?;
+    configure_new_devices(&mut libinput);
+
+    app.loop_handle
+        .insert_source(card.events, |event, _, app| app.screen_event(event))
+        .map_err(|err| err.error)?;
+    app.loop_handle
+        .insert_source(
+            LibinputInputBackend::new(libinput.clone()),
+            |event, _, app| {
+                app.device_event(event);
+            },
+        )
+        .map_err(|err| err.error)?;
+    app.loop_handle
+        .insert_source(session_events, |event, _, app| app.session_event(event))
+        .map_err(|err| err.error)?;
+
+    app.backend = Some(Backend::Tty(Box::new(Tty {
+        session,
+        renderer,
+        screen,
+        manager,
+        libinput,
+        active: true,
+    })));
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn create_renderer(gbm: GbmDevice<DrmDeviceFd>) -> Result<GlesRenderer, Box<dyn Error>> {
+    // SAFETY: the display holds its own handle to the GBM device, which keeps
+    // it open for as long as the display exists.
+    let display = unsafe { EGLDisplay::new(gbm)? };
+    let context = EGLContext::new(&display)?;
+    // SAFETY: the context was just created and is not used anywhere else.
+    Ok(unsafe { GlesRenderer::new(context)? })
+}
+
+/// Find the first graphics card with a screen attached, starting with the one
+/// the system booted on.
+fn open_card(session: &mut LibSeatSession, seat: &str) -> Result<Card, Box<dyn Error>> {
+    let mut paths: Vec<PathBuf> = udev::primary_gpu(seat)?.into_iter().collect();
+    for path in udev::all_gpus(seat)? {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    for path in &paths {
+        match try_card(session, path) {
+            Ok(card) => {
+                info!(?path, "using graphics card");
+                return Ok(card);
+            }
+            Err(err) => warn!(?path, %err, "skipping graphics card"),
+        }
+    }
+    Err("no graphics card with a connected screen was found".into())
+}
+
+fn try_card(session: &mut LibSeatSession, path: &std::path::Path) -> Result<Card, Box<dyn Error>> {
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = DrmDeviceFd::new(DeviceFd::from(session.open(path, flags)?));
+    let (device, events) = DrmDevice::new(fd.clone(), true)?;
+
+    let resources = device.resource_handles()?;
+    let mut connected: Vec<connector::Info> = resources
+        .connectors()
+        .iter()
+        .filter_map(|handle| device.get_connector(*handle, true).ok())
+        .filter(|info| info.state() == connector::State::Connected && !info.modes().is_empty())
+        .collect();
+    // The tablet's own panel comes first, then anything plugged in.
+    connected.sort_by_key(|info| !is_built_in(info.interface()));
+    let connector = connected
+        .into_iter()
+        .next()
+        .ok_or("no screen is connected")?;
+
+    let mode = connector
+        .modes()
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or(connector.modes().first())
+        .copied()
+        .ok_or("the screen reports no modes")?;
+    let crtc = connector
+        .encoders()
+        .iter()
+        .filter_map(|handle| device.get_encoder(*handle).ok())
+        .find_map(|encoder| {
+            resources
+                .filter_crtcs(encoder.possible_crtcs())
+                .into_iter()
+                .next()
+        })
+        .ok_or("the screen has no usable display controller")?;
+
+    Ok(Card {
+        fd,
+        device,
+        events,
+        connector,
+        crtc,
+        mode,
+    })
+}
+
+fn is_built_in(interface: connector::Interface) -> bool {
+    matches!(
+        interface,
+        connector::Interface::EmbeddedDisplayPort
+            | connector::Interface::LVDS
+            | connector::Interface::DSI
+    )
+}
+
+fn connector_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
+/// Tablet-friendly touchpad defaults for the keyboard cover.
+fn configure_device(device: &mut InputDevice) {
+    info!(name = %device.name(), "input device added");
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(true);
+        let _ = device.config_scroll_set_natural_scroll_enabled(true);
+    }
+}
+
+/// Handle devices that were found while opening the seat. libinput queues these
+/// without waking the event loop, so they would otherwise wait for the first
+/// touch or key press.
+fn configure_new_devices(libinput: &mut Libinput) {
+    for event in libinput {
+        if let LibinputEvent::Device(DeviceEvent::Added(event)) = event {
+            configure_device(&mut event.device());
+        }
+    }
+}
+
+impl App {
+    fn screen_event(&mut self, event: DrmEvent) {
+        let Some(Backend::Tty(tty)) = &mut self.backend else {
+            return;
+        };
+        match event {
+            DrmEvent::VBlank(_) => {
+                if let Err(err) = tty.screen.frame_submitted() {
+                    warn!(%err, "could not finish a frame");
+                }
+                self.frame_pending = false;
+            }
+            DrmEvent::Error(err) => warn!(%err, "display error"),
+        }
+    }
+
+    fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
+        match event {
+            InputEvent::DeviceAdded { mut device } => configure_device(&mut device),
+            InputEvent::DeviceRemoved { device } => {
+                info!(name = %device.name(), "input device removed");
+                if device.has_capability(DeviceCapability::Touch) {
+                    self.touch_cancelled();
+                }
+            }
+            event => self.process_input(event),
+        }
+    }
+
+    /// Another virtual terminal was switched to, or back from.
+    fn session_event(&mut self, event: SessionEvent) {
+        let Some(Backend::Tty(tty)) = &mut self.backend else {
+            return;
+        };
+        match event {
+            SessionEvent::PauseSession => {
+                info!("session paused");
+                tty.active = false;
+                tty.libinput.suspend();
+                tty.manager.pause();
+                self.touch_cancelled();
+            }
+            SessionEvent::ActivateSession => {
+                info!("session resumed");
+                if tty.libinput.resume().is_err() {
+                    warn!("could not reopen input devices");
+                }
+                configure_new_devices(&mut tty.libinput);
+                if let Err(err) = tty.manager.activate(false) {
+                    warn!(%err, "could not take the screen back");
+                }
+                tty.active = true;
+                self.frame_pending = false;
+                self.needs_redraw = true;
+            }
+        }
+    }
+}
+
+impl Tty {
+    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
+        if !self.active {
+            return Ok(false);
+        }
+        let elements = render::elements(app, &mut self.renderer, true);
+        let frame = self
+            .screen
+            .render_frame(
+                &mut self.renderer,
+                &elements,
+                render::BACKGROUND,
+                FrameFlags::DEFAULT,
+            )
+            .map_err(|err| format!("{err}"))?;
+        if frame.needs_sync() {
+            // The display cannot wait for the GPU by itself, so wait here.
+            // Otherwise a half-drawn frame would be shown.
+            if let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element {
+                if primary.sync.wait().is_err() {
+                    warn!("interrupted while waiting for the GPU");
+                }
+            }
+        }
+        let empty = frame.is_empty;
+        drop(frame);
+        if empty {
+            // Nothing visible changed, so the display will not report back.
+            app.wait_one_frame();
+        } else {
+            self.screen
+                .queue_frame(())
+                .map_err(|err| format!("{err}"))?;
+            app.frame_pending = true;
+        }
+        Ok(true)
+    }
+}

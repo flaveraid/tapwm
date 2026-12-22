@@ -1,0 +1,524 @@
+//! Compositor state and the per-iteration bookkeeping that ties it together.
+
+use std::{error::Error, ffi::OsString, process::Command, sync::Arc, time::Duration};
+
+use smithay::{
+    backend::input::TouchSlot,
+    desktop::{
+        space::SpaceElement, PopupGrab, PopupManager, PopupUngrabStrategy, Window,
+        WindowSurfaceType,
+    },
+    input::{
+        keyboard::{KeyboardHandle, XkbConfig},
+        pointer::{CursorImageStatus, PointerHandle},
+        touch::TouchHandle,
+        Seat, SeatState,
+    },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{
+        calloop::{
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
+        },
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+            Display, DisplayHandle,
+        },
+    },
+    utils::{Clock, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        dmabuf::DmabufState,
+        output::OutputManagerState,
+        seat::WaylandFocus,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        shell::xdg::{decoration::XdgDecorationState, XdgShellState},
+        shm::ShmState,
+        socket::ListeningSocketSource,
+        viewporter::ViewporterState,
+    },
+};
+use tracing::{info, warn};
+
+use crate::{backend::Backend, gesture::Recognizer, render::Cursor, strip::Strip};
+
+/// Space between neighbouring windows, seen only while swiping.
+const GAP: i32 = 24;
+/// Windows that are off screen are told to draw this often, so that apps which
+/// wait for a frame before doing anything else do not hang.
+const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Settings from the command line.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Output scale. Chosen from the display's pixel density when not set.
+    pub scale: Option<i32>,
+    /// Program started by the terminal shortcut.
+    pub terminal: Option<String>,
+}
+
+pub struct App {
+    pub options: Options,
+    pub display: DisplayHandle,
+    pub loop_handle: LoopHandle<'static, App>,
+    pub loop_signal: LoopSignal,
+    pub socket_name: OsString,
+    pub clock: Clock<Monotonic>,
+
+    pub backend: Option<Backend>,
+    pub output: Option<Output>,
+    /// Something changed since the last frame was drawn.
+    pub needs_redraw: bool,
+    /// A frame is on its way to the screen. Wait for it before drawing another.
+    pub frame_pending: bool,
+
+    pub strip: Strip<Window>,
+    /// Windows that exist but have not drawn anything yet.
+    pub unmapped: Vec<Window>,
+    pub popups: PopupManager,
+    pub popup_grab: Option<PopupGrab<App>>,
+
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub seat_state: SeatState<App>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    // Never read again, but dropping these would remove the globals' state.
+    _output_manager_state: OutputManagerState,
+    _decoration_state: XdgDecorationState,
+    _viewporter_state: ViewporterState,
+
+    pub seat: Seat<App>,
+    pub keyboard: KeyboardHandle<App>,
+    pub pointer: PointerHandle<App>,
+    pub touch: TouchHandle<App>,
+    pub recognizer: Recognizer<TouchSlot>,
+    pub cursor: Cursor,
+    pub cursor_status: CursorImageStatus,
+    /// Keys whose press was a shortcut, so the release is not sent to the app.
+    pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+}
+
+impl App {
+    /// Set up all Wayland state and start listening on a new socket.
+    pub fn new(
+        event_loop: &EventLoop<'static, App>,
+        options: Options,
+    ) -> Result<Self, Box<dyn Error>> {
+        let display: Display<App> = Display::new()?;
+        let dh = display.handle();
+        let loop_handle = event_loop.handle();
+
+        let socket = ListeningSocketSource::new_auto()?;
+        let socket_name = socket.socket_name().to_os_string();
+        info!(socket = ?socket_name, "listening");
+        loop_handle.insert_source(socket, |stream, _, app| {
+            if let Err(err) = app
+                .display
+                .insert_client(stream, Arc::new(ClientState::default()))
+            {
+                warn!(%err, "could not accept client");
+            }
+        })?;
+        loop_handle.insert_source(
+            Generic::new(display, Interest::READ, PollMode::Level),
+            |_, display, app| {
+                dispatch_clients(display, app)?;
+                Ok(PostAction::Continue)
+            },
+        )?;
+        loop_handle.insert_source(Timer::from_duration(HIDDEN_FRAME_INTERVAL), |_, _, app| {
+            app.send_hidden_frames();
+            TimeoutAction::ToDuration(HIDDEN_FRAME_INTERVAL)
+        })?;
+
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+        // An empty config makes xkbcommon read the usual XKB_DEFAULT_* variables.
+        let keyboard = seat.add_keyboard(XkbConfig::default(), 400, 30)?;
+        let pointer = seat.add_pointer();
+        let touch = seat.add_touch();
+
+        Ok(Self {
+            options,
+            loop_handle,
+            loop_signal: event_loop.get_signal(),
+            socket_name,
+            clock: Clock::new(),
+            backend: None,
+            output: None,
+            needs_redraw: true,
+            frame_pending: false,
+            strip: Strip::new(1, GAP),
+            unmapped: Vec::new(),
+            popups: PopupManager::default(),
+            popup_grab: None,
+            compositor_state: CompositorState::new::<App>(&dh),
+            xdg_shell_state: XdgShellState::new::<App>(&dh),
+            shm_state: ShmState::new::<App>(&dh, Vec::new()),
+            dmabuf_state: DmabufState::new(),
+            data_device_state: DataDeviceState::new::<App>(&dh),
+            primary_selection_state: PrimarySelectionState::new::<App>(&dh),
+            _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
+            _decoration_state: XdgDecorationState::new::<App>(&dh),
+            _viewporter_state: ViewporterState::new::<App>(&dh),
+            seat_state,
+            seat,
+            keyboard,
+            pointer,
+            touch,
+            recognizer: Recognizer::default(),
+            cursor: Cursor::new(),
+            cursor_status: CursorImageStatus::default_named(),
+            suppressed_keys: Vec::new(),
+            display: dh,
+        })
+    }
+
+    pub fn now(&self) -> Duration {
+        self.clock.now().into()
+    }
+
+    /// Announce the screen to clients.
+    pub fn add_output(&mut self, name: String, physical: PhysicalProperties, mode: Mode) {
+        let scale = self
+            .options
+            .scale
+            .unwrap_or_else(|| default_scale(physical.size, mode.size));
+        info!(%name, size = ?mode.size, scale, "using output");
+        let output = Output::new(name, physical);
+        output.create_global::<App>(&self.display);
+        output.set_preferred(mode);
+        output.change_current_state(
+            Some(mode),
+            None,
+            Some(Scale::Integer(scale)),
+            Some((0, 0).into()),
+        );
+        self.output = Some(output);
+        self.output_resized();
+    }
+
+    /// Update the size of a nested or headless screen.
+    pub fn resize_output(&mut self, size: Size<i32, Physical>) {
+        if let Some(output) = &self.output {
+            let mode = Mode {
+                size,
+                refresh: 60_000,
+            };
+            output.change_current_state(Some(mode), None, None, None);
+            output.set_preferred(mode);
+            self.output_resized();
+        }
+    }
+
+    fn output_resized(&mut self) {
+        let size = self.output_size();
+        self.strip.resize(size.w);
+        for window in self.strip.items() {
+            configure_size(window, size);
+        }
+        for window in self.unmapped.iter().filter(|w| is_configured(w)) {
+            configure_size(window, size);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Screen size in logical pixels.
+    pub fn output_size(&self) -> Size<i32, Logical> {
+        let Some(output) = &self.output else {
+            return (1, 1).into();
+        };
+        let scale = output.current_scale().fractional_scale();
+        output
+            .current_mode()
+            .map(|mode| mode.size.to_f64().to_logical(scale).to_i32_round())
+            .unwrap_or_else(|| (1, 1).into())
+    }
+
+    /// Where the window's surface sits on screen, given the left edge of its
+    /// slot. A window may draw shadows outside its geometry, so the two differ.
+    pub fn surface_origin(window: &Window, x: f64) -> Point<f64, Logical> {
+        Point::from((x, 0.0)) - window.geometry().loc.to_f64()
+    }
+
+    /// The surface under a point on screen, and where that surface starts.
+    pub fn surface_under(
+        &self,
+        point: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.strip.visible().find_map(|(window, x)| {
+            let origin = Self::surface_origin(window, x);
+            let (surface, offset) = window.surface_under(point - origin, WindowSurfaceType::ALL)?;
+            Some((surface, origin + offset.to_f64()))
+        })
+    }
+
+    /// Find a window by its main surface, whether or not it is showing yet.
+    pub fn window_for(&self, surface: &WlSurface) -> Option<&Window> {
+        self.strip
+            .items()
+            .iter()
+            .chain(&self.unmapped)
+            .find(|w| w.wl_surface().as_deref() == Some(surface))
+    }
+
+    /// Put a window on the strip now that it has something to show.
+    pub fn map_window(&mut self, window: Window) {
+        self.unmapped.retain(|w| *w != window);
+        if let Some(output) = &self.output {
+            window.output_enter(output, Rectangle::from_size(self.output_size()));
+        }
+        let now = self.now();
+        self.strip.insert(window, now);
+        self.needs_redraw = true;
+    }
+
+    /// Take a window off the strip.
+    pub fn unmap_window(&mut self, window: &Window) {
+        let now = self.now();
+        if self.strip.remove(window, now) {
+            if let Some(output) = &self.output {
+                window.output_leave(output);
+            }
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn move_focus(&mut self, step: isize) {
+        let now = self.now();
+        self.strip.move_focus(step, now);
+        self.needs_redraw = true;
+    }
+
+    /// Close any open menu.
+    pub fn dismiss_popups(&mut self) {
+        if let Some(mut grab) = self.popup_grab.take() {
+            if !grab.has_ended() {
+                grab.ungrab(PopupUngrabStrategy::All);
+            }
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Make the focused window the active one and give it the keyboard.
+    fn update_focus(&mut self) {
+        let focused = self.strip.focused().cloned();
+        for window in self.strip.items() {
+            window.set_activated(Some(window) == focused.as_ref());
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_pending_configure();
+            }
+        }
+
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+        }
+        let surface = focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
+        if let Some(grab) = &self.popup_grab {
+            let root = grab
+                .current_grab()
+                .and_then(|s| self.root_window_surface(&s));
+            if root == surface {
+                // The menu has the keyboard until it closes.
+                return;
+            }
+            self.dismiss_popups();
+        }
+        if self.keyboard.current_focus() != surface {
+            let keyboard = self.keyboard.clone();
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// The window surface that a popup, or the window itself, belongs to.
+    fn root_window_surface(&self, surface: &WlSurface) -> Option<WlSurface> {
+        match self.popups.find_popup(surface) {
+            Some(popup) => smithay::desktop::find_popup_root_surface(&popup).ok(),
+            None => Some(surface.clone()),
+        }
+    }
+
+    /// Run after every batch of events: tidy up, draw if needed, and send
+    /// everything to clients.
+    pub fn after_dispatch(&mut self) {
+        self.popups.cleanup();
+        self.update_focus();
+        self.draw_if_needed();
+        if let Err(err) = self.display.flush_clients() {
+            warn!(%err, "could not flush clients");
+        }
+    }
+
+    fn draw_if_needed(&mut self) {
+        if self.frame_pending || !(self.needs_redraw || self.strip.is_settling()) {
+            return;
+        }
+        // Taken out so the backend can borrow the rest of the state.
+        let Some(mut backend) = self.backend.take() else {
+            return;
+        };
+        self.needs_redraw = false;
+        let now = self.now();
+        self.strip.tick(now);
+        let drawn = backend.draw(self);
+        self.backend = Some(backend);
+        match drawn {
+            Ok(true) => self.send_visible_frames(),
+            Ok(false) => {}
+            Err(err) => {
+                warn!(%err, "could not draw a frame");
+                self.needs_redraw = true;
+                self.wait_one_frame();
+            }
+        }
+    }
+
+    /// Hold off drawing for one refresh, for when the display will not tell us.
+    pub fn wait_one_frame(&mut self) {
+        let refresh = self
+            .output
+            .as_ref()
+            .and_then(|o| o.current_mode())
+            .map_or(60_000, |mode| mode.refresh.max(1_000));
+        let frame = Duration::from_secs_f64(1_000.0 / f64::from(refresh));
+        let timer = self
+            .loop_handle
+            .insert_source(Timer::from_duration(frame), |_, _, app| {
+                app.frame_pending = false;
+                TimeoutAction::Drop
+            });
+        self.frame_pending = timer.is_ok();
+    }
+
+    /// Tell windows on screen that it is time to draw their next frame.
+    fn send_visible_frames(&self) {
+        let Some(output) = &self.output else { return };
+        let now = self.now();
+        for (window, _) in self.strip.visible() {
+            window.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            smithay::desktop::utils::send_frames_surface_tree(
+                surface,
+                output,
+                now,
+                None,
+                |_, _| Some(output.clone()),
+            );
+        }
+    }
+
+    fn send_hidden_frames(&self) {
+        let Some(output) = &self.output else { return };
+        let now = self.now();
+        for window in self.strip.items() {
+            window.send_frame(output, now, Some(HIDDEN_FRAME_INTERVAL / 2), |_, _| None);
+        }
+    }
+
+    /// Start a program as a client of this compositor.
+    pub fn spawn(&self, command: &str) {
+        let child = Command::new("/bin/sh")
+            .args(["-c", command])
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("XDG_CURRENT_DESKTOP", "tapwm")
+            .env_remove("DISPLAY")
+            .spawn();
+        match child {
+            // Wait on a thread so finished programs do not linger as zombies.
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(err) => warn!(command, %err, "could not start program"),
+        }
+    }
+
+    pub fn quit(&self) {
+        self.loop_signal.stop();
+    }
+}
+
+/// `Display::dispatch_clients` needs `&mut Display`, which calloop only hands
+/// out through an unsafe call.
+#[allow(unsafe_code)]
+fn dispatch_clients(
+    display: &mut smithay::reexports::calloop::generic::NoIoDrop<Display<App>>,
+    app: &mut App,
+) -> std::io::Result<()> {
+    // SAFETY: the display is not dropped here, only dispatched.
+    unsafe { display.get_mut() }.dispatch_clients(app)?;
+    Ok(())
+}
+
+/// Whether the window has been told its size yet.
+fn is_configured(window: &Window) -> bool {
+    window
+        .toplevel()
+        .is_some_and(|toplevel| toplevel.is_initial_configure_sent())
+}
+
+/// Ask a window to fill the screen.
+pub fn configure_size(window: &Window, size: Size<i32, Logical>) {
+    if let Some(toplevel) = window.toplevel() {
+        toplevel.with_pending_state(|state| {
+            state.size = Some(size);
+            state.bounds = Some(size);
+            state.states.set(xdg_toplevel::State::Maximized);
+        });
+        toplevel.send_pending_configure();
+    }
+}
+
+/// Use 2x on high-density panels, which includes every Surface.
+fn default_scale(millimetres: Size<i32, smithay::utils::Raw>, pixels: Size<i32, Physical>) -> i32 {
+    if millimetres.w <= 0 {
+        return 1;
+    }
+    let dpi = f64::from(pixels.w) * 25.4 / f64::from(millimetres.w);
+    if dpi >= 180.0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Physical properties for a screen that is not a real monitor.
+pub fn virtual_output() -> PhysicalProperties {
+    PhysicalProperties {
+        size: (0, 0).into(),
+        subpixel: Subpixel::Unknown,
+        make: "tapwm".into(),
+        model: "virtual".into(),
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_pro_panel_is_scaled() {
+        assert_eq!(default_scale((260, 173).into(), (2736, 1824).into()), 2);
+        assert_eq!(default_scale((527, 296).into(), (1920, 1080).into()), 1);
+        assert_eq!(default_scale((0, 0).into(), (1920, 1080).into()), 1);
+    }
+}

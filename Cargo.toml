@@ -1,0 +1,39 @@
+[package]
+name = "tapwm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A touch-first scrolling Wayland compositor for Linux tablets"
+repository = "https://github.com/flaveraid/tapwm"
+publish = false
+
+[dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dependencies.smithay]
+version = "0.7.1"
+default-features = false
+features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_winit",
+    "desktop",
+    "renderer_gl",
+    "renderer_pixman",
+    "wayland_frontend",
+]
+
+[dev-dependencies]
+tempfile = "3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+debug = "line-tables-only"

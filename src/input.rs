@@ -1,0 +1,413 @@
+//! Routes input from any backend to gestures, shortcuts or the focused app.
+
+use std::time::Duration;
+
+use smithay::{
+    backend::{
+        input::{
+            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+            KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+            TouchEvent, TouchSlot,
+        },
+        session::Session,
+    },
+    input::{
+        keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
+        touch::{DownEvent, MotionEvent as TouchMotion, UpEvent},
+    },
+    reexports::wayland_server::Resource,
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+use tracing::warn;
+
+use crate::{backend::Backend, gesture::Action, state::App};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shortcut {
+    MoveFocus(isize),
+    CloseWindow,
+    Terminal,
+    Quit,
+    SwitchVt(i32),
+    /// Release of a key whose press was a shortcut.
+    Nothing,
+}
+
+impl App {
+    pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let size = self.output_size();
+        match event {
+            InputEvent::Keyboard { event } => {
+                self.key(event.key_code(), event.state(), event.time_msec());
+            }
+            InputEvent::PointerMotion { event } => {
+                let limit = (f64::from(size.w) - 1.0, f64::from(size.h) - 1.0);
+                let mut pos = self.pointer.current_location() + event.delta();
+                pos.x = pos.x.clamp(0.0, limit.0.max(0.0));
+                pos.y = pos.y.clamp(0.0, limit.1.max(0.0));
+                let under = self.surface_under(pos);
+                let pointer = self.pointer.clone();
+                pointer.relative_motion(
+                    self,
+                    under,
+                    &RelativeMotionEvent {
+                        delta: event.delta(),
+                        delta_unaccel: event.delta_unaccel(),
+                        utime: event.time(),
+                    },
+                );
+                self.pointer_moved(pos, event.time_msec());
+            }
+            InputEvent::PointerMotionAbsolute { event } => {
+                self.pointer_moved(event.position_transformed(size), event.time_msec());
+            }
+            InputEvent::PointerButton { event } => {
+                let pointer = self.pointer.clone();
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: event.button_code(),
+                        state: event.state(),
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                    },
+                );
+                pointer.frame(self);
+                if event.state() == ButtonState::Pressed {
+                    self.show_cursor(true);
+                }
+            }
+            InputEvent::PointerAxis { event } => {
+                let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
+                for axis in [Axis::Horizontal, Axis::Vertical] {
+                    let steps = event.amount_v120(axis);
+                    // Wheels report steps; one step is about 15 pixels.
+                    let amount = event
+                        .amount(axis)
+                        .unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0);
+                    if amount != 0.0 {
+                        frame = frame.value(axis, amount);
+                        if let Some(steps) = steps {
+                            frame = frame.v120(axis, steps as i32);
+                        }
+                    } else if event.source() == AxisSource::Finger {
+                        frame = frame.stop(axis);
+                    }
+                }
+                let pointer = self.pointer.clone();
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+            InputEvent::TouchDown { event } => {
+                let pos = event.position_transformed(size);
+                self.touch_down(event.slot(), pos, micros(event.time()));
+            }
+            InputEvent::TouchMotion { event } => {
+                let pos = event.position_transformed(size);
+                self.touch_motion(event.slot(), pos, micros(event.time()));
+            }
+            InputEvent::TouchUp { event } => self.touch_up(event.slot(), micros(event.time())),
+            InputEvent::TouchFrame { .. } => self.touch_frame(),
+            InputEvent::TouchCancel { .. } => self.touch_cancelled(),
+            _ => {}
+        }
+    }
+
+    fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
+        let under = self.surface_under(pos);
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.show_cursor(true);
+    }
+
+    fn show_cursor(&mut self, visible: bool) {
+        if visible || self.cursor.visible {
+            self.needs_redraw = true;
+        }
+        self.cursor.visible = visible;
+    }
+
+    pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.show_cursor(false);
+        match self.recognizer.down(slot, (pos.x, pos.y)) {
+            Action::Forward => {
+                let under = self.surface_under(pos);
+                self.dismiss_popups_outside(under.as_ref().map(|(surface, _)| surface));
+                let touch = self.touch.clone();
+                touch.down(
+                    self,
+                    under,
+                    &DownEvent {
+                        slot,
+                        location: pos,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: millis(time),
+                    },
+                );
+            }
+            Action::TakeOver => self.cancel_app_touches(slot, time),
+            action => self.swipe(action),
+        }
+    }
+
+    pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        match self.recognizer.motion(slot, (pos.x, pos.y), time) {
+            Action::Forward => self.forward_motion(slot, pos, time),
+            action => self.swipe(action),
+        }
+    }
+
+    pub fn touch_up(&mut self, slot: TouchSlot, time: Duration) {
+        match self.recognizer.up(slot, time) {
+            Action::Forward => {
+                let touch = self.touch.clone();
+                touch.up(
+                    self,
+                    &UpEvent {
+                        slot,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: millis(time),
+                    },
+                );
+            }
+            action => self.swipe(action),
+        }
+    }
+
+    pub fn touch_frame(&mut self) {
+        let touch = self.touch.clone();
+        touch.frame(self);
+    }
+
+    /// The touch device gave up on its current touches or went away.
+    pub fn touch_cancelled(&mut self) {
+        let time = self.now();
+        self.nudge_app_touches(None, time);
+        let touch = self.touch.clone();
+        touch.cancel(self);
+        let action = self.recognizer.reset();
+        self.swipe(action);
+    }
+
+    fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        let under = self.surface_under(pos);
+        let touch = self.touch.clone();
+        touch.motion(
+            self,
+            under,
+            &TouchMotion {
+                slot,
+                location: pos,
+                time: millis(time),
+            },
+        );
+    }
+
+    /// The compositor took over, so the app must forget its touches. Without
+    /// this, a button under the first finger would count as pressed.
+    fn cancel_app_touches(&mut self, newest: TouchSlot, time: Duration) {
+        self.nudge_app_touches(Some(newest), time);
+        let touch = self.touch.clone();
+        touch.cancel(self);
+    }
+
+    /// Repeat each finger's last position to the app.
+    ///
+    /// Smithay 0.7 skips `cancel` for fingers with no event since the last
+    /// frame, which is the usual case when a finger is resting. This makes sure
+    /// each one has an event pending.
+    fn nudge_app_touches(&mut self, except: Option<TouchSlot>, time: Duration) {
+        let fingers: Vec<_> = self
+            .recognizer
+            .fingers()
+            .filter(|(slot, _)| Some(*slot) != except)
+            .collect();
+        for (slot, pos) in fingers {
+            self.forward_motion(slot, pos.into(), time);
+        }
+    }
+
+    fn swipe(&mut self, action: Action) {
+        let now = self.now();
+        match action {
+            Action::SwipeBegin => {
+                self.dismiss_popups();
+                self.strip.drag_begin();
+            }
+            Action::SwipeUpdate(dx) => self.strip.drag_to(dx),
+            Action::SwipeEnd(velocity) => self.strip.drag_end(velocity, now),
+            Action::SwipeCancel => self.strip.drag_cancel(now),
+            Action::Swallow | Action::Forward | Action::TakeOver => return,
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Touching anything that is not part of the app with an open menu closes
+    /// the menu. Smithay does this for the mouse but not for touch. Touches
+    /// inside the app are left for the app to handle.
+    fn dismiss_popups_outside(
+        &mut self,
+        touched: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    ) {
+        let menu = self
+            .popup_grab
+            .as_ref()
+            .and_then(|grab| grab.current_grab());
+        let Some(menu) = menu else { return };
+        if !touched.is_some_and(|surface| surface.id().same_client_as(&menu.id())) {
+            self.dismiss_popups();
+        }
+    }
+
+    fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+        let nested = matches!(self.backend, Some(Backend::Winit(_)));
+        let keyboard = self.keyboard.clone();
+        let shortcut = keyboard.input(
+            self,
+            code,
+            state,
+            SERIAL_COUNTER.next_serial(),
+            time,
+            |app, modifiers, key| {
+                if state == KeyState::Released {
+                    return match app.suppressed_keys.iter().position(|k| *k == code) {
+                        Some(index) => {
+                            app.suppressed_keys.swap_remove(index);
+                            FilterResult::Intercept(Shortcut::Nothing)
+                        }
+                        None => FilterResult::Forward,
+                    };
+                }
+                let plain = key.raw_latin_sym_or_raw_current_sym();
+                match shortcut(modifiers, key.modified_sym(), plain, nested) {
+                    Some(shortcut) => {
+                        app.suppressed_keys.push(code);
+                        FilterResult::Intercept(shortcut)
+                    }
+                    None => FilterResult::Forward,
+                }
+            },
+        );
+        if let Some(shortcut) = shortcut {
+            self.run_shortcut(shortcut);
+        }
+    }
+
+    fn run_shortcut(&mut self, shortcut: Shortcut) {
+        match shortcut {
+            Shortcut::MoveFocus(step) => self.move_focus(step),
+            Shortcut::CloseWindow => {
+                if let Some(toplevel) = self.strip.focused().and_then(|w| w.toplevel()) {
+                    toplevel.send_close();
+                }
+            }
+            Shortcut::Terminal => {
+                let terminal = self.options.terminal.clone();
+                self.spawn(terminal.as_deref().unwrap_or("foot"));
+            }
+            Shortcut::Quit => self.quit(),
+            Shortcut::SwitchVt(vt) => {
+                if let Some(Backend::Tty(tty)) = &mut self.backend {
+                    if let Err(err) = tty.session.change_vt(vt) {
+                        warn!(%err, vt, "could not switch virtual terminal");
+                    }
+                }
+            }
+            Shortcut::Nothing => {}
+        }
+    }
+}
+
+/// Look up a key press. The main modifier is Super, or Alt when running in a
+/// window, because the host desktop usually keeps Super for itself.
+fn shortcut(
+    modifiers: &ModifiersState,
+    modified: Keysym,
+    plain: Option<Keysym>,
+    nested: bool,
+) -> Option<Shortcut> {
+    // xkb turns Ctrl+Alt+F1 to F12 into these.
+    let vt = modified.raw().wrapping_sub(keysyms::KEY_XF86Switch_VT_1);
+    if vt < 12 {
+        return Some(Shortcut::SwitchVt(vt as i32 + 1));
+    }
+    let main = if nested {
+        modifiers.alt
+    } else {
+        modifiers.logo
+    };
+    if !main {
+        return None;
+    }
+    match plain? {
+        Keysym::Left => Some(Shortcut::MoveFocus(-1)),
+        Keysym::Right => Some(Shortcut::MoveFocus(1)),
+        Keysym::Return => Some(Shortcut::Terminal),
+        Keysym::q => Some(Shortcut::CloseWindow),
+        Keysym::e if modifiers.shift => Some(Shortcut::Quit),
+        _ => None,
+    }
+}
+
+fn micros(time: u64) -> Duration {
+    Duration::from_micros(time)
+}
+
+/// Wayland timestamps are 32-bit milliseconds and are allowed to wrap.
+fn millis(time: Duration) -> u32 {
+    time.as_millis() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: ModifiersState = ModifiersState {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        caps_lock: false,
+        logo: false,
+        num_lock: false,
+        iso_level3_shift: false,
+        iso_level5_shift: false,
+        serialized: smithay::input::keyboard::SerializedMods {
+            depressed: 0,
+            latched: 0,
+            locked: 0,
+            layout_effective: 0,
+        },
+    };
+
+    #[test]
+    fn super_drives_shortcuts_on_the_tablet_and_alt_when_nested() {
+        let logo = ModifiersState { logo: true, ..NONE };
+        let alt = ModifiersState { alt: true, ..NONE };
+        let left =
+            |m: &ModifiersState, nested| shortcut(m, Keysym::Left, Some(Keysym::Left), nested);
+        assert_eq!(left(&logo, false), Some(Shortcut::MoveFocus(-1)));
+        assert_eq!(left(&alt, false), None);
+        assert_eq!(left(&alt, true), Some(Shortcut::MoveFocus(-1)));
+        assert_eq!(left(&NONE, false), None);
+    }
+
+    #[test]
+    fn vt_switch_keys_are_recognised() {
+        let key = Keysym::new(keysyms::KEY_XF86Switch_VT_3);
+        assert_eq!(
+            shortcut(&NONE, key, None, false),
+            Some(Shortcut::SwitchVt(3))
+        );
+        assert_eq!(shortcut(&NONE, Keysym::a, Some(Keysym::a), false), None);
+    }
+}
