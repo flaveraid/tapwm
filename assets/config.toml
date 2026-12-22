@@ -2,7 +2,7 @@
 #
 # Copy this file to ~/.config/tapwm/config.toml and change what you like. Anything
 # you leave out keeps its default. tapwm notices when you save the file, so there
-# is no need to restart it (except for scale and startup).
+# is no need to restart it (except for scale, startup and ignore-keyboards).
 
 terminal = "foot"
 launcher = "fuzzel"

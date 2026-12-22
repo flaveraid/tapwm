@@ -8,7 +8,7 @@ or right with three fingers to move along it, or up to put two of them side by s
 
 ## Build
 
-Install Rust and the development libraries. On Fedora:
+Install Rust 1.85 or newer and the development libraries. On Fedora:
 
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
@@ -16,12 +16,14 @@ sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel
 ```
 
-`systemd-devel` is only there for `libudev`. On a distro without systemd, use its
-`eudev` or `libudev` package.
+`systemd-devel` is only there for `libudev`. tapwm does not need systemd; see
+[Without systemd](#without-systemd) for Alpine and Void.
 
 ```sh
 cargo build --release
 ```
+
+This builds `target/release/tapwm` and `target/release/tapboard`, the on-screen keyboard.
 
 ## Try it on your desktop
 
@@ -36,7 +38,7 @@ desktop does not claim three-finger swipes itself. Otherwise use the shortcuts.
 
 ## Run it on the tablet
 
-There is no touch gesture to quit yet, so attach the keyboard again for that.
+By default no touch gesture quits tapwm, so attach the keyboard again for that.
 
 1. Press Ctrl+Alt+F3 for a text console and log in.
 2. Run `./target/release/tapwm -e foot -e foot`.
@@ -52,6 +54,54 @@ If something goes wrong, run it with a log and look at `tapwm.log`:
 TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 ```
 
+## Without systemd
+
+tapwm has been tried in a virtual machine on Alpine (OpenRC, musl, seatd) and on Void
+(runit, glibc, elogind). For the touchscreen of a Surface you still need a kernel with
+the linux-surface patches.
+
+It needs three things that systemd would otherwise take care of:
+
+- `udev`, to find the screen and input devices. eudev will do.
+- `seatd` or `elogind`, to open them without being root.
+- `XDG_RUNTIME_DIR`. elogind sets it when you log in. With seatd, do that yourself.
+
+### Alpine
+
+```sh
+apk add cargo gcc musl-dev pkgconf wayland-dev libinput-dev libseat-dev eudev-dev \
+    mesa-dev libxkbcommon-dev libdrm-dev pixman-dev \
+    eudev udev-init-scripts-openrc seatd seatd-openrc dbus \
+    mesa-dri-gallium mesa-egl mesa-gbm font-dejavu foot fuzzel
+for service in udev udev-trigger udev-settle; do rc-update add $service sysinit; done
+rc-update add udev-postmount default
+rc-update add seatd default
+adduser YOUR_NAME seat
+```
+
+Add this to `~/.profile`, then restart:
+
+```sh
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+    export XDG_RUNTIME_DIR=/tmp/runtime-$(id -u)
+    mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+fi
+```
+
+### Void
+
+```sh
+xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel \
+    eudev-libudev-devel libgbm-devel MesaLib-devel libxkbcommon-devel libdrm-devel \
+    pixman-devel eudev elogind dbus mesa-dri dejavu-fonts-ttf foot fuzzel
+ln -s /etc/sv/dbus /etc/sv/elogind /var/service/
+```
+
+Log out and in again before you start tapwm.
+
+On both, start it with `dbus-run-session -- ./target/release/tapwm` if you use programs
+that need D-Bus, such as notifications.
+
 ## Controls
 
 | Input | Action |
@@ -59,7 +109,7 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe down | Close the window |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
-| Drag the separator between two windows | Resize them |
+| Drag the line between two windows, or its handle | Resize them |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
@@ -83,23 +133,30 @@ command-line options.
 
 ## Settings
 
-Gestures, regions of the screen with their own gestures, touchpad options such as
-natural scrolling, and programs to start are set in `~/.config/tapwm/config.toml`. Start from the defaults, which explain every
-setting:
+Settings are in `~/.config/tapwm/config.toml`:
+
+- gestures, and regions of the screen with gestures of their own
+- touchpad options, such as natural scrolling, tapping and speeds
+- the width of the line between two windows
+- the terminal, launcher and on-screen keyboard, and programs to start along with tapwm
+- commands to run when the keyboard is attached or detached
+
+Start from the defaults, which explain every setting:
 
 ```sh
 mkdir -p ~/.config/tapwm
 ./target/release/tapwm --print-config > ~/.config/tapwm/config.toml
 ```
 
-tapwm picks up changes when you save the file. It skips entries with mistakes, and
+tapwm picks up changes when you save the file, except for `scale`, `startup` and
+`ignore-keyboards`, which need a restart. It skips entries with mistakes, and
 `tapwm --check-config` explains what is wrong with them.
 
 ## What tapwm leaves to other programs
 
 tapwm handles the screen, input, gestures and window placement. Launchers, panels,
 on-screen keyboards and notifications are separate programs that connect through the
-layer-shell protocol. Panels can list, switch and close windows through the
+layer-shell protocol. On-screen keyboards type through the virtual-keyboard protocol. Panels can list, switch and close windows through the
 wlr-foreign-toplevel-management protocol.
 
 The wallpaper is a separate program too, and without one the background is dark gray.
@@ -121,8 +178,15 @@ Some tablets report a second keyboard that does not exist. So when one keyboard 
 detached, tapwm ignores any others until you type a letter on them. If you use an
 external keyboard as well, press a letter on it to close the on-screen one.
 
-To see gestures, keyboard changes and other events as they happen, set `event-command`
-in the settings file. The comment there shows how to turn them into notifications.
+## Seeing what happens
+
+To see gestures, keyboard changes and other events as they happen, set `event-command`.
+With `mako` and `notify-send` installed, this shows them as notifications:
+
+```toml
+startup = ["mako"]
+event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
+```
 
 ## Not there yet
 

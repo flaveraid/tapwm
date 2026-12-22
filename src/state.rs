@@ -156,7 +156,12 @@ impl App {
         let dh = display.handle();
         let loop_handle = event_loop.handle();
 
-        let socket = ListeningSocketSource::new_auto()?;
+        let socket = ListeningSocketSource::new_auto().map_err(|err| {
+            format!(
+                "{err}. It has to be a directory only you can access, which systemd-logind \
+                 and elogind create at login. Without them, see the README."
+            )
+        })?;
         let socket_name = socket.socket_name().to_os_string();
         info!(socket = ?socket_name, "listening");
         loop_handle.insert_source(socket, |stream, _, app| {
