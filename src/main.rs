@@ -19,7 +19,6 @@ Usage: tapwm [OPTIONS]
       --print-config        Print the default settings file
       --check-config        Check the settings file for mistakes
       --scale <N>           Output scale, a whole number
-      --wallpaper <FILE>    JPEG or PNG shown behind the windows
       --terminal <COMMAND>  Program for the terminal shortcut [default: foot]
   -h, --help                Show this help
   -V, --version             Show the version
@@ -52,7 +51,6 @@ struct Args {
     backend: BackendChoice,
     scale: Option<i32>,
     terminal: Option<String>,
-    wallpaper: Option<PathBuf>,
     config: Option<PathBuf>,
     check_config: bool,
 }
@@ -64,7 +62,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         backend: BackendChoice::Auto,
         scale: None,
         terminal: None,
-        wallpaper: None,
         config: None,
         check_config: false,
     };
@@ -74,7 +71,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         match arg.as_str() {
             "-e" | "--exec" => parsed.exec.push(value()?),
             "--terminal" => parsed.terminal = Some(value()?),
-            "--wallpaper" => parsed.wallpaper = Some(value()?.into()),
             "-c" | "--config" => parsed.config = Some(value()?.into()),
             "--check-config" => parsed.check_config = true,
             "--print-config" => {
@@ -119,12 +115,10 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let options = Options {
         scale: args.scale,
         terminal: args.terminal,
-        wallpaper: args.wallpaper,
     };
     let mut app = App::new(&event_loop, options)?;
-    match args.config.or_else(config::default_path) {
-        Some(path) => app.watch_config(path),
-        None => app.load_wallpaper(),
+    if let Some(path) = args.config.or_else(config::default_path) {
+        app.watch_config(path);
     }
 
     let on_desktop =
@@ -135,7 +129,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         BackendChoice::Tty | BackendChoice::Auto => backend::tty::init(&mut app)?,
     }
 
-    for command in &args.exec {
+    for command in app.config.startup.iter().chain(&args.exec) {
         app.spawn(command);
     }
     event_loop.run(None, &mut app, App::after_dispatch)?;

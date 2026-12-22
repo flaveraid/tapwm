@@ -2,13 +2,16 @@
 #
 # Copy this file to ~/.config/tapwm/config.toml and change what you like. Anything
 # you leave out keeps its default. tapwm notices when you save the file, so there
-# is no need to restart it (except for scale).
+# is no need to restart it (except for scale and startup).
 
 terminal = "foot"
 launcher = "fuzzel"
 
-# wallpaper = "~/Pictures/beach.jpg"   # JPEG or PNG
-# scale = 2                            # normally chosen to suit the screen
+# Programs to start along with tapwm, such as a wallpaper or a panel.
+# startup = ["swaybg -m fill -i ~/Pictures/beach.jpg"]
+startup = []
+
+# scale = 2    # normally chosen to suit the screen
 
 # How close to the edge an edge swipe has to start, in logical pixels.
 edge-size = 20

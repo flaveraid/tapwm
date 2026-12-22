@@ -8,7 +8,6 @@ repository = "https://github.com/flaveraid/tapwm"
 publish = false
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 tracing = "0.1"
@@ -38,10 +37,6 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [lints.rust]
 unsafe_code = "deny"
-
-# Decoding the wallpaper takes seconds without this.
-[profile.dev.package."*"]
-opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"

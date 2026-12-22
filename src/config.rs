@@ -139,7 +139,8 @@ impl Gestures {
 pub struct Config {
     pub terminal: String,
     pub launcher: String,
-    pub wallpaper: Option<PathBuf>,
+    /// Programs to start along with tapwm.
+    pub startup: Vec<String>,
     pub scale: Option<i32>,
     pub gestures: Gestures,
 }
@@ -149,7 +150,9 @@ pub struct Config {
 struct File {
     terminal: Option<String>,
     launcher: Option<String>,
-    wallpaper: Option<String>,
+    startup: Option<Vec<String>>,
+    /// No longer used. Accepted so that an older file still works.
+    wallpaper: Option<toml::Value>,
     scale: Option<i32>,
     edge_size: Option<f64>,
     #[serde(default)]
@@ -189,7 +192,7 @@ impl Default for Config {
         let mut config = Self {
             terminal: String::new(),
             launcher: String::new(),
-            wallpaper: None,
+            startup: Vec::new(),
             scale: None,
             gestures: Gestures::default(),
         };
@@ -222,7 +225,16 @@ impl Config {
         if let Some(launcher) = file.launcher {
             self.launcher = launcher;
         }
-        self.wallpaper = file.wallpaper.map(|path| expand_home(&path));
+        if let Some(startup) = file.startup {
+            self.startup = startup;
+        }
+        if file.wallpaper.is_some() {
+            problems.push(
+                "wallpaper is now up to a separate program, for example \
+                 startup = [\"swaybg -m fill -i ~/picture.jpg\"]"
+                    .into(),
+            );
+        }
         match file.scale {
             Some(scale) if !(1..=8).contains(&scale) => {
                 problems.push(format!("scale must be from 1 to 8, not {scale}"));
@@ -315,13 +327,6 @@ impl RawGesture {
             _ => return Err("needs either an action or a command to run".into()),
         };
         Ok((self.fingers, trigger, place, command))
-    }
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
-        _ => path.into(),
     }
 }
 
@@ -454,6 +459,7 @@ mod tests {
                 "[[region]]\nname='r'\nx=50\ny=0\nwidth=60\nheight=5",
                 "does not fit",
             ),
+            ("wallpaper = 'a.jpg'", "swaybg"),
             ("scale = 0", "from 1 to 8"),
             ("edge-size = 0", "from 1 to 200"),
             ("teminal = 'foot'", "unknown field"),

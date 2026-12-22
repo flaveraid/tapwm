@@ -20,21 +20,19 @@ use smithay::{
     wayland::{compositor::with_states, shell::wlr_layer::Layer},
 };
 
-use tracing::warn;
-
 use crate::{
     layers::{ABOVE, BELOW},
     state::App,
 };
 
-/// Shown between windows when there is no wallpaper.
-pub const BACKGROUND: Color32F = Color32F::new(0.09, 0.10, 0.13, 1.0);
+/// Shown where nothing else draws. Wallpaper is up to a separate program.
+pub const BACKGROUND: Color32F = Color32F::new(0.12, 0.12, 0.12, 1.0);
 
 render_elements! {
     /// Anything tapwm can put on screen.
     pub Drawable<R> where R: ImportAll + ImportMem;
     Surface = WaylandSurfaceRenderElement<R>,
-    Picture = MemoryRenderBufferRenderElement<R>,
+    Pointer = MemoryRenderBufferRenderElement<R>,
 }
 
 /// Everything on screen, topmost first.
@@ -64,13 +62,6 @@ where
         elements.extend(window.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
     }
     layers(&mut elements, renderer, &BELOW);
-    // Drawn last, so it is behind everything and stays put during a swipe.
-    if let Some(wallpaper) = &app.wallpaper {
-        match wallpaper.element(renderer, app.output_size()) {
-            Ok(element) => elements.push(element.into()),
-            Err(err) => warn!(%err, "could not draw the wallpaper"),
-        }
-    }
     elements
 }
 

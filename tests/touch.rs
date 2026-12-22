@@ -16,7 +16,6 @@ use std::{
 use smithay::{backend::input::TouchSlot, reexports::calloop::EventLoop};
 use tapwm::{
     backend::{self, Backend},
-    wallpaper::Wallpaper,
     App, Options,
 };
 use wayland_client::{
@@ -57,6 +56,8 @@ enum Kind {
     Launcher,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
+    /// Fills the screen, below everything.
+    Wallpaper,
 }
 
 struct Client {
@@ -150,6 +151,7 @@ fn run_client(
         xdg.get_toplevel(&qh, ());
     } else {
         let (layer, edge, height) = match kind {
+            Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             _ => (Layer::Top, Anchor::Top, 40),
         };
@@ -159,6 +161,7 @@ fn run_client(
         layer.set_size(0, height);
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
+            Kind::Wallpaper => layer.set_exclusive_zone(-1),
             _ => layer.set_exclusive_zone(height as i32),
         }
     }
@@ -615,36 +618,15 @@ fn slow_swipe_with_a_finger_dropping_out_keeps_hold() {
 }
 
 #[test]
-fn wallpaper_shows_between_windows_and_when_empty() {
-    for scale in [1, 2] {
-        let mut rig = Rig::new(scale);
-        // Left half white, right half blue, and a different shape and size from
-        // the screen.
-        let picture = image::RgbImage::from_fn(300, 100, |x, _| {
-            image::Rgb(if x < 150 {
-                [255, 255, 255]
-            } else {
-                [0, 0, 255]
-            })
-        });
-        rig.app.wallpaper = Some(Wallpaper::new(picture.into()));
-        rig.app.needs_redraw = true;
-        rig.until("the wallpaper", |rig| {
-            let row = rig.row();
-            let half = WIDTH as usize / 2;
-            row[..half - 4].iter().all(|c| *c == 0x00ff_ffff)
-                && row[half + 4..].iter().all(|c| *c == BLUE)
-        });
-    }
-
+fn background_program_draws_behind_the_windows() {
     let mut rig = Rig::new(1);
-    let white = image::RgbImage::from_pixel(8, 8, image::Rgb([255; 3]));
-    rig.app.wallpaper = Some(Wallpaper::new(white.into()));
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.colors() == [BLUE]);
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.three_finger_drag(300.0);
     rig.until("the wallpaper in the gap", |rig| {
-        rig.colors() == [RED, 0x00ff_ffff, GREEN]
+        rig.colors() == [RED, BLUE, GREEN]
     });
 }
 

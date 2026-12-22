@@ -74,7 +74,7 @@ command-line options.
 
 ## Settings
 
-Gestures, regions of the screen with their own gestures, programs and the wallpaper
+Gestures, regions of the screen with their own gestures, and programs to start
 are set in `~/.config/tapwm/config.toml`. Start from the defaults, which explain every
 setting:
 
@@ -90,8 +90,13 @@ tapwm picks up changes when you save the file. It skips entries with mistakes, a
 
 tapwm handles the screen, input, gestures and window placement. Launchers, panels,
 on-screen keyboards and notifications are separate programs that connect through the
-layer-shell protocol. The built-in wallpaper is a fallback: a wallpaper program such as
-`swaybg` draws over it.
+layer-shell protocol. The same goes for the
+wallpaper, and without one the background is dark gray. To start `swaybg` along with
+tapwm, add this to the settings file:
+
+```toml
+startup = ["swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg"]
+```
 
 ## Not there yet
 
@@ -111,7 +116,6 @@ layer-shell protocol. The built-in wallpaper is a fallback: a wallpaper program 
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/render.rs` | What to draw |
-| `src/wallpaper.rs` | The picture behind the windows |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and

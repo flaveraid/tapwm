@@ -56,7 +56,6 @@ use crate::{
     layers::{ABOVE, BELOW},
     render::Cursor,
     strip::Strip,
-    wallpaper::Wallpaper,
 };
 
 /// Space between neighbouring windows, seen only while swiping.
@@ -72,7 +71,6 @@ pub struct Options {
     pub scale: Option<i32>,
     /// Program started by the terminal shortcut and gesture.
     pub terminal: Option<String>,
-    pub wallpaper: Option<PathBuf>,
 }
 
 pub struct App {
@@ -123,8 +121,6 @@ pub struct App {
     pub recognizer: Recognizer<TouchSlot>,
     /// Runs out when fingers have been held back from the app for too long.
     pub hold_timer: Option<RegistrationToken>,
-    /// `None` shows a plain background.
-    pub wallpaper: Option<Wallpaper>,
     pub cursor: Cursor,
     pub cursor_status: CursorImageStatus,
     /// Keys whose press was a shortcut, so the release is not sent to the app.
@@ -208,7 +204,6 @@ impl App {
             keyboard,
             pointer,
             touch,
-            wallpaper: None,
             cursor: Cursor::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
@@ -286,7 +281,6 @@ impl App {
     pub fn watch_config(&mut self, path: PathBuf) {
         self.config_file = Some(ConfigFile::new(path));
         self.reload_config();
-        self.load_wallpaper();
     }
 
     fn reload_config(&mut self) {
@@ -307,20 +301,7 @@ impl App {
         }
         info!(path = ?file.path(), "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
-        let old = std::mem::replace(&mut self.config, config);
-        if old.wallpaper != self.config.wallpaper {
-            self.load_wallpaper();
-        }
-    }
-
-    pub fn load_wallpaper(&mut self) {
-        let path = self
-            .options
-            .wallpaper
-            .as_ref()
-            .or(self.config.wallpaper.as_ref());
-        self.wallpaper = Wallpaper::load(path.map(PathBuf::as_path));
-        self.needs_redraw = true;
+        self.config = config;
     }
 
     /// Screen size in logical pixels.
