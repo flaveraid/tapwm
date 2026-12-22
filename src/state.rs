@@ -1,5 +1,6 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
+use std::collections::HashSet;
 use std::{error::Error, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
 use smithay::{
@@ -107,6 +108,10 @@ pub struct App {
     /// What is dragging the separator, and how far from its centre it is.
     pub separator_drag: Option<(Holder, f64)>,
     pub keyboards: Keyboards,
+    /// Programs that can type, which makes them on-screen keyboards.
+    pub typing_clients: HashSet<ClientId>,
+    /// Fingers that landed on an on-screen keyboard, and where they are now.
+    pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
 
     pub compositor_state: CompositorState,
@@ -193,6 +198,8 @@ impl App {
             focused_layer: None,
             separator_drag: None,
             keyboards: Keyboards::default(),
+            typing_clients: HashSet::new(),
+            typing_fingers: Vec::new(),
             toplevels: Toplevels::default(),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),
             loop_handle,

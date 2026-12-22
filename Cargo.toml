@@ -1,3 +1,7 @@
+[workspace]
+members = ["tapboard"]
+default-members = [".", "tapboard"]
+
 [package]
 name = "tapwm"
 version = "0.1.0"
@@ -30,6 +34,7 @@ features = [
 ]
 
 [dev-dependencies]
+tapboard = { path = "tapboard" }
 tempfile = "3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }

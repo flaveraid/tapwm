@@ -6,7 +6,9 @@
 
 use std::{
     collections::HashSet,
+    ffi::OsString,
     os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Child, Command},
     time::Duration,
 };
@@ -36,6 +38,15 @@ pub struct Keyboards {
     attached: Option<bool>,
     timer: Option<RegistrationToken>,
     on_screen: Option<Child>,
+}
+
+/// Where to look for programs. This adds tapwm's own directory, so that it finds
+/// tapboard without either of them being installed.
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    let own = std::env::current_exe().ok();
+    let own = own.as_deref().and_then(Path::parent).map(PathBuf::from);
+    std::env::join_paths(std::env::split_paths(&path).chain(own)).unwrap_or(path)
 }
 
 impl App {
@@ -153,6 +164,7 @@ impl App {
         let mut shell = Command::new("/bin/sh");
         shell
             .args(["-c", command])
+            .env("PATH", search_path())
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "tapwm")

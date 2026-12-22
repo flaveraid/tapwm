@@ -14,7 +14,7 @@ startup = []
 # The on-screen keyboard, which is a separate program. tapwm starts it to show it and
 # stops it to hide it. With auto on, that happens whenever the physical keyboard is
 # detached or folded back, and again when it returns.
-on-screen-keyboard = "wvkbd-mobintl -L 300"
+on-screen-keyboard = "tapboard"
 on-screen-keyboard-auto = true
 
 # Some tablets report a keyboard that is not really there, so tapwm never notices the

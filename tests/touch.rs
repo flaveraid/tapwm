@@ -51,6 +51,9 @@ struct Log {
     events: Vec<String>,
     size: (i32, i32),
     focused: bool,
+    modifiers: u32,
+    /// Keys as "modifiers +code" when pressed or "-code" when let go.
+    keys: Vec<String>,
     /// Open windows as a taskbar sees them: title, and whether it is active.
     windows: Vec<(ZwlrForeignToplevelHandleV1, String, bool)>,
     /// A window for the taskbar to switch to.
@@ -378,6 +381,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     ) {
         match event {
             wl_keyboard::Event::Enter { .. } => state.log.lock().unwrap().focused = true,
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                state.log.lock().unwrap().modifiers = mods_depressed;
+            }
+            wl_keyboard::Event::Key {
+                key, state: way, ..
+            } => {
+                let mut log = state.log.lock().unwrap();
+                let pressed = way == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                let entry = format!("{} {}{key}", log.modifiers, if pressed { '+' } else { '-' });
+                log.keys.push(entry);
+            }
             wl_keyboard::Event::Leave { .. } => state.log.lock().unwrap().focused = false,
             _ => {}
         }
@@ -989,19 +1003,82 @@ fn panels_can_list_and_switch_windows() {
     });
 }
 
+/// Run the real tapboard, 200 pixels high.
+fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
+    let config = tapboard::config::Config {
+        height: 200,
+        ..Default::default()
+    };
+    let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
+    let for_thread = config.clone();
+    std::thread::spawn(move || {
+        let connection = Connection::from_socket(stream).unwrap();
+        // It ends with an error when the test does.
+        let _ = tapboard::run(&connection, for_thread);
+    });
+    rig.until("tapboard", |rig| rig.app.usable.size.h == HEIGHT - 200);
+    rig.until("tapboard to draw", |rig| rig.color_at(300, 398) == 0x161616);
+    config
+}
+
+/// Where a key is on the screen.
+fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
+    let key = config.letters.find(name).unwrap();
+    let (x, y) = key.area(f64::from(WIDTH), 200.0).center();
+    (x, y + f64::from(HEIGHT) - 200.0)
+}
+
 #[test]
-fn touching_an_on_screen_keyboard_leaves_the_launcher_open() {
+fn tapboard_types_into_the_focused_window() {
     let mut rig = Rig::new(1);
-    let keyboard = Client::start_as(&rig.app, GREEN, Kind::Panel);
-    rig.until("the keyboard", |rig| rig.color_at(300, 20) == GREEN);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+    };
+    for name in ["shift", "a", "1", "space"] {
+        tap(&mut rig, name);
+    }
+    let codes = || red.log.lock().unwrap().keys.clone();
+    let typed = ["1 +30", "0 -30", "0 +2", "0 -2", "0 +57", "0 -57"];
+    rig.until("the typing", |_| codes().len() == typed.len());
+    // The modifiers are noted as they were when the key arrived.
+    let got = codes();
+    assert_eq!(got[0], typed[0]);
+    assert_eq!(got[2..], typed[2..]);
+
+    // Four keys at once are typing, not a gesture.
+    for (finger, name) in ["a", "f", "j", "l"].into_iter().enumerate() {
+        let (x, y) = key(&config, name);
+        rig.down(finger as u32, x, y);
+    }
+    for finger in 0..4 {
+        rig.up(finger);
+    }
+    rig.until("all four", |_| codes().len() == typed.len() + 8);
+    assert_eq!(red.events(), Vec::<String>::new());
+    assert!(red.focused());
+
+    // The hide key closes it.
+    tap(&mut rig, "hide");
+    rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+}
+
+#[test]
+fn typing_leaves_the_launcher_open() {
+    let mut rig = Rig::new(1);
+    let config = start_tapboard(&mut rig);
     let launcher = Client::start_as(&rig.app, BLUE, Kind::Launcher);
     rig.until("the launcher", |_| launcher.focused());
-    rig.down(0, 300.0, 30.0);
+    let (x, y) = key(&config, "q");
+    rig.down(0, x, y);
     rig.up(0);
-    rig.until("the tap", |_| {
-        keyboard.events() == ["down 0 300 30", "up 0"]
+    rig.until("the typing", |_| {
+        launcher.log.lock().unwrap().keys.len() == 2
     });
-    rig.settle();
     assert!(launcher.focused());
     assert_eq!(launcher.events(), Vec::<String>::new());
 }

@@ -48,7 +48,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
     ) {
         let request = match request {
             Request::Keymap { format, fd, size } => match terminated_copy(fd, size) {
-                Ok((fd, size)) => Request::Keymap { format, fd, size },
+                Ok((fd, size)) => {
+                    app.typing_clients.insert(client.id());
+                    Request::Keymap { format, fd, size }
+                }
                 Err(err) => {
                     warn!(%err, "could not read the keymap of an on-screen keyboard");
                     return;
@@ -67,6 +70,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
         resource: &ZwpVirtualKeyboardV1,
         data: &UserData,
     ) {
+        app.typing_clients.remove(&client);
         <VirtualKeyboardManagerState as Dispatch<ZwpVirtualKeyboardV1, UserData, App>>::destroyed(
             app, client, resource, data,
         );

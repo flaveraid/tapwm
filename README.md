@@ -109,7 +109,7 @@ startup = ["swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg"]
 
 When the keyboard is detached or folded back, tapwm starts the on-screen keyboard, and
 stops it when the keyboard returns. The default is
-[wvkbd](https://github.com/jjsullivan5196/wvkbd), which you install separately. Set
+[tapboard](tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
 it only with the gesture.
 
@@ -135,6 +135,7 @@ tablets report a second keyboard that does not exist. Add its name to
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/toplevels.rs` | The window list for panels |
+| `tapboard/` | The on-screen keyboard, a program of its own |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |

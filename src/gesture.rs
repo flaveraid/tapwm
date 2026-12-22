@@ -248,6 +248,12 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
     }
 
+    /// Whether a finger landing here would be held back at first.
+    pub fn holds(&self, pos: Position) -> bool {
+        self.gestures
+            .may_start(1, &self.gestures.places(pos, self.screen))
+    }
+
     /// Stop holding fingers back if they are still undecided.
     pub fn give_up(&mut self) -> Action {
         if self.phase == Phase::Held {

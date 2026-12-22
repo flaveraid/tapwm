@@ -1,0 +1,24 @@
+[package]
+name = "tapboard"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "An on-screen keyboard for Wayland compositors"
+repository = "https://github.com/flaveraid/tapwm"
+publish = false
+
+[dependencies]
+ab_glyph = "0.2.33"
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

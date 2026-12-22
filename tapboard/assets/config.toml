@@ -1,0 +1,42 @@
+# tapboard settings. These are the defaults.
+#
+# Copy this file to ~/.config/tapboard/config.toml and change what you like. Anything
+# you leave out keeps its default. Changes apply the next time tapboard starts.
+
+# Height in logical pixels.
+height = 300
+
+[colors]
+background = "#161616"
+key = "#333333"
+special = "#242424"     # keys that do not type a character
+pressed = "#5a7fb0"
+active = "#3d5a80"      # Shift and the like while they are on
+text = "#f0f0f0"
+
+# Rows of keys from top to bottom, separated by spaces. Each key is a character on a
+# US keyboard or one of these names:
+#
+#   esc tab backspace enter space left right up down home end pageup pagedown
+#   insert delete f1 to f12
+#   shift ctrl alt super
+#   symbols    switch between the two layouts
+#   hide       close the keyboard
+#
+# Keys are as wide as each other. Add a colon and a number for a different width, such
+# as space:4. Every row is stretched to the width of the screen.
+[layout]
+letters = [
+    "esc 1 2 3 4 5 6 7 8 9 0 backspace:1.5",
+    "tab:1.25 q w e r t y u i o p ':1.25",
+    "symbols:1.75 a s d f g h j k l enter:1.75",
+    "shift:1.5 z x c v b n m , . / -",
+    "ctrl:1.25 super alt space:4 left up down right hide:1.25",
+]
+symbols = [
+    "esc 1 2 3 4 5 6 7 8 9 0 backspace:1.5",
+    "tab:1.25 ~ ` | \\ { } [ ] = + delete:1.25",
+    "symbols:1.75 : ; \" ' _ - ( ) * enter:1.75",
+    "shift:1.5 ! @ # $ % ^ & < > ? /",
+    "ctrl:1.25 super alt space:4 home pageup pagedown end hide:1.25",
+]

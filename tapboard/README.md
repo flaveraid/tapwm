@@ -1,0 +1,53 @@
+# tapboard
+
+An on-screen keyboard for Wayland, written in Rust. It is the default on-screen
+keyboard of [tapwm](../README.md) but does not depend on it.
+
+It works on compositors that have the layer-shell and virtual-keyboard protocols, and
+has been tested on tapwm and Sway. Hyprland, niri, river and labwc have both protocols
+too. It does not work on GNOME, which lacks them.
+
+## Build and run
+
+It needs only Rust to build:
+
+```sh
+cargo build --release -p tapboard
+./target/release/tapboard
+```
+
+tapwm shows and hides it by itself. On other compositors, bind a key or button to
+`tapboard --toggle`. For example, in Sway:
+
+```
+bindsym $mod+k exec tapboard --toggle
+```
+
+## Keys
+
+- Tap Shift for one capital, or twice to lock it. Tap Ctrl, Alt or Super to combine it
+  with the next key. All of them can also be held while you type with another finger.
+- Hold a key to repeat it.
+- `{&=` switches between letters and symbols.
+- `▼` closes the keyboard.
+
+## Settings
+
+The height, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
+from the defaults, which explain every setting:
+
+```sh
+mkdir -p ~/.config/tapboard
+./target/release/tapboard --print-config > ~/.config/tapboard/config.toml
+```
+
+## Not there yet
+
+- Layouts other than US
+- Word suggestions, autocorrect and swipe typing
+- Showing up by itself when a text field gets focus
+
+## License of the font
+
+`assets/DejaVuSans.ttf` is DejaVu Sans, built into the program. Its license is in
+`assets/DejaVuSans-LICENSE.txt`.

@@ -1,0 +1,499 @@
+//! The connection to the compositor: showing the keyboard, receiving touches
+//! and sending keys.
+
+use std::{
+    error::Error,
+    fs::File,
+    os::{fd::AsFd, unix::fs::FileExt},
+    time::Instant,
+};
+
+use rustix::fs::{memfd_create, MemfdFlags};
+use wayland_client::{
+    delegate_noop,
+    globals::{registry_queue_init, GlobalListContents},
+    protocol::{
+        wl_buffer::{self, WlBuffer},
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_output::{self, WlOutput},
+        wl_pointer::{self, WlPointer},
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::{self, WlSurface},
+        wl_touch::{self, WlTouch},
+    },
+    Connection, Dispatch, Proxy, QueueHandle, WEnum,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
+use crate::{
+    board::{Board, Output},
+    config::Config,
+    draw::Canvas,
+};
+
+/// A complete US keymap, from `xkbcli compile-keymap --layout us`.
+const KEYMAP: &str = include_str!("../assets/us.xkb");
+/// One on screen, one on its way there and one to draw in.
+const BUFFERS: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Touch {
+    Finger(i32),
+    Mouse,
+}
+
+struct Buffer {
+    file: File,
+    buffer: WlBuffer,
+    size: (u32, u32),
+    /// The compositor may still be reading it.
+    busy: bool,
+}
+
+struct State {
+    shm: WlShm,
+    seat: WlSeat,
+    surface: WlSurface,
+    keyboard: ZwpVirtualKeyboardV1,
+    touch: Option<WlTouch>,
+    pointer: Option<WlPointer>,
+    /// Where the mouse is, while it is over the keyboard.
+    pointer_at: (f64, f64),
+    outputs: Vec<(WlOutput, u32)>,
+    /// The screen the keyboard is on.
+    shown_on: Option<WlOutput>,
+
+    board: Board<Touch>,
+    canvas: Canvas,
+    buffers: Vec<Buffer>,
+    /// Logical size. Not known until the compositor says so.
+    size: Option<(u32, u32)>,
+    needs_draw: bool,
+    frame_pending: bool,
+    started: Instant,
+    done: bool,
+}
+
+/// Show the keyboard until it is hidden or the compositor goes away.
+pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>> {
+    let (globals, mut queue) = registry_queue_init::<State>(connection)?;
+    let qh = queue.handle();
+    let missing =
+        |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
+    let compositor: WlCompositor = globals.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?;
+    let shm: WlShm = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(missing("shared memory"))?;
+    let seat: WlSeat = globals.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
+    let layer_shell: ZwlrLayerShellV1 = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(missing("the layer-shell protocol"))?;
+    let keyboards: ZwpVirtualKeyboardManagerV1 = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(missing("the virtual-keyboard protocol"))?;
+    let outputs = globals.contents().with_list(|list| {
+        list.iter()
+            .filter(|global| global.interface == WlOutput::interface().name)
+            .map(|global| {
+                let version = global.version.min(4);
+                (globals.registry().bind(global.name, version, &qh, ()), 1)
+            })
+            .collect()
+    });
+
+    let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
+    let keymap = File::from(memfd_create("tapboard-keymap", MemfdFlags::CLOEXEC)?);
+    let text = [KEYMAP.as_bytes(), &[0]].concat();
+    keymap.write_all_at(&text, 0)?;
+    let format = wayland_client::protocol::wl_keyboard::KeymapFormat::XkbV1;
+    keyboard.keymap(format.into(), keymap.as_fd(), text.len() as u32);
+
+    let surface = compositor.create_surface(&qh, ());
+    let layer = layer_shell.get_layer_surface(
+        &surface,
+        None,
+        Layer::Overlay,
+        "on-screen-keyboard".into(),
+        &qh,
+        (),
+    );
+    layer.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+    layer.set_size(0, config.height);
+    layer.set_exclusive_zone(config.height as i32);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    surface.commit();
+
+    let mut state = State {
+        shm,
+        seat,
+        surface,
+        keyboard,
+        touch: None,
+        pointer: None,
+        pointer_at: (0.0, 0.0),
+        outputs,
+        shown_on: None,
+        board: Board::new(config.letters, config.symbols),
+        canvas: Canvas::new(config.colors),
+        buffers: Vec::new(),
+        size: None,
+        needs_draw: true,
+        frame_pending: false,
+        started: Instant::now(),
+        done: false,
+    };
+    while !state.done {
+        queue.blocking_dispatch(&mut state)?;
+        state.draw(&qh)?;
+        if state.board.wants_to_hide() {
+            state.done = true;
+        }
+    }
+    // Leave no key pressed.
+    let released = state.board.cancel();
+    state.send(&released);
+    layer.destroy();
+    state.surface.destroy();
+    state.keyboard.destroy();
+    queue.roundtrip(&mut state)?;
+    Ok(())
+}
+
+impl State {
+    /// Pixels per logical pixel on the screen the keyboard is on. Until that is
+    /// known, assume the sharpest one.
+    fn scale(&self) -> u32 {
+        let shown = self.shown_on.as_ref();
+        self.outputs
+            .iter()
+            .filter(|(output, _)| shown.is_none_or(|shown| shown == output))
+            .map(|(_, scale)| *scale)
+            .max()
+            .unwrap_or(1)
+    }
+
+    fn send(&mut self, keys: &[Output]) {
+        for key in keys {
+            match *key {
+                Output::Modifiers(mask) => self.keyboard.modifiers(mask, 0, 0, 0),
+                Output::Key { code, pressed } => {
+                    // Wayland timestamps are 32-bit milliseconds and may wrap.
+                    let time = self.started.elapsed().as_millis() as u32;
+                    self.keyboard.key(time, code, pressed.into());
+                }
+            }
+        }
+    }
+
+    fn press(&mut self, by: Touch, at: (f64, f64)) {
+        let Some((width, height)) = self.size else {
+            return;
+        };
+        let size = (f64::from(width), f64::from(height));
+        if let Some(key) = self.board.layout().at(at, size) {
+            let keys = self.board.press(by, key);
+            self.send(&keys);
+            self.needs_draw = true;
+        }
+    }
+
+    fn release(&mut self, by: Touch) {
+        let keys = self.board.release(by);
+        self.send(&keys);
+        self.needs_draw = true;
+    }
+
+    fn cancel(&mut self) {
+        let keys = self.board.cancel();
+        self.send(&keys);
+        self.needs_draw = true;
+    }
+
+    /// Draw if something changed and the compositor is ready for it.
+    fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
+        let Some(size) = self.size else { return Ok(()) };
+        if !self.needs_draw || self.frame_pending {
+            return Ok(());
+        }
+        let scale = self.scale();
+        let wanted = (size.0 * scale, size.1 * scale);
+        // Buffers of an old size are no use once they are free.
+        self.buffers.retain(|buffer| {
+            let keep = buffer.busy || buffer.size == wanted;
+            if !keep {
+                buffer.buffer.destroy();
+            }
+            keep
+        });
+        let free = self
+            .buffers
+            .iter()
+            .position(|b| !b.busy && b.size == wanted);
+        let index = match free {
+            Some(index) => index,
+            None if self.buffers.len() < BUFFERS => {
+                self.buffers.push(new_buffer(&self.shm, wanted, qh)?);
+                self.buffers.len() - 1
+            }
+            // Try again when the compositor returns one.
+            None => return Ok(()),
+        };
+        self.needs_draw = false;
+        let damage = self.canvas.draw(&self.board, size, scale);
+        if damage.is_empty() {
+            return Ok(());
+        }
+
+        let buffer = &mut self.buffers[index];
+        buffer.file.write_all_at(self.canvas.pixels(), 0)?;
+        buffer.busy = true;
+        self.surface.set_buffer_scale(scale as i32);
+        self.surface.attach(Some(&buffer.buffer), 0, 0);
+        for part in damage {
+            self.surface
+                .damage_buffer(part.x, part.y, part.width, part.height);
+        }
+        self.surface.frame(qh, ());
+        self.surface.commit();
+        self.frame_pending = true;
+        Ok(())
+    }
+}
+
+fn new_buffer(
+    shm: &WlShm,
+    (width, height): (u32, u32),
+    qh: &QueueHandle<State>,
+) -> Result<Buffer, Box<dyn Error>> {
+    let bytes = u64::from(width) * u64::from(height) * 4;
+    let file = File::from(memfd_create("tapboard", MemfdFlags::CLOEXEC)?);
+    file.set_len(bytes)?;
+    let pool = shm.create_pool(file.as_fd(), i32::try_from(bytes)?, qh, ());
+    let (w, h) = (width as i32, height as i32);
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
+    pool.destroy();
+    Ok(Buffer {
+        file,
+        buffer,
+        size: (width, height),
+        busy: false,
+    })
+}
+
+impl Dispatch<WlTouch, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_touch::Event::Down { id, x, y, .. } => state.press(Touch::Finger(id), (x, y)),
+            wl_touch::Event::Up { id, .. } => state.release(Touch::Finger(id)),
+            wl_touch::Event::Cancel => state.cancel(),
+            // A finger that slides keeps the key it landed on.
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        /// From linux/input-event-codes.h.
+        const LEFT_BUTTON: u32 = 0x110;
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_at = (surface_x, surface_y),
+            wl_pointer::Event::Leave { .. } => state.release(Touch::Mouse),
+            wl_pointer::Event::Button {
+                button: LEFT_BUTTON,
+                state: button,
+                ..
+            } => match button {
+                WEnum::Value(wl_pointer::ButtonState::Pressed) => {
+                    state.press(Touch::Mouse, state.pointer_at);
+                }
+                _ => state.release(Touch::Mouse),
+            },
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(has),
+        } = event
+        else {
+            return;
+        };
+        if !has.contains(wl_seat::Capability::Touch) {
+            if let Some(touch) = state.touch.take() {
+                touch.release();
+                state.cancel();
+            }
+        } else if state.touch.is_none() {
+            state.touch = Some(state.seat.get_touch(qh, ()));
+        }
+        if !has.contains(wl_seat::Capability::Pointer) {
+            if let Some(pointer) = state.pointer.take() {
+                pointer.release();
+                state.release(Touch::Mouse);
+            }
+        } else if state.pointer.is_none() {
+            state.pointer = Some(state.seat.get_pointer(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer.ack_configure(serial);
+                if state.size != Some((width, height)) {
+                    state.size = Some((width.max(1), height.max(1)));
+                    state.needs_draw = true;
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => state.done = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_surface::Event::Enter { output } = event {
+            state.shown_on = Some(output);
+            state.needs_draw = true;
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            for (known, scale) in &mut state.outputs {
+                if known == output {
+                    *scale = factor.max(1) as u32;
+                    state.needs_draw = true;
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<WlBuffer, ()> for State {
+    fn event(
+        state: &mut Self,
+        buffer: &WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            for known in &mut state.buffers {
+                if known.buffer == *buffer {
+                    known.busy = false;
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frame_pending = false;
+        }
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(State: WlCompositor);
+delegate_noop!(State: WlShmPool);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ZwlrLayerShellV1);
+delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(State: ZwpVirtualKeyboardV1);

@@ -181,6 +181,12 @@ impl App {
             .find(|layer| *layer.wl_surface() == root)
     }
 
+    pub fn is_on_screen_keyboard(&self, surface: &WlSurface) -> bool {
+        let client = surface.client().map(|client| client.id());
+        client.is_some_and(|id| self.typing_clients.contains(&id))
+            && self.layer_of(surface).is_some()
+    }
+
     /// Close an open launcher if something else was touched. Returns whether
     /// there was one to close.
     pub fn dismiss_launcher_outside(&mut self, touched: Option<&WlSurface>) -> bool {
@@ -191,14 +197,8 @@ impl App {
         if touched.is_some_and(|surface| surface.id().same_client_as(&id)) {
             return false;
         }
-        // Typing into the launcher with an on-screen keyboard.
-        let typing = |layer: LayerSurface| {
-            ABOVE.contains(&layer.layer()) && !layer.can_receive_keyboard_focus()
-        };
-        if touched
-            .and_then(|surface| self.layer_of(surface))
-            .is_some_and(typing)
-        {
+        // Typing into the launcher.
+        if touched.is_some_and(|surface| self.is_on_screen_keyboard(surface)) {
             return false;
         }
         layer.layer_surface().send_close();

@@ -182,6 +182,11 @@ impl App {
 
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.show_cursor(false);
+        if self.starts_typing(pos) {
+            self.typing_fingers.push((slot, pos));
+            self.forward_down(slot, pos, time);
+            return;
+        }
         match self.recognizer.down(slot, (pos.x, pos.y), time) {
             Action::Forward => self.forward_down(slot, pos, time),
             Action::TakeOver => self.cancel_app_touches(slot, time),
@@ -189,7 +194,22 @@ impl App {
         }
     }
 
+    /// Fast typing can put many fingers on an on-screen keyboard at once. They
+    /// are not a gesture, unless they land where edge gestures start.
+    fn starts_typing(&self, pos: Point<f64, Logical>) -> bool {
+        !self.recognizer.is_captured()
+            && !self.recognizer.holds((pos.x, pos.y))
+            && self
+                .surface_under(pos)
+                .is_some_and(|(surface, _)| self.is_on_screen_keyboard(&surface))
+    }
+
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
+            finger.1 = pos;
+            self.forward_motion(slot, pos, time);
+            return;
+        }
         match self.recognizer.motion(slot, (pos.x, pos.y), time) {
             Action::Forward => self.forward_motion(slot, pos, time),
             action => self.gesture(action, time),
@@ -197,6 +217,11 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: Duration) {
+        if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
+            self.typing_fingers.swap_remove(index);
+            self.forward_up(slot, time);
+            return;
+        }
         let captured = self.recognizer.is_captured();
         let action = self.recognizer.up(slot, time);
         if captured {
@@ -218,6 +243,9 @@ impl App {
     pub fn touch_cancelled(&mut self) {
         let time = self.now();
         self.nudge_app_touches(None, time);
+        for (slot, pos) in std::mem::take(&mut self.typing_fingers) {
+            self.forward_motion(slot, pos, time);
+        }
         let touch = self.touch.clone();
         touch.cancel(self);
         let action = self.recognizer.reset();
