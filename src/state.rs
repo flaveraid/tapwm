@@ -1,7 +1,9 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
 use std::collections::HashSet;
-use std::{error::Error, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    error::Error, ffi::OsString, path::PathBuf, process::Command, sync::Arc, time::Duration,
+};
 
 use smithay::{
     backend::input::TouchSlot,
@@ -32,7 +34,7 @@ use smithay::{
     },
     utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{with_states, CompositorClientState, CompositorState},
         dmabuf::DmabufState,
         input_method::InputMethodManagerState,
         output::OutputManagerState,
@@ -40,7 +42,7 @@ use smithay::{
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
             wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, XdgShellState},
+            xdg::{decoration::XdgDecorationState, XdgShellState, XdgToplevelSurfaceData},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -281,14 +283,12 @@ impl App {
         let size = self.output_size();
         self.recognizer
             .set_screen(f64::from(size.w), f64::from(size.h));
-        self.usable = match &self.output {
-            Some(output) => {
-                let mut map = layer_map_for_output(output);
-                map.arrange();
-                map.non_exclusive_zone()
-            }
-            None => Rectangle::from_size(size),
-        };
+        if let Some(output) = &self.output {
+            layer_map_for_output(output).arrange();
+        }
+        self.usable = self
+            .unreserved_area()
+            .unwrap_or_else(|| Rectangle::from_size(size));
         self.resize_windows();
     }
 
@@ -399,6 +399,7 @@ impl App {
         if let Some(output) = &self.output {
             window.output_enter(output, Rectangle::from_size(self.output_size()));
         }
+        self.report(&format!("Window opened: {}", title(&window)));
         let now = self.now();
         self.strip.insert(window, now);
         self.needs_redraw = true;
@@ -408,6 +409,7 @@ impl App {
     pub fn unmap_window(&mut self, window: &Window) {
         let now = self.now();
         if self.strip.remove(window, now) {
+            self.report("Window closed");
             if let Some(output) = &self.output {
                 window.output_leave(output);
             }
@@ -576,12 +578,26 @@ impl App {
 
     /// Start a program as a client of this compositor.
     pub fn spawn(&self, command: &str) {
-        let child = self.shell(command).spawn();
-        match child {
+        self.run_in_background(&mut self.shell(command));
+    }
+
+    fn run_in_background(&self, command: &mut Command) {
+        match command.spawn() {
             // Wait on a thread so finished programs do not linger as zombies.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(err) => warn!(command, %err, "could not start program"),
+            Err(err) => warn!(?command, %err, "could not start program"),
         }
+    }
+
+    /// Note that something happened, in the log and to the command that the
+    /// settings file has for it.
+    pub fn report(&self, event: &str) {
+        info!("{event}");
+        if self.config.event_command.is_empty() {
+            return;
+        }
+        let command = &self.config.event_command;
+        self.run_in_background(self.shell(command).env("TAPWM_EVENT", event));
     }
 
     pub fn quit(&self) {
@@ -606,6 +622,18 @@ fn is_configured(window: &Window) -> bool {
     window
         .toplevel()
         .is_some_and(|toplevel| toplevel.is_initial_configure_sent())
+}
+
+fn title(window: &Window) -> String {
+    let Some(toplevel) = window.toplevel() else {
+        return String::new();
+    };
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        let data = data.lock().ok()?;
+        data.title.clone().or_else(|| data.app_id.clone())
+    })
+    .unwrap_or_default()
 }
 
 /// Whether the window has drawn itself at the last size it was given.

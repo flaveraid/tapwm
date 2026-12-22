@@ -18,8 +18,9 @@ use smithay::{
         seat::WaylandFocus,
         shell::{
             wlr_layer::{
-                KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
-                WlrLayerShellHandler, WlrLayerShellState,
+                Anchor, ExclusiveZone, KeyboardInteractivity, Layer,
+                LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+                WlrLayerShellState,
             },
             xdg::PopupSurface,
         },
@@ -137,15 +138,60 @@ impl App {
 
     /// Panels can reserve space along an edge. Fit the windows into the rest.
     pub fn update_usable_area(&mut self) {
-        let usable = match &self.output {
-            Some(output) => layer_map_for_output(output).non_exclusive_zone(),
-            None => return,
+        let Some(usable) = self.unreserved_area() else {
+            return;
         };
         // Ignore panels that claim everything.
         if usable != self.usable && usable.size.w > 0 && usable.size.h > 0 {
             self.usable = usable;
             self.resize_windows();
         }
+    }
+
+    /// The screen without the space that panels reserve. Smithay can work this
+    /// out too, but counts panels before they have drawn anything, which leaves
+    /// a hole for a moment.
+    pub fn unreserved_area(&self) -> Option<Rectangle<i32, Logical>> {
+        let output = self.output.as_ref()?;
+        let size = self.output_size();
+        let (mut left, mut top, mut right, mut bottom) = (0, 0, size.w, size.h);
+        let map = layer_map_for_output(output);
+        for layer in map.layers() {
+            let state = layer.cached_state();
+            let ExclusiveZone::Exclusive(amount) = state.exclusive_zone else {
+                continue;
+            };
+            let surface = layer.wl_surface();
+            if !has_content(surface)
+                || (self.keyboards.is_hiding() && self.is_typing_client(surface))
+            {
+                continue;
+            }
+            let Some(area) = map.layer_geometry(layer) else {
+                continue;
+            };
+            let amount = amount as i32;
+            let at = |edge| state.anchor.contains(edge);
+            // It has to be along one edge, not in a corner or the middle.
+            match (
+                at(Anchor::LEFT),
+                at(Anchor::RIGHT),
+                at(Anchor::TOP),
+                at(Anchor::BOTTOM),
+            ) {
+                (l, r, true, false) if l == r => top = top.max(area.loc.y + amount),
+                (l, r, false, true) if l == r => {
+                    bottom = bottom.min(area.loc.y + area.size.h - amount);
+                }
+                (true, false, t, b) if t == b => left = left.max(area.loc.x + amount),
+                (false, true, t, b) if t == b => {
+                    right = right.min(area.loc.x + area.size.w - amount);
+                }
+                _ => {}
+            }
+        }
+        let size = (right - left, bottom - top);
+        (size.0 > 0 && size.1 > 0).then(|| Rectangle::new((left, top).into(), size.into()))
     }
 
     /// The surface that wants the keyboard ahead of the windows, such as a
@@ -182,9 +228,12 @@ impl App {
     }
 
     pub fn is_on_screen_keyboard(&self, surface: &WlSurface) -> bool {
+        self.is_typing_client(surface) && self.layer_of(surface).is_some()
+    }
+
+    fn is_typing_client(&self, surface: &WlSurface) -> bool {
         let client = surface.client().map(|client| client.id());
         client.is_some_and(|id| self.typing_clients.contains(&id))
-            && self.layer_of(surface).is_some()
     }
 
     /// Close an open launcher if something else was touched. Returns whether

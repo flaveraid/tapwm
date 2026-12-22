@@ -17,15 +17,21 @@ startup = []
 on-screen-keyboard = "tapboard"
 on-screen-keyboard-auto = true
 
-# Some tablets report a keyboard that is not really there, so tapwm never notices the
-# real one being detached. List its name here, as the log gives it after "keyboard
-# found". This takes effect when tapwm starts.
+# Some tablets report a keyboard that is not really there. tapwm usually works that out
+# when the real one is detached. If it does not, list the name here, as the log gives it after "Device
+# connected". This takes effect when tapwm starts.
 # ignore-keyboards = ["AT Translated Set 2 keyboard"]
 ignore-keyboards = []
 
 # Commands to run when the physical keyboard is attached or detached.
 keyboard-attached = ""
 keyboard-detached = ""
+
+# For testing: a command to run for every gesture, keyboard change and the like. What
+# happened is in $TAPWM_EVENT. This shows it as a notification, which needs a
+# notification program such as mako in the startup list:
+# event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
+event-command = ""
 
 # scale = 2    # normally chosen to suit the screen
 

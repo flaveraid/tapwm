@@ -292,6 +292,7 @@ impl App {
         if offset.abs() > SEPARATOR_REACH {
             return false;
         }
+        self.report("Separator grabbed");
         self.separator_drag = Some((holder, offset));
         self.needs_redraw = true;
         true
@@ -313,6 +314,7 @@ impl App {
     fn release_separator(&mut self, holder: Holder) -> bool {
         let held = self.separator_drag.is_some_and(|(by, _)| by == holder);
         if held {
+            self.report("Separator released");
             self.separator_drag = None;
             self.needs_redraw = true;
         }
@@ -392,6 +394,9 @@ impl App {
     }
 
     fn gesture(&mut self, action: Action, time: Duration) {
+        if let Some(report) = self.recognizer.take_report() {
+            self.report(&report);
+        }
         let now = self.now();
         match action {
             Action::Hold => {

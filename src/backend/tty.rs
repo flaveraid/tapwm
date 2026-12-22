@@ -252,11 +252,44 @@ fn connector_name(info: &connector::Info) -> String {
 
 /// Tablet-friendly touchpad defaults for the keyboard cover.
 fn configure_device(device: &mut InputDevice) {
-    info!(name = %device.name(), "input device added");
     if device.config_tap_finger_count() > 0 {
         let _ = device.config_tap_set_enabled(true);
         let _ = device.config_scroll_set_natural_scroll_enabled(true);
     }
+}
+
+/// A device's name and what it can do.
+fn describe(device: &InputDevice) -> String {
+    let switch = [Switch::TabletMode, Switch::Lid]
+        .into_iter()
+        .filter(|switch| device.switch_has_switch(*switch).unwrap_or(false))
+        .map(|switch| match switch {
+            Switch::Lid => "lid switch",
+            _ => "tablet mode switch",
+        });
+    let others = [
+        (has_letters(device), "keyboard with letters"),
+        (
+            device.has_capability(DeviceCapability::Touch),
+            "touchscreen",
+        ),
+        (device.has_capability(DeviceCapability::Pointer), "pointer"),
+    ];
+    let kinds: Vec<_> = others
+        .into_iter()
+        .filter_map(|(yes, kind)| yes.then_some(kind))
+        .chain(switch)
+        .collect();
+    format!("{} ({})", device.name(), kinds.join(", "))
+}
+
+/// Whether an input device is wired to the mainboard (the old PS/2 port) or was
+/// made up by a program, rather than something that can be unplugged.
+fn is_fixed(sysname: &str) -> bool {
+    let path = std::fs::canonicalize(format!("/sys/class/input/{sysname}"));
+    let path = path.unwrap_or_default();
+    let path = path.to_string_lossy();
+    path.contains("/i8042/") || path.contains("/devices/virtual/input/")
 }
 
 /// Whether this is a keyboard to type on, rather than volume buttons.
@@ -293,25 +326,30 @@ impl App {
                     self.keyboard_folded(event.switch_state() == SwitchState::On);
                 }
             }
-            event => self.process_input(event),
+            event => {
+                if let InputEvent::Keyboard { event } = &event {
+                    self.keyboard_used(event.device().sysname());
+                }
+                self.process_input(event);
+            }
         }
     }
 
     fn device_added(&mut self, mut device: InputDevice) {
         configure_device(&mut device);
+        self.report(&format!("Device connected: {}", describe(&device)));
         if has_letters(&device) {
             let name = device.name();
             if self.config.ignore_keyboards.iter().any(|n| *n == name) {
-                info!(%name, "keyboard ignored");
                 return;
             }
-            info!(%name, "keyboard found");
-            self.keyboard_added(device.sysname().to_string());
+            let fixed = is_fixed(device.sysname());
+            self.keyboard_added(device.sysname().to_string(), fixed);
         }
     }
 
     fn device_removed(&mut self, device: &InputDevice) {
-        info!(name = %device.name(), "input device removed");
+        self.report(&format!("Device removed: {}", describe(device)));
         if device.has_capability(DeviceCapability::Touch) {
             self.touch_cancelled();
         }

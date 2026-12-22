@@ -114,9 +114,12 @@ stops it when the keyboard returns. The default is
 it only with the gesture.
 
 If nothing happens when you detach the keyboard, run
-`./target/release/tapwm 2>&1 | tee tapwm.log` and look for "keyboard found". Some
-tablets report a second keyboard that does not exist. Add its name to
+`./target/release/tapwm 2>&1 | tee tapwm.log` and look at the devices "with
+letters". Some tablets report a second keyboard that does not exist. Add its name to
 `ignore-keyboards`.
+
+To see gestures, keyboard changes and other events as they happen, set `event-command`
+in the settings file. The comment there shows how to turn them into notifications.
 
 ## Not there yet
 

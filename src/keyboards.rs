@@ -5,7 +5,7 @@
 //! stops it to hide it, which works the same way for all of them.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     ffi::OsString,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -20,7 +20,7 @@ use smithay::reexports::{
     },
     rustix::process::{kill_process_group, Pid, Signal},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::state::App;
 
@@ -28,16 +28,37 @@ use crate::state::App;
 /// connect several times, and appears as several devices.
 const SETTLE_TIME: Duration = Duration::from_millis(500);
 
+/// Windows get this long to grow behind the on-screen keyboard before it goes, so
+/// that there is no hole where it was.
+const HIDE_DELAY: Duration = Duration::from_millis(150);
+
+/// Whether a keyboard might not really be there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Doubt {
+    None,
+    Possible,
+    Disregarded,
+}
+
 #[derive(Debug, Default)]
 pub struct Keyboards {
     /// Connected devices that have letter keys.
-    devices: HashSet<String>,
+    devices: HashMap<String, Doubt>,
     /// The keyboard is folded behind the tablet, which turns its keys off.
     folded: bool,
     /// What was last acted on. `None` until the first check.
     attached: Option<bool>,
     timer: Option<RegistrationToken>,
     on_screen: Option<Child>,
+    /// The on-screen keyboard is on its way out and no longer reserves space.
+    hiding: bool,
+    hide_timer: Option<RegistrationToken>,
+}
+
+impl Keyboards {
+    pub fn is_hiding(&self) -> bool {
+        self.hiding
+    }
 }
 
 /// Where to look for programs. This adds tapwm's own directory, so that it finds
@@ -51,19 +72,44 @@ fn search_path() -> OsString {
 
 impl App {
     /// A device with letter keys was connected. `id` tells it apart from others.
-    pub fn keyboard_added(&mut self, id: String) {
-        self.keyboards.devices.insert(id);
+    /// `fixed` means that it is wired to the mainboard or made by a program, so
+    /// it says nothing about a keyboard that can be detached.
+    pub fn keyboard_added(&mut self, id: String, fixed: bool) {
+        let doubt = if fixed { Doubt::Possible } else { Doubt::None };
+        self.keyboards.devices.insert(id, doubt);
         self.check_keyboards_soon();
     }
 
+    /// Some tablets always report a fixed keyboard that is not really there.
+    /// When another one is detached, assume that is so and disregard it.
     pub fn keyboard_removed(&mut self, id: &str) {
-        if self.keyboards.devices.remove(id) {
-            self.check_keyboards_soon();
+        if self.keyboards.devices.remove(id).is_none() {
+            return;
+        }
+        for doubt in self.keyboards.devices.values_mut() {
+            if *doubt == Doubt::Possible {
+                *doubt = Doubt::Disregarded;
+            }
+        }
+        self.check_keyboards_soon();
+    }
+
+    /// A key was pressed, which settles that this keyboard is real.
+    pub fn keyboard_used(&mut self, id: &str) {
+        if let Some(doubt) = self.keyboards.devices.get_mut(id) {
+            if std::mem::replace(doubt, Doubt::None) == Doubt::Disregarded {
+                self.check_keyboards_soon();
+            }
         }
     }
 
     /// The tablet mode switch in the keyboard cover changed.
     pub fn keyboard_folded(&mut self, folded: bool) {
+        self.report(if folded {
+            "Keyboard folded back"
+        } else {
+            "Keyboard not folded"
+        });
         self.keyboards.folded = folded;
         self.check_keyboards_soon();
     }
@@ -91,11 +137,17 @@ impl App {
             // Devices go away while another virtual terminal is showing.
             return;
         }
-        let attached = !self.keyboards.devices.is_empty() && !self.keyboards.folded;
+        let mut devices = self.keyboards.devices.values();
+        let present = devices.any(|doubt| *doubt != Doubt::Disregarded);
+        let attached = present && !self.keyboards.folded;
         if self.keyboards.attached.replace(attached) == Some(attached) {
             return;
         }
-        info!(attached, "physical keyboard");
+        self.report(if attached {
+            "Keyboard attached"
+        } else {
+            "Keyboard detached"
+        });
         if attached {
             self.hide_on_screen_keyboard();
             self.spawn_unless_empty(&self.config.keyboard_attached);
@@ -114,7 +166,7 @@ impl App {
     }
 
     pub fn toggle_on_screen_keyboard(&mut self) {
-        if self.on_screen_keyboard_running() {
+        if self.on_screen_keyboard_running() && !self.keyboards.hiding {
             self.hide_on_screen_keyboard();
         } else {
             self.show_on_screen_keyboard();
@@ -134,6 +186,11 @@ impl App {
     }
 
     fn show_on_screen_keyboard(&mut self) {
+        self.keyboards.hiding = false;
+        if let Some(timer) = self.keyboards.hide_timer.take() {
+            // It was about to go, so just keep it.
+            self.loop_handle.remove(timer);
+        }
         let command = self.config.on_screen_keyboard.clone();
         if command.is_empty() || self.on_screen_keyboard_running() {
             return;
@@ -141,21 +198,55 @@ impl App {
         // A group of its own, so that stopping it also reaches programs that
         // the shell started.
         match self.shell(&command).process_group(0).spawn() {
-            Ok(child) => self.keyboards.on_screen = Some(child),
+            Ok(child) => {
+                self.keyboards.on_screen = Some(child);
+                self.report("On-screen keyboard started");
+                self.check_on_screen_keyboard_soon();
+            }
             Err(err) => warn!(command, %err, "could not start the on-screen keyboard"),
         }
     }
 
+    /// Say so if it could not start, for example because it is not installed.
+    fn check_on_screen_keyboard_soon(&self) {
+        let timer = Timer::from_duration(Duration::from_secs(1));
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            let status = app.keyboards.on_screen.as_mut().map(Child::try_wait);
+            if let Some(Ok(Some(status))) = status {
+                if !status.success() {
+                    let command = &app.config.on_screen_keyboard;
+                    app.report(&format!("On-screen keyboard failed: {command} ({status})"));
+                }
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(err) = timer {
+            debug!(%err, "could not check on the on-screen keyboard");
+        }
+    }
+
     fn hide_on_screen_keyboard(&mut self) {
-        if !self.on_screen_keyboard_running() {
+        if self.keyboards.hiding || !self.on_screen_keyboard_running() {
             return;
         }
+        self.keyboards.hiding = true;
+        let timer = Timer::from_duration(HIDE_DELAY);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.keyboards.hide_timer = None;
+            app.stop_on_screen_keyboard();
+            TimeoutAction::Drop
+        });
+        self.keyboards.hide_timer = timer.ok();
+    }
+
+    fn stop_on_screen_keyboard(&mut self) {
         let Some(mut child) = self.keyboards.on_screen.take() else {
             return;
         };
         if let Err(err) = kill_process_group(Pid::from_child(&child), Signal::TERM) {
             debug!(%err, "could not stop the on-screen keyboard");
         }
+        self.report("On-screen keyboard stopped");
         std::thread::spawn(move || child.wait());
     }
 

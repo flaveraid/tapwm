@@ -107,6 +107,8 @@ pub struct Recognizer<S> {
     /// Average finger movement. Built up from small steps, so it does not jump
     /// when a finger lifts or lands.
     travel: Position,
+    /// Description of the last gesture, until someone asks for it.
+    report: Option<String>,
     /// Recent average horizontal positions, for the release velocity.
     history: VecDeque<(Duration, f64)>,
 }
@@ -124,6 +126,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             most: 0,
             wander: 0.0,
             travel: (0.0, 0.0),
+            report: None,
             history: VecDeque::new(),
         }
     }
@@ -277,6 +280,30 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
     }
 
+    /// Describe the last gesture, once, for testing. This includes those that
+    /// have no action.
+    pub fn take_report(&mut self) -> Option<String> {
+        self.report.take()
+    }
+
+    fn describe(&self, movement: &str, command: Option<&Command>) -> String {
+        let fingers = match self.most {
+            1 => "1 finger".to_string(),
+            n => format!("{n} fingers"),
+        };
+        let places: String = self
+            .places
+            .iter()
+            .map(|place| match place {
+                Place::Edge(edge) => format!(", from the {edge:?} edge").to_lowercase(),
+                Place::Region(name) => format!(", in {name:?}"),
+                Place::Anywhere => String::new(),
+            })
+            .collect();
+        let command = command.map_or("no action", Command::name);
+        format!("{fingers}, {movement}{places}: {command}")
+    }
+
     /// Fingers currently on the screen and where they are.
     pub fn fingers(&self) -> impl Iterator<Item = (S, Position)> + '_ {
         self.fingers.iter().map(|(slot, pos)| (*slot, *pos))
@@ -335,6 +362,8 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         if self.gestures.find(self.most, swipe, &self.places) != Some(&Command::Scroll) {
             return Action::Swallow;
         }
+        let direction = format!("swipe {:?}", self.direction()).to_lowercase();
+        self.report = Some(self.describe(&direction, Some(&Command::Scroll)));
         // Measure from here so the strip does not jump by the slop.
         self.phase = Phase::Scrolling { origin: dx };
         self.history.clear();
@@ -343,7 +372,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
     }
 
     /// The gesture that was made, now that all fingers have lifted.
-    fn finished(&self, time: Duration) -> Option<Action> {
+    fn finished(&mut self, time: Duration) -> Option<Action> {
         let (dx, dy) = self.travel;
         let quick = time.saturating_sub(self.started) <= TAP_TIME;
         let trigger = if quick && self.wander <= TAP_WANDER {
@@ -351,9 +380,21 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         } else if dx.hypot(dy) >= SWIPE_DISTANCE {
             Trigger::Swipe(self.direction())
         } else {
+            if self.most >= FINGERS {
+                self.report = Some(self.describe("neither a tap nor a swipe", None));
+            }
             return None;
         };
-        match self.gestures.find(self.most, trigger, &self.places)? {
+        let found = self.gestures.find(self.most, trigger, &self.places);
+        // One and two fingers without an action are for the app.
+        if found.is_some() || self.most >= FINGERS {
+            let movement = match trigger {
+                Trigger::Tap => "tap".to_string(),
+                Trigger::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
+            };
+            self.report = Some(self.describe(&movement, found));
+        }
+        match found? {
             // Scrolling happens along the way, not at the end.
             Command::Scroll => None,
             command => Some(Action::Trigger(command.clone())),

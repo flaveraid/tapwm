@@ -5,7 +5,7 @@ use std::{
     error::Error,
     fs::File,
     os::{fd::AsFd, unix::fs::FileExt},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use rustix::fs::{memfd_create, MemfdFlags};
@@ -46,6 +46,7 @@ use crate::{
 const KEYMAP: &str = include_str!("../assets/us.xkb");
 /// One on screen, one on its way there and one to draw in.
 const BUFFERS: usize = 3;
+const HIDE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Touch {
@@ -163,6 +164,14 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
     // Leave no key pressed.
     let released = state.board.cancel();
     state.send(&released);
+    if state.board.wants_to_hide() {
+        // Let windows grow behind the keyboard first, so that there is no hole
+        // where it was.
+        layer.set_exclusive_zone(0);
+        state.surface.commit();
+        queue.roundtrip(&mut state)?;
+        std::thread::sleep(HIDE_DELAY);
+    }
     layer.destroy();
     state.surface.destroy();
     state.keyboard.destroy();

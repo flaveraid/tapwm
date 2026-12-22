@@ -67,6 +67,8 @@ enum Kind {
     Launcher,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
+    /// The same, but takes a while to draw.
+    SlowPanel,
     /// Fills the screen, below everything.
     Wallpaper,
     /// No surface, only lists windows.
@@ -279,6 +281,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
             } => {
                 layer.ack_configure(serial);
                 state.log.lock().unwrap().size = (width as i32, height as i32);
+                if let Kind::SlowPanel = state.kind {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 state.draw(qh);
             }
             zwlr_layer_surface_v1::Event::Closed => {
@@ -785,6 +790,26 @@ fn edge_swipe_runs_a_command_and_changes_apply_live() {
 }
 
 #[test]
+fn events_are_reported_to_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let log = dir.path().join("log");
+    let command = format!("echo \"$TAPWM_EVENT\" >> {}", log.display());
+    std::fs::write(&path, format!("event-command = '{command}'")).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let _red = rig.open(RED);
+    rig.three_finger_swipe_up();
+    let seen = |text: &str| {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines().any(|line| line == text)
+    };
+    rig.until("the reports", |_| {
+        seen("Window opened: ff0000") && seen("3 fingers, swipe up: split")
+    });
+}
+
+#[test]
 fn tap_at_an_edge_still_reaches_the_app() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -1005,6 +1030,7 @@ fn panels_can_list_and_switch_windows() {
 
 /// Run the real tapboard, 200 pixels high.
 fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
+    let before = rig.app.usable.size.h;
     let config = tapboard::config::Config {
         height: 200,
         ..Default::default()
@@ -1016,7 +1042,7 @@ fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
         // It ends with an error when the test does.
         let _ = tapboard::run(&connection, for_thread);
     });
-    rig.until("tapboard", |rig| rig.app.usable.size.h == HEIGHT - 200);
+    rig.until("tapboard", |rig| rig.app.usable.size.h == before - 200);
     rig.until("tapboard to draw", |rig| rig.color_at(300, 398) == 0x161616);
     config
 }
@@ -1068,6 +1094,34 @@ fn tapboard_types_into_the_focused_window() {
 }
 
 #[test]
+fn nothing_shows_through_while_tapboard_comes_and_goes() {
+    const BACKGROUND: u32 = 0x1e1e1e;
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    // Its first commit reserves space without drawing anything.
+    let _keyboard = Client::start_as(&rig.app, GREEN, Kind::SlowPanel);
+    let check = |rig: &mut Rig| {
+        for y in [20, 60, 250, 390] {
+            assert_ne!(rig.color_at(300, y), BACKGROUND, "hole at {y}");
+        }
+    };
+    rig.until("the panel", |rig| {
+        check(rig);
+        rig.color_at(300, 20) == GREEN
+    });
+
+    let config = start_tapboard(&mut rig);
+    rig.settle();
+    let (x, y) = key(&config, "hide");
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the window behind it", |rig| {
+        check(rig);
+        rig.color_at(300, 390) == RED
+    });
+}
+
+#[test]
 fn typing_leaves_the_launcher_open() {
     let mut rig = Rig::new(1);
     let config = start_tapboard(&mut rig);
@@ -1097,24 +1151,58 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
 
     let mut rig = Rig::new(1);
     rig.app.watch_config(path);
-    rig.app.keyboard_added("cover".into());
+    rig.app.keyboard_added("cover".into(), false);
     rig.app.check_keyboards();
     rig.settle();
     assert!(!pid_file.exists());
 
     // Reconnecting straight away changes nothing.
     rig.app.keyboard_removed("cover");
-    rig.app.keyboard_added("cover".into());
+    rig.app.keyboard_added("cover".into(), false);
     std::thread::sleep(Duration::from_millis(600));
     rig.settle();
     assert!(!pid_file.exists());
 
     rig.app.keyboard_removed("cover");
     rig.until("the on-screen keyboard", |_| running());
-    rig.app.keyboard_added("cover".into());
+    rig.app.keyboard_added("cover".into(), false);
     rig.until("it to stop", |_| !running());
     rig.app.keyboard_folded(true);
     rig.until("the on-screen keyboard when folded", |_| running());
     rig.app.toggle_on_screen_keyboard();
     rig.until("it to stop", |_| !running());
+}
+
+#[test]
+fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let (gone, back) = (dir.path().join("gone"), dir.path().join("back"));
+    let text = format!(
+        "on-screen-keyboard-auto = false
+        keyboard-detached = 'touch {}'
+        keyboard-attached = 'touch {}'",
+        gone.display(),
+        back.display()
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.keyboard_added("built-in".into(), true);
+    rig.app.keyboard_added("cover".into(), false);
+    rig.app.check_keyboards();
+    rig.app.keyboard_removed("cover");
+    rig.until("the detached command", |_| gone.exists());
+    // It turns out to be real after all.
+    std::fs::remove_file(&back).ok();
+    rig.app.keyboard_used("built-in");
+    rig.until("the attached command", |_| back.exists());
+
+    // From then on it counts.
+    std::fs::remove_file(&gone).unwrap();
+    rig.app.keyboard_added("usb".into(), false);
+    rig.app.keyboard_removed("usb");
+    std::thread::sleep(Duration::from_millis(600));
+    rig.settle();
+    assert!(!gone.exists());
 }
