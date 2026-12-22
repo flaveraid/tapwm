@@ -65,8 +65,6 @@ use crate::{
     toplevels::Toplevels,
 };
 
-/// Space between neighbouring windows, and the width of the separator.
-const GAP: i32 = 24;
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
@@ -137,6 +135,8 @@ pub struct App {
     pub pointer: PointerHandle<App>,
     pub touch: TouchHandle<App>,
     pub recognizer: Recognizer<TouchSlot>,
+    /// The same for swipes on a touchpad.
+    pub touchpad: Recognizer<TouchSlot>,
     /// Runs out when fingers have been held back from the app for too long.
     pub hold_timer: Option<RegistrationToken>,
     pub cursor: Cursor,
@@ -190,9 +190,11 @@ impl App {
         Toplevels::create_global(&dh);
 
         let config = Config::default();
+        let separator_width = config.separator_width;
         Ok(Self {
             options,
             recognizer: Recognizer::new(config.gestures.clone()),
+            touchpad: Recognizer::new(config.gestures.clone()),
             hold_timer: None,
             config,
             config_file: None,
@@ -212,7 +214,7 @@ impl App {
             output: None,
             needs_redraw: true,
             frame_pending: false,
-            strip: Strip::new(1, GAP),
+            strip: Strip::new(1, separator_width),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -327,7 +329,13 @@ impl App {
         }
         info!(path = ?file.path(), "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
+        self.touchpad.set_gestures(config.gestures.clone());
+        self.strip.set_gap(config.separator_width);
+        self.needs_redraw = true;
         self.config = config;
+        if let Some(Backend::Tty(tty)) = &mut self.backend {
+            tty.configure_touchpads(&self.config.touchpad);
+        }
     }
 
     /// Screen size in logical pixels.
@@ -498,6 +506,9 @@ impl App {
         self.update_usable_area();
         self.update_focus();
         self.update_toplevels();
+        if self.needs_redraw && self.cursor.visible && !self.strip.is_dragging() {
+            self.refresh_pointer_focus();
+        }
         self.draw_if_needed();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
@@ -515,6 +526,8 @@ impl App {
         self.needs_redraw = false;
         let now = self.now();
         self.strip.tick(now);
+        self.separator
+            .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);
         self.backend = Some(backend);
         match drawn {

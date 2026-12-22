@@ -156,6 +156,82 @@ impl Gestures {
     }
 }
 
+/// How to right-click on a touchpad that is one big button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RightClick {
+    Corner,
+    TwoFingers,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Touchpad {
+    pub tap_to_click: bool,
+    pub tap_and_drag: bool,
+    /// The page follows the fingers.
+    pub natural_scrolling: bool,
+    pub disable_while_typing: bool,
+    pub right_click: RightClick,
+    /// From -1 for the slowest to 1 for the fastest.
+    pub pointer_speed: f64,
+    /// These two multiply the distance.
+    pub scroll_speed: f64,
+    pub swipe_speed: f64,
+}
+
+/// The same as in the built-in settings file, for a table that leaves some out.
+impl Default for Touchpad {
+    fn default() -> Self {
+        Self {
+            tap_to_click: true,
+            tap_and_drag: true,
+            natural_scrolling: true,
+            disable_while_typing: true,
+            right_click: RightClick::Corner,
+            pointer_speed: 0.0,
+            scroll_speed: 1.0,
+            swipe_speed: 1.0,
+        }
+    }
+}
+
+impl Touchpad {
+    /// Put numbers that are out of range back to their defaults.
+    fn check(&mut self, problems: &mut Vec<String>) {
+        let default = Self::default();
+        let numbers = [
+            (
+                "pointer-speed",
+                &mut self.pointer_speed,
+                default.pointer_speed,
+                -1.0,
+                1.0,
+            ),
+            (
+                "scroll-speed",
+                &mut self.scroll_speed,
+                default.scroll_speed,
+                0.1,
+                10.0,
+            ),
+            (
+                "swipe-speed",
+                &mut self.swipe_speed,
+                default.swipe_speed,
+                0.1,
+                10.0,
+            ),
+        ];
+        for (name, value, default, low, high) in numbers {
+            if !(low..=high).contains(value) {
+                problems.push(format!("{name} must be from {low} to {high}, not {value}"));
+                *value = default;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub terminal: String,
@@ -174,6 +250,9 @@ pub struct Config {
     pub keyboard_attached: String,
     pub keyboard_detached: String,
     pub scale: Option<i32>,
+    /// Width of the line between two windows. May be 0.
+    pub separator_width: i32,
+    pub touchpad: Touchpad,
     pub gestures: Gestures,
 }
 
@@ -192,7 +271,9 @@ struct File {
     /// No longer used. Accepted so that an older file still works.
     wallpaper: Option<toml::Value>,
     scale: Option<i32>,
+    separator_width: Option<i32>,
     edge_size: Option<f64>,
+    touchpad: Option<Touchpad>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -240,6 +321,8 @@ impl Default for Config {
             keyboard_attached: String::new(),
             keyboard_detached: String::new(),
             scale: None,
+            separator_width: 0,
+            touchpad: Touchpad::default(),
             gestures: Gestures::default(),
         };
         let problems = config.apply(DEFAULT);
@@ -300,12 +383,26 @@ impl Config {
             }
             scale => self.scale = scale,
         }
+        match file.separator_width {
+            Some(width) if !(0..=100).contains(&width) => {
+                problems.push(format!(
+                    "separator-width must be from 0 to 100, not {width}"
+                ));
+            }
+            Some(width) => self.separator_width = width,
+            None => {}
+        }
         match file.edge_size {
             Some(size) if !(1.0..=200.0).contains(&size) => {
                 problems.push(format!("edge-size must be from 1 to 200, not {size}"));
             }
             Some(size) => self.gestures.edge_size = size,
             None => {}
+        }
+
+        if let Some(mut touchpad) = file.touchpad {
+            touchpad.check(&mut problems);
+            self.touchpad = touchpad;
         }
 
         let mut names = HashSet::new();
@@ -521,8 +618,12 @@ mod tests {
                 "does not fit",
             ),
             ("wallpaper = 'a.jpg'", "swaybg"),
+            ("separator-width = -1", "from 0 to 100"),
             ("scale = 0", "from 1 to 8"),
             ("edge-size = 0", "from 1 to 200"),
+            ("[touchpad]\npointer-speed = 2", "from -1 to 1"),
+            ("[touchpad]\nswipe-speed = 0", "swipe-speed must be"),
+            ("[touchpad]\nnatural = true", "unknown field"),
             ("teminal = 'foot'", "unknown field"),
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",
@@ -536,6 +637,23 @@ mod tests {
             assert!(problems[0].contains(expected), "{text}: {}", problems[0]);
             assert_eq!(config, Config::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn touchpad_settings_left_out_keep_their_defaults() {
+        // Config::default() reads the built-in file, so this compares the two.
+        assert_eq!(Config::default().touchpad, Touchpad::default());
+        let (config, problems) = Config::parse(
+            "[touchpad]\nnatural-scrolling = false\nright-click = 'two-fingers'\nscroll-speed = 2",
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        let expected = Touchpad {
+            natural_scrolling: false,
+            right_click: RightClick::TwoFingers,
+            scroll_speed: 2.0,
+            ..Touchpad::default()
+        };
+        assert_eq!(config.touchpad, expected);
     }
 
     #[test]

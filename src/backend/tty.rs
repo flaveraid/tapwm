@@ -33,7 +33,7 @@ use smithay::{
                 switch::{Switch, SwitchState},
                 DeviceEvent, EventTrait, SwitchEvent,
             },
-            Device as InputDevice, DeviceCapability, Event as LibinputEvent, Libinput,
+            ClickMethod, Device as InputDevice, DeviceCapability, Event as LibinputEvent, Libinput,
         },
         rustix::fs::OFlags,
     },
@@ -44,6 +44,7 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
+    config::{RightClick, Touchpad},
     render::{self, Drawable},
     state::App,
 };
@@ -60,6 +61,7 @@ pub struct Tty {
     screen: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
     libinput: Libinput,
+    touchpads: Vec<InputDevice>,
     /// False while another virtual terminal is showing.
     active: bool,
 }
@@ -152,6 +154,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         screen,
         manager,
         libinput,
+        touchpads: Vec::new(),
         active: true,
     })));
     app.handle_waiting_devices();
@@ -251,11 +254,45 @@ fn connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
-/// Tablet-friendly touchpad defaults for the keyboard cover.
-fn configure_device(device: &mut InputDevice) {
-    if device.config_tap_finger_count() > 0 {
-        let _ = device.config_tap_set_enabled(true);
-        let _ = device.config_scroll_set_natural_scroll_enabled(true);
+/// Only touchpads can be tapped to click.
+fn is_touchpad(device: &InputDevice) -> bool {
+    device.config_tap_finger_count() > 0
+}
+
+fn configure_touchpad(device: &mut InputDevice, settings: &Touchpad) {
+    let click = match settings.right_click {
+        RightClick::Corner => ClickMethod::ButtonAreas,
+        RightClick::TwoFingers => ClickMethod::Clickfinger,
+    };
+    let results = [
+        (
+            "tap-to-click",
+            device.config_tap_set_enabled(settings.tap_to_click),
+        ),
+        (
+            "tap-and-drag",
+            device.config_tap_set_drag_enabled(settings.tap_and_drag),
+        ),
+        (
+            "natural-scrolling",
+            device.config_scroll_set_natural_scroll_enabled(settings.natural_scrolling),
+        ),
+        (
+            "disable-while-typing",
+            device.config_dwt_set_enabled(settings.disable_while_typing),
+        ),
+        ("right-click", device.config_click_set_method(click)),
+        (
+            "pointer-speed",
+            device.config_accel_set_speed(settings.pointer_speed),
+        ),
+    ];
+    for (setting, result) in results {
+        if result.is_err() {
+            // Touchpads with separate buttons have no right-click areas, for
+            // example, so this is not worth a warning.
+            info!(touchpad = %device.name(), "touchpad does not support {setting}");
+        }
     }
 }
 
@@ -336,7 +373,12 @@ impl App {
     }
 
     fn device_added(&mut self, mut device: InputDevice) {
-        configure_device(&mut device);
+        if is_touchpad(&device) {
+            configure_touchpad(&mut device, &self.config.touchpad);
+            if let Some(Backend::Tty(tty)) = &mut self.backend {
+                tty.touchpads.push(device.clone());
+            }
+        }
         self.report(&format!("Device connected: {}", describe(&device)));
         if has_letters(&device) {
             let name = device.name();
@@ -351,6 +393,12 @@ impl App {
         self.report(&format!("Device removed: {}", describe(device)));
         if device.has_capability(DeviceCapability::Touch) {
             self.touch_cancelled();
+        }
+        if is_touchpad(device) {
+            if let Some(Backend::Tty(tty)) = &mut self.backend {
+                tty.touchpads.retain(|touchpad| touchpad != device);
+            }
+            self.touchpad_cancelled();
         }
         self.keyboard_removed(device.sysname());
         if device.switch_has_switch(Switch::TabletMode) == Ok(true) {
@@ -398,6 +446,7 @@ impl App {
                 tty.libinput.suspend();
                 tty.manager.pause();
                 self.touch_cancelled();
+                self.touchpad_cancelled();
             }
             SessionEvent::ActivateSession => {
                 info!("session resumed");
@@ -420,6 +469,13 @@ impl App {
 impl Tty {
     pub fn is_paused(&self) -> bool {
         !self.active
+    }
+
+    /// Apply changed settings to touchpads that are already connected.
+    pub fn configure_touchpads(&mut self, settings: &Touchpad) {
+        for touchpad in &mut self.touchpads {
+            configure_touchpad(touchpad, settings);
+        }
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {

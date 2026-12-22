@@ -35,8 +35,23 @@ event-command = ""
 
 # scale = 2    # normally chosen to suit the screen
 
+# Width of the line between two windows, in logical pixels. With 0 there is no line, but
+# you can still drag the handle in the middle.
+separator-width = 2
+
 # How close to the edge an edge swipe has to start, in logical pixels.
 edge-size = 20
+
+# The touchpad, for example the one in a keyboard cover.
+[touchpad]
+natural-scrolling = true     # the page follows your fingers; false for the reverse
+tap-to-click = true          # two fingers right-click, three middle-click
+tap-and-drag = true          # tap, then touch again and move to drag
+disable-while-typing = true
+right-click = "corner"       # press the bottom right corner, or "two-fingers" anywhere
+pointer-speed = 0.0          # from -1.0 (slowest) to 1.0 (fastest)
+scroll-speed = 1.0           # 2.0 is twice as far, 0.5 half as far
+swipe-speed = 1.0            # the same for three and four finger swipes
 
 # Gestures
 #
@@ -58,7 +73,13 @@ edge-size = 20
 #   run      a command to run, instead of an action
 #
 # Apps need one and two finger touches for themselves, so those gestures must have
-# an edge or a region. A gesture here replaces the default with the same fingers,
+# an edge or a region.
+#
+# Three and four finger swipes work on a touchpad as well. Edges and regions are parts
+# of the screen, so gestures that need one do not. On a touchpad, a three-finger tap is
+# a middle click, and a four-finger tap has to last a moment to be noticed.
+#
+# A gesture here replaces the default with the same fingers,
 # movement and place.
 
 [[gesture]]
@@ -85,6 +106,11 @@ action = "split"
 fingers = 4
 tap = true
 action = "terminal"
+
+[[gesture]]
+fingers = 4
+swipe = "up"
+action = "launcher"
 
 [[gesture]]
 fingers = 1

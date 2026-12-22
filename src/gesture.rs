@@ -199,6 +199,11 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             self.wander = self.wander.max(distance);
         }
 
+        self.moved(time)
+    }
+
+    /// Decide what the movement so far means.
+    fn moved(&mut self, time: Duration) -> Action {
         let (dx, dy) = self.travel;
         match self.phase {
             Phase::Forwarding => Action::Forward,
@@ -248,6 +253,39 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             Phase::Held => self.finished(time).unwrap_or(Action::ReleaseTap),
             Phase::Captured => self.finished(time).unwrap_or(Action::Swallow),
             Phase::Forwarding | Phase::Draining => Action::Swallow,
+        }
+    }
+
+    /// Fingers landed on a touchpad, which reports a movement for all of them
+    /// together and not where each one is. `moving` is false while they rest.
+    pub fn touchpad_begin(&mut self, fingers: usize, moving: bool, time: Duration) {
+        self.fingers.clear();
+        self.landed.clear();
+        self.places.clear();
+        self.most = fingers;
+        self.started = time;
+        // Fingers that moved do not make a tap, however little it was.
+        self.wander = if moving { f64::INFINITY } else { 0.0 };
+        self.capture();
+    }
+
+    pub fn touchpad_motion(&mut self, delta: Position, time: Duration) -> Action {
+        self.travel.0 += delta.0;
+        self.travel.1 += delta.1;
+        match self.phase {
+            Phase::Forwarding => Action::Swallow,
+            _ => self.moved(time),
+        }
+    }
+
+    /// The fingers lifted. `cancelled` means it became some other gesture.
+    pub fn touchpad_end(&mut self, cancelled: bool, time: Duration) -> Action {
+        match std::mem::replace(&mut self.phase, Phase::Forwarding) {
+            // Lifting the fingers unevenly counts as cancelled too, so let the
+            // windows go on from where they are.
+            Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
+            Phase::Captured if !cancelled => self.finished(time).unwrap_or(Action::Swallow),
+            _ => Action::Swallow,
         }
     }
 
@@ -460,6 +498,40 @@ mod tests {
         assert_eq!(r.motion(0, (400.0, 0.0), ms(5)), Action::Forward);
         assert_eq!(r.up(0, ms(9)), Action::Forward);
         assert_eq!(r.up(1, ms(9)), Action::Forward);
+    }
+
+    #[test]
+    fn touchpad_swipes_do_the_same_as_on_the_screen() {
+        let mut r = recognizer();
+        r.touchpad_begin(3, true, ms(0));
+        assert_eq!(r.touchpad_motion((5.0, 0.0), ms(5)), Action::Swallow);
+        assert_eq!(r.touchpad_motion((15.0, 0.0), ms(10)), Action::ScrollBegin);
+        let moved = r.touchpad_motion((30.0, 2.0), ms(20));
+        assert_eq!(moved, Action::ScrollUpdate(30.0));
+        // One finger lifted before the others.
+        assert!(matches!(r.touchpad_end(true, ms(21)), Action::ScrollEnd(v) if v > 0.0));
+
+        let swipe_down = |r: &mut Recognizer<u32>, distance, cancelled| {
+            r.touchpad_begin(3, true, ms(0));
+            r.touchpad_motion((0.0, distance), ms(50));
+            r.touchpad_end(cancelled, ms(60))
+        };
+        let close = Action::Trigger(Command::CloseWindow);
+        assert_eq!(swipe_down(&mut r, 80.0, false), close);
+        assert_eq!(swipe_down(&mut r, 80.0, true), Action::Swallow);
+        assert_eq!(swipe_down(&mut r, 5.0, false), Action::Swallow);
+    }
+
+    #[test]
+    fn briefly_resting_four_fingers_on_the_touchpad_is_a_tap() {
+        let mut r = recognizer();
+        r.touchpad_begin(4, false, ms(0));
+        let tap = Action::Trigger(Command::Terminal);
+        assert_eq!(r.touchpad_end(false, ms(100)), tap);
+        r.touchpad_begin(4, false, ms(0));
+        assert_eq!(r.touchpad_end(false, ms(900)), Action::Swallow);
+        r.touchpad_begin(4, false, ms(0));
+        assert_eq!(r.touchpad_end(true, ms(100)), Action::Swallow);
     }
 
     fn lift(r: &mut Recognizer<u32>, t: u64) -> Action {

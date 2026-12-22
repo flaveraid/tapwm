@@ -30,6 +30,10 @@ enum Motion {
     },
 }
 
+/// Separators this far outside the screen still count as on it, because their
+/// handle is wider than they are.
+const HANDLE_ROOM: f64 = 10.0;
+
 /// Narrowest a window can get next to another one, as a fraction of the screen.
 const MIN_SHARE: f64 = 0.2;
 
@@ -157,6 +161,33 @@ impl<T: PartialEq> Strip<T> {
             .filter(|p| p.x < self.width && p.x + f64::from(p.width) > 0.0)
     }
 
+    /// Change the space between windows. Those on screen stay where they are.
+    pub fn set_gap(&mut self, gap: i32) {
+        let before = self.target();
+        self.gap = gap.into();
+        let moved = self.target() - before;
+        self.view += moved;
+        if let Motion::Dragging { origin } = &mut self.motion {
+            *origin += moved;
+        }
+    }
+
+    /// Left edges of the gaps on screen, between windows that share a page and
+    /// between pages.
+    pub fn gaps(&self) -> impl Iterator<Item = f64> + '_ {
+        let last = self.pages.len().saturating_sub(1);
+        self.pages
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, page)| {
+                let x = self.offset(index);
+                let inner = page.is_split().then(|| x + self.left_width(page));
+                let outer = (index < last).then_some(x + self.width);
+                inner.into_iter().chain(outer)
+            })
+            .filter(|x| *x > -self.gap && *x < self.width)
+    }
+
     /// Centres of the separators between windows that share a page, for pages
     /// on screen.
     pub fn separators(&self) -> impl Iterator<Item = f64> + '_ {
@@ -165,7 +196,7 @@ impl<T: PartialEq> Strip<T> {
             .enumerate()
             .filter(|(_, page)| page.is_split())
             .map(|(index, page)| self.offset(index) + self.left_width(page) + self.gap / 2.0)
-            .filter(|x| *x > -self.gap && *x < self.width + self.gap)
+            .filter(|x| *x > -HANDLE_ROOM && *x < self.width + HANDLE_ROOM)
     }
 
     /// Centre of the separator that can be dragged right now.
@@ -644,6 +675,24 @@ mod tests {
         assert_eq!(widths(&s), [(0, 0.0, 196), (1, 216.0, 784)]);
         s.drag_begin();
         assert_eq!(s.separator(), None);
+    }
+
+    #[test]
+    fn gaps_can_change_without_moving_the_windows() {
+        let mut s = strip(4);
+        assert!(s.toggle_split());
+        s.move_focus(-2, T0);
+        settle(&mut s);
+        assert_eq!(s.gaps().count(), 0);
+        s.set_gap(2);
+        assert_eq!(widths(&s), [(1, 0.0, 1000)]);
+        s.toggle_split();
+        assert_eq!(widths(&s), [(1, 0.0, 499), (2, 501.0, 499)]);
+        assert_eq!(s.gaps().collect::<Vec<_>>(), [499.0]);
+        // On the way to the next page, the one between the two comes into view.
+        s.drag_begin();
+        s.drag_to(-600.0);
+        assert_eq!(s.gaps().collect::<Vec<_>>(), [400.0]);
     }
 
     #[test]

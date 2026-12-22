@@ -61,6 +61,7 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the separator between two windows | Resize them |
 | Four-finger tap | Open a terminal (`foot`) |
+| Four-finger swipe up | Open the launcher (`fuzzel`) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 | Tap outside the launcher | Close the launcher |
@@ -74,13 +75,16 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 | Super+Shift+E | Quit |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
+Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
+touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
+
 When tapwm runs in a window, use Alt in place of Super. `tapwm --help` lists the
 command-line options.
 
 ## Settings
 
-Gestures, regions of the screen with their own gestures, and programs to start
-are set in `~/.config/tapwm/config.toml`. Start from the defaults, which explain every
+Gestures, regions of the screen with their own gestures, touchpad options such as
+natural scrolling, and programs to start are set in `~/.config/tapwm/config.toml`. Start from the defaults, which explain every
 setting:
 
 ```sh

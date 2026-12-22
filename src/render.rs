@@ -65,7 +65,13 @@ where
         menus(app, renderer, scale, &placed, &mut elements);
     }
     for x in app.strip.separators() {
-        elements.push(separator_handle(app, scale, x).into());
+        elements.extend(separator_handle(app, scale, x).map(Drawable::from));
+    }
+    if app.config.separator_width > 0 {
+        for x in app.strip.gaps() {
+            let corner = app.usable.loc.to_f64() + Point::from((x, 0.0));
+            elements.push(solid(&app.separator.line, corner, scale).into());
+        }
     }
     for placed in app.strip.visible() {
         let Some(surface) = placed.item.wl_surface() else {
@@ -120,22 +126,34 @@ fn menus<R>(
     }
 }
 
-/// The part of the separator that shows where to grab it.
-fn separator_handle(app: &App, scale: Scale<f64>, x: f64) -> SolidColorRenderElement {
-    let held = app.separator_drag.is_some();
-    let (handle, size) = if held {
-        (&app.separator.held, HANDLE_HELD)
+/// The part of the separator that shows where to grab it, with an outline so
+/// that it stands out from any app.
+fn separator_handle(app: &App, scale: Scale<f64>, x: f64) -> [SolidColorRenderElement; 2] {
+    let separator = &app.separator;
+    let (parts, size) = if app.separator_drag.is_some() {
+        ([&separator.held, &separator.held_outline], HANDLE_HELD)
     } else {
-        (&app.separator.idle, HANDLE)
+        ([&separator.idle, &separator.idle_outline], HANDLE)
     };
     let area = app.usable.to_f64();
-    let corner = Point::from((
-        area.loc.x + x - f64::from(size.0) / 2.0,
-        area.loc.y + (area.size.h - f64::from(size.1)) / 2.0,
-    ));
-    let corner: Point<f64, Logical> = corner;
+    let corner = area.loc
+        + Point::from((
+            x - f64::from(size.0) / 2.0,
+            (area.size.h - f64::from(size.1)) / 2.0,
+        ));
+    [
+        solid(parts[0], corner, scale),
+        solid(parts[1], corner - Point::from((1.0, 1.0)), scale),
+    ]
+}
+
+fn solid(
+    buffer: &SolidColorBuffer,
+    corner: Point<f64, Logical>,
+    scale: Scale<f64>,
+) -> SolidColorRenderElement {
     SolidColorRenderElement::from_buffer(
-        handle,
+        buffer,
         corner.to_physical_precise_round(scale),
         scale,
         1.0,
@@ -146,19 +164,32 @@ fn separator_handle(app: &App, scale: Scale<f64>, x: f64) -> SolidColorRenderEle
 /// Size of the separator's handle in logical pixels, idle and while dragged.
 const HANDLE: (i32, i32) = (6, 64);
 const HANDLE_HELD: (i32, i32) = (10, 96);
+const LINE_COLOR: Color32F = Color32F::new(0.3, 0.3, 0.3, 1.0);
 
 #[derive(Debug)]
 pub struct Separator {
+    line: SolidColorBuffer,
     idle: SolidColorBuffer,
+    idle_outline: SolidColorBuffer,
     held: SolidColorBuffer,
+    held_outline: SolidColorBuffer,
 }
 
 impl Separator {
     pub fn new() -> Self {
+        let outline = |(w, h)| SolidColorBuffer::new((w + 2, h + 2), LINE_COLOR);
         Self {
+            line: SolidColorBuffer::new((0, 0), LINE_COLOR),
             idle: SolidColorBuffer::new(HANDLE, Color32F::new(0.6, 0.6, 0.6, 1.0)),
+            idle_outline: outline(HANDLE),
             held: SolidColorBuffer::new(HANDLE_HELD, Color32F::new(0.9, 0.9, 0.9, 1.0)),
+            held_outline: outline(HANDLE_HELD),
         }
+    }
+
+    /// Set the size of the line.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.line.resize((width, height));
     }
 }
 

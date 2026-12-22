@@ -5,9 +5,10 @@ use std::time::Duration;
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-            KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
-            TouchEvent, TouchSlot,
+            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+            GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
+            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
+            TouchSlot,
         },
         session::Session,
     },
@@ -33,9 +34,13 @@ use crate::{
     state::App,
 };
 
-/// Half the width of the strip in which a touch grabs the separator. It is a
-/// little wider than the visible gap, for fingers.
-const SEPARATOR_REACH: f64 = 20.0;
+/// How far from the separator's line it can be grabbed. This takes a little from
+/// the apps on both sides, so it is no more than needed. A mouse is precise.
+const FINGER_REACH: f64 = 8.0;
+const MOUSE_REACH: f64 = 3.0;
+/// The handle in the middle is easier to hit: distance from its centre.
+const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
+const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
 
 /// What is holding the separator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,6 +94,7 @@ impl App {
                 if !pressed && self.release_separator(Holder::Mouse) {
                     return;
                 }
+                self.refresh_pointer_focus();
                 let pointer = self.pointer.clone();
                 pointer.button(
                     self,
@@ -110,19 +116,27 @@ impl App {
                 }
             }
             InputEvent::PointerAxis { event } => {
+                self.refresh_pointer_focus();
+                let speed = match event.source() {
+                    AxisSource::Finger => self.config.touchpad.scroll_speed,
+                    _ => 1.0,
+                };
                 let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
                 for axis in [Axis::Horizontal, Axis::Vertical] {
                     let steps = event.amount_v120(axis);
                     // Wheels report steps; one step is about 15 pixels.
                     let amount = event
                         .amount(axis)
-                        .unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0);
+                        .unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0)
+                        * speed;
                     if amount != 0.0 {
                         frame = frame.value(axis, amount);
                         if let Some(steps) = steps {
                             frame = frame.v120(axis, steps as i32);
                         }
-                    } else if event.source() == AxisSource::Finger {
+                    } else if event.source() == AxisSource::Finger && event.amount(axis).is_some() {
+                        // Zero means the fingers lifted. Without an amount, this event is
+                        // just not about this axis.
                         frame = frame.stop(axis);
                     }
                 }
@@ -149,8 +163,56 @@ impl App {
                     self.touch_cancelled();
                 }
             }
+            InputEvent::GestureSwipeBegin { event } => {
+                self.touchpad_begin(event.fingers(), true, micros(event.time()));
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                self.touchpad_motion(event.delta(), micros(event.time()));
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                self.touchpad_end(event.cancelled(), micros(event.time()));
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                self.touchpad_begin(event.fingers(), false, micros(event.time()));
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                self.touchpad_end(event.cancelled(), micros(event.time()));
+            }
             _ => {}
         }
+    }
+
+    /// Fingers landed on a touchpad, and are `moving` or resting.
+    pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
+        // Fewer fingers move the pointer and scroll.
+        if fingers >= 3 {
+            self.touchpad.touchpad_begin(fingers as usize, moving, time);
+        }
+    }
+
+    pub fn touchpad_motion(&mut self, delta: Point<f64, Logical>, time: Duration) {
+        let speed = self.config.touchpad.swipe_speed;
+        let delta = (delta.x * speed, delta.y * speed);
+        let action = self.touchpad.touchpad_motion(delta, time);
+        self.touchpad_gesture(action, time);
+    }
+
+    pub fn touchpad_end(&mut self, cancelled: bool, time: Duration) {
+        let action = self.touchpad.touchpad_end(cancelled, time);
+        self.touchpad_gesture(action, time);
+    }
+
+    /// The touchpad went away, perhaps in the middle of a swipe.
+    pub fn touchpad_cancelled(&mut self) {
+        let action = self.touchpad.reset();
+        self.touchpad_gesture(action, self.now());
+    }
+
+    fn touchpad_gesture(&mut self, action: Action, time: Duration) {
+        if let Some(report) = self.touchpad.take_report() {
+            self.report(&format!("Touchpad: {report}"));
+        }
+        self.gesture(action, time);
     }
 
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
@@ -171,6 +233,26 @@ impl App {
         );
         pointer.frame(self);
         self.show_cursor(true);
+    }
+
+    /// Point the mouse at whatever is under it now. Windows can move beneath a
+    /// pointer that stays still, most of all with swipes on a touchpad.
+    pub fn refresh_pointer_focus(&mut self) {
+        let pos = self.pointer.current_location();
+        let under = self.surface_under(pos);
+        let surface = under.as_ref().map(|(surface, _)| surface);
+        let pointer = self.pointer.clone();
+        // While a button is held, the app it was pressed in keeps the pointer.
+        if pointer.is_grabbed() || pointer.current_focus().as_ref() == surface {
+            return;
+        }
+        let event = MotionEvent {
+            location: pos,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: millis(self.now()),
+        };
+        pointer.motion(self, under, &event);
+        pointer.frame(self);
     }
 
     fn show_cursor(&mut self, visible: bool) {
@@ -289,7 +371,15 @@ impl App {
             return false;
         };
         let offset = pos.x - f64::from(self.usable.loc.x) - centre;
-        if offset.abs() > SEPARATOR_REACH {
+        let (line, handle) = match holder {
+            Holder::Finger(_) => (FINGER_REACH, HANDLE_REACH),
+            Holder::Mouse => (MOUSE_REACH, HANDLE_MOUSE_REACH),
+        };
+        let area = self.usable.to_f64();
+        let from_middle = pos.y - area.loc.y - area.size.h / 2.0;
+        let on_handle = offset.abs() <= handle.0 && from_middle.abs() <= handle.1;
+        let on_line = offset.abs() <= f64::from(self.config.separator_width) / 2.0 + line;
+        if !on_handle && !on_line {
             return false;
         }
         self.report("Separator grabbed");

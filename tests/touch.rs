@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use smithay::{backend::input::TouchSlot, reexports::calloop::EventLoop};
+use smithay::{
+    backend::input::TouchSlot, reexports::calloop::EventLoop, wayland::seat::WaylandFocus,
+};
 use tapwm::{
     backend::{self, Backend},
     App, Options,
@@ -659,6 +661,33 @@ fn three_finger_swipe_changes_window() {
 }
 
 #[test]
+fn touchpad_swipe_changes_window() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+
+    rig.app.touchpad_begin(3, true, rig.time);
+    for _ in 0..20 {
+        rig.time += Duration::from_millis(5);
+        rig.app.touchpad_motion((15.0, 0.0).into(), rig.time);
+    }
+    rig.until("both windows to show", |rig| {
+        let colors = rig.colors();
+        colors.first() == Some(&RED) && colors.last() == Some(&GREEN)
+    });
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus to move", |_| red.focused() && !green.focused());
+
+    // Scrolling now goes to the window that moved under the pointer.
+    rig.app.refresh_pointer_focus();
+    let under = rig.app.pointer.current_focus();
+    let shown = rig.app.strip.focused().and_then(|w| w.wl_surface());
+    assert!(under.is_some());
+    assert_eq!(under, shown.map(|surface| surface.into_owned()));
+}
+
+#[test]
 fn app_is_told_its_touches_were_taken() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
@@ -739,9 +768,10 @@ fn background_program_draws_behind_the_windows() {
     rig.until("the wallpaper", |rig| rig.colors() == [BLUE]);
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
-    rig.three_finger_drag(300.0);
-    rig.until("the wallpaper in the gap", |rig| {
-        rig.colors() == [RED, BLUE, GREEN]
+    // Past the last window.
+    rig.three_finger_drag(-300.0);
+    rig.until("the wallpaper at the end", |rig| {
+        rig.colors() == [GREEN, BLUE]
     });
 }
 
@@ -937,12 +967,12 @@ fn two_windows_share_the_screen_and_the_separator_resizes_them() {
     let red = rig.open(RED);
     let green = rig.open(GREEN);
     rig.three_finger_swipe_up();
-    // 24 pixels between them, and the handle in the middle of that.
+    // A line of 2 pixels between them, and the handle in the middle of that.
     rig.until("half the screen each", |_| {
-        red.size() == (288, HEIGHT) && green.size() == (288, HEIGHT)
+        red.size() == (299, HEIGHT) && green.size() == (299, HEIGHT)
     });
     rig.settle();
-    assert_eq!((rig.color_at(287, 9), rig.color_at(312, 9)), (RED, GREEN));
+    assert_eq!((rig.color_at(298, 9), rig.color_at(301, 9)), (RED, GREEN));
     let gap = rig.color_at(300, 9);
     let handle = rig.color_at(300, 200);
     assert!(![RED, GREEN, handle].contains(&gap));
@@ -955,9 +985,20 @@ fn two_windows_share_the_screen_and_the_separator_resizes_them() {
     }
     rig.up(0);
     rig.settle();
-    assert_eq!((rig.color_at(387, 9), rig.color_at(412, 9)), (RED, GREEN));
-    assert_eq!((red.size().0, green.size().0), (388, 188));
+    assert_eq!((rig.color_at(398, 9), rig.color_at(401, 9)), (RED, GREEN));
+    assert_eq!((red.size().0, green.size().0), (399, 199));
     assert_eq!(red.events(), Vec::<String>::new(), "it saw the drag");
+
+    // Away from the handle, touches this close belong to the app.
+    rig.down(0, 385.0, 50.0);
+    rig.up(0);
+    rig.until("the tap", |_| red.events().len() == 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "separator-width = 20").unwrap();
+    rig.app.watch_config(path);
+    rig.until("a wider line", |_| red.size().0 + green.size().0 == 580);
 }
 
 #[test]
@@ -967,7 +1008,7 @@ fn touching_a_shared_window_gives_it_focus() {
     let green = rig.open(GREEN);
     rig.three_finger_swipe_up();
     rig.until("the split", |_| {
-        red.size().0 == 288 && green.size().0 == 288
+        red.size().0 == 299 && green.size().0 == 299
     });
     rig.settle();
     let before = red.events().len();
@@ -990,7 +1031,7 @@ fn separator_drag_ends_when_more_fingers_land() {
     let red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.three_finger_swipe_up();
-    rig.until("the split", |_| red.size().0 == 288);
+    rig.until("the split", |_| red.size().0 == 299);
     rig.settle();
     rig.down(0, 300.0, 200.0);
     assert!(rig.app.separator_drag.is_some());
@@ -1001,7 +1042,7 @@ fn separator_drag_ends_when_more_fingers_land() {
         rig.up(i);
     }
     rig.settle();
-    assert_eq!(red.size().0, 288);
+    assert_eq!(red.size().0, 299);
 }
 
 #[test]
