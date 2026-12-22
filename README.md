@@ -113,10 +113,9 @@ stops it when the keyboard returns. The default is
 `on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
 it only with the gesture.
 
-If nothing happens when you detach the keyboard, run
-`./target/release/tapwm 2>&1 | tee tapwm.log` and look at the devices "with
-letters". Some tablets report a second keyboard that does not exist. Add its name to
-`ignore-keyboards`.
+Some tablets report a second keyboard that does not exist. So when one keyboard is
+detached, tapwm ignores any others until you type a letter on them. If you use an
+external keyboard as well, press a letter on it to close the on-screen one.
 
 To see gestures, keyboard changes and other events as they happen, set `event-command`
 in the settings file. The comment there shows how to turn them into notifications.

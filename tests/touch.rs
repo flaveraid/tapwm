@@ -1151,21 +1151,21 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
 
     let mut rig = Rig::new(1);
     rig.app.watch_config(path);
-    rig.app.keyboard_added("cover".into(), false);
+    rig.app.keyboard_added("cover".into());
     rig.app.check_keyboards();
     rig.settle();
     assert!(!pid_file.exists());
 
     // Reconnecting straight away changes nothing.
     rig.app.keyboard_removed("cover");
-    rig.app.keyboard_added("cover".into(), false);
+    rig.app.keyboard_added("cover".into());
     std::thread::sleep(Duration::from_millis(600));
     rig.settle();
     assert!(!pid_file.exists());
 
     rig.app.keyboard_removed("cover");
     rig.until("the on-screen keyboard", |_| running());
-    rig.app.keyboard_added("cover".into(), false);
+    rig.app.keyboard_added("cover".into());
     rig.until("it to stop", |_| !running());
     rig.app.keyboard_folded(true);
     rig.until("the on-screen keyboard when folded", |_| running());
@@ -1188,8 +1188,8 @@ fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
     std::fs::write(&path, text).unwrap();
     let mut rig = Rig::new(1);
     rig.app.watch_config(path);
-    rig.app.keyboard_added("built-in".into(), true);
-    rig.app.keyboard_added("cover".into(), false);
+    rig.app.keyboard_added("built-in".into());
+    rig.app.keyboard_added("cover".into());
     rig.app.check_keyboards();
     rig.app.keyboard_removed("cover");
     rig.until("the detached command", |_| gone.exists());
@@ -1198,11 +1198,13 @@ fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
     rig.app.keyboard_used("built-in");
     rig.until("the attached command", |_| back.exists());
 
-    // From then on it counts.
-    std::fs::remove_file(&gone).unwrap();
-    rig.app.keyboard_added("usb".into(), false);
-    rig.app.keyboard_removed("usb");
-    std::thread::sleep(Duration::from_millis(600));
-    rig.settle();
-    assert!(!gone.exists());
+    // Folding it back, and then taking it off, are both noticed.
+    for change in ["fold", "remove"] {
+        std::fs::remove_file(&gone).unwrap();
+        match change {
+            "fold" => rig.app.keyboard_folded(true),
+            _ => rig.app.keyboard_removed("built-in"),
+        }
+        rig.until(change, |_| gone.exists());
+    }
 }

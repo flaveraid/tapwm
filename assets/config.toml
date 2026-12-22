@@ -17,9 +17,9 @@ startup = []
 on-screen-keyboard = "tapboard"
 on-screen-keyboard-auto = true
 
-# Some tablets report a keyboard that is not really there. tapwm usually works that out
-# when the real one is detached. If it does not, list the name here, as the log gives it after "Device
-# connected". This takes effect when tapwm starts.
+# Some tablets report a keyboard that is not really there. tapwm ignores those once the
+# real one is detached. To have one ignored from the start, list its name here, as the log
+# gives it after "Device connected". This takes effect when tapwm starts.
 # ignore-keyboards = ["AT Translated Set 2 keyboard"]
 ignore-keyboards = []
 

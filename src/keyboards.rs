@@ -32,18 +32,12 @@ const SETTLE_TIME: Duration = Duration::from_millis(500);
 /// that there is no hole where it was.
 const HIDE_DELAY: Duration = Duration::from_millis(150);
 
-/// Whether a keyboard might not really be there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Doubt {
-    None,
-    Possible,
-    Disregarded,
-}
-
 #[derive(Debug, Default)]
 pub struct Keyboards {
-    /// Connected devices that have letter keys.
-    devices: HashMap<String, Doubt>,
+    /// Connected devices that have letter keys, and whether they count.
+    devices: HashMap<String, bool>,
+    /// One was detached since the last check.
+    detached: bool,
     /// The keyboard is folded behind the tablet, which turns its keys off.
     folded: bool,
     /// What was last acted on. `None` until the first check.
@@ -72,34 +66,36 @@ fn search_path() -> OsString {
 
 impl App {
     /// A device with letter keys was connected. `id` tells it apart from others.
-    /// `fixed` means that it is wired to the mainboard or made by a program, so
-    /// it says nothing about a keyboard that can be detached.
-    pub fn keyboard_added(&mut self, id: String, fixed: bool) {
-        let doubt = if fixed { Doubt::Possible } else { Doubt::None };
-        self.keyboards.devices.insert(id, doubt);
+    pub fn keyboard_added(&mut self, id: String) {
+        self.keyboards.devices.insert(id, true);
         self.check_keyboards_soon();
     }
 
-    /// Some tablets always report a fixed keyboard that is not really there.
-    /// When another one is detached, assume that is so and disregard it.
     pub fn keyboard_removed(&mut self, id: &str) {
-        if self.keyboards.devices.remove(id).is_none() {
-            return;
+        if self.keyboards.devices.remove(id).is_some() {
+            self.keyboard_detached();
         }
-        for doubt in self.keyboards.devices.values_mut() {
-            if *doubt == Doubt::Possible {
-                *doubt = Doubt::Disregarded;
-            }
+    }
+
+    /// A keyboard went away. Others may still be listed, but many tablets have
+    /// devices that look like a keyboard and are not, so none of them count
+    /// until someone types on them.
+    pub fn keyboard_detached(&mut self) {
+        for counts in self.keyboards.devices.values_mut() {
+            *counts = false;
         }
+        self.keyboards.detached = true;
         self.check_keyboards_soon();
     }
 
-    /// A key was pressed, which settles that this keyboard is real.
+    /// A letter was typed, so this keyboard is really there. It cannot be folded
+    /// back either, because that turns the keys off.
     pub fn keyboard_used(&mut self, id: &str) {
-        if let Some(doubt) = self.keyboards.devices.get_mut(id) {
-            if std::mem::replace(doubt, Doubt::None) == Doubt::Disregarded {
-                self.check_keyboards_soon();
-            }
+        let known = self.keyboards.devices.get(id) == Some(&true);
+        if !known || self.keyboards.folded {
+            self.keyboards.devices.insert(id.to_string(), true);
+            self.keyboards.folded = false;
+            self.check_keyboards_soon();
         }
     }
 
@@ -137,10 +133,12 @@ impl App {
             // Devices go away while another virtual terminal is showing.
             return;
         }
-        let mut devices = self.keyboards.devices.values();
-        let present = devices.any(|doubt| *doubt != Doubt::Disregarded);
+        let present = self.keyboards.devices.values().any(|counts| *counts);
         let attached = present && !self.keyboards.folded;
-        if self.keyboards.attached.replace(attached) == Some(attached) {
+        let detached = std::mem::take(&mut self.keyboards.detached) && !attached;
+        let before = self.keyboards.attached.replace(attached);
+        // Taking the keyboard off after folding it back is news as well.
+        if before == Some(attached) && !detached {
             return;
         }
         self.report(if attached {

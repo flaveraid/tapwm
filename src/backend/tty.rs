@@ -28,6 +28,7 @@ use smithay::{
     reexports::{
         drm::control::{connector, crtc, Device as _, Mode as DrmMode, ModeTypeFlags},
         input::{
+            event::keyboard::KeyboardEventTrait,
             event::{
                 switch::{Switch, SwitchState},
                 DeviceEvent, EventTrait, SwitchEvent,
@@ -283,13 +284,9 @@ fn describe(device: &InputDevice) -> String {
     format!("{} ({})", device.name(), kinds.join(", "))
 }
 
-/// Whether an input device is wired to the mainboard (the old PS/2 port) or was
-/// made up by a program, rather than something that can be unplugged.
-fn is_fixed(sysname: &str) -> bool {
-    let path = std::fs::canonicalize(format!("/sys/class/input/{sysname}"));
-    let path = path.unwrap_or_default();
-    let path = path.to_string_lossy();
-    path.contains("/i8042/") || path.contains("/devices/virtual/input/")
+/// Whether a key code is a letter, from linux/input-event-codes.h.
+fn is_letter(code: u32) -> bool {
+    matches!(code, 16..=25 | 30..=38 | 44..=50)
 }
 
 /// Whether this is a keyboard to type on, rather than volume buttons.
@@ -328,7 +325,10 @@ impl App {
             }
             event => {
                 if let InputEvent::Keyboard { event } = &event {
-                    self.keyboard_used(event.device().sysname());
+                    // Not key_code(), which counts from 8 like X11 did.
+                    if is_letter(event.key()) {
+                        self.keyboard_used(event.device().sysname());
+                    }
                 }
                 self.process_input(event);
             }
@@ -343,8 +343,7 @@ impl App {
             if self.config.ignore_keyboards.iter().any(|n| *n == name) {
                 return;
             }
-            let fixed = is_fixed(device.sysname());
-            self.keyboard_added(device.sysname().to_string(), fixed);
+            self.keyboard_added(device.sysname().to_string());
         }
     }
 
@@ -354,9 +353,10 @@ impl App {
             self.touch_cancelled();
         }
         self.keyboard_removed(device.sysname());
-        if device.has_capability(DeviceCapability::Switch) {
+        if device.switch_has_switch(Switch::TabletMode) == Ok(true) {
             // The switch leaves along with the keyboard cover it is in.
             self.keyboard_folded(false);
+            self.keyboard_detached();
         }
     }
 
