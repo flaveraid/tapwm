@@ -138,7 +138,7 @@ impl Winit {
             let elements =
                 render::elements(app, renderer, &mut self.pictures, PointerIn::Host, true);
             self.damage
-                .render_output(renderer, &mut target, age, &elements, render::BACKGROUND)?
+                .render_output(renderer, &mut target, age, &elements, app.colors.background)?
                 .damage
                 .cloned()
         };

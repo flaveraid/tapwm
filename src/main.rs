@@ -6,7 +6,7 @@ use std::{
 
 use smithay::reexports::calloop::EventLoop;
 use tapwm::{
-    backend,
+    backend, colors,
     config::{self, Config},
     rotation, session, sleep, watcher, x11, App, Options,
 };
@@ -180,16 +180,28 @@ fn check_config(path: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (_, problems) = Config::parse(&text);
-    for problem in &problems {
-        eprintln!("{}: {problem}", path.display());
+    let (config, problems) = Config::parse(&text);
+    let mut fine = report(&path, &problems);
+    let path = colors::path(&path);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        fine &= report(&path, &config.colors.with_file(&text).1);
     }
-    if problems.is_empty() {
-        println!("{} is fine", path.display());
+    if fine {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Returns whether there are no problems.
+fn report(path: &Path, problems: &[String]) -> bool {
+    for problem in problems {
+        eprintln!("{}: {problem}", path.display());
+    }
+    if problems.is_empty() {
+        println!("{} is fine", path.display());
+    }
+    problems.is_empty()
 }
 
 fn main() -> ExitCode {

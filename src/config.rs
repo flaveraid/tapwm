@@ -8,7 +8,10 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::animation::{Animations, RawAnimations};
+use crate::{
+    animation::{Animations, RawAnimations},
+    colors::{Colors, RawColors},
+};
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
@@ -278,6 +281,7 @@ pub struct Config {
     pub separator_width: i32,
     pub touchpad: Touchpad,
     pub animations: Animations,
+    pub colors: Colors,
     pub gestures: Gestures,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
@@ -307,6 +311,7 @@ struct File {
     edge_size: Option<f64>,
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
+    colors: Option<RawColors>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -366,6 +371,7 @@ impl Default for Config {
             separator_width: 0,
             touchpad: Touchpad::default(),
             animations: Animations::default(),
+            colors: Colors::default(),
             gestures: Gestures::default(),
             floating_apps: Vec::new(),
         };
@@ -461,6 +467,9 @@ impl Config {
         }
         if let Some(animations) = file.animations {
             self.animations.apply(animations, &mut problems);
+        }
+        if let Some(colors) = file.colors {
+            self.colors.apply(colors, &mut problems);
         }
 
         let mut names = HashSet::new();
@@ -560,18 +569,19 @@ pub fn default_path() -> Option<PathBuf> {
     Some(base.join("tapwm/config.toml"))
 }
 
-/// Watches the settings file for changes.
+/// Watches a settings file for changes.
 #[derive(Debug)]
 pub struct ConfigFile {
     path: PathBuf,
-    modified: Option<SystemTime>,
+    /// When it was written, and its size.
+    version: Option<(SystemTime, u64)>,
 }
 
 impl ConfigFile {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            modified: None,
+            version: None,
         }
     }
 
@@ -582,14 +592,14 @@ impl ConfigFile {
     /// The file's text if it changed since the last call. A missing file counts
     /// as empty.
     pub fn poll(&mut self) -> Option<Result<String, std::io::Error>> {
-        let modified = std::fs::metadata(&self.path)
-            .and_then(|m| m.modified())
+        let version = std::fs::metadata(&self.path)
+            .and_then(|m| Ok((m.modified()?, m.len())))
             .ok();
-        if modified == self.modified {
+        if version == self.version {
             return None;
         }
-        self.modified = modified;
-        Some(match modified {
+        self.version = version;
+        Some(match version {
             Some(_) => std::fs::read_to_string(&self.path),
             None => Ok(String::new()),
         })
@@ -697,6 +707,7 @@ mod tests {
             ("[animations.slide]\nduration = 9000", "from 0 to 5000"),
             ("[animations.split]\nstyle = 'fade'", "no style"),
             ("[animations.slide]\ncurve = 'wild'", "unknown variant"),
+            ("[colors]\nline = 'red'", "not a color"),
             ("teminal = 'foot'", "unknown field"),
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",

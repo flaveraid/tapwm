@@ -1,6 +1,9 @@
 //! The settings file.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use serde::Deserialize;
 
@@ -12,7 +15,7 @@ pub const DEFAULT: &str = include_str!("../assets/config.toml");
 /// Blue, green, red and unused, as the screen wants it.
 pub type Color = [u8; 4];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Colors {
     pub background: Color,
     pub key: Color,
@@ -20,6 +23,10 @@ pub struct Colors {
     pub pressed: Color,
     pub active: Color,
     pub text: Color,
+    /// On keys with these colors, if it is not the same.
+    pub special_text: Option<Color>,
+    pub pressed_text: Option<Color>,
+    pub active_text: Option<Color>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -56,8 +63,18 @@ struct File {
     layout: RawLayout,
 }
 
+/// What a program such as matugen writes.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ColorFile {
+    #[serde(default)]
+    colors: RawColors,
+    #[serde(default)]
+    light_colors: RawColors,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawColors {
     background: Option<String>,
     key: Option<String>,
@@ -65,6 +82,9 @@ struct RawColors {
     pressed: Option<String>,
     active: Option<String>,
     text: Option<String>,
+    special_text: Option<String>,
+    pressed_text: Option<String>,
+    active_text: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -98,24 +118,11 @@ impl Config {
             }
             height => height.or(defaults.height),
         };
-        let mut color = |default: Option<String>, user: Option<String>| {
-            user.and_then(|text| {
-                let color = parse_color(&text);
-                if color.is_none() {
-                    problems.push(format!("{text:?} is not a color like \"#1a2b3c\""));
-                }
-                color
-            })
-            .or_else(|| parse_color(&default?))
-            .unwrap_or_default()
-        };
-        let mut all = |d: RawColors, u: RawColors| Colors {
-            background: color(d.background, u.background),
-            key: color(d.key, u.key),
-            special: color(d.special, u.special),
-            pressed: color(d.pressed, u.pressed),
-            active: color(d.active, u.active),
-            text: color(d.text, u.text),
+        let mut all = |defaults: RawColors, user: RawColors| {
+            let mut colors = Colors::default();
+            colors.apply(defaults, &mut problems);
+            colors.apply(user, &mut problems);
+            colors
         };
         let colors = all(defaults.colors, file.colors);
         let light_colors = all(defaults.light_colors, file.light_colors);
@@ -144,17 +151,117 @@ impl Config {
         (config, problems)
     }
 
-    /// Read the settings file, or use the defaults if there is none.
-    pub fn load(path: Option<&Path>) -> (Self, Vec<String>) {
-        let text = match path.map(std::fs::read_to_string) {
-            Some(Ok(text)) => text,
-            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
-                return (Self::default(), vec![err.to_string()]);
+    /// Put the colors from a color file on top. Returns anything wrong with it.
+    fn apply_colors(&mut self, text: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        match toml::from_str::<ColorFile>(text) {
+            Ok(file) => {
+                self.colors.apply(file.colors, &mut problems);
+                self.light_colors.apply(file.light_colors, &mut problems);
             }
-            _ => String::new(),
-        };
-        Self::parse(&text)
+            Err(err) => problems.push(err.to_string().trim_end().to_string()),
+        }
+        problems
     }
+
+    /// Read the settings file and the color file next to it. What is missing keeps the
+    /// defaults.
+    pub fn load(path: Option<&Path>) -> (Self, Vec<String>) {
+        let Some(path) = path else {
+            return Self::parse("");
+        };
+        let mut problems = Vec::new();
+        let mut read = |path: &Path| {
+            std::fs::read_to_string(path).unwrap_or_else(|err| {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    problems.push(format!("{}: {err}", path.display()));
+                }
+                String::new()
+            })
+        };
+        let color_path = color_path(path);
+        let (settings, colors) = (read(path), read(&color_path));
+        let mut add = |path: &Path, new: Vec<String>| {
+            problems.extend(new.iter().map(|new| format!("{}: {new}", path.display())));
+        };
+        let (mut config, new) = Self::parse(&settings);
+        add(path, new);
+        add(&color_path, config.apply_colors(&colors));
+        (config, problems)
+    }
+}
+
+impl Colors {
+    fn apply(&mut self, raw: RawColors, problems: &mut Vec<String>) {
+        let mut read = |text: Option<String>| {
+            let text = text?;
+            let color = parse_color(&text);
+            if color.is_none() {
+                problems.push(format!("{text:?} is not a color like \"#1a2b3c\""));
+            }
+            color
+        };
+        let colors = [
+            (&mut self.background, raw.background),
+            (&mut self.key, raw.key),
+            (&mut self.special, raw.special),
+            (&mut self.pressed, raw.pressed),
+            (&mut self.active, raw.active),
+            (&mut self.text, raw.text),
+        ];
+        for (color, text) in colors {
+            *color = read(text).unwrap_or(*color);
+        }
+        let texts = [
+            (&mut self.special_text, raw.special_text),
+            (&mut self.pressed_text, raw.pressed_text),
+            (&mut self.active_text, raw.active_text),
+        ];
+        for (color, text) in texts {
+            *color = read(text).or(*color);
+        }
+    }
+}
+
+/// The color file that belongs to a settings file.
+fn color_path(settings: &Path) -> PathBuf {
+    settings.with_file_name("colors.toml")
+}
+
+/// Notices when a settings file or its color file changes.
+#[derive(Debug)]
+pub struct Watch {
+    paths: [PathBuf; 2],
+    versions: [Version; 2],
+}
+
+/// When a file was written, and its size. Missing files have none.
+type Version = Option<(SystemTime, u64)>;
+
+impl Watch {
+    /// Start with the files as they are now.
+    pub fn new(settings: &Path) -> Self {
+        let paths = [settings.to_path_buf(), color_path(settings)];
+        let versions = versions(&paths);
+        Self { paths, versions }
+    }
+
+    /// The new settings, if a file changed since the last call.
+    pub fn poll(&mut self) -> Option<(Config, Vec<String>)> {
+        let versions = versions(&self.paths);
+        if versions == self.versions {
+            return None;
+        }
+        self.versions = versions;
+        Some(Config::load(Some(&self.paths[0])))
+    }
+}
+
+fn versions(paths: &[PathBuf; 2]) -> [Version; 2] {
+    paths.each_ref().map(|path| {
+        let about = std::fs::metadata(path).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    })
 }
 
 fn parse_color(text: &str) -> Option<Color> {
@@ -217,5 +324,59 @@ mod tests {
         assert_eq!(config.height, 300);
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
+    }
+
+    #[test]
+    fn a_color_file_goes_on_top_and_changes_are_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("config.toml", "[colors]\nkey = '#010203'\ntext = '#040506'");
+        let mut watch = Watch::new(&path);
+        assert!(watch.poll().is_none());
+
+        write(
+            "colors.toml",
+            "[colors]\nkey = '#070809'\n[light-colors]\nkey = '#0a0b0c'",
+        );
+        let (config, problems) = watch.poll().unwrap();
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.colors.key, [9, 8, 7, 255]);
+        assert_eq!(config.colors.text, [6, 5, 4, 255]);
+        assert_eq!(config.light_colors.key, [12, 11, 10, 255]);
+        assert!(watch.poll().is_none());
+
+        // Half a file, or one with other settings, changes nothing.
+        write("colors.toml", "[colors]\nkey = '#07");
+        let (config, problems) = watch.poll().unwrap();
+        assert_eq!((config.colors.key, problems.len()), ([3, 2, 1, 255], 1));
+        std::fs::remove_file(dir.path().join("colors.toml")).unwrap();
+        assert_eq!(watch.poll().unwrap().1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_matugen_template_sets_every_color() {
+        let text: String = include_str!("../../assets/matugen/tapboard.toml")
+            .split("{{")
+            .map(|part| {
+                part.split_once("}}")
+                    .map_or(part.into(), |(_, rest)| format!("#010101{rest}"))
+            })
+            .collect();
+        let mut config = Config::default();
+        assert_eq!(config.apply_colors(&text), Vec::<String>::new());
+        let one = [1, 1, 1, 255];
+        let all = Colors {
+            background: one,
+            key: one,
+            special: one,
+            pressed: one,
+            active: one,
+            text: one,
+            special_text: Some(one),
+            pressed_text: Some(one),
+            active_text: Some(one),
+        };
+        assert_eq!((&config.colors, &config.light_colors), (&all, &all));
     }
 }

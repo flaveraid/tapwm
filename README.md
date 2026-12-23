@@ -208,6 +208,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - the width of the line between two windows
 - apps whose windows always [float](#floating-windows)
 - [animations](#animations)
+- the [colors](#colors-from-the-wallpaper) of the line between windows and the like
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
 - commands to run when the keyboard is attached or detached
 
@@ -221,6 +222,59 @@ mkdir -p ~/.config/tapwm
 tapwm picks up changes when you save the file, except for `scale`, `startup`,
 `ignore-keyboards` and `x11-command`, which need a restart. It skips entries with mistakes, and
 `tapwm --check-config` explains what is wrong with them.
+
+### Colors from the wallpaper
+
+tapwm draws the line between windows with its handle, the frame in the overview and the
+background without a wallpaper. Their colors are in the table `[colors]` of the settings file.
+
+They can also follow the wallpaper, and so can the on-screen keyboard. Their colors then come
+from `~/.config/tapwm/colors.toml` and `~/.config/tapboard/colors.toml`, which
+[matugen](https://github.com/InioX/matugen) or a desktop shell writes from the templates in
+`assets/matugen`. These go on top of the settings files, and changes show at once. Delete them to
+go back.
+
+For matugen and for Dux, which runs it, copy the templates:
+
+```sh
+mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard
+cp assets/matugen/*.toml ~/.config/matugen/templates/
+```
+
+Then add this to `~/.config/matugen/config.toml`. If that file is new, begin it with a line
+`[config]`.
+
+```toml
+[templates.tapwm]
+input_path = "~/.config/matugen/templates/tapwm.toml"
+output_path = "~/.config/tapwm/colors.toml"
+
+[templates.tapboard]
+input_path = "~/.config/matugen/templates/tapboard.toml"
+output_path = "~/.config/tapboard/colors.toml"
+```
+
+In Dux, change the wallpaper or the theme once to have it write the colors. With one of its own
+themes instead of the wallpaper's colors, tapwm and the keyboard get the colors of that theme.
+
+If the color files do not appear, run matugen by hand. This makes tapwm and the
+keyboard blue until the next change of wallpaper, or says what is wrong:
+
+```sh
+matugen color hex "#3060c0" -m dark
+```
+
+- If a template "doesn't exist", copy the templates as above. While one is missing, Dux may fail to
+  write any colors.
+- If this works and Dux still does not write them, turn on "Run user templates" under "Matugen
+  templates" in the theme settings of Dux.
+
+Noctalia does not need matugen. Copy the templates to `~/.config/noctalia/templates/` and put the
+same four settings, with that directory in `input_path`, in `~/.config/noctalia/templates.toml`.
+The tables are called `[theme.templates.user.tapwm]` and `[theme.templates.user.tapboard]` there.
+
+tapwm's colors are those of the style, dark or light, that the wallpaper program or shell is set
+to. The keyboard gets both and switches with the desktop.
 
 ### Animations
 
@@ -500,9 +554,6 @@ In no particular order:
 - Typing with an input method on the on-screen keyboard
 - External monitors
 - Blurring what is behind see-through panels
-- [matugen](https://github.com/InioX/matugen) templates, so that tapwm and the on-screen
-  keyboard take their colors from the wallpaper. For this, tapwm needs settings for its colors,
-  and the keyboard has to notice when its settings change
 
 To consider:
 
@@ -515,6 +566,7 @@ To consider:
 |---|---|
 | `src/gesture.rs` | Recognizes gestures and decides which touches the app gets |
 | `src/config.rs` | The settings file |
+| `src/colors.rs` | The colors, and the file that matugen writes |
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
 | `src/floating.rs` | Which windows float, and where they go |

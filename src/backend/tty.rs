@@ -600,7 +600,7 @@ impl Tty {
             .render_frame(
                 &mut self.renderer,
                 &elements,
-                render::BACKGROUND,
+                app.colors.background,
                 FrameFlags::DEFAULT,
             )
             .map_err(|err| format!("{err}"))?;

@@ -1,7 +1,8 @@
 # tapboard settings. These are the defaults.
 #
 # Copy this file to ~/.config/tapboard/config.toml and change what you like. Anything
-# you leave out keeps its default. Changes apply the next time tapboard starts.
+# you leave out keeps its default. New colors apply at once, and everything else the next time
+# tapboard starts.
 
 # Height in logical pixels.
 height = 300
@@ -10,7 +11,8 @@ height = 300
 # it, auto is dark.
 theme = "auto"
 
-# The dark colors.
+# The dark colors. To have them follow the wallpaper, a program such as matugen can write
+# both color tables to colors.toml, next to this file. Those go on top of these.
 [colors]
 background = "#161616"
 key = "#333333"
@@ -18,6 +20,10 @@ special = "#242424"     # keys that do not type a character
 pressed = "#5a7fb0"
 active = "#3d5a80"      # Shift and the like while they are on
 text = "#f0f0f0"
+# Text on keys in the other colors, if it should differ:
+# special-text = "#f0f0f0"
+# pressed-text = "#f0f0f0"
+# active-text = "#f0f0f0"
 
 [light-colors]
 background = "#d3d5da"

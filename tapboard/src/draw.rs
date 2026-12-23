@@ -18,6 +18,7 @@ struct Look {
     area: Area,
     label: String,
     fill: Color,
+    text: Color,
     underlined: bool,
 }
 
@@ -130,19 +131,21 @@ impl Canvas {
             Action::Modifier(modifier) => board.is_on(modifier),
             _ => false,
         };
-        let fill = if board.is_pressed(index) {
-            self.colors.pressed
+        let colors = &self.colors;
+        let (fill, text) = if board.is_pressed(index) {
+            (colors.pressed, colors.pressed_text)
         } else if on {
-            self.colors.active
+            (colors.active, colors.active_text)
         } else if key.is_character() {
-            self.colors.key
+            (colors.key, None)
         } else {
-            self.colors.special
+            (colors.special, colors.special_text)
         };
         Look {
             area: key.area(f64::from(size.0), f64::from(size.1)),
             label: key.label(board.is_on(Modifier::Shift)).to_string(),
             fill,
+            text: text.unwrap_or(colors.text),
             underlined: matches!(key.action, Action::Modifier(m) if board.is_locked(m)),
         }
     }
@@ -173,7 +176,7 @@ impl Canvas {
             height: cell.height - 2 * margin,
         };
         self.fill_rounded(key, RADIUS * scale, look.fill);
-        self.draw_label(key, &look.label);
+        self.draw_label(key, &look.label, look.text);
         if look.underlined {
             let thickness = (2.0 * scale) as i32;
             let line = Damage {
@@ -182,7 +185,7 @@ impl Canvas {
                 width: key.width / 3,
                 height: thickness,
             };
-            self.fill_rounded(line, scale, self.colors.text);
+            self.fill_rounded(line, scale, look.text);
         }
         cell
     }
@@ -205,7 +208,7 @@ impl Canvas {
         }
     }
 
-    fn draw_label(&mut self, key: Damage, label: &str) {
+    fn draw_label(&mut self, key: Damage, label: &str, color: Color) {
         // Words are smaller than characters, and have to fit.
         let share = if label.chars().count() > 1 {
             0.32
@@ -251,7 +254,7 @@ impl Canvas {
             }
         }
         for (x, y, cover) in dots {
-            self.blend(x, y, self.colors.text, cover);
+            self.blend(x, y, color, cover);
         }
     }
 
@@ -300,6 +303,28 @@ mod tests {
         );
         canvas.set_colors(config.light_colors);
         assert_eq!(canvas.draw(&board, size, 2), []);
+    }
+
+    #[test]
+    fn special_keys_can_have_their_own_text_color() {
+        let mut config = Config::default();
+        let red = [0, 0, 255, 255];
+        config.colors.special_text = Some(red);
+        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
+        let mut canvas = Canvas::new(config.colors.clone());
+        let find = |board: &Board<u32>, name: &str| {
+            let mut keys = board.layout().keys.iter();
+            keys.position(|k| k.name == name).unwrap()
+        };
+        let (q, tab) = (find(&board, "q"), find(&board, "tab"));
+        canvas.draw(&board, (1250, 300), 1);
+        assert_eq!(canvas.looks[tab].text, red);
+        assert_eq!(canvas.looks[q].text, config.colors.text);
+        assert!(canvas.pixels().chunks(4).any(|pixel| pixel == red));
+        // While pressed, a key has the text of pressed keys.
+        board.press(0, tab);
+        canvas.draw(&board, (1250, 300), 1);
+        assert_eq!(canvas.looks[tab].text, config.colors.text);
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod animation;
 pub mod backend;
 mod capture;
 pub mod closing;
+pub mod colors;
 pub mod config;
 pub mod floating;
 mod foreign;

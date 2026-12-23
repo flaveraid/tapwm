@@ -45,6 +45,23 @@ It follows the desktop between dark and light, and switches while it is showing.
 xdg-desktop-portal, which desktop shells and GNOME tell about their style. Without it, the
 keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 
+New colors in the settings file show at once. Other changes wait until the next start.
+
+### Colors from the wallpaper
+
+The colors can also come from `~/.config/tapboard/colors.toml`, which goes on top of the settings
+file. [matugen](https://github.com/InioX/matugen) can write it with the template
+`../assets/matugen/tapboard.toml`, for dark and light. Copy that to
+`~/.config/matugen/templates/` and add this to `~/.config/matugen/config.toml`:
+
+```toml
+[templates.tapboard]
+input_path = "~/.config/matugen/templates/tapboard.toml"
+output_path = "~/.config/tapboard/colors.toml"
+```
+
+[tapwm's README](../README.md#colors-from-the-wallpaper) has the steps for desktop shells.
+
 ## Not there yet
 
 - Layouts other than US

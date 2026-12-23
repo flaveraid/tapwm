@@ -1391,6 +1391,42 @@ fn edge_swipe_runs_a_command_and_changes_apply_live() {
 }
 
 #[test]
+fn a_color_file_changes_the_colors_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    std::fs::write(&settings, "[colors]\nbackground = '#101112'").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(settings.clone());
+    rig.until("the color from the settings", |rig| rig.all(0x101112));
+
+    let colors = dir.path().join("colors.toml");
+    let all = "[colors]\nbackground = '#201112'\nline = '#301112'\nhandle = '#401112'\n\
+               frame = '#501112'";
+    std::fs::write(&colors, all).unwrap();
+    rig.until("the color from the color file", |rig| rig.all(0x201112));
+
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    let shows = |color| move |rig: &mut Rig| rig.pixels().contains(&color);
+    rig.until("the line", shows(0x301112));
+    rig.until("the handle", shows(0x401112));
+    std::fs::write(&colors, all.replace("line = '#30", "line = '#36")).unwrap();
+    rig.until("another line", |rig| {
+        let pixels = rig.pixels();
+        pixels.contains(&0x361112) && !pixels.contains(&0x301112)
+    });
+
+    open_overview(&mut rig);
+    rig.until("the frame", shows(0x501112));
+    std::fs::write(&colors, all.replace("frame = '#50", "frame = '#56")).unwrap();
+    rig.until("another frame", |rig| {
+        let pixels = rig.pixels();
+        pixels.contains(&0x561112) && !pixels.contains(&0x501112)
+    });
+}
+
+#[test]
 fn events_are_reported_to_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -1699,6 +1735,13 @@ fn panels_can_list_and_switch_windows() {
 
 /// Run the real tapboard, 200 pixels high.
 fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
+    start_tapboard_watching(rig, None)
+}
+
+fn start_tapboard_watching(
+    rig: &mut Rig,
+    watch: Option<tapboard::config::Watch>,
+) -> tapboard::config::Config {
     let before = rig.app.usable.size.h;
     let config = tapboard::config::Config {
         height: 200,
@@ -1710,7 +1753,7 @@ fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
     std::thread::spawn(move || {
         let connection = Connection::from_socket(stream).unwrap();
         // It ends with an error when the test does.
-        let _ = tapboard::run(&connection, for_thread);
+        let _ = tapboard::run(&connection, for_thread, watch);
     });
     rig.until("tapboard", |rig| rig.app.usable.size.h == before - 200);
     rig.until("tapboard to draw", |rig| rig.color_at(300, 398) == 0x161616);
@@ -1722,6 +1765,19 @@ fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
     let key = config.letters.find(name).unwrap();
     let (x, y) = key.area(f64::from(WIDTH), 200.0).center();
     (x, y + f64::from(HEIGHT) - 200.0)
+}
+
+#[test]
+fn tapboard_takes_new_colors_while_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    let mut rig = Rig::new(1);
+    let watch = tapboard::config::Watch::new(&settings);
+    start_tapboard_watching(&mut rig, Some(watch));
+    // It is dark, so the light ones make no difference.
+    let text = "[colors]\nbackground = '#201112'\n[light-colors]\nbackground = '#ffffff'";
+    std::fs::write(dir.path().join("colors.toml"), text).unwrap();
+    rig.until("the new color", |rig| rig.color_at(300, 398) == 0x201112);
 }
 
 #[test]
@@ -2392,7 +2448,7 @@ fn tapboard_as_a_program() {
         height: 200,
         ..Default::default()
     };
-    let _ = tapboard::run(&Connection::connect_to_env().unwrap(), config);
+    let _ = tapboard::run(&Connection::connect_to_env().unwrap(), config, None);
 }
 
 #[test]

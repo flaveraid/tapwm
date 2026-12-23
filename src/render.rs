@@ -29,13 +29,11 @@ use smithay::{
 use crate::{
     animation::{Kind, Pose},
     closing::{KeepTexture, Pictures, Subject},
+    colors::Colors,
     layers::{ABOVE, BELOW},
     panels::Look,
     state::App,
 };
-
-/// Shown where nothing else draws. Wallpaper is up to a separate program.
-pub const BACKGROUND: Color32F = Color32F::new(0.12, 0.12, 0.12, 1.0);
 
 render_elements! {
     /// Anything tapwm can put on screen.
@@ -366,7 +364,6 @@ fn small_window<R>(
 const SHADE: f64 = 0.5;
 /// Width of the frame around the window that has focus, in logical pixels.
 const FRAME: f64 = 3.0;
-const FRAME_COLOR: Color32F = Color32F::new(0.9, 0.9, 0.9, 1.0);
 
 /// The parts of the overview that are not windows, which need to be told apart to only
 /// draw what changed.
@@ -395,10 +392,18 @@ fn area(
         id.clone(),
         place.to_physical_precise_round(scale),
         // It has no way to tell that only the colour changed.
-        CommitCounter::from((color.a() * 1000.0) as usize),
+        CommitCounter::from(color_number(color)),
         color,
         ElementKind::Unspecified,
     )
+}
+
+/// A different number for each color.
+fn color_number(color: Color32F) -> usize {
+    color
+        .components()
+        .iter()
+        .fold(0, |number, part| number << 10 | (part * 1000.0) as usize)
 }
 
 /// Lines around a place, just outside it.
@@ -451,7 +456,7 @@ fn floats<R>(
         let geometry = window.geometry();
         // Apps that draw a shadow stand out without this.
         if geometry == window.bbox() {
-            let color = LINE_COLOR * pose.alpha;
+            let color = app.colors.line * pose.alpha;
             elements.extend(frame(place, 1.0, color, float.outline, scale));
         }
         let corner = place.loc.to_physical_precise_round(scale);
@@ -486,7 +491,7 @@ where
     for (window, place) in app.overview.placed(now) {
         if focused == Some(window) {
             let ids = &app.overview_parts.frame;
-            elements.extend(frame(place, FRAME, FRAME_COLOR * shade, ids, scale));
+            elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
         }
         let full = app.window_width(window).unwrap_or(place.size.w);
         let mut pose = Pose::NORMAL;
@@ -563,7 +568,6 @@ fn solid(
 /// Size of the separator's handle in logical pixels, idle and while dragged.
 const HANDLE: (i32, i32) = (6, 64);
 const HANDLE_HELD: (i32, i32) = (10, 96);
-const LINE_COLOR: Color32F = Color32F::new(0.3, 0.3, 0.3, 1.0);
 
 #[derive(Debug)]
 pub struct Separator {
@@ -575,13 +579,13 @@ pub struct Separator {
 }
 
 impl Separator {
-    pub fn new() -> Self {
-        let outline = |(w, h)| SolidColorBuffer::new((w + 2, h + 2), LINE_COLOR);
+    pub fn new(colors: &Colors) -> Self {
+        let outline = |(w, h)| SolidColorBuffer::new((w + 2, h + 2), colors.line);
         Self {
-            line: SolidColorBuffer::new((0, 0), LINE_COLOR),
-            idle: SolidColorBuffer::new(HANDLE, Color32F::new(0.6, 0.6, 0.6, 1.0)),
+            line: SolidColorBuffer::new((0, 0), colors.line),
+            idle: SolidColorBuffer::new(HANDLE, colors.handle),
             idle_outline: outline(HANDLE),
-            held: SolidColorBuffer::new(HANDLE_HELD, Color32F::new(0.9, 0.9, 0.9, 1.0)),
+            held: SolidColorBuffer::new(HANDLE_HELD, colors.handle_held),
             held_outline: outline(HANDLE_HELD),
         }
     }
@@ -590,11 +594,17 @@ impl Separator {
     pub fn resize(&mut self, width: i32, height: i32) {
         self.line.resize((width, height));
     }
-}
 
-impl Default for Separator {
-    fn default() -> Self {
-        Self::new()
+    pub fn set_colors(&mut self, colors: &Colors) {
+        for part in [
+            &mut self.line,
+            &mut self.idle_outline,
+            &mut self.held_outline,
+        ] {
+            part.set_color(colors.line);
+        }
+        self.idle.set_color(colors.handle);
+        self.held.set_color(colors.handle_held);
     }
 }
 

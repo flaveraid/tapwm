@@ -11,7 +11,7 @@ use rustix::{
     fs::{flock, FlockOperation},
     process::{kill_process, Pid, Signal},
 };
-use tapboard::config::{self, Config};
+use tapboard::config::{self, Config, Watch};
 use wayland_client::Connection;
 
 const HELP: &str = "\
@@ -128,18 +128,17 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     };
 
     let path = args.config.or_else(config::default_path);
+    // Before reading them, so that no change is missed.
+    let watch = path.as_deref().map(Watch::new);
     let (mut config, problems) = Config::load(path.as_deref());
     for problem in problems {
-        eprintln!(
-            "tapboard: {}: {problem}",
-            path.as_deref().unwrap_or(Path::new("settings")).display()
-        );
+        eprintln!("tapboard: {problem}");
     }
     if let Some(height) = args.height {
         config.height = height;
     }
     let connection = Connection::connect_to_env()?;
-    tapboard::run(&connection, config)
+    tapboard::run(&connection, config, watch)
 }
 
 fn main() -> ExitCode {

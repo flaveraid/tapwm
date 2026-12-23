@@ -83,7 +83,7 @@ impl Headless {
             &mut target,
             1,
             &elements,
-            render::BACKGROUND,
+            app.colors.background,
         )?;
         app.wait_one_frame();
         Ok(true)
