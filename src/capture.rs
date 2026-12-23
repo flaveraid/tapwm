@@ -202,7 +202,7 @@ where
                 PointerIn::Nothing
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
-            let elements = render::elements(app, renderer, pictures, pointer);
+            let elements = render::elements(app, renderer, pictures, pointer, false);
             (elements, whole, *area, app.rotation.current())
         }
         Source::Window(window) => {

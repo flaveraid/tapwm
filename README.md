@@ -170,6 +170,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - whether the screen turns along with the tablet
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows
+- [animations](#animations)
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
 - commands to run when the keyboard is attached or detached
 
@@ -183,6 +184,40 @@ mkdir -p ~/.config/tapwm
 tapwm picks up changes when you save the file, except for `scale`, `startup`,
 `ignore-keyboards` and `x11-command`, which need a restart. It skips entries with mistakes, and
 `tapwm --check-config` explains what is wrong with them.
+
+### Animations
+
+Each of these can be turned off, or given another duration and curve:
+
+| Table | What moves | Styles |
+| --- | --- | --- |
+| `slide` | Windows, after a swipe and when one opens or closes | |
+| `split` | Two windows that go side by side, or back | |
+| `window-open`, `window-close` | The window itself, on top of the sliding | yes |
+| `overview` | All windows, when the overview opens and closes | |
+| `panel-open`, `panel-close` | Launchers, panels and notifications | yes |
+| `on-screen-keyboard` | The on-screen keyboard, in from its edge and out again | |
+| `rotation` | The old picture, which fades into the new one | |
+
+The styles are `fade`, `zoom`, `slide` and `none`. The curves are `linear`, `ease-out`,
+`ease-in-out` and `spring`. What you leave out keeps its default:
+
+```toml
+[animations]
+enabled = true       # false turns all of them off
+speed = 1.0          # 2.0 is twice as fast
+
+[animations.window-open]
+style = "zoom"
+duration = 200       # milliseconds
+curve = "ease-out"
+```
+
+While your fingers are on the screen, windows follow them, whatever the settings say. The lock
+screen always appears at once. Screenshots leave out panels that are just fading away.
+
+Noctalia and Dux animate their launchers as well. Both run at the same time, so it does not take
+longer. To leave it to the shell, set `enabled = false` for `panel-open` and `panel-close`.
 
 ## What tapwm leaves to other programs
 
@@ -437,7 +472,9 @@ In no particular order:
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
 | `src/overview.rs` | Where windows go when all are shown at once |
-| `src/closing.rs` | Pictures of closed windows, so that they can slide away |
+| `src/animation.rs` | Settings for animations, and their curves |
+| `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
+| `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/lock.rs` | Locking the screen |

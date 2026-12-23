@@ -59,6 +59,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    animation::Kind,
     backend::Backend,
     capture::Capture,
     config::{Config, ConfigFile},
@@ -69,9 +70,10 @@ use crate::{
     lock::Lock,
     output_settings::OutputSettings,
     overview::Overview,
+    panels::Panels,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
-    strip::{Placed, Strip},
+    strip::{Placed, Strip, Timings},
     toplevels::Toplevels,
     workspaces::Workspaces,
 };
@@ -129,6 +131,7 @@ pub struct App {
     pub strip: Strip<Window>,
     pub overview: Overview<Window>,
     pub overview_parts: OverviewParts,
+    pub panels: Panels,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -246,7 +249,7 @@ impl App {
 
         let config = Config::default();
         let separator_width = config.separator_width;
-        Ok(Self {
+        let mut app = Self {
             options,
             recognizer: Recognizer::new(config.gestures.clone()),
             touchpad: Recognizer::new(config.gestures.clone()),
@@ -281,6 +284,7 @@ impl App {
             rotation: Rotation::default(),
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
+            panels: Panels::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -313,7 +317,22 @@ impl App {
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
             display: dh,
-        })
+        };
+        app.set_timings();
+        Ok(app)
+    }
+
+    /// Hand the settings for animations to what moves.
+    pub fn set_timings(&mut self) {
+        let timing = |kind| self.config.animations.timing(kind);
+        let timings = Timings {
+            slide: timing(Kind::Slide),
+            split: timing(Kind::Split),
+            open: timing(Kind::WindowOpen),
+            close: timing(Kind::WindowClose),
+        };
+        self.overview.timing = timing(Kind::Overview);
+        self.strip.set_timings(timings);
     }
 
     pub fn now(&self) -> Duration {
@@ -364,6 +383,8 @@ impl App {
         self.usable = self
             .unreserved_area(false)
             .unwrap_or_else(|| Rectangle::from_size(size));
+        // They no longer fit where they were.
+        self.panels.jump();
         self.resize_windows();
     }
 
@@ -406,6 +427,7 @@ impl App {
         self.strip.set_gap(config.separator_width);
         self.needs_redraw = true;
         self.config = config;
+        self.set_timings();
         if let Some(Backend::Tty(tty)) = &mut self.backend {
             tty.configure_touchpads(&self.config.touchpad);
         }
@@ -710,24 +732,30 @@ impl App {
         }
     }
 
-    fn is_moving(&self) -> bool {
-        self.strip.is_moving() || self.overview.is_moving(self.now())
+    /// Whether the next frame will differ even if nothing else happens.
+    pub fn is_moving(&self) -> bool {
+        self.strip.is_moving()
+            || self.overview.is_moving()
+            || self.panels.is_moving(&self.config.animations)
+            || self.rotation.is_fading()
     }
 
     fn draw_if_needed(&mut self) {
         if self.frame_pending || !(self.needs_redraw || self.is_moving()) {
             return;
         }
+        let now = self.now();
+        self.update_panels(now);
+        self.fade_rotation(now);
+        if self.strip.waiting_for().all(has_caught_up) {
+            self.strip.stop_waiting(now);
+        }
+        self.strip.tick(now);
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {
             return;
         };
         self.needs_redraw = false;
-        let now = self.now();
-        self.strip.tick(now);
-        if self.strip.growing().is_some_and(|(w, _)| has_caught_up(w)) {
-            self.strip.grown();
-        }
         self.arrange_overview(now);
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
@@ -774,7 +802,8 @@ impl App {
             return;
         }
         let showing = |placed: &Placed<Window>| {
-            self.overview.is_showing() || self.strip.visible().any(|p| p == *placed)
+            let mut on_screen = self.strip.visible().chain(self.strip.drawn());
+            self.overview.is_showing() || on_screen.any(|p| p.item == placed.item)
         };
         for placed in self.strip.placed().filter(showing) {
             placed
@@ -870,7 +899,7 @@ fn title(window: &Window) -> String {
 }
 
 /// Whether the window has drawn itself at the last size it was given.
-fn has_caught_up(window: &Window) -> bool {
+pub fn has_caught_up(window: &Window) -> bool {
     window.toplevel().is_none_or(|toplevel| {
         let wanted = toplevel.with_pending_state(|state| state.size);
         toplevel.current_state().size == wanted

@@ -75,6 +75,7 @@ impl Headless {
             &mut self.renderer,
             &mut self.pictures,
             PointerIn::Picture,
+            true,
         );
         let mut target = self.renderer.bind(&mut self.image)?;
         self.damage.render_output(

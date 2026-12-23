@@ -1,5 +1,5 @@
-//! Remembers what windows looked like, so that one that closes can slide away
-//! instead of leaving a hole. By then the app has taken its surfaces with it.
+//! Remembers what windows and panels looked like, so that one that closes can slide or
+//! fade away instead of leaving a hole. By then the app has taken its surfaces with it.
 
 use smithay::{
     backend::renderer::{
@@ -9,15 +9,19 @@ use smithay::{
         utils::RendererSurfaceStateUserData,
         ExportMem, ImportMem, Renderer, Texture,
     },
-    desktop::Window,
-    utils::{Logical, Point, Rectangle, Scale, Size, Transform},
+    desktop::{LayerSurface, Window},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{with_surface_tree_downward, SurfaceData, TraversalAction},
         seat::WaylandFocus,
     },
 };
 
-use crate::state::App;
+use crate::{
+    layers::{has_content, ABOVE},
+    state::App,
+};
 
 /// A texture that is still good after the app is gone.
 pub trait KeepTexture: Renderer {
@@ -56,60 +60,88 @@ struct Piece<T> {
     transform: Transform,
 }
 
-/// The last picture of every window on screen, and of those that are closing.
+/// What a picture is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Subject {
+    Window(Window),
+    Panel(LayerSurface),
+}
+
+/// The last picture of everything on screen, and of what is closing.
 #[derive(Debug)]
 pub struct Pictures<T> {
-    windows: Vec<(Window, Vec<Piece<T>>)>,
+    pictures: Vec<(Subject, Vec<Piece<T>>)>,
 }
 
 impl<T> Default for Pictures<T> {
     fn default() -> Self {
         Self {
-            windows: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 }
 
 impl<T: Texture + Clone + 'static> Pictures<T> {
-    /// Note how windows look now. Call this after their textures were loaded.
+    /// Note how things look now. Call this after their textures were loaded.
     pub fn update<R>(&mut self, app: &App, renderer: &mut R)
     where
         R: KeepTexture + Renderer<TextureId = T>,
     {
-        self.windows
-            .retain(|(window, _)| app.strip.closing().any(|closing| closing.item == window));
-        for placed in app.strip.visible() {
-            let pieces = pieces(renderer, placed.item);
-            self.windows.push((placed.item.clone(), pieces));
+        let strip = &app.strip;
+        self.pictures.retain(|(subject, _)| match subject {
+            Subject::Window(window) => {
+                strip.old_look(window).is_some() || strip.closing().any(|(p, _)| p.item == window)
+            }
+            Subject::Panel(panel) => app.panels.is_leaving(panel),
+        });
+        for placed in strip.drawn() {
+            let window = placed.item;
+            if strip.old_look(window).is_some() {
+                continue;
+            }
+            if let Some(surface) = window.wl_surface() {
+                let corner = Point::default() - window.geometry().loc;
+                let pieces = pieces(renderer, &surface, corner);
+                self.pictures
+                    .push((Subject::Window(window.clone()), pieces));
+            }
+        }
+        for (panel, _) in app.layers(&ABOVE) {
+            let surface = panel.wl_surface();
+            if has_content(surface) && !app.panels.is_leaving(&panel) {
+                let pieces = pieces(renderer, surface, Point::default());
+                self.pictures.push((Subject::Panel(panel), pieces));
+            }
         }
     }
 
-    /// Draw a window that has closed, with its corner at `corner`.
+    /// Draw something as it was last seen, with its corner at `corner`.
     pub fn elements<R>(
         &self,
         renderer: &R,
-        window: &Window,
-        corner: Point<f64, Logical>,
+        subject: &Subject,
+        corner: Point<i32, Physical>,
         scale: Scale<f64>,
+        alpha: f32,
     ) -> Vec<TextureRenderElement<T>>
     where
         R: Renderer<TextureId = T>,
     {
         let pieces = self
-            .windows
+            .pictures
             .iter()
-            .filter(|(known, _)| known == window)
+            .filter(|(known, _)| known == subject)
             .flat_map(|(_, pieces)| pieces);
         pieces
             .map(|piece| {
                 TextureRenderElement::from_static_texture(
                     piece.id.clone(),
                     renderer.context_id(),
-                    (corner + piece.offset.to_f64()).to_physical(scale),
+                    corner.to_f64() + piece.offset.to_f64().to_physical(scale),
                     piece.texture.clone(),
                     piece.buffer_scale,
                     piece.transform,
-                    None,
+                    Some(alpha),
                     Some(piece.source),
                     Some(piece.size),
                     None,
@@ -120,15 +152,16 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
     }
 }
 
-/// The surfaces of a window, topmost first.
-fn pieces<R>(renderer: &mut R, window: &Window) -> Vec<Piece<R::TextureId>>
+/// A surface and those on top of it, topmost first. It goes at `corner`.
+fn pieces<R>(
+    renderer: &mut R,
+    surface: &WlSurface,
+    corner: Point<i32, Logical>,
+) -> Vec<Piece<R::TextureId>>
 where
     R: KeepTexture,
     R::TextureId: Clone + 'static,
 {
-    let Some(surface) = window.wl_surface() else {
-        return Vec::new();
-    };
     let mut pieces = Vec::new();
     let offset_of = |states: &SurfaceData, parent: &Point<i32, Logical>| {
         let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
@@ -136,8 +169,8 @@ where
         Some(*parent + view.offset)
     };
     with_surface_tree_downward(
-        &surface,
-        Point::default() - window.geometry().loc,
+        surface,
+        corner,
         |_, states, parent| match offset_of(states, parent) {
             Some(offset) => TraversalAction::DoChildren(offset),
             None => TraversalAction::SkipChildren,

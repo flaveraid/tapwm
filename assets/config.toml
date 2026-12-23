@@ -82,6 +82,76 @@ pointer-speed = 0.0          # from -1.0 (slowest) to 1.0 (fastest)
 scroll-speed = 1.0           # 2.0 is twice as far, 0.5 half as far
 swipe-speed = 1.0            # the same for three and four finger swipes
 
+# Animations
+#
+#   enabled   false to turn it off
+#   duration  in milliseconds, up to 5000
+#   curve     "linear", "ease-out" (slows down), "ease-in-out" (speeds up, then slows down)
+#             or "spring" (starts at once and takes its time to come to rest)
+#   style     "fade", "zoom", "slide" or "none"; only where it is listed below
+#
+# While your fingers are on the screen, windows follow them, whatever is set here. The
+# lock screen always appears at once.
+[animations]
+enabled = true               # false turns all of them off
+speed = 1.0                  # 2.0 is twice as fast, 0.5 half as fast
+
+# Windows moving along: after a swipe, and when one opens or closes. With "spring" they
+# keep the speed that your fingers gave them.
+[animations.slide]
+enabled = true
+duration = 400
+curve = "spring"
+
+# Putting two windows side by side, and back.
+[animations.split]
+enabled = true
+duration = 250
+curve = "ease-in-out"
+
+# The window itself, while it moves along with the others.
+[animations.window-open]
+enabled = true
+style = "zoom"
+duration = 200
+curve = "ease-out"
+
+[animations.window-close]
+enabled = true
+style = "fade"
+duration = 300
+curve = "ease-in-out"
+
+[animations.overview]
+enabled = true
+duration = 220
+curve = "ease-out"
+
+# Launchers, panels and notifications. With "slide" they come from the nearest edge.
+[animations.panel-open]
+enabled = true
+style = "fade"
+duration = 150
+curve = "ease-out"
+
+[animations.panel-close]
+enabled = true
+style = "fade"
+duration = 150
+curve = "ease-out"
+
+# It slides in from the edge it is at.
+[animations.on-screen-keyboard]
+enabled = true
+duration = 200
+curve = "ease-out"
+
+# The old picture fades into the new one when the screen turns.
+[animations.rotation]
+enabled = true
+duration = 250
+curve = "ease-in-out"
+
 # Gestures
 #
 #   fingers  1 to 4

@@ -7,12 +7,10 @@ use std::time::Duration;
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
-use crate::input::Holder;
+use crate::{animation::Timing, input::Holder};
 
 type Rect = Rectangle<f64, Logical>;
 
-/// How long windows take to get to a new place.
-const MOVE_TIME: Duration = Duration::from_millis(220);
 /// A window that was swiped away comes back if it has not closed by then, because the
 /// app may be asking whether to save.
 const CLOSE_TIME: Duration = Duration::from_millis(900);
@@ -38,13 +36,11 @@ struct Cell<T> {
 }
 
 impl<T> Cell<T> {
-    fn at(&self, now: Duration) -> Rect {
-        let t = now.saturating_sub(self.start).as_secs_f64() / MOVE_TIME.as_secs_f64();
-        if t >= 1.0 {
+    fn at(&self, timing: Timing, now: Duration) -> Rect {
+        let done = timing.progress(self.start, now);
+        if done >= 1.0 {
             return self.to;
         }
-        // Fast at first, and gentle at the end.
-        let done = 1.0 - (1.0 - t).powi(3);
         let between = |a: f64, b: f64| a + (b - a) * done;
         Rectangle::new(
             (
@@ -60,9 +56,9 @@ impl<T> Cell<T> {
         )
     }
 
-    fn send_to(&mut self, to: Rect, now: Duration) {
+    fn send_to(&mut self, to: Rect, timing: Timing, now: Duration) {
         if self.to != to {
-            self.from = self.at(now);
+            self.from = self.at(timing, now);
             self.to = to;
             self.start = now;
         }
@@ -107,6 +103,10 @@ pub struct Overview<T> {
     phase: Phase,
     cells: Vec<Cell<T>>,
     press: Option<Press<T>>,
+    /// How long windows take to get to a new place.
+    pub timing: Timing,
+    /// The time of the last update.
+    now: Duration,
 }
 
 impl<T: PartialEq + Clone> Overview<T> {
@@ -115,6 +115,8 @@ impl<T: PartialEq + Clone> Overview<T> {
             phase: Phase::Closed,
             cells: Vec::new(),
             press: None,
+            timing: Timing::default(),
+            now: Duration::ZERO,
         }
     }
 
@@ -129,20 +131,17 @@ impl<T: PartialEq + Clone> Overview<T> {
     }
 
     /// Whether the next frame will differ even if nothing else happens.
-    pub fn is_moving(&self, now: Duration) -> bool {
+    pub fn is_moving(&self) -> bool {
         self.is_showing()
-            && (self.shade(now) < 1.0
+            && (self.shade(self.now) < 1.0
                 || self.cells.iter().any(|cell| {
-                    now.saturating_sub(cell.start) <= MOVE_TIME || cell.dismissed.is_some()
+                    !self.timing.is_over(cell.start, self.now) || cell.dismissed.is_some()
                 }))
     }
 
     /// How dark to make the wallpaper, from 0 to 1.
     pub fn shade(&self, now: Duration) -> f64 {
-        let part = |since| {
-            let t = now.saturating_sub(since).as_secs_f64() / MOVE_TIME.as_secs_f64();
-            t.min(1.0)
-        };
+        let part = |since| self.timing.progress(since, now);
         match self.phase {
             Phase::Closed => 0.0,
             Phase::Open { since } => part(since),
@@ -154,10 +153,11 @@ impl<T: PartialEq + Clone> Overview<T> {
     pub fn open(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
         // It may still be closing, so start from there.
         let before = std::mem::take(&mut self.cells);
+        let timing = self.timing;
         self.cells = windows
             .map(|(item, slot)| {
                 let from = before.iter().find(|cell| cell.item == item);
-                let from = from.map_or(slot, |cell| cell.at(now));
+                let from = from.map_or(slot, |cell| cell.at(timing, now));
                 Cell {
                     item,
                     from,
@@ -187,15 +187,20 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Stop showing it at once.
     pub fn end(&mut self) {
-        *self = Self::new();
+        *self = Self {
+            timing: self.timing,
+            now: self.now,
+            ..Self::new()
+        };
     }
 
     /// While it is open, bring it up to date with the strip. `pages` has the windows of
     /// each screenful, with their places in it.
     pub fn arrange(&mut self, pages: &[Vec<(T, Rect)>], area: Rect, now: Duration) {
+        self.now = now;
         if let Phase::Leaving { since } = self.phase {
             let same = pages.iter().flatten().count() == self.cells.len();
-            if !same || now.saturating_sub(since) >= MOVE_TIME {
+            if !same || self.timing.is_over(since, now) {
                 self.end();
             }
         }
@@ -245,7 +250,7 @@ impl<T: PartialEq + Clone> Overview<T> {
                 },
             };
             if cell.dismissed.is_none() {
-                cell.send_to(to, now);
+                cell.send_to(to, self.timing, now);
             }
             self.cells.push(cell);
         }
@@ -257,7 +262,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             .cells
             .iter()
             .map(|cell| {
-                let mut place = cell.at(now);
+                let mut place = cell.at(self.timing, now);
                 if let Some(press) = &self.press {
                     if press.item.as_ref() == Some(&cell.item) {
                         place.loc.y -= press.pulled;
@@ -324,11 +329,12 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Let a window go on from where it was pulled to. Returns its height.
     fn let_go(&mut self, press: &Press<T>, now: Duration) -> f64 {
+        let timing = self.timing;
         let held = |cell: &&mut Cell<T>| Some(&cell.item) == press.item.as_ref();
         let Some(cell) = self.cells.iter_mut().find(held) else {
             return 0.0;
         };
-        cell.from = cell.at(now);
+        cell.from = cell.at(timing, now);
         cell.from.loc.y -= press.pulled;
         cell.start = now;
         cell.to.size.h
@@ -343,10 +349,11 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Move a window off the screen while its app closes it.
     pub fn dismiss(&mut self, item: &T, now: Duration) {
+        let timing = self.timing;
         if let Some(cell) = self.cells.iter_mut().find(|cell| cell.item == *item) {
             let mut away = cell.to;
             away.loc.y = -away.size.h - 1.0;
-            cell.send_to(away, now);
+            cell.send_to(away, timing, now);
             cell.dismissed = Some(now);
         }
     }
@@ -397,6 +404,7 @@ mod tests {
 
     const T0: Duration = Duration::from_secs(100);
     const LATER: Duration = Duration::from_secs(101);
+    const MOVE_TIME: Duration = Duration::from_millis(200);
     const MOUSE: Holder = Holder::Mouse;
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -424,6 +432,7 @@ mod tests {
 
     fn open() -> Overview<u32> {
         let mut overview = Overview::new();
+        overview.timing.duration = MOVE_TIME;
         overview.open(strip(), T0);
         overview.arrange(&pages(), area(), T0);
         overview
@@ -460,8 +469,9 @@ mod tests {
     fn windows_move_from_the_strip_to_the_grid_and_back() {
         let mut overview = open();
         assert_eq!(place(&overview, 0, T0), rect(0.0, 40.0, 1000.0, 600.0));
-        assert!(overview.is_moving(T0));
-        assert!(!overview.is_moving(LATER));
+        assert!(overview.is_moving());
+        overview.arrange(&pages(), area(), LATER);
+        assert!(!overview.is_moving());
         let (left, right) = (place(&overview, 1, LATER), place(&overview, 2, LATER));
         assert_eq!(left.loc.y, right.loc.y);
         assert!(left.loc.x + left.size.w < right.loc.x);

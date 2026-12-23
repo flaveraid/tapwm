@@ -759,7 +759,8 @@ impl App {
             }
             Command::Launcher => self.spawn(&self.config.launcher),
             Command::Split => {
-                self.strip.toggle_split();
+                let now = self.now();
+                self.strip.toggle_split(now);
                 self.needs_redraw = true;
             }
             Command::Overview => self.toggle_overview(),

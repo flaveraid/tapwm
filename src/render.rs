@@ -12,7 +12,7 @@ use smithay::{
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
                 utils::{CropRenderElement, RescaleRenderElement},
-                AsRenderElements, Id, Kind,
+                AsRenderElements, Id, Kind as ElementKind,
             },
             utils::CommitCounter,
             Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
@@ -20,14 +20,17 @@ use smithay::{
     },
     desktop::{PopupManager, Window},
     input::pointer::{CursorImageAttributes, CursorImageStatus},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
-    utils::{IsAlive, Logical, Point, Rectangle, Scale, Size, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 
 use crate::{
-    closing::{KeepTexture, Pictures},
+    animation::{Kind, Pose},
+    closing::{KeepTexture, Pictures, Subject},
     layers::{ABOVE, BELOW},
+    panels::Look,
     state::App,
     strip::Placed,
 };
@@ -40,9 +43,12 @@ render_elements! {
     pub Drawable<R> where R: ImportAll + ImportMem;
     Surface = WaylandSurfaceRenderElement<R>,
     Window = CropRenderElement<WaylandSurfaceRenderElement<R>>,
+    Posed = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Small = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
-    Closed = CropRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
+    Closed = CropRenderElement<
+        RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
+    >,
     Handle = SolidColorRenderElement,
 }
 
@@ -58,11 +64,15 @@ pub enum PointerIn {
 }
 
 /// Everything on screen, topmost first.
+///
+/// Panels that are just `leaving` can be left out. A program that takes a picture of the
+/// screen does not want the one that let the user choose an area to be in it.
 pub fn elements<R>(
     app: &App,
     renderer: &mut R,
     pictures: &mut Pictures<R::TextureId>,
     pointer_in: PointerIn,
+    leaving: bool,
 ) -> Vec<Drawable<R>>
 where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
@@ -76,12 +86,18 @@ where
     }
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut elements = pointer(app, renderer, scale, pointer_in);
-    let layers = |elements: &mut Vec<Drawable<R>>, renderer: &mut R, wanted: &[Layer]| {
-        for (layer, origin) in app.layers(wanted) {
-            let origin = origin.to_f64().to_physical_precise_round(scale);
-            elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
-        }
-    };
+    if let Some((picture, alpha)) = app.rotation.before() {
+        let before = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::default(),
+            picture,
+            Some(alpha as f32),
+            None,
+            Some(app.output_size()),
+            ElementKind::Unspecified,
+        );
+        elements.extend(before.ok().map(Drawable::Pointer));
+    }
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {
             let origin = origin.to_f64().to_physical_precise_round(scale);
@@ -94,37 +110,31 @@ where
                 (0, 0),
                 scale,
                 1.0,
-                Kind::Unspecified,
+                ElementKind::Unspecified,
             ));
         }
         return elements;
     }
-    layers(&mut elements, renderer, &ABOVE);
+    for layer in ABOVE {
+        layers(app, renderer, scale, &[layer], &mut elements);
+        if leaving {
+            leaving_panels(app, renderer, pictures, scale, layer, &mut elements);
+        }
+    }
     if app.overview.is_showing() {
         overview(app, renderer, scale, &mut elements);
-        layers(&mut elements, renderer, &BELOW);
+        layers(app, renderer, scale, &BELOW, &mut elements);
         pictures.update(app, renderer);
         return elements;
     }
-    for placed in app.strip.visible() {
+    for placed in app.strip.drawn() {
         menus(app, renderer, scale, &placed, &mut elements);
     }
     // A closed window slides out above the one that takes its place, but one that
     // shared the page stays below, so that its neighbour can grow over it.
-    let growing = app.strip.growing();
-    let closed = |elements: &mut Vec<Drawable<R>>, renderer: &R| {
-        for placed in app.strip.closing() {
-            let slot = app.slot(&placed);
-            let pieces = pictures.elements(renderer, placed.item, slot.loc, scale);
-            let slot = slot.to_physical_precise_round(scale);
-            let pieces = pieces
-                .into_iter()
-                .filter_map(|piece| CropRenderElement::from_element(piece, scale, slot));
-            elements.extend(pieces.map(Drawable::Closed));
-        }
-    };
-    if growing.is_none() {
-        closed(&mut elements, renderer);
+    let below = app.strip.is_growing();
+    if !below {
+        closed_windows(app, renderer, pictures, scale, &mut elements);
     }
     for x in app.strip.separators() {
         elements.extend(separator_handle(app, scale, x).map(Drawable::from));
@@ -135,36 +145,215 @@ where
             elements.push(solid(&app.separator.line, corner, scale).into());
         }
     }
-    for mut placed in app.strip.visible() {
-        if let Some((_, x)) = growing.filter(|(window, _)| *window == placed.item) {
-            placed.x = x;
+    let style = app.config.animations.style(Kind::WindowOpen);
+    for placed in app.strip.drawn() {
+        let window = placed.item;
+        let slot = app.slot(&placed);
+        if let Some(alpha) = app.strip.old_look(window) {
+            let subject = Subject::Window(window.clone());
+            // The app does not reach further than this any more, so there the old picture
+            // stays until the window is that small.
+            let reach = app.window_width(window).unwrap_or_default();
+            let (mut new, mut rest) = (slot, slot);
+            new.size.w = reach.min(slot.size.w);
+            rest.loc.x += new.size.w;
+            rest.size.w -= new.size.w;
+            let corner = slot.loc.to_physical_precise_round(scale);
+            for (part, alpha) in [(rest, 1.0), (new, alpha as f32)] {
+                let part = part.to_physical_precise_round(scale);
+                let pieces = pictures.elements(renderer, &subject, corner, scale, alpha);
+                elements.extend(cut(pieces, corner, 1.0, scale, part));
+            }
         }
-        let Some(surface) = placed.item.wl_surface() else {
+        let Some(surface) = window.wl_surface() else {
             continue;
         };
-        let origin = app.surface_origin(&placed).to_physical_precise_round(scale);
-        let slot = app.slot(&placed).to_physical_precise_round(scale);
-        // Apps can be slow to take on a new size, or refuse to get that narrow.
-        elements.extend(
-            render_elements_from_surface_tree(
+        let pose = Pose::new(style, app.strip.opened(window), below_screen(app));
+        // Apps can be slow to take on a new size, or refuse to get that narrow, so what
+        // does not fit is cut off.
+        if pose == Pose::NORMAL {
+            let slot = slot.to_physical_precise_round(scale);
+            let origin = app.surface_origin(&placed).to_physical_precise_round(scale);
+            let surfaces = surfaces(renderer, &surface, origin, scale, 1.0);
+            let surfaces =
+                surfaces.filter_map(|part| CropRenderElement::from_element(part, scale, slot));
+            elements.extend(surfaces.map(Drawable::Window));
+        } else {
+            small_window(
                 renderer,
-                &surface,
-                origin,
+                window,
+                pose.apply(slot),
+                pose,
                 scale,
-                1.0,
-                Kind::Unspecified,
-            )
-            .into_iter()
-            .filter_map(|element| CropRenderElement::from_element(element, scale, slot))
-            .map(Drawable::Window),
-        );
+                &mut elements,
+            );
+        }
     }
-    if growing.is_some() {
-        closed(&mut elements, renderer);
+    if below {
+        closed_windows(app, renderer, pictures, scale, &mut elements);
     }
-    layers(&mut elements, renderer, &BELOW);
+    layers(app, renderer, scale, &BELOW, &mut elements);
     pictures.update(app, renderer);
     elements
+}
+
+type Surface<R> = WaylandSurfaceRenderElement<R>;
+
+fn surfaces<R>(
+    renderer: &mut R,
+    surface: &WlSurface,
+    origin: Point<i32, Physical>,
+    scale: Scale<f64>,
+    alpha: f32,
+) -> impl Iterator<Item = Surface<R>>
+where
+    R: Renderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let kind = ElementKind::Unspecified;
+    render_elements_from_surface_tree::<R, Surface<R>>(
+        renderer, surface, origin, scale, alpha, kind,
+    )
+    .into_iter()
+}
+
+/// How far down windows go that slide off the screen.
+fn below_screen(app: &App) -> Point<f64, Logical> {
+    (0.0, f64::from(app.output_size().h - app.usable.loc.y)).into()
+}
+
+/// Panels and wallpaper, with those that are coming in on their way.
+fn layers<R>(
+    app: &App,
+    renderer: &mut R,
+    scale: Scale<f64>,
+    wanted: &[Layer],
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    for (layer, origin) in app.layers(wanted) {
+        let origin = origin.to_f64();
+        match app.panels.look(&layer, &app.config.animations) {
+            Look::Normal => {
+                let origin = origin.to_physical_precise_round(scale);
+                elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
+            }
+            Look::Posed(pose) => {
+                let place = Rectangle::new(origin, layer.bbox().size.to_f64());
+                let corner = pose.apply(place).loc.to_physical_precise_round(scale);
+                let parts =
+                    layer.render_elements::<Surface<R>>(renderer, corner, scale, pose.alpha);
+                elements.extend(parts.into_iter().map(|part| {
+                    Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
+                }));
+            }
+            Look::Gone => {}
+        }
+    }
+}
+
+/// The last pictures of panels that have just gone.
+fn leaving_panels<R>(
+    app: &App,
+    renderer: &R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    layer: Layer,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    for (panel, place, pose) in app.panels.leaving(layer, &app.config.animations) {
+        let subject = Subject::Panel(panel.clone());
+        picture(renderer, pictures, scale, &subject, place, pose, elements);
+    }
+}
+
+fn closed_windows<R>(
+    app: &App,
+    renderer: &R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let style = app.config.animations.style(Kind::WindowClose);
+    for (placed, left) in app.strip.closing() {
+        let pose = Pose::new(style, left, below_screen(app));
+        let subject = Subject::Window(placed.item.clone());
+        let slot = app.slot(&placed);
+        picture(renderer, pictures, scale, &subject, slot, pose, elements);
+    }
+}
+
+/// Something as it was last seen, which is normally at `place`.
+fn picture<R>(
+    renderer: &R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    subject: &Subject,
+    place: Rectangle<f64, Logical>,
+    pose: Pose,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let place = pose.apply(place);
+    let corner = place.loc.to_physical_precise_round(scale);
+    let place = place.to_physical_precise_round(scale);
+    let pieces = pictures.elements(renderer, subject, corner, scale, pose.alpha);
+    elements.extend(cut(pieces, corner, pose.zoom, scale, place));
+}
+
+/// Zoom the pieces of a picture around `corner` and leave out what is not in `area`.
+fn cut<R>(
+    pieces: Vec<TextureRenderElement<R::TextureId>>,
+    corner: Point<i32, Physical>,
+    zoom: f64,
+    scale: Scale<f64>,
+    area: Rectangle<i32, Physical>,
+) -> impl Iterator<Item = Drawable<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    pieces
+        .into_iter()
+        .map(move |piece| RescaleRenderElement::from_element(piece, corner, zoom))
+        .filter_map(move |piece| CropRenderElement::from_element(piece, scale, area))
+        .map(Drawable::Closed)
+}
+
+/// A window at `place`, zoomed to fit by `pose`.
+fn small_window<R>(
+    renderer: &mut R,
+    window: &Window,
+    place: Rectangle<f64, Logical>,
+    pose: Pose,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some(surface) = window.wl_surface() else {
+        return;
+    };
+    // Shrinking keeps this corner where it is.
+    let corner = place.loc.to_physical_precise_round(scale);
+    let origin = place.loc - window.geometry().loc.to_f64();
+    let origin = origin.to_physical_precise_round(scale);
+    let place = place.to_physical_precise_round(scale);
+    let parts = surfaces(renderer, &surface, origin, scale, pose.alpha)
+        .map(|part| RescaleRenderElement::from_element(part, corner, pose.zoom))
+        .filter_map(|part| CropRenderElement::from_element(part, scale, place));
+    elements.extend(parts.map(Drawable::Small));
 }
 
 /// How dark the wallpaper gets behind the overview.
@@ -205,7 +394,7 @@ where
             // It has no way to tell that only the colour changed.
             CommitCounter::from((color.a() * 1000.0) as usize),
             color,
-            Kind::Unspecified,
+            ElementKind::Unspecified,
         )
     };
     for (window, place) in app.overview.placed(now) {
@@ -223,34 +412,10 @@ where
                 elements.push(area(edge, id, color).into());
             }
         }
-        let Some(surface) = window.wl_surface() else {
-            continue;
-        };
-        // Shrinking keeps this corner where it is.
-        let corner = place.loc.to_physical_precise_round(scale);
-        let origin = place.loc - window.geometry().loc.to_f64();
         let full = app.window_width(window).unwrap_or(place.size.w);
-        let zoom = place.size.w / full.max(1.0);
-        elements.extend(
-            render_elements_from_surface_tree(
-                renderer,
-                &surface,
-                origin.to_physical_precise_round(scale),
-                scale,
-                1.0,
-                Kind::Unspecified,
-            )
-            .into_iter()
-            .map(|element| RescaleRenderElement::from_element(element, corner, zoom))
-            .filter_map(|element| {
-                CropRenderElement::from_element(
-                    element,
-                    scale,
-                    place.to_physical_precise_round(scale),
-                )
-            })
-            .map(Drawable::Small),
-        );
+        let mut pose = Pose::NORMAL;
+        pose.zoom = place.size.w / full.max(1.0);
+        small_window(renderer, window, place, pose, scale, elements);
     }
     let screen = Rectangle::from_size(app.output_size().to_f64());
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
@@ -280,7 +445,7 @@ fn menus<R>(
             origin.to_physical_precise_round(scale),
             scale,
             1.0,
-            Kind::Unspecified,
+            ElementKind::Unspecified,
         ));
     }
 }
@@ -316,7 +481,7 @@ fn solid(
         corner.to_physical_precise_round(scale),
         scale,
         1.0,
-        Kind::Unspecified,
+        ElementKind::Unspecified,
     )
 }
 
@@ -369,7 +534,14 @@ where
     };
     let corner = Point::<f64, Logical>::default() - window.geometry().loc.to_f64();
     let corner = corner.to_physical_precise_round(scale);
-    render_elements_from_surface_tree(renderer, &surface, corner, scale, 1.0, Kind::Unspecified)
+    render_elements_from_surface_tree(
+        renderer,
+        &surface,
+        corner,
+        scale,
+        1.0,
+        ElementKind::Unspecified,
+    )
 }
 
 fn pointer<R>(
@@ -396,7 +568,14 @@ where
                     .unwrap_or_default()
             });
             let origin = (position - hotspot.to_f64()).to_physical_precise_round(scale);
-            render_elements_from_surface_tree(renderer, surface, origin, scale, 1.0, Kind::Cursor)
+            render_elements_from_surface_tree(
+                renderer,
+                surface,
+                origin,
+                scale,
+                1.0,
+                ElementKind::Cursor,
+            )
         }
         CursorImageStatus::Named(_) if pointer_in == PointerIn::Picture => {
             MemoryRenderBufferRenderElement::from_buffer(
@@ -406,7 +585,7 @@ where
                 None,
                 None,
                 None,
-                Kind::Cursor,
+                ElementKind::Cursor,
             )
             .map(|element| vec![element.into()])
             .unwrap_or_default()

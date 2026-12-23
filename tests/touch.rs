@@ -18,7 +18,7 @@ use smithay::{
 };
 use tapwm::{
     backend::{self, Backend},
-    config::Command,
+    config::{Command, Config},
     input::Shortcut,
     App, Options,
 };
@@ -483,7 +483,9 @@ impl ClientState {
         let state = self;
         let (w, h) = state.log.lock().unwrap().size;
         let file = tempfile::tempfile().unwrap();
-        let pixels: Vec<u8> = std::iter::repeat_n(state.color.to_le_bytes(), (w * h) as usize)
+        // The renderer for tests can only fade what has an alpha channel.
+        let color = state.color | 0xff00_0000;
+        let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
             .flatten()
             .collect();
         std::io::Write::write_all(&mut &file, &pixels).unwrap();
@@ -492,7 +494,7 @@ impl ClientState {
             .as_ref()
             .unwrap()
             .create_pool(file.as_fd(), w * h * 4, qh, ());
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
         let surface = state.surface.as_ref().unwrap();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
@@ -949,18 +951,49 @@ impl Rig {
         }
     }
 
-    /// Give clients time to receive anything already sent.
+    /// Give clients time to receive anything already sent, and let animations end.
     fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_millis(100);
-        while Instant::now() < deadline {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(100) || self.app.is_moving() {
+            assert!(start.elapsed() < Duration::from_secs(5), "it never settles");
             self.step();
         }
+    }
+
+    /// Use these settings for animations. All that are left out are off.
+    fn animate(&mut self, settings: &str) {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for name in [
+            "slide",
+            "split",
+            "window-open",
+            "window-close",
+            "overview",
+            "panel-open",
+            "panel-close",
+            "on-screen-keyboard",
+            "rotation",
+        ] {
+            let table = format!("[animations.{name}]");
+            match settings.split_once(&table) {
+                Some((_, rest)) => {
+                    let own = rest.split('[').next().unwrap();
+                    writeln!(text, "{table}\n{own}").unwrap();
+                }
+                None => writeln!(text, "{table}\nenabled = false").unwrap(),
+            }
+        }
+        let (config, problems) = Config::parse(&text);
+        assert_eq!(problems, Vec::<String>::new());
+        self.app.config.animations = config.animations;
+        self.app.set_timings();
     }
 
     fn open(&mut self, color: u32) -> Client {
         let client = Client::start(&self.app, color);
         self.until("window to fill the screen", |rig| {
-            rig.colors() == [color] && !rig.app.strip.is_settling()
+            rig.colors() == [color] && !rig.app.strip.is_moving()
         });
         client
     }
@@ -1384,6 +1417,7 @@ fn closed_window_slides_away_without_leaving_a_hole() {
     // The left neighbour comes in, or for the first window the right one.
     for first in [false, true] {
         let mut rig = Rig::new(1);
+        rig.animate("[animations.slide]");
         let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
         let red = rig.open(RED);
         let green = rig.open(GREEN);
@@ -1415,6 +1449,7 @@ fn closed_window_slides_away_without_leaving_a_hole() {
 fn closing_one_of_two_leaves_no_hole() {
     for close_left in [false, true] {
         let mut rig = Rig::new(1);
+        rig.animate("[animations.split]");
         let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
         let mut red = rig.open(RED);
         let mut green = rig.open(GREEN);
@@ -1691,6 +1726,7 @@ fn nothing_shows_through_while_tapboard_comes_and_goes() {
         check(rig);
         rig.color_at(300, 20) == GREEN
     });
+    rig.settle();
 
     let config = start_tapboard(&mut rig);
     rig.settle();
@@ -2342,9 +2378,7 @@ fn swipe_from_the_left(rig: &mut Rig) {
 fn open_overview(rig: &mut Rig) {
     swipe_from_the_left(rig);
     assert!(rig.app.overview.is_open());
-    rig.until("the overview", |rig| {
-        !rig.app.overview.is_moving(rig.app.now())
-    });
+    rig.until("the overview", |rig| !rig.app.overview.is_moving());
     rig.settle();
 }
 
@@ -2453,9 +2487,9 @@ fn panels_show_one_workspace_for_each_screenful() {
     rig.until("the red window", |rig| rig.all(RED));
 
     // Two windows side by side are one screenful.
-    rig.app.strip.toggle_split();
+    rig.app.strip.toggle_split(rig.app.now());
     shows(&mut rig, "1* 2");
-    rig.app.strip.toggle_split();
+    rig.app.strip.toggle_split(rig.app.now());
     drop(blue);
     shows(&mut rig, "1* 2");
     // One that starts later gets the same.
@@ -2492,4 +2526,154 @@ fn suggestions_show_next_to_the_text_cursor() {
     rig.until("the suggestions to return", |rig| shown(rig).is_some());
     suggestions.kill();
     rig.until("the suggestions to go", |rig| rig.all(RED));
+}
+
+/// How much of each colour there is in a pixel, from 0 to 100.
+fn mix(pixel: u32) -> [u32; 3] {
+    [pixel >> 16, pixel >> 8, pixel].map(|part| (part & 0xff) * 100 / 0xff)
+}
+
+#[test]
+fn windows_open_and_close_gently() {
+    let mut rig = Rig::new(1);
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.all(BLUE));
+    rig.animate(
+        "[animations.window-open]
+        style = 'fade'
+        duration = 400
+        curve = 'linear'
+        [animations.window-close]
+        style = 'zoom'
+        duration = 400",
+    );
+    let mut red = Client::start(&rig.app, RED);
+    let mut steps = Vec::new();
+    rig.until("the window", |rig| {
+        let [red, _, blue] = mix(rig.color_at(300, 200));
+        assert!((99..=101).contains(&(red + blue)), "{red} and {blue}");
+        steps.push(red);
+        red == 100
+    });
+    assert!(steps.is_sorted());
+    assert!(steps.iter().any(|part| (30..70).contains(part)));
+
+    // It gets smaller and fades, around its middle.
+    red.kill();
+    let mut smaller = false;
+    rig.until("the window to go", |rig| {
+        let [edge, middle] = [10, 300].map(|x| mix(rig.color_at(x, 200))[0]);
+        smaller |= edge == 0 && middle > 20;
+        !rig.app.is_moving() && rig.all(BLUE)
+    });
+    assert!(smaller);
+}
+
+#[test]
+fn split_windows_slide_apart_without_a_hole() {
+    let mut rig = Rig::new(1);
+    rig.animate("[animations.split]\nduration = 400");
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    for wanted in [299, WIDTH] {
+        rig.command(Command::Split);
+        let mut places = Vec::new();
+        rig.until("the new places", |rig| {
+            let row = rig.row_at(9);
+            let hole = row.iter().filter(|c| mix(**c)[2] > 25).count();
+            assert!(hole <= 2, "{hole} pixels of wallpaper");
+            places.push(row.iter().filter(|c| **c == RED).count());
+            let sizes = (red.size().0, green.size().0) == (wanted, wanted);
+            sizes && !rig.app.is_moving()
+        });
+        let between = |red: &usize| (50..250).contains(red);
+        assert!(places.iter().filter(|p| between(p)).count() > 3);
+        assert_eq!(*places.last().unwrap(), if wanted == 299 { 299 } else { 0 });
+    }
+}
+
+#[test]
+fn panels_come_and_go_gently_but_are_not_in_the_way_of_screenshots() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    rig.animate(
+        "[animations.panel-open]
+        style = 'slide'
+        duration = 400
+        [animations.panel-close]
+        style = 'fade'
+        duration = 1000
+        curve = 'linear'",
+    );
+    let mut launcher = Client::start_as(&rig.app, BLUE, Kind::Launcher);
+    let height = |rig: &mut Rig| {
+        let pixels = rig.pixels();
+        (0..HEIGHT)
+            .filter(|y| pixels[(y * WIDTH + 300) as usize] == BLUE)
+            .count()
+    };
+    let mut heights = Vec::new();
+    rig.until("the launcher", |rig| {
+        heights.push(height(rig));
+        // It comes from below.
+        assert!(heights.last() == Some(&0) || rig.color_at(300, HEIGHT - 1) == BLUE);
+        heights.last() == Some(&100)
+    });
+    assert!(heights.is_sorted());
+    assert!(heights.iter().any(|h| (20..80).contains(h)));
+
+    launcher.kill();
+    rig.until("it to fade", |rig| {
+        let [red, _, blue] = mix(rig.color_at(300, 350));
+        red > 10 && blue > 10
+    });
+    let before = shell.events().len();
+    shell.run(|state, qh| {
+        let screenshots = state.shell.screenshots.as_ref().unwrap();
+        let output = state.output.as_ref().unwrap();
+        screenshots.capture_output_region(0, output, 300, 350, 10, 10, qh, ());
+    });
+    rig.until("the picture", |_| shell.events().len() > before);
+    assert_eq!(shell.events().last().unwrap(), "picture ff0000");
+    assert!(rig.app.is_moving(), "too slow to tell");
+    rig.until("it to be gone", |rig| rig.all(RED));
+}
+
+#[test]
+fn on_screen_keyboard_slides_over_the_windows() {
+    let mut rig = Rig::new(1);
+    rig.animate("[animations.on-screen-keyboard]\nduration = 400");
+    let red = rig.open(RED);
+    // This only returns once windows made room, which has to be after it is all there.
+    start_tapboard(&mut rig);
+    rig.until("the window to shrink", |_| red.size().1 == HEIGHT - 200);
+    assert!(!rig.app.is_moving());
+}
+
+#[test]
+fn old_picture_fades_when_the_screen_turns() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 0) == GREEN);
+    rig.settle();
+    rig.animate("[animations.rotation]\nduration = 400\ncurve = 'linear'");
+    let before = rig.pixels();
+    rig.app.tablet_turned("left-up");
+    rig.step();
+    // It has not turned along.
+    assert!(rig.pixels() == before);
+    rig.until("the new picture to shine through", |rig| {
+        let [red, green, _] = mix(rig.color_at(20, 200));
+        red > 10 && green > 10
+    });
+    rig.until("the new picture", |rig| rig.colors() == [GREEN, RED]);
+
+    // Nothing of it may be left on the lock screen.
+    rig.app.tablet_turned("normal");
+    rig.step();
+    let _locker = lock(&mut rig);
+    assert!(rig.all(BLUE));
 }

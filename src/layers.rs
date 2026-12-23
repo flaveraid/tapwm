@@ -30,7 +30,10 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::state::App;
+use crate::{
+    animation::Kind,
+    state::{has_caught_up, App},
+};
 
 /// Layers drawn above the windows, topmost first.
 pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
@@ -204,7 +207,7 @@ impl App {
             let surface = layer.wl_surface();
             if !has_content(surface)
                 || (over_lock && !self.is_allowed_over_lock(surface))
-                || (self.keyboards.is_hiding() && self.is_typing_client(surface))
+                || self.is_in_motion(layer)
             {
                 continue;
             }
@@ -272,9 +275,48 @@ impl App {
         self.is_typing_client(surface) && self.layer_of(surface).is_some()
     }
 
-    fn is_typing_client(&self, surface: &WlSurface) -> bool {
+    pub fn is_typing_client(&self, surface: &WlSurface) -> bool {
         let client = surface.client().map(|client| client.id());
         client.is_some_and(|id| self.typing_clients.contains_key(&id))
+    }
+
+    /// Whether this moves like an on-screen keyboard. Desktop shells can type as well, so
+    /// it has to be at the bottom, too.
+    pub fn is_shown_as_keyboard(&self, layer: &LayerSurface) -> bool {
+        let anchor = layer.cached_state().anchor;
+        anchor.contains(Anchor::BOTTOM)
+            && !anchor.contains(Anchor::TOP)
+            && self.is_typing_client(layer.wl_surface())
+    }
+
+    /// Whether this panel is still coming in, or is an on-screen keyboard that is about to
+    /// go. Windows reach behind it then, so that there is no hole.
+    fn is_in_motion(&self, layer: &LayerSurface) -> bool {
+        if self.keyboards.is_hiding() && self.is_typing_client(layer.wl_surface()) {
+            return true;
+        }
+        let kind = if self.is_shown_as_keyboard(layer) {
+            Kind::OnScreenKeyboard
+        } else {
+            Kind::PanelOpen
+        };
+        let animations = &self.config.animations;
+        !animations.timing(kind).is_instant()
+            && !self.lock.is_locked()
+            && ABOVE.contains(&layer.layer())
+            && !self.panels.has_arrived(layer, animations)
+    }
+
+    /// Whether the on-screen keyboard can slide out, because the windows have taken its
+    /// place. Without an animation it stays until its program has ended.
+    pub fn is_keyboard_leaving(&self) -> bool {
+        let timing = self.config.animations.timing(Kind::OnScreenKeyboard);
+        self.keyboards.is_hiding()
+            && !timing.is_instant()
+            && self
+                .strip
+                .visible()
+                .all(|placed| has_caught_up(placed.item))
     }
 
     /// Close an open launcher if something else was touched. Returns whether
@@ -327,6 +369,6 @@ impl App {
     }
 }
 
-fn has_content(surface: &WlSurface) -> bool {
+pub fn has_content(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }

@@ -3,9 +3,12 @@
 //! iio-sensor-proxy reads the sensor and says which way up the tablet is. Without it, the
 //! screen can still be turned by hand or through the display settings.
 
+use std::time::Duration;
+
 use smithay::{
+    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
     reexports::calloop::channel::{self, Event, Sender},
-    utils::{Logical, Point, Size, Transform},
+    utils::{Logical, Point, Rectangle, Size, Transform},
 };
 use tracing::{info, warn};
 use zbus::{
@@ -13,7 +16,12 @@ use zbus::{
     proxy::CacheProperties,
 };
 
-use crate::{backend::Backend, state::App};
+use crate::{
+    animation::Kind,
+    backend::Backend,
+    capture::Source,
+    state::{has_caught_up, App},
+};
 
 const SERVICE: &str = "net.hadess.SensorProxy";
 const PATH: &str = "/net/hadess/SensorProxy";
@@ -28,7 +36,23 @@ pub struct Rotation {
     sensor: Option<Transform>,
     /// It was turned by hand, or locked, and does not follow the sensor.
     held: bool,
+    /// The picture from before the last turn, which is fading.
+    before: Option<Before>,
 }
+
+/// What the screen showed before it turned.
+#[derive(Debug)]
+struct Before {
+    picture: MemoryRenderBuffer,
+    /// How much there is to see of it.
+    alpha: f64,
+    /// It starts to fade then. Until this is set, apps get time to draw for the new shape.
+    start: Option<Duration>,
+    deadline: Duration,
+}
+
+/// How long the old picture stays for apps that take their time.
+const WAIT: Duration = Duration::from_millis(400);
 
 impl Default for Rotation {
     fn default() -> Self {
@@ -37,6 +61,7 @@ impl Default for Rotation {
             panel: Transform::Normal,
             sensor: None,
             held: false,
+            before: None,
         }
     }
 }
@@ -44,6 +69,16 @@ impl Default for Rotation {
 impl Rotation {
     pub fn current(&self) -> Transform {
         self.current
+    }
+
+    /// The picture from before the last turn, and how much there is to see of it.
+    pub fn before(&self) -> Option<(&MemoryRenderBuffer, f64)> {
+        let before = self.before.as_ref()?;
+        Some((&before.picture, before.alpha))
+    }
+
+    pub fn is_fading(&self) -> bool {
+        self.before.is_some()
     }
 }
 
@@ -212,6 +247,8 @@ impl App {
         if transform == self.rotation.current || !self.can_rotate() {
             return;
         }
+        let output = output.clone();
+        self.rotation.before = self.picture_before_turn(transform);
         output.change_current_state(None, Some(transform), None, None);
         self.rotation.current = transform;
         // What the fingers were doing makes no sense any more.
@@ -221,6 +258,62 @@ impl App {
             "Screen turned to {}°",
             90 * quarter_turns(transform)
         ));
+    }
+
+    /// Keep what is on the screen, to let it fade into what comes after the turn.
+    fn picture_before_turn(&mut self, turn: Transform) -> Option<Before> {
+        let timing = self.config.animations.timing(Kind::Rotation);
+        if timing.is_instant() || self.lock.is_locked() || self.screen.is_off() {
+            return None;
+        }
+        let size = self.output.as_ref()?.current_mode()?.size;
+        // Taken out so that it can borrow the rest.
+        let mut backend = self.backend.take()?;
+        let source = Source::Screen(Rectangle::from_size(size));
+        let pixels = backend.capture(self, &source, false);
+        self.backend = Some(backend);
+        let mut pixels = pixels
+            .inspect_err(|err| warn!(%err, "cannot keep the picture for the turn"))
+            .ok()?;
+        // The fourth byte is unused so far. The renderer for tests can only fade a picture
+        // that has it as alpha.
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 0xff;
+        }
+        let picture = MemoryRenderBuffer::from_slice(
+            &pixels,
+            Fourcc::Argb8888,
+            (size.w, size.h),
+            1,
+            // It is as the panel has it, so it does not turn along.
+            turn,
+            None,
+        );
+        Some(Before {
+            picture,
+            alpha: 1.0,
+            start: None,
+            deadline: self.now() + WAIT,
+        })
+    }
+
+    /// Bring the old picture up to date. Run before drawing.
+    pub fn fade_rotation(&mut self, now: Duration) {
+        let timing = self.config.animations.timing(Kind::Rotation);
+        let locked = self.lock.is_locked();
+        let ready = self.strip.visible().all(|p| has_caught_up(p.item));
+        let Some(before) = &mut self.rotation.before else {
+            return;
+        };
+        if ready || now >= before.deadline {
+            before.start.get_or_insert(now);
+        }
+        let over = before.start.is_some_and(|start| timing.is_over(start, now));
+        if locked || over {
+            self.rotation.before = None;
+        } else if let Some(start) = before.start {
+            before.alpha = 1.0 - timing.progress(start, now);
+        }
     }
 
     /// Where a touch lands on the screen as it is turned now. `place` says where it is

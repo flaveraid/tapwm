@@ -8,6 +8,8 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::animation::{Animations, RawAnimations};
+
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
 
@@ -272,6 +274,7 @@ pub struct Config {
     /// Width of the line between two windows. May be 0.
     pub separator_width: i32,
     pub touchpad: Touchpad,
+    pub animations: Animations,
     pub gestures: Gestures,
 }
 
@@ -297,6 +300,7 @@ struct File {
     separator_width: Option<i32>,
     edge_size: Option<f64>,
     touchpad: Option<Touchpad>,
+    animations: Option<RawAnimations>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -354,6 +358,7 @@ impl Default for Config {
             scale: None,
             separator_width: 0,
             touchpad: Touchpad::default(),
+            animations: Animations::default(),
             gestures: Gestures::default(),
         };
         let problems = config.apply(DEFAULT);
@@ -442,6 +447,9 @@ impl Config {
         if let Some(mut touchpad) = file.touchpad {
             touchpad.check(&mut problems);
             self.touchpad = touchpad;
+        }
+        if let Some(animations) = file.animations {
+            self.animations.apply(animations, &mut problems);
         }
 
         let mut names = HashSet::new();
@@ -579,6 +587,7 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::{Kind, Style};
 
     const SCREEN: (f64, f64) = (1000.0, 500.0);
 
@@ -672,6 +681,10 @@ mod tests {
             ("[touchpad]\npointer-speed = 2", "from -1 to 1"),
             ("[touchpad]\nswipe-speed = 0", "swipe-speed must be"),
             ("[touchpad]\nnatural = true", "unknown field"),
+            ("[animations]\nspeed = 0", "from 0.1 to 10"),
+            ("[animations.slide]\nduration = 9000", "from 0 to 5000"),
+            ("[animations.split]\nstyle = 'fade'", "no style"),
+            ("[animations.slide]\ncurve = 'wild'", "unknown variant"),
             ("teminal = 'foot'", "unknown field"),
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",
@@ -702,6 +715,34 @@ mod tests {
             ..Touchpad::default()
         };
         assert_eq!(config.touchpad, expected);
+    }
+
+    #[test]
+    fn animations_can_be_changed_one_setting_at_a_time() {
+        let defaults = Config::default().animations;
+        assert_eq!(defaults.style(Kind::WindowOpen), Style::Zoom);
+        let (config, problems) = Config::parse(
+            "[animations]\nspeed = 2\n[animations.window-open]\nstyle = 'fade'\n\
+             [animations.split]\nenabled = false\n[animations.panel-open]\nstyle = 'none'",
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        let changed = config.animations;
+        assert_eq!(changed.style(Kind::WindowOpen), Style::Fade);
+        let (before, now) = (
+            defaults.timing(Kind::WindowOpen),
+            changed.timing(Kind::WindowOpen),
+        );
+        assert_eq!(
+            (before.duration, before.curve),
+            (now.duration * 2, now.curve)
+        );
+        assert!(changed.timing(Kind::Split).is_instant());
+        assert!(changed.timing(Kind::PanelOpen).is_instant());
+        assert!(!changed.timing(Kind::PanelClose).is_instant());
+
+        let off = Config::parse("[animations]\nenabled = false").0.animations;
+        assert!(off.timing(Kind::Slide).is_instant());
+        assert_eq!(off.style(Kind::WindowClose), Style::None);
     }
 
     #[test]

@@ -593,6 +593,7 @@ impl Tty {
             &mut self.renderer,
             &mut self.pictures,
             PointerIn::Picture,
+            true,
         );
         let frame = self
             .screen

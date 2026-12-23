@@ -135,7 +135,8 @@ impl Winit {
         };
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
-            let elements = render::elements(app, renderer, &mut self.pictures, PointerIn::Host);
+            let elements =
+                render::elements(app, renderer, &mut self.pictures, PointerIn::Host, true);
             self.damage
                 .render_output(renderer, &mut target, age, &elements, render::BACKGROUND)?
                 .damage
