@@ -1135,6 +1135,39 @@ fn tapboard_types_into_the_focused_window() {
 }
 
 #[test]
+fn tapboard_keys_work_as_shortcuts() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.until("focus", |_| green.focused());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let made = dir.path().join("made");
+    std::fs::write(&path, format!("terminal = 'touch {}'", made.display())).unwrap();
+    rig.app.watch_config(path);
+    let config = start_tapboard(&mut rig);
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+    };
+    for name in ["super", "enter"] {
+        tap(&mut rig, name);
+    }
+    rig.until("the terminal", |_| made.exists());
+    for name in ["super", "left"] {
+        tap(&mut rig, name);
+    }
+    rig.until("the other window", |_| red.focused());
+    // Without Super, the same key is for the app.
+    tap(&mut rig, "enter");
+    let codes = |client: &Client| client.log.lock().unwrap().keys.clone();
+    rig.until("the typing", |_| codes(&red).len() == 2);
+    assert_eq!(codes(&red), ["0 +28", "0 -28"]);
+    assert_eq!(codes(&green), Vec::<String>::new());
+}
+
+#[test]
 fn nothing_shows_through_while_tapboard_comes_and_goes() {
     const BACKGROUND: u32 = 0x1e1e1e;
     let mut rig = Rig::new(1);

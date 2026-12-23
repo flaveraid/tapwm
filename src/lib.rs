@@ -11,6 +11,6 @@ pub mod render;
 pub mod state;
 pub mod strip;
 mod toplevels;
-mod virtual_keyboard;
+pub mod virtual_keyboard;
 
 pub use state::{App, Options};

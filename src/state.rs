@@ -1,6 +1,6 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::{
     error::Error, ffi::OsString, path::PathBuf, process::Command, sync::Arc, time::Duration,
 };
@@ -53,7 +53,6 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::input::Holder;
 use crate::{
     backend::Backend,
     config::{Config, ConfigFile},
@@ -64,6 +63,7 @@ use crate::{
     strip::{Placed, Strip},
     toplevels::Toplevels,
 };
+use crate::{input::Holder, virtual_keyboard::VirtualKeys};
 
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
@@ -109,7 +109,7 @@ pub struct App {
     pub separator_drag: Option<(Holder, f64)>,
     pub keyboards: Keyboards,
     /// Programs that can type, which makes them on-screen keyboards.
-    pub typing_clients: HashSet<ClientId>,
+    pub typing_clients: HashMap<ClientId, Option<VirtualKeys>>,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
@@ -207,7 +207,7 @@ impl App {
             focused_layer: None,
             separator_drag: None,
             keyboards: Keyboards::default(),
-            typing_clients: HashSet::new(),
+            typing_clients: HashMap::new(),
             typing_fingers: Vec::new(),
             toplevels: Toplevels::default(),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),

@@ -128,6 +128,8 @@ that need D-Bus, such as notifications.
 Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
 touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
 
+The Super shortcuts also work on the on-screen keyboard: tap Super, then the other key.
+
 When tapwm runs in a window, use Alt in place of Super. `tapwm --help` lists the
 command-line options.
 

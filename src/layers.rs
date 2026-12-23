@@ -233,7 +233,7 @@ impl App {
 
     fn is_typing_client(&self, surface: &WlSurface) -> bool {
         let client = surface.client().map(|client| client.id());
-        client.is_some_and(|id| self.typing_clients.contains(&id))
+        client.is_some_and(|id| self.typing_clients.contains_key(&id))
     }
 
     /// Close an open launcher if something else was touched. Returns whether

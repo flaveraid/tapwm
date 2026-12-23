@@ -50,7 +50,7 @@ pub enum Holder {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Shortcut {
+pub enum Shortcut {
     Command(Command),
     SwitchVt(i32),
     /// Release of a key whose press was a shortcut.
@@ -626,7 +626,7 @@ impl App {
         }
     }
 
-    fn run_shortcut(&mut self, shortcut: Shortcut) {
+    pub fn run_shortcut(&mut self, shortcut: Shortcut) {
         match shortcut {
             Shortcut::Command(command) => self.run_command(&command),
             Shortcut::SwitchVt(vt) => {
@@ -643,7 +643,7 @@ impl App {
 
 /// Look up a key press. The main modifier is Super, or Alt when running in a
 /// window, because the host desktop usually keeps Super for itself.
-fn shortcut(
+pub fn shortcut(
     modifiers: &ModifiersState,
     modified: Keysym,
     plain: Option<Keysym>,
