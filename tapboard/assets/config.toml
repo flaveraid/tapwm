@@ -20,6 +20,10 @@ special = "#242424"     # keys that do not type a character
 pressed = "#5a7fb0"
 active = "#3d5a80"      # Shift and the like while they are on
 text = "#f0f0f0"
+# Text on keys in the other colors, if it should differ:
+# special-text = "#f0f0f0"
+# pressed-text = "#f0f0f0"
+# active-text = "#f0f0f0"
 
 [light-colors]
 background = "#d3d5da"

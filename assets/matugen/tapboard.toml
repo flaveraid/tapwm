@@ -1,20 +1,26 @@
 # Template for matugen, and for desktop shells that take its templates. See "Colors from the
 # wallpaper" in tapboard's README. The result goes to ~/.config/tapboard/colors.toml.
 #
-# Text is readable on all of these in every scheme type of matugen. It is not on
-# primary_container, and Dux makes secondary_container look like the other keys.
+# Each fill goes with the text color that is made for it, so that keys stay readable in every
+# scheme. A key that is on swaps the two colors of the other special keys.
 [colors]
 background = "{{colors.surface_container_lowest.dark.hex}}"
 key = "{{colors.surface_container_highest.dark.hex}}"
-special = "{{colors.surface_container.dark.hex}}"
-pressed = "{{colors.inverse_primary.dark.hex}}"
-active = "{{colors.inverse_primary.dark.hex}}"
 text = "{{colors.on_surface.dark.hex}}"
+special = "{{colors.primary_container.dark.hex}}"
+special-text = "{{colors.on_primary_container.dark.hex}}"
+pressed = "{{colors.primary.dark.hex}}"
+pressed-text = "{{colors.on_primary.dark.hex}}"
+active = "{{colors.on_primary_container.dark.hex}}"
+active-text = "{{colors.primary_container.dark.hex}}"
 
 [light-colors]
 background = "{{colors.surface_dim.light.hex}}"
 key = "{{colors.surface_container_lowest.light.hex}}"
-special = "{{colors.surface_container_high.light.hex}}"
-pressed = "{{colors.inverse_primary.light.hex}}"
-active = "{{colors.inverse_primary.light.hex}}"
 text = "{{colors.on_surface.light.hex}}"
+special = "{{colors.primary_container.light.hex}}"
+special-text = "{{colors.on_primary_container.light.hex}}"
+pressed = "{{colors.primary.light.hex}}"
+pressed-text = "{{colors.on_primary.light.hex}}"
+active = "{{colors.on_primary_container.light.hex}}"
+active-text = "{{colors.primary_container.light.hex}}"

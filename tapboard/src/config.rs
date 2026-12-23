@@ -23,6 +23,10 @@ pub struct Colors {
     pub pressed: Color,
     pub active: Color,
     pub text: Color,
+    /// On keys with these colors, if it is not the same.
+    pub special_text: Option<Color>,
+    pub pressed_text: Option<Color>,
+    pub active_text: Option<Color>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -70,7 +74,7 @@ struct ColorFile {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawColors {
     background: Option<String>,
     key: Option<String>,
@@ -78,6 +82,9 @@ struct RawColors {
     pressed: Option<String>,
     active: Option<String>,
     text: Option<String>,
+    special_text: Option<String>,
+    pressed_text: Option<String>,
+    active_text: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -186,6 +193,14 @@ impl Config {
 
 impl Colors {
     fn apply(&mut self, raw: RawColors, problems: &mut Vec<String>) {
+        let mut read = |text: Option<String>| {
+            let text = text?;
+            let color = parse_color(&text);
+            if color.is_none() {
+                problems.push(format!("{text:?} is not a color like \"#1a2b3c\""));
+            }
+            color
+        };
         let colors = [
             (&mut self.background, raw.background),
             (&mut self.key, raw.key),
@@ -195,11 +210,15 @@ impl Colors {
             (&mut self.text, raw.text),
         ];
         for (color, text) in colors {
-            let Some(text) = text else { continue };
-            match parse_color(&text) {
-                Some(new) => *color = new,
-                None => problems.push(format!("{text:?} is not a color like \"#1a2b3c\"")),
-            }
+            *color = read(text).unwrap_or(*color);
+        }
+        let texts = [
+            (&mut self.special_text, raw.special_text),
+            (&mut self.pressed_text, raw.pressed_text),
+            (&mut self.active_text, raw.active_text),
+        ];
+        for (color, text) in texts {
+            *color = read(text).or(*color);
         }
     }
 }
@@ -354,6 +373,9 @@ mod tests {
             pressed: one,
             active: one,
             text: one,
+            special_text: Some(one),
+            pressed_text: Some(one),
+            active_text: Some(one),
         };
         assert_eq!((&config.colors, &config.light_colors), (&all, &all));
     }
