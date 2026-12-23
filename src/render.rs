@@ -45,6 +45,7 @@ render_elements! {
     Window = CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Posed = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Small = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
+    Before = RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
     Closed = CropRenderElement<
         RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
@@ -93,10 +94,14 @@ where
             picture,
             Some(alpha as f32),
             None,
-            Some(app.output_size()),
+            None,
             ElementKind::Unspecified,
         );
-        elements.extend(before.ok().map(Drawable::Pointer));
+        // It has as many pixels as the screen, so undo the scale.
+        let shrink = Scale::from((1.0 / scale.x, 1.0 / scale.y));
+        let before = before
+            .map(|before| RescaleRenderElement::from_element(before, Point::default(), shrink));
+        elements.extend(before.ok().map(Drawable::Before));
     }
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {

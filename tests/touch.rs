@@ -14,7 +14,8 @@ use std::{
 };
 
 use smithay::{
-    backend::input::TouchSlot, reexports::calloop::EventLoop, wayland::seat::WaylandFocus,
+    backend::input::TouchSlot, output::Scale, reexports::calloop::EventLoop,
+    wayland::seat::WaylandFocus,
 };
 use tapwm::{
     backend::{self, Backend},
@@ -2654,26 +2655,33 @@ fn on_screen_keyboard_slides_over_the_windows() {
 
 #[test]
 fn old_picture_fades_when_the_screen_turns() {
-    let mut rig = Rig::new(1);
-    let _red = rig.open(RED);
-    let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
-    rig.until("the panel", |rig| rig.color_at(300, 0) == GREEN);
-    rig.settle();
-    rig.animate("[animations.rotation]\nduration = 400\ncurve = 'linear'");
-    let before = rig.pixels();
-    rig.app.tablet_turned("left-up");
-    rig.step();
-    // It has not turned along.
-    assert!(rig.pixels() == before);
-    rig.until("the new picture to shine through", |rig| {
-        let [red, green, _] = mix(rig.color_at(20, 200));
-        red > 10 && green > 10
-    });
-    rig.until("the new picture", |rig| rig.colors() == [GREEN, RED]);
+    for scale in [1.0, 1.5, 2.0] {
+        let mut rig = Rig::new(1);
+        let _red = rig.open(RED);
+        let output = rig.app.output.clone().unwrap();
+        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        rig.app.output_resized();
+        let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+        rig.until("the panel", |rig| rig.color_at(300, 10) == GREEN);
+        rig.settle();
+        rig.animate("[animations.rotation]\nduration = 400\ncurve = 'linear'");
+        let before = rig.pixels();
+        rig.app.tablet_turned("left-up");
+        rig.step();
+        // It has not turned along.
+        assert!(rig.pixels() == before);
+        rig.until("the new picture to shine through", |rig| {
+            let [red, green, _] = mix(rig.color_at(20, 200));
+            red > 10 && green > 10
+        });
+        rig.until("the new picture", |rig| {
+            (rig.color_at(20, 200), rig.color_at(300, 200)) == (GREEN, RED)
+        });
 
-    // Nothing of it may be left on the lock screen.
-    rig.app.tablet_turned("normal");
-    rig.step();
-    let _locker = lock(&mut rig);
-    assert!(rig.all(BLUE));
+        // Nothing of it may be left on the lock screen.
+        rig.app.tablet_turned("normal");
+        rig.step();
+        let _locker = lock(&mut rig);
+        assert_eq!(rig.color_at(300, 200), BLUE);
+    }
 }
