@@ -611,7 +611,9 @@ mod tests {
         assert_eq!(find("", 1, up, (500.0, 470.0)), None);
         let down = Trigger::Swipe(Direction::Down);
         assert_eq!(find("", 4, down, (500.0, 5.0)), Some(Command::Lock));
-        assert_eq!(find("", 4, down, (500.0, 100.0)), Some(Command::Overview));
+        assert_eq!(find("", 4, down, (500.0, 100.0)), None);
+        let right = Trigger::Swipe(Direction::Right);
+        assert_eq!(find("", 1, right, (5.0, 300.0)), Some(Command::Overview));
 
         let region = "
             [[region]]

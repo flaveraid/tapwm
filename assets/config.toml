@@ -146,8 +146,9 @@ swipe = "up"
 action = "launcher"
 
 [[gesture]]
-fingers = 4
-swipe = "down"
+fingers = 1
+swipe = "right"
+edge = "left"
 action = "overview"
 
 [[gesture]]

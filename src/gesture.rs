@@ -493,9 +493,9 @@ mod tests {
     #[test]
     fn one_and_two_fingers_belong_to_the_app() {
         let mut r = recognizer();
-        assert_eq!(r.down(0, (0.0, 0.0), ms(0)), Action::Forward);
-        assert_eq!(r.down(1, (50.0, 0.0), ms(0)), Action::Forward);
-        assert_eq!(r.motion(0, (400.0, 0.0), ms(5)), Action::Forward);
+        assert_eq!(r.down(0, (100.0, 100.0), ms(0)), Action::Forward);
+        assert_eq!(r.down(1, (150.0, 100.0), ms(0)), Action::Forward);
+        assert_eq!(r.motion(0, (400.0, 100.0), ms(5)), Action::Forward);
         assert_eq!(r.up(0, ms(9)), Action::Forward);
         assert_eq!(r.up(1, ms(9)), Action::Forward);
     }
@@ -567,7 +567,7 @@ mod tests {
         assert!(r.is_captured());
         assert!(matches!(r.up(2, ms(22)), Action::ScrollEnd(_)));
         assert!(!r.is_captured());
-        assert_eq!(r.down(0, (0.0, 0.0), ms(0)), Action::Forward);
+        assert_eq!(r.down(0, (100.0, 100.0), ms(0)), Action::Forward);
     }
 
     #[test]
@@ -810,6 +810,6 @@ mod tests {
         let mut r = three_down();
         drag(&mut r, 40.0, 0.0, 10);
         assert_eq!(r.reset(), Action::ScrollCancel);
-        assert_eq!(r.down(0, (0.0, 0.0), ms(0)), Action::Forward);
+        assert_eq!(r.down(0, (100.0, 100.0), ms(0)), Action::Forward);
     }
 }

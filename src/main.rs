@@ -31,7 +31,7 @@ Gestures, which the settings file can change:
   Three-finger swipe left or right    Move between windows
   Three-finger swipe down             Close the window
   Three-finger swipe up               Put two windows side by side, or undo it
-  Four-finger swipe down              Show all windows at once, or go back
+  Swipe in from the left edge         Show all windows at once, or go back
   Four-finger tap                     Open a terminal
   Four-finger swipe up                Open the launcher
   Four-finger swipe down from the top Lock the screen

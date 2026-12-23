@@ -2330,19 +2330,17 @@ fn windows_on(rig: &mut Rig, y: i32, colors: &[u32]) -> Vec<u32> {
 }
 
 /// Open the overview and wait for the windows to be in place.
+/// The same swipe goes back.
+fn swipe_from_the_left(rig: &mut Rig) {
+    rig.down(0, 5.0, 200.0);
+    for step in 1..=20 {
+        rig.motion(0, 5.0 + 10.0 * f64::from(step), 200.0);
+    }
+    rig.up(0);
+}
+
 fn open_overview(rig: &mut Rig) {
-    let x = |finger: u32| 100.0 + 60.0 * f64::from(finger);
-    for finger in 0..4 {
-        rig.down(finger, x(finger), 100.0);
-    }
-    for step in 1..=10 {
-        for finger in 0..4 {
-            rig.motion(finger, x(finger), 100.0 + 12.0 * f64::from(step));
-        }
-    }
-    for finger in 0..4 {
-        rig.up(finger);
-    }
+    swipe_from_the_left(rig);
     assert!(rig.app.overview.is_open());
     rig.until("the overview", |rig| {
         !rig.app.overview.is_moving(rig.app.now())
@@ -2378,6 +2376,12 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     rig.down(0, 2.0, 60.0);
     rig.up(0);
     rig.until("the red window again", |rig| rig.all(RED));
+
+    // So does the swipe that opened it.
+    open_overview(&mut rig);
+    swipe_from_the_left(&mut rig);
+    assert!(!rig.app.overview.is_open());
+    rig.until("the red window once more", |rig| rig.all(RED));
 
     // Three fingers are a gesture here as well.
     open_overview(&mut rig);

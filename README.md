@@ -128,7 +128,7 @@ that need D-Bus, such as notifications.
 | Three-finger swipe down | Close the window |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the line between two windows, or its handle | Resize them |
-| Four-finger swipe down | Show all windows at once, or go back |
+| Swipe in from the left edge | Show all windows at once, or go back |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
 | Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
@@ -150,11 +150,12 @@ that need D-Bus, such as notifications.
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
 Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
-touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
+touchscreen, so with a touchpad use Super+Tab for the overview. A four-finger tap on a
+touchpad has to last about a fifth of a second.
 
 In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
-beside the windows goes back. The left and right arrow keys choose a window, and Return or
-Escape goes to it.
+beside the windows, or another swipe from the left edge, goes back. The left and right
+arrow keys choose a window, and Return or Escape goes to it.
 
 The Super shortcuts also work on the on-screen keyboard: tap Super, then the other key.
 
