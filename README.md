@@ -289,6 +289,7 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 |---|---|
 | Panels, launchers, wallpaper, on-screen keyboards | wlr-layer-shell |
 | Typing from on-screen keyboards | virtual-keyboard |
+| Input methods and their suggestions | input-method v2, text-input v3 |
 | Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |
 | Workspace indicators | ext-workspace |
 | Bringing a window to the front | xdg-activation |
@@ -315,6 +316,12 @@ external keyboard as well, press a letter on it to close the on-screen one.
 A keyboard cover can connect again when the tablet wakes up, and does not say then whether
 it is folded back. So the on-screen keyboard stays after waking until you type a letter on
 the cover, use its touchpad, or fold it back and out again.
+
+### Chinese, Japanese and other input methods
+
+`fcitx5` works with apps that support Wayland text fields, and shows its suggestions next
+to the text cursor. Add it to the startup list. It gets what you type on a physical
+keyboard only: the keys of the on-screen keyboard go straight to the app.
 
 ## Turning the screen
 
@@ -403,7 +410,7 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 In no particular order:
 
-- Suggestion pop-ups from input methods
+- Typing with an input method on the on-screen keyboard
 - External monitors
 - X11 apps
 - Blurring what is behind see-through panels

@@ -40,6 +40,10 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
     ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::ext::data_control::v1::client::{
@@ -47,6 +51,11 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_manager_v1::ExtDataControlManagerV1,
     ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
     ext_data_control_source_v1::ExtDataControlSourceV1,
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::{self, ZwpInputMethodV2},
+    zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -107,6 +116,10 @@ struct Log {
 #[derive(Clone, Copy)]
 enum Kind {
     Window,
+    /// A window with a text field.
+    Writer,
+    /// Shows 100 by 30 pixels of suggestions for a text field.
+    InputMethod,
     /// A panel that shows workspaces.
     Indicators,
     /// 100 pixels high at the bottom, keeps the keyboard to itself.
@@ -162,6 +175,7 @@ struct Shell {
     screenshots: Option<ZwlrScreencopyManagerV1>,
     picture: Option<std::fs::File>,
     workspaces: Option<ExtWorkspaceManagerV1>,
+    text: Option<ZwpTextInputV3>,
     /// Name of each workspace and whether it is active.
     indicators: Vec<(ExtWorkspaceHandleV1, String, bool)>,
 }
@@ -264,7 +278,9 @@ fn run_client(
         let output = state.output.as_ref().unwrap();
         state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
         state.lock = Some(lock);
-    } else if let Kind::Window = kind {
+    } else if let Kind::InputMethod = kind {
+        state.log.lock().unwrap().size = (100, 30);
+    } else if let Kind::Window | Kind::Writer = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
@@ -286,7 +302,7 @@ fn run_client(
         }
         state.layer = Some(layer);
     }
-    if !matches!(kind, Kind::Locker) {
+    if !matches!(kind, Kind::Locker | Kind::InputMethod) {
         surface.commit();
     }
     state.surface = Some(surface);
@@ -346,6 +362,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "ext_workspace_manager_v1" if matches!(state.kind, Kind::Indicators) => {
                 state.shell.workspaces = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_text_input_manager_v3" if matches!(state.kind, Kind::Writer) => {
+                let manager: ZwpTextInputManagerV3 = registry.bind(name, 1, qh, ());
+                let seat = state.seat.as_ref().unwrap();
+                state.shell.text = Some(manager.get_text_input(seat, qh, ()));
+            }
+            "zwp_input_method_manager_v2" if matches!(state.kind, Kind::InputMethod) => {
+                let manager: ZwpInputMethodManagerV2 = registry.bind(name, 1, qh, ());
+                manager.get_input_method(state.seat.as_ref().unwrap(), qh, ());
             }
             _ if !matches!(state.kind, Kind::Shell) => {}
             "zwlr_output_power_manager_v1" => {
@@ -610,6 +635,45 @@ impl ClientState {
     }
 }
 
+fn write_at(text: &ZwpTextInputV3, x: i32, y: i32) {
+    text.set_cursor_rectangle(x, y, 2, 20);
+    text.commit();
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        text: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_text_input_v3::Event::Enter { .. } = event {
+            text.enable();
+            write_at(text, 50, 60);
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        input_method: &ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let zwp_input_method_v2::Event::Activate = event {
+            let surface = state.compositor.as_ref().unwrap().create_surface(qh, ());
+            input_method.get_input_popup_surface(&surface, qh, ());
+            state.surface = Some(surface);
+            state.draw(qh);
+        }
+    }
+}
+
 impl Dispatch<ZwlrOutputPowerV1, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -819,6 +883,9 @@ delegate_noop!(ClientState: ExtDataControlManagerV1);
 delegate_noop!(ClientState: ignore ExtDataControlSourceV1);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ZwlrLayerShellV1);
+delegate_noop!(ClientState: ZwpTextInputManagerV3);
+delegate_noop!(ClientState: ZwpInputMethodManagerV2);
+delegate_noop!(ClientState: ignore ZwpInputPopupSurfaceV2);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
@@ -2358,4 +2425,35 @@ fn panels_show_one_workspace_for_each_screenful() {
     // One that starts later gets the same.
     let late = Client::start_as(&rig.app, 0, Kind::Indicators);
     rig.until("the late panel", |_| late.events().contains(&"1* 2".into()));
+}
+
+#[test]
+fn suggestions_show_next_to_the_text_cursor() {
+    let mut rig = Rig::new(1);
+    let mut suggestions = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
+    rig.settle();
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    let shown = |rig: &mut Rig| {
+        let pixels: Vec<u32> = (0..HEIGHT).flat_map(|y| rig.row_at(y)).collect();
+        let at = |i: usize| (i as i32 % WIDTH, i as i32 / WIDTH);
+        let first = pixels.iter().position(|c| *c == BLUE)?;
+        let last = pixels.iter().rposition(|c| *c == BLUE)?;
+        Some((at(first), at(last)))
+    };
+    rig.until("the suggestions", |rig| shown(rig).is_some());
+    assert_eq!(shown(&mut rig), Some(((50, 80), (149, 109))));
+
+    // No room below or to the right.
+    writer.run(|state, _| write_at(state.shell.text.as_ref().unwrap(), 580, 375));
+    rig.until("the suggestions to move", |rig| {
+        shown(rig) == Some(((500, 345), (599, 374)))
+    });
+
+    // Another window has no text field.
+    let green = rig.open(GREEN);
+    assert_eq!(shown(&mut rig), None);
+    drop(green);
+    rig.until("the suggestions to return", |rig| shown(rig).is_some());
+    suggestions.kill();
+    rig.until("the suggestions to go", |rig| rig.all(RED));
 }

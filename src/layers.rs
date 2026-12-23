@@ -297,7 +297,15 @@ impl App {
 
     /// Screen area in the coordinates of the popup's parent, to keep it visible.
     pub fn screen_around(&self, popup: &PopupKind) -> Rectangle<i32, Logical> {
-        let mut screen = Rectangle::from_size(self.output_size());
+        self.around_popup(popup, Rectangle::from_size(self.output_size()))
+    }
+
+    /// The same for a part of the screen.
+    pub fn around_popup(
+        &self,
+        popup: &PopupKind,
+        mut area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
         let origin = find_popup_root_surface(popup)
             .ok()
             .and_then(|root| {
@@ -314,8 +322,8 @@ impl App {
                 Some(map.layer_geometry(layer)?.loc)
             })
             .unwrap_or(self.usable.loc);
-        screen.loc -= origin + get_popup_toplevel_coords(popup);
-        screen
+        area.loc -= origin + get_popup_toplevel_coords(popup);
+        area
     }
 }
 

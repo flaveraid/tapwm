@@ -11,8 +11,8 @@ use smithay::{
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
     delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, space::SpaceElement, PopupKeyboardGrab, PopupKind,
-        PopupPointerGrab, Window,
+        find_popup_root_surface, space::SpaceElement, utils::bbox_from_surface_tree,
+        PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
     },
     input::{
         pointer::{CursorImageStatus, Focus},
@@ -31,7 +31,7 @@ use smithay::{
             Client, Resource,
         },
     },
-    utils::{Logical, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -110,6 +110,10 @@ impl CompositorHandler for App {
         allow_former_lock_surfaces(surface);
     }
 
+    fn destroyed(&mut self, _surface: &WlSurface) {
+        self.needs_redraw = true;
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
@@ -123,7 +127,13 @@ impl CompositorHandler for App {
             root = parent;
         }
 
-        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(&root) {
+        let popup = self.popups.find_popup(&root);
+        if let Some(PopupKind::InputMethod(popup)) = popup {
+            // Their size depends on what they say.
+            self.place_suggestions(&popup);
+            return;
+        }
+        if let Some(PopupKind::Xdg(popup)) = popup {
             if !popup.is_initial_configure_sent() {
                 if let Err(err) = popup.send_configure() {
                     debug!(%err, "could not configure popup");
@@ -308,6 +318,38 @@ impl App {
             state.positioner = positioner;
         });
     }
+
+    /// Put suggestions below the text cursor, or above it if there is no room.
+    fn place_suggestions(&mut self, popup: &InputMethodPopup) {
+        let Some(parent) = popup.get_parent() else {
+            return;
+        };
+        let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
+        let mut area = self.around_popup(&PopupKind::InputMethod(popup.clone()), self.usable);
+        // The app counts from the corner of its surface.
+        area.loc += parent.location.loc;
+        popup.set_location(beside(popup.text_input_rectangle(), size, area));
+        self.needs_redraw = true;
+    }
+}
+
+/// Where something of this size fits next to a text cursor.
+fn beside(
+    cursor: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let (left, top) = (area.loc.x, area.loc.y);
+    let (right, bottom) = (left + area.size.w, top + area.size.h);
+    let x = cursor.loc.x.min(right - size.w).max(left);
+    let below = cursor.loc.y + cursor.size.h;
+    let above = cursor.loc.y - size.h;
+    let y = if below + size.h > bottom && above >= top {
+        above
+    } else {
+        below
+    };
+    (x, y).into()
 }
 
 impl XdgDecorationHandler for App {
@@ -385,10 +427,26 @@ impl OutputHandler for App {
 // On-screen keyboards type through these. Most of them only appear when the app
 // says that a text field has focus.
 impl InputMethodHandler for App {
-    // Suggestion windows next to the text cursor. Not supported yet.
-    fn new_popup(&mut self, _surface: InputMethodPopup) {}
-    fn dismiss_popup(&mut self, _surface: InputMethodPopup) {}
-    fn popup_repositioned(&mut self, _surface: InputMethodPopup) {}
+    // Suggestions next to the text cursor.
+    fn new_popup(&mut self, surface: InputMethodPopup) {
+        self.place_suggestions(&surface);
+        if let Err(err) = self.popups.track_popup(PopupKind::InputMethod(surface)) {
+            debug!(%err, "suggestions appeared without a text field");
+        }
+    }
+
+    fn dismiss_popup(&mut self, surface: InputMethodPopup) {
+        let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) else {
+            return;
+        };
+        // Fails only if the app is gone, and the suggestions with it.
+        let _ = PopupManager::dismiss_popup(&parent, &PopupKind::InputMethod(surface));
+        self.needs_redraw = true;
+    }
+
+    fn popup_repositioned(&mut self, surface: InputMethodPopup) {
+        self.place_suggestions(&surface);
+    }
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
         self.window_for(parent)
@@ -463,3 +521,22 @@ delegate_output!(App);
 delegate_viewporter!(App);
 delegate_input_method_manager!(App);
 delegate_text_input_manager!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_stay_next_to_the_cursor_and_on_the_screen() {
+        let area = Rectangle::new((0, 40).into(), (600, 360).into());
+        let place = |x, y| {
+            let cursor = Rectangle::new((x, y).into(), (2, 20).into());
+            let place = beside(cursor, (200, 100).into(), area);
+            (place.x, place.y)
+        };
+        assert_eq!(place(50, 60), (50, 80));
+        assert_eq!(place(500, 60), (400, 80));
+        assert_eq!(place(50, 350), (50, 250));
+        assert_eq!(place(-10, 60), (0, 80));
+    }
+}
