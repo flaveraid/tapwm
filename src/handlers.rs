@@ -1,6 +1,6 @@
 //! Wayland protocol handlers.
 
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, time::Duration};
 
 use smithay::{
     backend::{
@@ -60,7 +60,37 @@ use smithay::{
 };
 use tracing::debug;
 
-use crate::state::{configure_size, App, ClientState};
+use smithay::{
+    delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
+    delegate_fractional_scale, delegate_xdg_activation,
+    wayland::{
+        compositor::with_states,
+        fractional_scale::FractionalScaleHandler,
+        seat::WaylandFocus,
+        selection::{
+            ext_data_control::{
+                DataControlHandler as ExtDataControlHandler,
+                DataControlState as ExtDataControlState,
+            },
+            wlr_data_control::{
+                DataControlHandler as WlrDataControlHandler,
+                DataControlState as WlrDataControlState,
+            },
+        },
+        tablet_manager::TabletSeatHandler,
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
+    },
+};
+
+use crate::{
+    layers::allow_retired_layers,
+    state::{configure_size, App, ClientState},
+};
+
+/// How long a program may take to start and come to the front.
+const ACTIVATION_TIME: Duration = Duration::from_secs(10);
 
 impl CompositorHandler for App {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -72,6 +102,10 @@ impl CompositorHandler for App {
             .get_data::<ClientState>()
             .expect("every client is inserted with ClientState")
             .compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        allow_retired_layers(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -360,7 +394,63 @@ impl InputMethodHandler for App {
     }
 }
 
+impl WlrDataControlHandler for App {
+    fn data_control_state(&self) -> &WlrDataControlState {
+        &self._data_control_states.0
+    }
+}
+
+impl ExtDataControlHandler for App {
+    fn data_control_state(&self) -> &ExtDataControlState {
+        &self._data_control_states.1
+    }
+}
+
+impl FractionalScaleHandler for App {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        with_states(&surface, |states| self.send_scale(states));
+    }
+}
+
+/// Drawing tablets are not supported yet, but pointer shapes need this.
+impl TabletSeatHandler for App {}
+
+impl XdgActivationHandler for App {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation_state
+    }
+
+    /// A program wants another one to come to the front, for example when you tap a
+    /// notification.
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        self.activation_state.remove_token(&token);
+        // Without a serial, nobody touched anything to ask for this.
+        if data.serial.is_none() || data.timestamp.elapsed() > ACTIVATION_TIME {
+            return;
+        }
+        let window = self
+            .strip
+            .items()
+            .find(|w| w.wl_surface().as_deref() == Some(&surface));
+        if let Some(window) = window.cloned() {
+            let now = self.now();
+            self.strip.focus(&window, now);
+            self.needs_redraw = true;
+        }
+    }
+}
+
 delegate_compositor!(App);
+delegate_data_control!(App);
+delegate_ext_data_control!(App);
+delegate_fractional_scale!(App);
+delegate_cursor_shape!(App);
+delegate_xdg_activation!(App);
 delegate_shm!(App);
 delegate_dmabuf!(App);
 delegate_xdg_shell!(App);

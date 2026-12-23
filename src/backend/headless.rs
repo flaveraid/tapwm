@@ -19,8 +19,9 @@ use smithay::{
 
 use super::Backend;
 use crate::{
+    capture::{self, Source},
     closing::Pictures,
-    render,
+    render::{self, PointerIn},
     state::{virtual_output, App},
 };
 
@@ -52,8 +53,29 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
 }
 
 impl Headless {
+    pub fn capture(
+        &mut self,
+        app: &App,
+        source: &Source,
+        pointer: bool,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let renderer = &mut self.renderer;
+        capture::draw::<_, Image<'static, 'static>>(
+            app,
+            renderer,
+            &mut self.pictures,
+            source,
+            pointer,
+        )
+    }
+
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let elements = render::elements(app, &mut self.renderer, &mut self.pictures, true);
+        let elements = render::elements(
+            app,
+            &mut self.renderer,
+            &mut self.pictures,
+            PointerIn::Picture,
+        );
         let mut target = self.renderer.bind(&mut self.image)?;
         self.damage.render_output(
             &mut self.renderer,

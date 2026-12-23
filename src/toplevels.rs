@@ -1,6 +1,7 @@
 //! Tells panels which windows are open and lets them switch to or close one
-//! (the wlr-foreign-toplevel-management protocol).
+//! (the wlr-foreign-toplevel-management and ext-foreign-toplevel-list protocols).
 
+use smithay::delegate_foreign_toplevel_list;
 use smithay::{
     desktop::Window,
     output::Output,
@@ -14,7 +15,13 @@ use smithay::{
             DisplayHandle, GlobalDispatch, New, Resource,
         },
     },
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+    wayland::{
+        compositor::with_states,
+        foreign_toplevel_list::{
+            ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+        },
+        shell::xdg::XdgToplevelSurfaceData,
+    },
 };
 use tracing::debug;
 
@@ -35,18 +42,34 @@ struct Entry {
     window: Window,
     details: Details,
     handles: Vec<ZwlrForeignToplevelHandleV1>,
+    /// The same window in the newer list, which cannot do anything with it.
+    listed: ForeignToplevelHandle,
 }
 
 /// Windows as last announced, and who is listening.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Toplevels {
+    list: ForeignToplevelListState,
     managers: Vec<ZwlrForeignToplevelManagerV1>,
     entries: Vec<Entry>,
 }
 
 impl Toplevels {
-    pub fn create_global(display: &DisplayHandle) {
+    pub fn new(display: &DisplayHandle) -> Self {
         display.create_global::<App, ZwlrForeignToplevelManagerV1, _>(VERSION, ());
+        Self {
+            list: ForeignToplevelListState::new::<App>(display),
+            managers: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// The window that an entry in the newer list stands for.
+    pub fn window(&self, listed: &ForeignToplevelHandle) -> Option<Window> {
+        let id = listed.identifier();
+        let mut entries = self.entries.iter();
+        let entry = entries.find(|entry| entry.listed.identifier() == id)?;
+        Some(entry.window.clone())
     }
 
     pub fn output_bound(&self, output: &WlOutput) {
@@ -134,6 +157,7 @@ impl App {
             let open = strip.items().any(|window| *window == entry.window);
             if !open {
                 entry.handles.iter().for_each(|handle| handle.closed());
+                self.toplevels.list.remove_toplevel(&entry.listed);
             }
             open
         });
@@ -145,14 +169,24 @@ impl App {
                     for handle in &entry.handles {
                         send(handle, Some(&entry.details), &details);
                     }
+                    if entry.details.title != details.title {
+                        entry.listed.send_title(&details.title);
+                    }
+                    if entry.details.app_id != details.app_id {
+                        entry.listed.send_app_id(&details.app_id);
+                    }
+                    entry.listed.send_done();
                     entry.details = details;
                 }
                 continue;
             }
+            let list = &mut self.toplevels.list;
+            let listed = list.new_toplevel::<App>(&details.title, &details.app_id);
             let mut entry = Entry {
                 window: window.clone(),
                 details,
                 handles: Vec::new(),
+                listed,
             };
             for manager in &self.toplevels.managers {
                 entry.announce(&self.display, manager, self.output.as_ref());
@@ -161,6 +195,14 @@ impl App {
         }
     }
 }
+
+impl ForeignToplevelListHandler for App {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.toplevels.list
+    }
+}
+
+delegate_foreign_toplevel_list!(App);
 
 impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
     fn bind(

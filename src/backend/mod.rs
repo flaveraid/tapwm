@@ -4,7 +4,7 @@ use std::error::Error;
 
 use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
-use crate::state::App;
+use crate::{capture::Source, state::App};
 
 pub mod headless;
 pub mod tty;
@@ -26,6 +26,20 @@ impl Backend {
             Backend::Winit(b) => b.draw(app),
             Backend::Tty(b) => b.draw(app),
             Backend::Headless(b) => b.draw(app),
+        }
+    }
+
+    /// Draw something into memory, as rows of blue, green, red, unused bytes.
+    pub fn capture(
+        &mut self,
+        app: &App,
+        source: &Source,
+        pointer: bool,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        match self {
+            Backend::Winit(b) => b.capture(app, source, pointer),
+            Backend::Tty(b) => b.capture(app, source, pointer),
+            Backend::Headless(b) => b.capture(app, source, pointer),
         }
     }
 

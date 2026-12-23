@@ -22,8 +22,9 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
+    capture::{self, Source},
     closing::Pictures,
-    render,
+    render::{self, PointerIn},
     state::{virtual_output, App},
 };
 
@@ -107,6 +108,16 @@ impl App {
 }
 
 impl Winit {
+    pub fn capture(
+        &mut self,
+        app: &App,
+        source: &Source,
+        pointer: bool,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let renderer = self.graphics.renderer();
+        capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
+    }
+
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
         let window = self.graphics.window();
         match &app.cursor_status {
@@ -124,7 +135,7 @@ impl Winit {
         };
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
-            let elements = render::elements(app, renderer, &mut self.pictures, false);
+            let elements = render::elements(app, renderer, &mut self.pictures, PointerIn::Host);
             self.damage
                 .render_output(renderer, &mut target, age, &elements, render::BACKGROUND)?
                 .damage

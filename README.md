@@ -160,19 +160,87 @@ tapwm picks up changes when you save the file, except for `scale`, `startup` and
 
 ## What tapwm leaves to other programs
 
-tapwm handles the screen, input, gestures and window placement. Launchers, panels,
-on-screen keyboards and notifications are separate programs that connect through the
-layer-shell protocol. Lock screens use ext-session-lock, and programs that wait for the
-tablet to be idle use ext-idle-notify. On-screen keyboards type through the
-virtual-keyboard protocol. Panels can list, switch and close windows through the
-wlr-foreign-toplevel-management protocol.
+tapwm handles the screen, input, gestures and window placement. Everything else is up
+to other programs: the launcher, panel, wallpaper, notifications, lock screen and so on.
+You can use a desktop shell that has all of these, or pick a program for each.
 
-The wallpaper is a separate program too, and without one the background is dark gray.
-To start `swaybg` along with tapwm, change this line in the settings file:
+### A desktop shell
+
+[Noctalia](https://noctalia.dev) 5.8 and [Dux](https://duxlabs.dev) 2.2 (formerly Dank
+Material Shell) have been tried with tapwm in a virtual machine, not yet on a tablet.
+For Noctalia, put this in the settings file:
 
 ```toml
-startup = ["swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg"]
+startup = ["noctalia"]
+launcher = "noctalia msg panel-toggle launcher"
+lock-command = "noctalia msg session lock || swaylock --indicator-idle-visible -c 1e1e1e"
 ```
+
+For Dux:
+
+```toml
+startup = ["dms run"]
+launcher = "dms ipc call launcher toggle"
+lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
+```
+
+Keep `swaylock` installed. If the shell crashes while the screen is locked, `swaylock`
+takes over, so that you can still unlock it.
+
+The shells do not know tapwm by name, so they leave out what they only offer for
+compositors that they do know. Workspace indicators stay empty, because tapwm has one
+strip of windows and no workspaces.
+
+### Separate programs
+
+These are examples. Others that use the same protocols should work too.
+
+| For | Program |
+|---|---|
+| Wallpaper | `swaybg`. Without one, the background is dark gray |
+| Notifications | `mako` |
+| Lock screen | `swaylock`, see [Lock screen](#lock-screen) |
+| Turning off the screen when idle | `swayidle` with `wlopm` |
+| Screenshots | `grim` |
+| Clipboard history | `cliphist` with `wl-paste --watch` |
+| Night light | `wlsunset` |
+| Display scale | `wlr-randr` |
+
+For example, for a wallpaper, notifications, and a screen that goes off after five
+minutes:
+
+```toml
+startup = [
+    "swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg",
+    "mako",
+    "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
+]
+```
+
+### Good to know
+
+- A touch, key or click turns the screen on again and does nothing else.
+- Of the display settings, only the scale can be changed, and it is back to normal after
+  a restart. `scale` in the settings file keeps it, but takes whole numbers only.
+- Night light needs the real screen. It does not work when tapwm runs in a window.
+- Any program can take screenshots and read the clipboard, as on most compositors of
+  this kind. While the screen is locked, pictures only show the lock screen.
+
+### Protocols
+
+| For | Protocol |
+|---|---|
+| Panels, launchers, wallpaper, on-screen keyboards | wlr-layer-shell |
+| Typing from on-screen keyboards | virtual-keyboard |
+| Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |
+| Bringing a window to the front | xdg-activation |
+| Lock screen | ext-session-lock |
+| Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
+| Turning the screen off | wlr-output-power-management |
+| Night light | wlr-gamma-control |
+| Display settings | wlr-output-management |
+| Screenshots and recording | wlr-screencopy, ext-image-copy-capture |
+| Clipboard history | wlr-data-control, ext-data-control |
 
 ## Keyboards
 
@@ -232,17 +300,10 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 ## Roadmap
 
-For full desktop shells such as Noctalia and Dux (formerly Dank Material Shell):
+In no particular order:
 
-- Turning off the screen when the tablet is idle
-- Screenshots and screen capture, which Noctalia also uses to blur its lock screen
-- Clipboard history
-- Display settings and night light
-- Workspace indicators. tapwm has one strip of windows and no workspaces, so what these
-  should show is still open.
-
-Also, in no particular order:
-
+- Workspace indicators in desktop shells. tapwm has one strip of windows and no
+  workspaces, so what these should show is still open.
 - Screen rotation
 - Suggestion pop-ups from input methods
 - External monitors
@@ -263,6 +324,9 @@ Also, in no particular order:
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |
 | `src/toplevels.rs` | The window list for panels |
+| `src/screen.rs` | Turning the screen off, and night light |
+| `src/output_settings.rs` | Display settings |
+| `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
@@ -273,8 +337,9 @@ Also, in no particular order:
 `cargo test` runs the whole compositor in memory with real Wayland clients and
 simulated fingers. It needs no screen.
 
-Unsafe code is denied by default. The three exceptions are calls that Smithay and
-calloop require, each marked with the reason it is sound.
+Unsafe code is denied by default. There are four exceptions, each marked with the reason
+it is sound. Three are calls that Smithay and calloop require, and one copies
+screenshots into memory shared with the program that asked for them.
 
 ## License
 

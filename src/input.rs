@@ -68,6 +68,19 @@ impl Shortcut {
     }
 }
 
+/// Whether this turns the screen on again, as touching it does. Letting go of the key that turned it off
+/// must not.
+fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
+    match event {
+        InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
+        InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
+        InputEvent::PointerMotion { .. }
+        | InputEvent::PointerAxis { .. }
+        | InputEvent::GestureSwipeBegin { .. } => true,
+        _ => false,
+    }
+}
+
 fn works_when_locked(command: &Command) -> bool {
     *command == Command::OnScreenKeyboard
 }
@@ -79,6 +92,9 @@ impl App {
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
         ) {
             self.notify_activity();
+        }
+        if wakes(&event) && self.wake_screen() {
+            return;
         }
         let size = self.output_size();
         match event {
@@ -283,7 +299,18 @@ impl App {
         self.cursor.visible = visible;
     }
 
+    /// Returns whether the screen was off. What woke it should then do nothing else,
+    /// because nobody can see what they would be pressing.
+    fn wake_screen(&mut self) -> bool {
+        let was_off = self.screen.is_off();
+        self.switch_screen(true);
+        was_off
+    }
+
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        if self.wake_screen() {
+            return;
+        }
         self.show_cursor(false);
         if self.starts_typing(pos) {
             self.typing_fingers.push((slot, pos));

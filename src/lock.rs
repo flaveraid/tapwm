@@ -31,7 +31,7 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, Resource,
         },
     },
-    utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Point, Size, SERIAL_COUNTER},
     wayland::session_lock::{
         ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
         SessionLockManagerState, SessionLockState, SessionLocker,
@@ -62,6 +62,8 @@ pub struct Lock {
     /// The only one that can unlock. `None` if the lock program died.
     owner: Option<ExtSessionLockV1>,
     surface: Option<LockSurface>,
+    /// The size it was given.
+    size: Option<Size<i32, Logical>>,
     /// The last lock program that tapwm started. It may have gone to the
     /// background, so that it ended does not mean that it is gone.
     program: Option<Child>,
@@ -78,6 +80,7 @@ impl Lock {
             confirmation: None,
             owner: None,
             surface: None,
+            size: None,
             program: None,
             check: None,
         }
@@ -166,6 +169,7 @@ impl App {
         if !self.lock.locked {
             return;
         }
+        self.resize_lock_surface();
         let ready = self.lock.surface().is_some_and(|surface| {
             with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
         });
@@ -173,7 +177,7 @@ impl App {
             self.cover();
         }
         // On another virtual terminal nothing of this one can be seen.
-        let paused = self.backend.as_ref().is_some_and(|b| b.is_paused());
+        let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
         let hidden = self.lock.drawn && !self.frame_pending;
         if self.lock.covered && (hidden || paused) {
             if let Some(confirmation) = self.lock.confirmation.take() {
@@ -221,14 +225,24 @@ impl App {
         touch.unset_grab(self);
     }
 
-    /// Give the lock screen the size of the display.
-    pub fn resize_lock_surface(&self) {
-        if let Some(surface) = self.lock.surface.as_ref().filter(|s| s.alive()) {
-            let size = self.output_size();
+    /// Keep the lock screen above the on-screen keyboard, which would otherwise hide
+    /// the password field of some.
+    fn resize_lock_surface(&mut self) {
+        let Some(surface) = self.lock.surface.as_ref().filter(|s| s.alive()) else {
+            return;
+        };
+        let size = self.output_size();
+        // It has to start in the corner, so only what is below it can be left out.
+        let height = self
+            .unreserved_area(true)
+            .map_or(size.h, |area| area.loc.y + area.size.h);
+        let size = (size.w, height).into();
+        if self.lock.size != Some(size) {
             surface.with_pending_state(|state| {
                 state.size = Some((size.w as u32, size.h as u32).into());
             });
             surface.send_configure();
+            self.lock.size = Some(size);
         }
     }
 
@@ -275,7 +289,7 @@ impl App {
 
     /// Whether this surface may show and get touches while the screen is locked,
     /// apart from the lock screen itself.
-    fn is_allowed_over_lock(&self, surface: &WlSurface) -> bool {
+    pub fn is_allowed_over_lock(&self, surface: &WlSurface) -> bool {
         surface
             .client()
             .is_some_and(|client| self.is_own_on_screen_keyboard(&client))
@@ -332,6 +346,7 @@ impl SessionLockHandler for App {
             return;
         }
         self.lock.surface = Some(surface);
+        self.lock.size = None;
         self.resize_lock_surface();
     }
 }

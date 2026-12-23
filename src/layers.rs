@@ -1,6 +1,8 @@
 //! Launchers, panels and on-screen keyboards, which draw above or below the
 //! windows instead of going on the strip (the wlr-layer-shell protocol).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_layer_shell,
@@ -14,13 +16,13 @@ use smithay::{
     },
     utils::{Logical, Point, Rectangle},
     wayland::{
-        compositor::with_states,
+        compositor::{add_pre_commit_hook, with_states},
         seat::WaylandFocus,
         shell::{
             wlr_layer::{
                 Anchor, ExclusiveZone, KeyboardInteractivity, Layer,
-                LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
-                WlrLayerShellState,
+                LayerSurface as WlrLayerSurface, LayerSurfaceCachedState, LayerSurfaceData,
+                WlrLayerShellHandler, WlrLayerShellState,
             },
             xdg::PopupSurface,
         },
@@ -35,6 +37,40 @@ pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// Layers drawn below the windows, topmost first.
 pub const BELOW: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
+/// Marks a surface that was a layer surface and is no longer.
+#[derive(Default)]
+struct Retired(AtomicBool);
+
+/// Lets programs use a surface after taking it off its layer, as Dux does with its
+/// launcher. Smithay goes on checking the size, which is 0 by then, and would
+/// disconnect the program. Must be called before the surface gets its role, so that
+/// this runs before that check.
+pub fn allow_retired_layers(surface: &WlSurface) {
+    add_pre_commit_hook::<App, _>(surface, |_app, _display, surface| {
+        with_states(surface, |states| {
+            let retired = states.data_map.get::<Retired>();
+            if retired.is_some_and(|retired| retired.0.load(Ordering::Relaxed)) {
+                let mut layer = states.cached_state.get::<LayerSurfaceCachedState>();
+                layer.pending().size = (1, 1).into();
+            }
+        });
+    });
+}
+
+fn set_retired(surface: &WlSurface, retired: bool) {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing_threadsafe(Retired::default);
+        if let Some(mark) = states.data_map.get::<Retired>() {
+            if mark.0.swap(retired, Ordering::Relaxed) && !retired {
+                let mut layer = states.cached_state.get::<LayerSurfaceCachedState>();
+                layer.pending().size = (0, 0).into();
+            }
+        }
+    });
+}
+
 impl WlrLayerShellHandler for App {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.layer_shell_state
@@ -47,6 +83,7 @@ impl WlrLayerShellHandler for App {
         _layer: Layer,
         namespace: String,
     ) {
+        set_retired(surface.wl_surface(), false);
         let Some(output) = &self.output else {
             surface.send_close();
             return;
@@ -64,6 +101,7 @@ impl WlrLayerShellHandler for App {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        set_retired(surface.wl_surface(), true);
         if let Some(output) = &self.output {
             let mut map = layer_map_for_output(output);
             let layer = map
@@ -138,7 +176,7 @@ impl App {
 
     /// Panels can reserve space along an edge. Fit the windows into the rest.
     pub fn update_usable_area(&mut self) {
-        let Some(usable) = self.unreserved_area() else {
+        let Some(usable) = self.unreserved_area(false) else {
             return;
         };
         // Ignore panels that claim everything.
@@ -151,7 +189,9 @@ impl App {
     /// The screen without the space that panels reserve. Smithay can work this
     /// out too, but counts panels before they have drawn anything, which leaves
     /// a hole for a moment.
-    pub fn unreserved_area(&self) -> Option<Rectangle<i32, Logical>> {
+    ///
+    /// `over_lock` leaves out only what may show over the lock screen.
+    pub fn unreserved_area(&self, over_lock: bool) -> Option<Rectangle<i32, Logical>> {
         let output = self.output.as_ref()?;
         let size = self.output_size();
         let (mut left, mut top, mut right, mut bottom) = (0, 0, size.w, size.h);
@@ -163,6 +203,7 @@ impl App {
             };
             let surface = layer.wl_surface();
             if !has_content(surface)
+                || (over_lock && !self.is_allowed_over_lock(surface))
                 || (self.keyboards.is_hiding() && self.is_typing_client(surface))
             {
                 continue;

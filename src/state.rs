@@ -55,16 +55,33 @@ use tracing::{info, warn};
 
 use crate::{
     backend::Backend,
+    capture::Capture,
     config::{Config, ConfigFile},
     gesture::Recognizer,
     idle::Idle,
     keyboards::Keyboards,
     layers::{ABOVE, BELOW},
     lock::Lock,
+    output_settings::OutputSettings,
     render::{Cursor, Separator},
+    screen::Screen,
     strip::{Placed, Strip},
     toplevels::Toplevels,
 };
+use smithay::{
+    desktop::utils::with_surfaces_surface_tree,
+    wayland::{
+        compositor::SurfaceData,
+        cursor_shape::CursorShapeManagerState,
+        fractional_scale::{with_fractional_scale, FractionalScaleManagerState},
+        selection::{
+            ext_data_control::DataControlState as ExtDataControlState,
+            wlr_data_control::DataControlState as WlrDataControlState,
+        },
+        xdg_activation::XdgActivationState,
+    },
+};
+
 use crate::{input::Holder, virtual_keyboard::VirtualKeys};
 
 /// Windows that are off screen are told to draw this often, so that apps which
@@ -115,6 +132,9 @@ pub struct App {
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
+    pub screen: Screen,
+    pub output_settings: OutputSettings,
+    pub capture: Capture,
     pub lock: Lock,
     pub idle: Idle,
 
@@ -126,7 +146,12 @@ pub struct App {
     pub seat_state: SeatState<App>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    /// For clipboard managers. The first is the older protocol for the same.
+    pub _data_control_states: (WlrDataControlState, ExtDataControlState),
+    pub activation_state: XdgActivationState,
     // Never read again, but dropping these would remove the globals' state.
+    _fractional_scale_state: FractionalScaleManagerState,
+    _cursor_shape_state: CursorShapeManagerState,
     _output_manager_state: OutputManagerState,
     _decoration_state: XdgDecorationState,
     _viewporter_state: ViewporterState,
@@ -189,6 +214,7 @@ impl App {
             TimeoutAction::ToDuration(HIDDEN_FRAME_INTERVAL)
         })?;
 
+        let primary_selection_state = PrimarySelectionState::new::<App>(&dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
         // An empty config makes xkbcommon read the usual XKB_DEFAULT_* variables.
@@ -196,7 +222,9 @@ impl App {
         let pointer = seat.add_pointer();
         let touch = seat.add_touch();
 
-        Toplevels::create_global(&dh);
+        Screen::create_globals(&dh);
+        OutputSettings::create_global(&dh);
+        Capture::create_globals(&dh);
 
         let config = Config::default();
         let separator_width = config.separator_width;
@@ -213,7 +241,10 @@ impl App {
             keyboards: Keyboards::default(),
             typing_clients: HashMap::new(),
             typing_fingers: Vec::new(),
-            toplevels: Toplevels::default(),
+            toplevels: Toplevels::new(&dh),
+            screen: Screen::default(),
+            output_settings: OutputSettings::default(),
+            capture: Capture::default(),
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),
@@ -233,8 +264,15 @@ impl App {
             xdg_shell_state: XdgShellState::new::<App>(&dh),
             shm_state: ShmState::new::<App>(&dh, Vec::new()),
             dmabuf_state: DmabufState::new(),
+            _data_control_states: (
+                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |_| true),
+                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |_| true),
+            ),
+            activation_state: XdgActivationState::new::<App>(&dh),
+            _fractional_scale_state: FractionalScaleManagerState::new::<App>(&dh),
+            _cursor_shape_state: CursorShapeManagerState::new::<App>(&dh),
             data_device_state: DataDeviceState::new::<App>(&dh),
-            primary_selection_state: PrimarySelectionState::new::<App>(&dh),
+            primary_selection_state,
             _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
@@ -292,7 +330,7 @@ impl App {
         }
     }
 
-    fn output_resized(&mut self) {
+    pub fn output_resized(&mut self) {
         let size = self.output_size();
         self.recognizer
             .set_screen(f64::from(size.w), f64::from(size.h));
@@ -300,10 +338,9 @@ impl App {
             layer_map_for_output(output).arrange();
         }
         self.usable = self
-            .unreserved_area()
+            .unreserved_area(false)
             .unwrap_or_else(|| Rectangle::from_size(size));
         self.resize_windows();
-        self.resize_lock_surface();
     }
 
     /// Fit all windows to the usable part of the screen. Those on the strip get
@@ -347,6 +384,27 @@ impl App {
         self.config = config;
         if let Some(Backend::Tty(tty)) = &mut self.backend {
             tty.configure_touchpads(&self.config.touchpad);
+        }
+    }
+
+    /// Tell all windows and panels how finely to draw.
+    pub fn scale_changed(&self) {
+        let windows = self.strip.items().chain(&self.unmapped);
+        for window in windows {
+            window.with_surfaces(|_, states| self.send_scale(states));
+        }
+        for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
+            layer.with_surfaces(|_, states| self.send_scale(states));
+        }
+        if let Some(surface) = self.lock.surface() {
+            with_surfaces_surface_tree(surface, |_, states| self.send_scale(states));
+        }
+    }
+
+    pub fn send_scale(&self, states: &SurfaceData) {
+        if let Some(output) = &self.output {
+            let scale = output.current_scale().fractional_scale();
+            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
         }
     }
 
@@ -530,7 +588,9 @@ impl App {
         }
         self.update_lock();
         self.update_idle();
+        self.update_output_settings();
         self.draw_if_needed();
+        self.take_pictures();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }
@@ -557,6 +617,7 @@ impl App {
         match drawn {
             Ok(true) => {
                 self.lock.frame_drawn();
+                self.capture.changed = true;
                 self.send_visible_frames();
             }
             Ok(false) => {}

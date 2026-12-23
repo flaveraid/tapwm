@@ -44,14 +44,23 @@ render_elements! {
     Handle = SolidColorRenderElement,
 }
 
+/// What to do with the mouse pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerIn {
+    /// Draw it.
+    Picture,
+    /// The host desktop already draws the usual arrow.
+    Host,
+    /// Leave it out.
+    Nothing,
+}
+
 /// Everything on screen, topmost first.
-///
-/// `own_pointer` is false when the host desktop already draws the pointer.
 pub fn elements<R>(
     app: &App,
     renderer: &mut R,
     pictures: &mut Pictures<R::TextureId>,
-    own_pointer: bool,
+    pointer_in: PointerIn,
 ) -> Vec<Drawable<R>>
 where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
@@ -60,8 +69,11 @@ where
     let Some(output) = &app.output else {
         return Vec::new();
     };
+    if app.screen.is_off() {
+        return Vec::new();
+    }
     let scale = Scale::from(output.current_scale().fractional_scale());
-    let mut elements = pointer(app, renderer, scale, own_pointer);
+    let mut elements = pointer(app, renderer, scale, pointer_in);
     let layers = |elements: &mut Vec<Drawable<R>>, renderer: &mut R, wanted: &[Layer]| {
         for (layer, origin) in app.layers(wanted) {
             let origin = origin.to_f64().to_physical_precise_round(scale);
@@ -248,12 +260,31 @@ impl Default for Separator {
     }
 }
 
-fn pointer<R>(app: &App, renderer: &mut R, scale: Scale<f64>, own_pointer: bool) -> Vec<Drawable<R>>
+/// One window with its corner at the origin, and without its menus.
+pub fn window_elements<R>(renderer: &mut R, window: &Window, scale: Scale<f64>) -> Vec<Drawable<R>>
 where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    if !app.cursor.visible {
+    let Some(surface) = window.wl_surface() else {
+        return Vec::new();
+    };
+    let corner = Point::<f64, Logical>::default() - window.geometry().loc.to_f64();
+    let corner = corner.to_physical_precise_round(scale);
+    render_elements_from_surface_tree(renderer, &surface, corner, scale, 1.0, Kind::Unspecified)
+}
+
+fn pointer<R>(
+    app: &App,
+    renderer: &mut R,
+    scale: Scale<f64>,
+    pointer_in: PointerIn,
+) -> Vec<Drawable<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    if !app.cursor.visible || pointer_in == PointerIn::Nothing {
         return Vec::new();
     }
     let position = app.pointer.current_location();
@@ -269,17 +300,19 @@ where
             let origin = (position - hotspot.to_f64()).to_physical_precise_round(scale);
             render_elements_from_surface_tree(renderer, surface, origin, scale, 1.0, Kind::Cursor)
         }
-        CursorImageStatus::Named(_) if own_pointer => MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            position.to_physical(scale),
-            &app.cursor.arrow,
-            None,
-            None,
-            None,
-            Kind::Cursor,
-        )
-        .map(|element| vec![element.into()])
-        .unwrap_or_default(),
+        CursorImageStatus::Named(_) if pointer_in == PointerIn::Picture => {
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                position.to_physical(scale),
+                &app.cursor.arrow,
+                None,
+                None,
+                None,
+                Kind::Cursor,
+            )
+            .map(|element| vec![element.into()])
+            .unwrap_or_default()
+        }
         _ => Vec::new(),
     }
 }

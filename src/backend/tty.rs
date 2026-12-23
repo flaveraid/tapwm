@@ -47,9 +47,11 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
+    capture::{self, Source},
     closing::Pictures,
     config::{RightClick, Touchpad},
-    render::{self, Drawable},
+    render::{self, Drawable, PointerIn},
+    screen::plain_ramps,
     state::App,
 };
 
@@ -69,6 +71,10 @@ pub struct Tty {
     touchpads: Vec<InputDevice>,
     /// False while another virtual terminal is showing.
     active: bool,
+    /// The display was told to turn off.
+    off: bool,
+    /// Colours that a night light has set.
+    gamma: Option<Vec<u16>>,
 }
 
 /// A graphics card with a connected screen.
@@ -162,6 +168,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         libinput,
         touchpads: Vec::new(),
         active: true,
+        off: false,
+        gamma: None,
     })));
     app.handle_waiting_devices();
     app.check_keyboards();
@@ -463,8 +471,14 @@ impl App {
                     warn!(%err, "could not take the screen back");
                 }
                 tty.active = true;
+                if tty.gamma.is_some() {
+                    if let Err(err) = tty.apply_gamma() {
+                        warn!(%err, "could not set the colours of the screen again");
+                    }
+                }
                 self.frame_pending = false;
                 self.needs_redraw = true;
+                self.switch_screen(true);
                 self.handle_waiting_devices();
                 self.check_keyboards_soon();
             }
@@ -484,11 +498,69 @@ impl Tty {
         }
     }
 
+    fn turn_off(&mut self) -> Result<(), Box<dyn Error>> {
+        if !self.off {
+            self.screen.with_compositor(|compositor| {
+                // The next frame has to be drawn in full, which turns it on again.
+                compositor.reset_buffers();
+                compositor.clear()
+            })?;
+            self.off = true;
+        }
+        Ok(())
+    }
+
+    /// How finely the colours can be set, or `None` if they cannot.
+    pub fn gamma_size(&self) -> Option<u32> {
+        let info = self.manager.device().get_crtc(self.screen.crtc()).ok()?;
+        Some(info.gamma_length()).filter(|size| *size > 1)
+    }
+
+    /// Set red, green and blue ramps, or the normal colours again.
+    pub fn set_gamma(&mut self, ramps: Option<Vec<u16>>) -> Result<(), Box<dyn Error>> {
+        self.gamma = ramps;
+        self.apply_gamma()
+    }
+
+    fn apply_gamma(&self) -> Result<(), Box<dyn Error>> {
+        let size = self.gamma_size().ok_or("the display has fixed colours")?;
+        let ramps = self.gamma.clone().unwrap_or_else(|| plain_ramps(size));
+        let size = size as usize;
+        if !self.active || ramps.len() != 3 * size {
+            // It is applied when this virtual terminal shows again.
+            return Ok(());
+        }
+        let (red, rest) = ramps.split_at(size);
+        let (green, blue) = rest.split_at(size);
+        let device = self.manager.device();
+        Ok(device.set_gamma(self.screen.crtc(), red, green, blue)?)
+    }
+
+    pub fn capture(
+        &mut self,
+        app: &App,
+        source: &Source,
+        pointer: bool,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let renderer = &mut self.renderer;
+        capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
+    }
+
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
         if !self.active {
             return Ok(false);
         }
-        let elements = render::elements(app, &mut self.renderer, &mut self.pictures, true);
+        if app.screen.is_off() {
+            self.turn_off()?;
+            return Ok(false);
+        }
+        self.off = false;
+        let elements = render::elements(
+            app,
+            &mut self.renderer,
+            &mut self.pictures,
+            PointerIn::Picture,
+        );
         let frame = self
             .screen
             .render_frame(

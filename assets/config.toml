@@ -11,6 +11,19 @@ launcher = "fuzzel"
 # ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes.
 lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 
+# To use a desktop shell, replace launcher and lock-command above and startup below.
+# If the shell crashes while the screen is locked, swaylock takes over.
+#
+# Noctalia:
+# startup = ["noctalia"]
+# launcher = "noctalia msg panel-toggle launcher"
+# lock-command = "noctalia msg session lock || swaylock --indicator-idle-visible -c 1e1e1e"
+#
+# Dux (Dank Material Shell):
+# startup = ["dms run"]
+# launcher = "dms ipc call launcher toggle"
+# lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
+
 # Programs to start along with tapwm, such as a wallpaper or a panel.
 # startup = ["swaybg -m fill -i ~/Pictures/beach.jpg"]
 startup = []

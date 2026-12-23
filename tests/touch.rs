@@ -35,6 +35,12 @@ use wayland_protocols::ext::session_lock::v1::client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+    ext_data_control_source_v1::ExtDataControlSourceV1,
+};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
@@ -42,6 +48,22 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
+use wayland_protocols_wlr::output_management::v1::client::{
+    zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1,
+    zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+    zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
+    zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+    zwlr_output_mode_v1::ZwlrOutputModeV1,
+};
+use wayland_protocols_wlr::output_power_management::v1::client::{
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
+};
+use wayland_protocols_wlr::screencopy::v1::client::{
+    zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
+    zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
 const WIDTH: i32 = 600;
@@ -55,8 +77,12 @@ const BACKGROUND: u32 = 0x1e1e1e;
 
 // ---- A minimal Wayland client ----
 
+type Task = Box<dyn FnOnce(&mut ClientState, &QueueHandle<ClientState>) + Send>;
+
 #[derive(Default)]
 struct Log {
+    /// Something for the client to do.
+    task: Option<Task>,
     events: Vec<String>,
     size: (i32, i32),
     focused: bool,
@@ -86,6 +112,8 @@ enum Kind {
     Taskbar,
     /// Locks the screen.
     Locker,
+    /// No surface, does what desktop shells ask of a compositor.
+    Shell,
 }
 
 struct Client {
@@ -109,6 +137,20 @@ struct ClientState {
     lock: Option<ExtSessionLockV1>,
     kind: Kind,
     surface: Option<wl_surface::WlSurface>,
+    layer: Option<ZwlrLayerSurfaceV1>,
+    shell: Shell,
+}
+
+/// What `Kind::Shell` uses.
+#[derive(Default)]
+struct Shell {
+    power: Option<ZwlrOutputPowerManagerV1>,
+    settings: Option<ZwlrOutputManagerV1>,
+    head: Option<ZwlrOutputHeadV1>,
+    serial: u32,
+    clipboard: Option<ExtDataControlManagerV1>,
+    screenshots: Option<ZwlrScreencopyManagerV1>,
+    picture: Option<std::fs::File>,
 }
 
 impl Client {
@@ -145,6 +187,10 @@ impl Client {
     fn windows(&self) -> Vec<(String, bool)> {
         let log = self.log.lock().unwrap();
         log.windows.iter().map(|w| (w.1.clone(), w.2)).collect()
+    }
+
+    fn run(&self, task: impl FnOnce(&mut ClientState, &QueueHandle<ClientState>) + Send + 'static) {
+        self.log.lock().unwrap().task = Some(Box::new(task));
     }
 
     fn focused(&self) -> bool {
@@ -192,11 +238,13 @@ fn run_client(
         lock: None,
         kind,
         surface: None,
+        layer: None,
+        shell: Shell::default(),
     };
     queue.roundtrip(&mut state).unwrap();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    if let Kind::Taskbar = kind {
-        // Binding the manager is all it takes.
+    if let Kind::Taskbar | Kind::Shell = kind {
+        // Binding the globals is all it takes.
     } else if let Kind::Locker = kind {
         let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
         lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
@@ -221,12 +269,17 @@ fn run_client(
             Kind::Wallpaper => layer.set_exclusive_zone(-1),
             _ => layer.set_exclusive_zone(height as i32),
         }
+        state.layer = Some(layer);
     }
     if !matches!(kind, Kind::Locker) {
         surface.commit();
     }
     state.surface = Some(surface);
     while !stop.load(Ordering::SeqCst) {
+        let task = state.log.lock().unwrap().task.take();
+        if let Some(task) = task {
+            task(&mut state, &qh);
+        }
         {
             let mut log = state.log.lock().unwrap();
             if let Some(title) = log.switch_to.take() {
@@ -238,6 +291,8 @@ fn run_client(
             }
         }
         if queue.roundtrip(&mut state).is_err() {
+            let mut log = state.log.lock().unwrap();
+            log.events.push("disconnected".into());
             return;
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -273,6 +328,19 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
                 state.toplevels = Some(registry.bind(name, 3, qh, ()));
+            }
+            _ if !matches!(state.kind, Kind::Shell) => {}
+            "zwlr_output_power_manager_v1" => {
+                state.shell.power = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_output_manager_v1" => {
+                state.shell.settings = Some(registry.bind(name, 1, qh, ()));
+            }
+            "ext_data_control_manager_v1" => {
+                state.shell.clipboard = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_screencopy_manager_v1" => {
+                state.shell.screenshots = Some(registry.bind(name, 1, qh, ()));
             }
             _ => {}
         }
@@ -518,6 +586,158 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
     }
 }
 
+impl ClientState {
+    fn note(&self, event: String) {
+        self.log.lock().unwrap().events.push(event);
+    }
+}
+
+impl Dispatch<ZwlrOutputPowerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_output_power_v1::Event::Mode {
+            mode: WEnum::Value(mode),
+        } = event
+        {
+            state.note(format!("screen {mode:?}"));
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputManagerV1,
+        event: zwlr_output_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_output_manager_v1::Event::Head { head } => state.shell.head = Some(head),
+            zwlr_output_manager_v1::Event::Done { serial } => state.shell.serial = serial,
+            _ => {}
+        }
+    }
+
+    event_created_child!(ClientState, ZwlrOutputManagerV1, [
+        zwlr_output_manager_v1::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputHeadV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputHeadV1,
+        event: zwlr_output_head_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_output_head_v1::Event::Scale { scale } = event {
+            state.note(format!("scale {scale}"));
+        }
+    }
+
+    event_created_child!(ClientState, ZwlrOutputHeadV1, [
+        zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputConfigurationV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputConfigurationV1,
+        event: zwlr_output_configuration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.note(format!("{event:?}"));
+    }
+}
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &ExtDataControlDeviceV1,
+        _: ext_data_control_device_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(ClientState, ExtDataControlDeviceV1, [
+        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtDataControlOfferV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtDataControlOfferV1,
+        event: ext_data_control_offer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
+            state.note(format!("copied {mime_type}"));
+        }
+    }
+}
+
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        frame: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                format: WEnum::Value(format),
+                width,
+                height,
+                stride,
+            } => {
+                let file = tempfile::tempfile().unwrap();
+                let bytes = (stride * height) as i32;
+                file.set_len(bytes as u64).unwrap();
+                let shm = state.shm.as_ref().unwrap();
+                let pool = shm.create_pool(file.as_fd(), bytes, qh, ());
+                let (w, h) = (width as i32, height as i32);
+                frame.copy(&pool.create_buffer(0, w, h, stride as i32, format, qh, ()));
+                state.shell.picture = Some(file);
+            }
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => {
+                let mut pixel = [0; 4];
+                let file = state.shell.picture.take().unwrap();
+                std::os::unix::fs::FileExt::read_exact_at(&file, &mut pixel, 0).unwrap();
+                let color = u32::from_le_bytes(pixel) & 0x00ff_ffff;
+                state.note(format!("picture {color:06x}"));
+            }
+            zwlr_screencopy_frame_v1::Event::Failed => state.note("no picture".into()),
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(ClientState: ZwlrOutputPowerManagerV1);
+delegate_noop!(ClientState: ZwlrOutputConfigurationHeadV1);
+delegate_noop!(ClientState: ignore ZwlrOutputModeV1);
+delegate_noop!(ClientState: ExtDataControlManagerV1);
+delegate_noop!(ClientState: ignore ExtDataControlSourceV1);
+delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ZwlrLayerShellV1);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
@@ -1413,6 +1633,137 @@ fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
     }
 }
 
+#[test]
+fn launcher_may_leave_its_layer_and_come_back() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let launcher = Client::start_as(&rig.app, BLUE, Kind::Launcher);
+    rig.until("the launcher", |rig| rig.color_at(300, 350) == BLUE);
+    launcher.run(|state, _| {
+        state.layer.take().unwrap().destroy();
+        let surface = state.surface.as_ref().unwrap();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    });
+    rig.until("the launcher to go", |rig| rig.all(RED));
+    launcher.run(|state, qh| {
+        let surface = state.surface.as_ref().unwrap();
+        let shell = state.layer_shell.as_ref().unwrap();
+        let layer = shell.get_layer_surface(surface, None, Layer::Top, "test".into(), qh, ());
+        // No size, so it has to come out as large as the screen.
+        layer.set_anchor(Anchor::all());
+        surface.commit();
+    });
+    rig.until("the launcher to return", |rig| rig.all(BLUE));
+    assert_eq!(launcher.events(), Vec::<String>::new());
+}
+
+#[test]
+fn first_touch_only_turns_the_screen_on() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    shell.run(|state, qh| {
+        let power = state.shell.power.as_ref().unwrap();
+        let switch = power.get_output_power(state.output.as_ref().unwrap(), qh, ());
+        switch.set_mode(zwlr_output_power_v1::Mode::Off);
+    });
+    rig.until("the screen to go off", |rig| {
+        shell
+            .events()
+            .ends_with(&["screen On".into(), "screen Off".into()])
+            && rig.all(BACKGROUND)
+    });
+    rig.down(0, 300.0, 200.0);
+    rig.up(0);
+    rig.until("the screen to go on", |rig| {
+        shell.events().last().unwrap() == "screen On" && rig.all(RED)
+    });
+    rig.down(0, 100.0, 100.0);
+    rig.up(0);
+    rig.until("the second touch", |_| red.events().len() >= 2);
+    assert_eq!(red.events(), ["down 0 100 100", "up 0"]);
+}
+
+#[test]
+fn display_settings_can_change_the_scale_only() {
+    use wl_output::Transform;
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    rig.until("the scale", |_| shell.events() == ["scale 1"]);
+    let configure = |scale: f64, transform: Transform| {
+        shell.run(move |state, qh| {
+            let settings = state.shell.settings.as_ref().unwrap();
+            let configuration = settings.create_configuration(state.shell.serial, qh, ());
+            let head = configuration.enable_head(state.shell.head.as_ref().unwrap(), qh, ());
+            head.set_scale(scale);
+            head.set_transform(transform);
+            configuration.apply();
+        });
+    };
+    configure(2.0, Transform::Normal);
+    rig.until("the new scale", |rig| {
+        red.size() == (WIDTH / 2, HEIGHT / 2) && rig.all(RED) && shell.events().len() == 3
+    });
+    assert!(shell.events().contains(&"scale 2".into()));
+    assert!(shell.events().contains(&"Succeeded".into()));
+    for (scale, transform) in [(1.0, Transform::_90), (100.0, Transform::Normal)] {
+        let before = shell.events().len();
+        configure(scale, transform);
+        rig.until("the refusal", |_| shell.events().len() > before);
+        assert_eq!(shell.events().last().unwrap(), "Failed");
+    }
+    assert_eq!(red.size(), (WIDTH / 2, HEIGHT / 2));
+}
+
+#[test]
+fn screenshots_show_what_is_on_the_screen() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    let take = |rig: &mut Rig| {
+        let before = shell.events().len();
+        shell.run(|state, qh| {
+            let screenshots = state.shell.screenshots.as_ref().unwrap();
+            screenshots.capture_output(0, state.output.as_ref().unwrap(), qh, ());
+        });
+        rig.until("the picture", |_| shell.events().len() > before);
+        shell.events().last().unwrap().clone()
+    };
+    rig.settle();
+    assert_eq!(take(&mut rig), "picture ff0000");
+    let _locker = lock(&mut rig);
+    assert_eq!(take(&mut rig), "picture 0000ff");
+}
+
+#[test]
+fn clipboard_managers_see_what_is_copied() {
+    let mut rig = Rig::new(1);
+    let manager = Client::start_as(&rig.app, 0, Kind::Shell);
+    let copier = Client::start_as(&rig.app, 0, Kind::Shell);
+    let get_device = |state: &ClientState, qh: &QueueHandle<ClientState>| {
+        let clipboard = state.shell.clipboard.as_ref().unwrap();
+        clipboard.get_data_device(state.seat.as_ref().unwrap(), qh, ())
+    };
+    manager.run(move |state, qh| {
+        get_device(state, qh);
+        state.note("listening".into());
+    });
+    rig.until("the clipboard manager", |_| {
+        manager.events().contains(&"listening".into())
+    });
+    copier.run(move |state, qh| {
+        let clipboard = state.shell.clipboard.as_ref().unwrap();
+        let source = clipboard.create_data_source(qh, ());
+        source.offer("text/plain".into());
+        get_device(state, qh).set_selection(Some(&source));
+    });
+    rig.until("the copy", |_| {
+        manager.events().contains(&"copied text/plain".into())
+    });
+}
+
 fn lock(rig: &mut Rig) -> Client {
     let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
     rig.until("the lock", |_| locker.events() == ["locked"]);
@@ -1546,7 +1897,10 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
 
     let locker = lock(&mut rig);
     rig.app.toggle_on_screen_keyboard();
-    rig.until("the keyboard", |rig| rig.color_at(300, 398) == 0x161616);
+    // The password field may be at the bottom, so it has to move up.
+    rig.until("the keyboard", |rig| {
+        rig.color_at(300, 398) == 0x161616 && locker.size() == (WIDTH, HEIGHT - 200)
+    });
     for name in ["super", "enter", "a"] {
         tap(&mut rig, name);
     }
@@ -1557,4 +1911,5 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     assert_eq!(codes(&red), 0);
     rig.app.toggle_on_screen_keyboard();
     rig.until("the keyboard to go", |rig| rig.all(BLUE));
+    assert_eq!(locker.size(), (WIDTH, HEIGHT));
 }
