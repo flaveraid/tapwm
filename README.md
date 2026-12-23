@@ -465,6 +465,9 @@ In no particular order:
 - Typing with an input method on the on-screen keyboard
 - External monitors
 - Blurring what is behind see-through panels
+- [matugen](https://github.com/InioX/matugen) templates, so that tapwm and the on-screen
+  keyboard take their colors from the wallpaper. For this, tapwm needs settings for its colors,
+  and the keyboard has to notice when its settings change
 
 ## Code
 
