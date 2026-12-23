@@ -54,6 +54,10 @@ pub struct Keyboards {
 }
 
 impl Keyboards {
+    pub fn is_attached(&self) -> bool {
+        self.attached == Some(true)
+    }
+
     pub fn is_hiding(&self) -> bool {
         self.hiding
     }
@@ -178,6 +182,7 @@ impl App {
             }
             self.spawn_unless_empty(&self.config.keyboard_detached);
         }
+        self.follow_tablet();
     }
 
     fn spawn_unless_empty(&self, command: &str) {

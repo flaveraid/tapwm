@@ -15,6 +15,7 @@ mod lock_surface;
 mod output_settings;
 pub mod overview;
 pub mod render;
+pub mod rotation;
 mod screen;
 pub mod session;
 pub mod sleep;

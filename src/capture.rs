@@ -54,7 +54,7 @@ use smithay::{
         },
         wayland_server::{
             backend::ClientId,
-            protocol::{wl_buffer::WlBuffer, wl_output, wl_shm},
+            protocol::{wl_buffer::WlBuffer, wl_shm},
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
         },
     },
@@ -79,6 +79,8 @@ const BYTES: i32 = 4;
 /// What to take a picture of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
+    /// A part of the panel. Programs get it as the panel shows it, which is on its
+    /// side when the screen is turned, and turn it back themselves.
     Screen(Rectangle<i32, Physical>),
     Window(Window),
 }
@@ -112,7 +114,7 @@ impl Frame {
         }
     }
 
-    fn ready(&self, size: Size<i32, Physical>, now: Duration) {
+    fn ready(&self, size: Size<i32, Physical>, turn: Transform, now: Duration) {
         let (high, low) = ((now.as_secs() >> 32) as u32, now.as_secs() as u32);
         match self {
             Self::Wlr(frame, with_damage) => {
@@ -123,7 +125,7 @@ impl Frame {
                 frame.ready(high, low, now.subsec_nanos());
             }
             Self::Ext(frame) => {
-                frame.transform(wl_output::Transform::Normal);
+                frame.transform(turn.into());
                 frame.damage(0, 0, size.w, size.h);
                 frame.presentation_time(high, low, now.subsec_nanos());
                 frame.ready();
@@ -192,7 +194,7 @@ where
 {
     let output = app.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
-    let (elements, whole, area) = match source {
+    let (elements, whole, area, turn) = match source {
         Source::Screen(area) => {
             let pointer = if pointer {
                 PointerIn::Picture
@@ -201,18 +203,19 @@ where
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
             let elements = render::elements(app, renderer, pictures, pointer);
-            (elements, whole, *area)
+            (elements, whole, *area, app.rotation.current())
         }
         Source::Window(window) => {
             let size = source.size(app).ok_or("the window is gone")?;
             let elements = render::window_elements(renderer, window, scale.into());
-            (elements, size, Rectangle::from_size(size))
+            let area = Rectangle::from_size(size);
+            (elements, size, area, Transform::Normal)
         }
     };
     let in_buffer = |size: Size<i32, Physical>| Size::<i32, Buffer>::from((size.w, size.h));
     let mut picture = renderer.create_buffer(Fourcc::Xrgb8888, in_buffer(whole))?;
     let mut target = renderer.bind(&mut picture)?;
-    OutputDamageTracker::new(whole, scale, Transform::Normal).render_output(
+    OutputDamageTracker::new(whole, scale, turn).render_output(
         renderer,
         &mut target,
         0,
@@ -270,7 +273,13 @@ impl App {
         for request in now {
             let result = self.take_picture(&request);
             match result {
-                Ok(size) => request.frame.ready(size, self.now()),
+                Ok(size) => {
+                    let turn = match request.source {
+                        Source::Screen(_) => self.rotation.current(),
+                        Source::Window(_) => Transform::Normal,
+                    };
+                    request.frame.ready(size, turn, self.now());
+                }
                 Err(reason) => request.frame.failed(reason),
             }
         }
@@ -335,7 +344,11 @@ impl App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let area = match (self.whole_screen(), area) {
-            (Some(Source::Screen(all)), Some(area)) => all.intersection(area),
+            (Some(Source::Screen(all)), Some(area)) => {
+                let turn = self.rotation.current();
+                let turned = turn.transform_size(all.size);
+                all.intersection(turn.invert().transform_rect_in(area, &turned))
+            }
             (Some(Source::Screen(all)), None) => Some(all),
             _ => None,
         };

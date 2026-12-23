@@ -29,7 +29,7 @@ use smithay::{
     },
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
-        drm::control::{connector, crtc, Device as _, Mode as DrmMode, ModeTypeFlags},
+        drm::control::{connector, crtc, property, Device as _, Mode as DrmMode, ModeTypeFlags},
         input::{
             event::keyboard::KeyboardEventTrait,
             event::{
@@ -87,6 +87,30 @@ struct Card {
     mode: DrmMode,
 }
 
+impl Card {
+    /// Some tablets have a panel that was made for a phone and is built in sideways.
+    fn panel_side_up(&self) -> Option<&'static str> {
+        let properties = self.device.get_properties(self.connector.handle()).ok()?;
+        for (id, value) in &properties {
+            let info = self.device.get_property(*id).ok()?;
+            if info.name().to_bytes() != b"panel orientation" {
+                continue;
+            }
+            let kind = info.value_type();
+            let property::Value::Enum(Some(side)) = kind.convert_value(*value) else {
+                return None;
+            };
+            return match side.name().to_bytes() {
+                b"Upside Down" => Some("bottom-up"),
+                b"Left Side Up" => Some("left-up"),
+                b"Right Side Up" => Some("right-up"),
+                _ => None,
+            };
+        }
+        None
+    }
+}
+
 pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     let (mut session, session_events) = LibSeatSession::new().map_err(|err| {
         format!("could not open a seat ({err}). Is seatd, elogind or systemd-logind running?")
@@ -116,6 +140,9 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         },
         Mode::from(card.mode),
     );
+    if let Some(side_up) = card.panel_side_up() {
+        app.set_panel_rotation(side_up);
+    }
     let output = app.output.clone().ok_or("no output")?;
 
     let mut manager = DrmOutputManager::new(

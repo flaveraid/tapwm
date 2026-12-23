@@ -4,7 +4,7 @@ use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend,
     config::{self, Config},
-    session, sleep, watcher, App, Options,
+    rotation, session, sleep, watcher, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -44,6 +44,8 @@ Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+S                   Put two windows side by side, or undo it
   Super+K                   Show or hide the on-screen keyboard
   Super+Q                   Close the window
+  Super+R                   Turn the screen by a quarter, and keep it that way
+  Super+Shift+R             Let it turn with the tablet, or keep it as it is
   Super+L                   Lock the screen
   Super+Shift+E             Quit
   Ctrl+Alt+F1 to F12        Switch virtual terminal
@@ -148,6 +150,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         backend::tty::init(&mut app)?;
         session::announce(&app.socket_name);
         sleep::watch(&app);
+        rotation::watch(&app);
     } else {
         backend::winit::init(&mut app)?;
     }

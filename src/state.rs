@@ -89,7 +89,7 @@ use smithay::{
     },
 };
 
-use crate::{input::Holder, sleep::Sleep, virtual_keyboard::VirtualKeys};
+use crate::{input::Holder, rotation::Rotation, sleep::Sleep, virtual_keyboard::VirtualKeys};
 
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
@@ -148,6 +148,7 @@ pub struct App {
     pub lock: Lock,
     pub idle: Idle,
     pub sleep: Sleep,
+    pub rotation: Rotation,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -274,6 +275,7 @@ impl App {
             frame_pending: false,
             strip: Strip::new(1, separator_width),
             overview: Overview::new(),
+            rotation: Rotation::default(),
             overview_parts: OverviewParts::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
@@ -403,6 +405,7 @@ impl App {
         if let Some(Backend::Tty(tty)) = &mut self.backend {
             tty.configure_touchpads(&self.config.touchpad);
         }
+        self.follow_tablet();
     }
 
     /// Tell all windows and panels how finely to draw.
@@ -434,7 +437,8 @@ impl App {
         let scale = output.current_scale().fractional_scale();
         output
             .current_mode()
-            .map(|mode| mode.size.to_f64().to_logical(scale).to_i32_round())
+            .map(|mode| self.rotation.current().transform_size(mode.size))
+            .map(|size| size.to_f64().to_logical(scale).to_i32_round())
             .unwrap_or_else(|| (1, 1).into())
     }
 

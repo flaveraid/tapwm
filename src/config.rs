@@ -48,6 +48,8 @@ impl Command {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::Overview => "overview",
+            Self::Rotate => "rotate",
+            Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
             Self::Lock => "lock",
             Self::Quit => "quit",
@@ -78,6 +80,10 @@ pub enum Command {
     Split,
     /// Show all windows at once, or go back.
     Overview,
+    /// Turn the screen by a quarter.
+    Rotate,
+    /// Keep the screen as it is, or let it turn with the tablet again.
+    RotationLock,
     OnScreenKeyboard,
     Lock,
     Quit,
@@ -245,6 +251,8 @@ pub struct Config {
     pub lock_command: String,
     /// Lock before the tablet sleeps and when its cover closes.
     pub lock_on_sleep: bool,
+    /// Turn the screen along with the tablet.
+    pub auto_rotate: bool,
     /// Programs to start along with tapwm.
     pub startup: Vec<String>,
     /// Program that shows a keyboard for as long as it runs. May be empty.
@@ -272,6 +280,7 @@ struct File {
     launcher: Option<String>,
     lock_command: Option<String>,
     lock_on_sleep: Option<bool>,
+    auto_rotate: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
     on_screen_keyboard_auto: Option<bool>,
@@ -315,6 +324,8 @@ enum ActionName {
     Launcher,
     Split,
     Overview,
+    Rotate,
+    RotationLock,
     OnScreenKeyboard,
     Lock,
     Quit,
@@ -328,6 +339,7 @@ impl Default for Config {
             launcher: String::new(),
             lock_command: String::new(),
             lock_on_sleep: false,
+            auto_rotate: false,
             startup: Vec::new(),
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: false,
@@ -379,6 +391,9 @@ impl Config {
         }
         if let Some(auto) = file.on_screen_keyboard_auto {
             self.on_screen_keyboard_auto = auto;
+        }
+        if let Some(rotate) = file.auto_rotate {
+            self.auto_rotate = rotate;
         }
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
@@ -498,6 +513,8 @@ impl RawGesture {
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
                 ActionName::Overview => Some(Command::Overview),
+                ActionName::Rotate => Some(Command::Rotate),
+                ActionName::RotationLock => Some(Command::RotationLock),
                 ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
                 ActionName::Lock => Some(Command::Lock),
                 ActionName::Quit => Some(Command::Quit),

@@ -142,6 +142,8 @@ that need D-Bus, such as notifications.
 | Super+D | Open the launcher |
 | Super+S | Put two windows side by side, or undo it |
 | Super+K | Show or hide the on-screen keyboard |
+| Super+R | Turn the screen by a quarter, and keep it that way |
+| Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
 | Super+Q | Close the window |
 | Super+L | Lock the screen |
 | Super+Shift+E | Quit |
@@ -164,6 +166,7 @@ command-line options.
 Settings are in `~/.config/tapwm/config.toml`:
 
 - gestures, and regions of the screen with gestures of their own
+- whether the screen turns along with the tablet
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
@@ -235,7 +238,7 @@ These are examples. Others that use the same protocols should work too.
 | Screenshots | `grim` |
 | Clipboard history | `cliphist` with `wl-paste --watch` |
 | Night light | `wlsunset` |
-| Display scale | `wlr-randr` |
+| Display scale and rotation | `wlr-randr` |
 
 For example, for a wallpaper, notifications, and a screen that goes off after five
 minutes:
@@ -273,8 +276,9 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 ### Good to know
 
 - A touch, key or click turns the screen on again and does nothing else.
-- Of the display settings, only the scale can be changed, and it is back to normal after
-  a restart. `scale` in the settings file keeps it, but takes whole numbers only.
+- Of the display settings, only the scale and the rotation can be changed, and they are
+  back to normal after a restart. `scale` in the settings file keeps the scale, but takes
+  whole numbers only.
 - Night light needs the real screen. It does not work when tapwm runs in a window.
 - Any program can take screenshots and read the clipboard, as on most compositors of
   this kind. While the screen is locked, pictures only show the lock screen.
@@ -311,6 +315,33 @@ external keyboard as well, press a letter on it to close the on-screen one.
 A keyboard cover can connect again when the tablet wakes up, and does not say then whether
 it is folded back. So the on-screen keyboard stays after waking until you type a letter on
 the cover, use its touchpad, or fold it back and out again.
+
+## Turning the screen
+
+With `iio-sensor-proxy` installed, the screen turns along with the tablet while no
+keyboard is attached. With a keyboard, it goes back to normal. On Fedora:
+
+```sh
+sudo dnf install iio-sensor-proxy
+```
+
+Without systemd, the service has to be started like any other, and may only accept
+programs of a user that logged in through elogind.
+
+Super+Shift+R keeps the screen as it is, for example to read in bed, and lets it turn
+again. Super+R turns it by hand, also without a sensor. A turn made by hand, or in the
+display settings of a shell, stays until you press Super+Shift+R. For a gesture, use the
+actions `rotation-lock` and `rotate` in the settings file:
+
+```toml
+[[gesture]]
+fingers = 3
+swipe = "down"
+edge = "top"
+action = "rotation-lock"
+```
+
+Set `auto-rotate = false` if it should never turn by itself.
 
 ## Lock screen
 
@@ -372,7 +403,6 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 In no particular order:
 
-- Screen rotation
 - Suggestion pop-ups from input methods
 - External monitors
 - X11 apps
@@ -393,6 +423,7 @@ In no particular order:
 | `src/lock.rs` | Locking the screen |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
+| `src/rotation.rs` | Turns the screen along with the tablet |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |

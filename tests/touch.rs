@@ -18,6 +18,8 @@ use smithay::{
 };
 use tapwm::{
     backend::{self, Backend},
+    config::Command,
+    input::Shortcut,
     App, Options,
 };
 use wayland_client::{
@@ -656,8 +658,12 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_output_head_v1::Event::Scale { scale } = event {
-            state.note(format!("scale {scale}"));
+        match event {
+            zwlr_output_head_v1::Event::Scale { scale } => state.note(format!("scale {scale}")),
+            zwlr_output_head_v1::Event::Transform {
+                transform: WEnum::Value(transform),
+            } => state.note(format!("{transform:?}")),
+            _ => {}
         }
     }
 
@@ -944,6 +950,10 @@ impl Rig {
         self.app.touch_frame();
         self.time += Duration::from_millis(3);
         self.step();
+    }
+
+    fn command(&mut self, command: Command) {
+        self.app.run_shortcut(Shortcut::Command(command));
     }
 
     /// Put three fingers down and slide them by `dx`, leaving them there.
@@ -1801,12 +1811,12 @@ fn first_touch_only_turns_the_screen_on() {
 }
 
 #[test]
-fn display_settings_can_change_the_scale_only() {
+fn display_settings_can_change_scale_and_rotation() {
     use wl_output::Transform;
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
     let shell = Client::start_as(&rig.app, 0, Kind::Shell);
-    rig.until("the scale", |_| shell.events() == ["scale 1"]);
+    rig.until("the scale", |_| shell.events() == ["scale 1", "Normal"]);
     let configure = |scale: f64, transform: Transform| {
         shell.run(move |state, qh| {
             let settings = state.shell.settings.as_ref().unwrap();
@@ -1822,17 +1832,115 @@ fn display_settings_can_change_the_scale_only() {
         // Drawing without a graphics chip blurs the edges of enlarged windows.
         red.size() == (WIDTH / 2, HEIGHT / 2)
             && rig.color_at(300, 200) == RED
-            && shell.events().len() == 3
+            && shell.events().len() == 5
     });
     assert!(shell.events().contains(&"scale 2".into()));
     assert!(shell.events().contains(&"Succeeded".into()));
-    for (scale, transform) in [(1.0, Transform::_90), (100.0, Transform::Normal)] {
+    for (scale, transform) in [(1.0, Transform::Flipped), (100.0, Transform::Normal)] {
         let before = shell.events().len();
         configure(scale, transform);
         rig.until("the refusal", |_| shell.events().len() > before);
         assert_eq!(shell.events().last().unwrap(), "Failed");
     }
     assert_eq!(red.size(), (WIDTH / 2, HEIGHT / 2));
+    configure(2.0, Transform::_90);
+    rig.until("the turned window", |rig| {
+        red.size() == (HEIGHT / 2, WIDTH / 2) && rig.color_at(300, 200) == RED
+    });
+    assert!(shell.events().contains(&"_90".into()));
+}
+
+#[test]
+fn screen_turns_with_the_tablet() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 0) == GREEN);
+
+    // The left side is up now, so the panel goes there.
+    rig.app.tablet_turned("left-up");
+    rig.until("the turned screen", |rig| {
+        rig.colors() == [GREEN, RED] && red.size() == (HEIGHT, WIDTH - 40)
+    });
+    assert_eq!(panel.size().0, HEIGHT);
+    assert_eq!(rig.row().iter().filter(|c| **c == GREEN).count(), 40);
+    // What is the top left corner now was the bottom left one.
+    let corner = |rig: &Rig| rig.app.from_panel(|size| (0.0, f64::from(size.h)).into());
+    assert_eq!(corner(&rig), (0.0, 0.0).into());
+
+    rig.app.tablet_turned("undefined");
+    rig.settle();
+    assert_eq!(rig.colors(), [GREEN, RED]);
+    rig.app.tablet_turned("right-up");
+    rig.until("the other way round", |rig| rig.colors() == [RED, GREEN]);
+    rig.app.tablet_turned("bottom-up");
+    rig.until("upside down", |rig| {
+        rig.color_at(300, HEIGHT - 1) == GREEN && rig.colors() == [RED]
+    });
+    assert_eq!(corner(&rig), (f64::from(WIDTH), 0.0).into());
+    assert_eq!(red.size(), (WIDTH, HEIGHT - 40));
+}
+
+#[test]
+fn screen_turns_only_without_a_keyboard_and_unless_it_is_locked() {
+    let turned = |rig: &Rig| rig.app.output_size() == (HEIGHT, WIDTH).into();
+    let mut rig = Rig::new(1);
+    rig.app.config.on_screen_keyboard.clear();
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    rig.app.tablet_turned("left-up");
+    assert!(!turned(&rig));
+    rig.app.keyboard_removed("cover");
+    rig.until("the keyboard to be gone", |rig| turned(rig));
+    rig.app.keyboard_added("cover".into());
+    rig.until("the keyboard to be back", |rig| !turned(rig));
+
+    // Turned by hand, it stays that way.
+    rig.command(Command::Rotate);
+    assert!(turned(&rig));
+    rig.app.keyboard_removed("cover");
+    rig.settle();
+    rig.app.tablet_turned("normal");
+    assert!(turned(&rig));
+    rig.command(Command::RotationLock);
+    assert!(!turned(&rig));
+    rig.command(Command::RotationLock);
+    rig.app.tablet_turned("left-up");
+    assert!(!turned(&rig));
+}
+
+#[test]
+fn everything_fits_a_screen_that_turns_meanwhile() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    // In the middle of a swipe.
+    rig.three_finger_drag(200.0);
+    rig.app.tablet_turned("left-up");
+    rig.until("the swipe to be over", |rig| rig.all(GREEN));
+    rig.lift();
+    assert_eq!(green.size(), (HEIGHT, WIDTH));
+
+    // In the overview.
+    rig.command(Command::Overview);
+    rig.until("both small windows", |rig| {
+        let pixels: Vec<u32> = (0..HEIGHT).flat_map(|y| rig.row_at(y)).collect();
+        [RED, GREEN].iter().all(|c| pixels.contains(c))
+    });
+    rig.app.tablet_turned("normal");
+    rig.command(Command::Overview);
+    rig.until("the window to fill the screen", |rig| rig.all(GREEN));
+    assert_eq!(
+        (red.size(), green.size()),
+        ((WIDTH, HEIGHT), (WIDTH, HEIGHT))
+    );
+
+    // On the lock screen.
+    let locker = lock(&mut rig);
+    rig.app.tablet_turned("right-up");
+    rig.until("the lock screen to fit", |rig| {
+        locker.size() == (HEIGHT, WIDTH) && rig.all(BLUE)
+    });
 }
 
 #[test]

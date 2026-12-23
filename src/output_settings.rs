@@ -1,4 +1,4 @@
-//! Lets programs see the screen's size and change its scale (the
+//! Lets programs see the screen's size, change its scale and turn it (the
 //! wlr-output-management protocol).
 
 use std::sync::{Arc, Mutex};
@@ -16,11 +16,11 @@ use smithay::{
             zwlr_output_mode_v1::{self as mode, ZwlrOutputModeV1},
         },
         wayland_server::{
-            backend::ClientId, protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle,
-            GlobalDispatch, New, Resource, WEnum,
+            backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+            Resource, WEnum,
         },
     },
-    utils::{Physical, Size},
+    utils::{Physical, Size, Transform},
 };
 use tracing::debug;
 
@@ -34,6 +34,7 @@ struct Details {
     size: Size<i32, Physical>,
     refresh: i32,
     scale: f64,
+    transform: Transform,
 }
 
 #[derive(Debug)]
@@ -63,6 +64,7 @@ impl OutputSettings {
 #[derive(Debug, Default)]
 struct Wanted {
     scale: Option<f64>,
+    transform: Option<Transform>,
     /// It asked for something that tapwm cannot do.
     impossible: bool,
 }
@@ -81,6 +83,7 @@ impl App {
             size: mode.size,
             refresh: mode.refresh,
             scale: output.current_scale().fractional_scale(),
+            transform: self.rotation.current(),
         })
     }
 
@@ -96,6 +99,17 @@ impl App {
         for listener in &self.output_settings.listeners {
             send(listener, details);
             listener.manager.done(self.output_settings.serial);
+        }
+    }
+
+    /// Programs send all settings, also those that they leave as they are.
+    fn apply_output_settings(&mut self, scale: Option<f64>, transform: Option<Transform>) {
+        let now = self.output_details();
+        if let Some(scale) = scale.filter(|scale| now.is_some_and(|now| now.scale != *scale)) {
+            self.set_scale(scale);
+        }
+        if let Some(transform) = transform.filter(|t| *t != self.rotation.current()) {
+            self.rotate_and_hold(transform);
         }
     }
 
@@ -137,7 +151,6 @@ impl App {
         mode.preferred();
         head.enabled(1);
         head.position(0, 0);
-        head.transform(wl_output::Transform::Normal);
         if version >= head::EVT_ADAPTIVE_SYNC_SINCE {
             head.adaptive_sync(head::AdaptiveSyncState::Disabled);
         }
@@ -157,6 +170,7 @@ fn send(listener: &Listener, details: Details) {
     listener.mode.refresh(details.refresh);
     listener.head.current_mode(&listener.mode);
     listener.head.scale(details.scale);
+    listener.head.transform(details.transform.into());
 }
 
 impl GlobalDispatch<ZwlrOutputManagerV1, ()> for App {
@@ -259,7 +273,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
             // Without its only screen, a tablet could not be used to undo that.
             configuration::Request::DisableHead { .. } => wanted.impossible = true,
             configuration::Request::Test | configuration::Request::Apply => {
-                let scale = wanted.scale;
+                let (scale, transform) = (wanted.scale, wanted.transform);
                 if data.serial != app.output_settings.serial {
                     resource.cancelled();
                 } else if wanted.impossible || scale.is_some_and(|s| !SCALES.contains(&s)) {
@@ -267,8 +281,8 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
                     resource.failed();
                 } else {
                     drop(wanted);
-                    if let (configuration::Request::Apply, Some(scale)) = (request, scale) {
-                        app.set_scale(scale);
+                    if let configuration::Request::Apply = request {
+                        app.apply_output_settings(scale, transform);
                     }
                     resource.succeeded();
                 }
@@ -292,7 +306,12 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, Arc<Mutex<Wanted>>> for App {
         match request {
             configuration_head::Request::SetScale { scale } => wanted.scale = Some(scale),
             configuration_head::Request::SetTransform { transform } => {
-                wanted.impossible |= transform != WEnum::Value(wl_output::Transform::Normal);
+                let transform = transform.into_result().ok().map(Transform::from);
+                // Mirroring is not for tablets.
+                wanted.impossible |= !transform.is_some_and(|t| {
+                    !t.flipped() && (t == app.rotation.current() || app.can_rotate())
+                });
+                wanted.transform = transform;
             }
             configuration_head::Request::SetCustomMode {
                 width,

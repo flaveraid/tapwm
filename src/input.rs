@@ -100,12 +100,12 @@ impl App {
         if wakes(&event) && self.wake_screen() {
             return;
         }
-        let size = self.output_size();
         match event {
             InputEvent::Keyboard { event } => {
                 self.key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
+                let size = self.output_size();
                 let limit = (f64::from(size.w) - 1.0, f64::from(size.h) - 1.0);
                 let mut pos = self.pointer.current_location() + event.delta();
                 pos.x = pos.x.clamp(0.0, limit.0.max(0.0));
@@ -124,7 +124,8 @@ impl App {
                 self.pointer_moved(pos, event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                self.pointer_moved(event.position_transformed(size), event.time_msec());
+                let pos = self.from_panel(|size| event.position_transformed(size));
+                self.pointer_moved(pos, event.time_msec());
             }
             InputEvent::PointerButton { event } => {
                 let pressed = event.state() == ButtonState::Pressed;
@@ -192,11 +193,11 @@ impl App {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event } => {
-                let pos = event.position_transformed(size);
+                let pos = self.from_panel(|size| event.position_transformed(size));
                 self.touch_down(event.slot(), pos, micros(event.time()));
             }
             InputEvent::TouchMotion { event } => {
-                let pos = event.position_transformed(size);
+                let pos = self.from_panel(|size| event.position_transformed(size));
                 self.touch_motion(event.slot(), pos, micros(event.time()));
             }
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), micros(event.time())),
@@ -761,6 +762,8 @@ impl App {
                 self.needs_redraw = true;
             }
             Command::Overview => self.toggle_overview(),
+            Command::Rotate => self.rotate_right(),
+            Command::RotationLock => self.toggle_rotation_lock(),
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Lock => self.start_lock_program(),
             Command::Quit => self.quit(),
@@ -813,6 +816,8 @@ pub fn shortcut(
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::Tab => Command::Overview,
+        Keysym::r if modifiers.shift => Command::RotationLock,
+        Keysym::r => Command::Rotate,
         Keysym::k => Command::OnScreenKeyboard,
         Keysym::l => Command::Lock,
         Keysym::e if modifiers.shift => Command::Quit,

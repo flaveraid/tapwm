@@ -15,6 +15,10 @@ lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 # then starts the lock program.
 lock-on-sleep = true
 
+# Turn the screen along with the tablet, while no keyboard is attached. This needs
+# iio-sensor-proxy.
+auto-rotate = true
+
 # To use a desktop shell, replace launcher and lock-command above and startup below.
 # If the shell crashes while the screen is locked, swaylock takes over.
 #
@@ -87,6 +91,8 @@ swipe-speed = 1.0            # the same for three and four finger swipes
 #              "close-window"
 #              "split"         put the window next to its neighbour, or back on its own
 #              "overview"      show all windows at once, or go back
+#              "rotate"        turn the screen by a quarter, and keep it that way
+#              "rotation-lock" keep the screen as it is, or let it turn with the tablet
 #              "terminal"
 #              "launcher"
 #              "on-screen-keyboard"   show or hide it
