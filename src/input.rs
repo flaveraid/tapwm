@@ -491,6 +491,7 @@ impl App {
         if self.separator_drag.is_some()
             || self.lock.is_locked()
             || !self.usable.to_f64().contains(pos)
+            || self.is_on_float(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;
@@ -539,7 +540,7 @@ impl App {
         held
     }
 
-    /// Give focus to a window next to the focused one when it is touched.
+    /// Give focus to a window that shares the screen with the focused one when it is touched.
     fn focus_touched_window(&mut self, touched: Option<&WlSurface>) {
         let Some(touched) = touched else { return };
         let mut root = touched.clone();
@@ -550,7 +551,7 @@ impl App {
             .root_window_surface(&root)
             .and_then(|root| self.window_for(&root).cloned());
         if let Some(window) = window {
-            self.strip.focus_touched(&window);
+            self.focus_touched(&window);
         }
     }
 
@@ -749,7 +750,7 @@ impl App {
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
-                if let Some(window) = self.strip.focused().cloned() {
+                if let Some(window) = self.focused_window().cloned() {
                     self.close_window(&window);
                 }
             }
@@ -762,6 +763,11 @@ impl App {
                 let now = self.now();
                 self.strip.toggle_split(now);
                 self.needs_redraw = true;
+            }
+            Command::Float => {
+                if let Some(window) = self.focused_window().cloned() {
+                    self.toggle_float(&window);
+                }
             }
             Command::Overview => self.toggle_overview(),
             Command::Rotate => self.rotate_right(),
@@ -817,6 +823,7 @@ pub fn shortcut(
         Keysym::d => Command::Launcher,
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
+        Keysym::f => Command::Float,
         Keysym::Tab => Command::Overview,
         Keysym::r if modifiers.shift => Command::RotationLock,
         Keysym::r => Command::Rotate,

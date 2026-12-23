@@ -34,7 +34,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
         },
     },
     utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
@@ -47,7 +47,10 @@ use smithay::{
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
             wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, XdgShellState, XdgToplevelSurfaceData},
+            xdg::{
+                decoration::XdgDecorationState, XdgShellState, XdgToplevelSurfaceData,
+                XdgToplevelSurfaceRoleAttributes,
+            },
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -63,6 +66,8 @@ use crate::{
     backend::Backend,
     capture::Capture,
     config::{Config, ConfigFile},
+    floating::Floats,
+    foreign::Foreign,
     gesture::Recognizer,
     idle::Idle,
     keyboards::Keyboards,
@@ -87,6 +92,7 @@ use smithay::{
             ext_data_control::DataControlState as ExtDataControlState,
             wlr_data_control::DataControlState as WlrDataControlState,
         },
+        shell::xdg::dialog::XdgDialogState,
         xdg_activation::XdgActivationState,
     },
 };
@@ -129,6 +135,7 @@ pub struct App {
     /// The part of the screen for windows, without panels.
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
+    pub floats: Floats,
     pub overview: Overview<Window>,
     pub overview_parts: OverviewParts,
     pub panels: Panels,
@@ -167,12 +174,14 @@ pub struct App {
     /// For clipboard managers. The first is the older protocol for the same.
     pub _data_control_states: (WlrDataControlState, ExtDataControlState),
     pub activation_state: XdgActivationState,
+    pub foreign: Foreign,
     // Never read again, but dropping these would remove the globals' state.
     _fractional_scale_state: FractionalScaleManagerState,
     _cursor_shape_state: CursorShapeManagerState,
     _output_manager_state: OutputManagerState,
     _decoration_state: XdgDecorationState,
     _viewporter_state: ViewporterState,
+    _dialog_state: XdgDialogState,
     _text_input_state: TextInputManagerState,
     _input_method_state: InputMethodManagerState,
     _virtual_keyboard_state: VirtualKeyboardManagerState,
@@ -246,6 +255,7 @@ impl App {
         Screen::create_globals(&dh);
         OutputSettings::create_global(&dh);
         Capture::create_globals(&dh);
+        Foreign::create_globals(&dh);
 
         let config = Config::default();
         let separator_width = config.separator_width;
@@ -280,6 +290,7 @@ impl App {
             needs_redraw: true,
             frame_pending: false,
             strip: Strip::new(1, separator_width),
+            floats: Floats::default(),
             overview: Overview::new(),
             rotation: Rotation::default(),
             x11: X11::default(),
@@ -297,6 +308,8 @@ impl App {
                 ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |_| true),
             ),
             activation_state: XdgActivationState::new::<App>(&dh),
+            foreign: Foreign::default(),
+            _dialog_state: XdgDialogState::new::<App>(&dh),
             _fractional_scale_state: FractionalScaleManagerState::new::<App>(&dh),
             _cursor_shape_state: CursorShapeManagerState::new::<App>(&dh),
             data_device_state: DataDeviceState::new::<App>(&dh),
@@ -391,10 +404,9 @@ impl App {
     /// Fit all windows to the usable part of the screen. Those on the strip get
     /// their new size from `update_focus`.
     pub fn resize_windows(&mut self) {
-        let size = self.usable.size;
-        self.strip.resize(size.w);
+        self.strip.resize(self.usable.size.w);
         for window in self.unmapped.iter().filter(|w| is_configured(w)) {
-            configure_size(window, size);
+            self.configure_new(window);
         }
         self.needs_redraw = true;
     }
@@ -436,7 +448,7 @@ impl App {
 
     /// Tell all windows and panels how finely to draw.
     pub fn scale_changed(&self) {
-        let windows = self.strip.items().chain(&self.unmapped);
+        let windows = self.windows().chain(&self.unmapped);
         for window in windows {
             window.with_surfaces(|_, states| self.send_scale(states));
         }
@@ -499,7 +511,8 @@ impl App {
             // Windows are pictures then, but panels work as usual.
             return self.layer_surface_under(&ABOVE, point);
         }
-        // Menus may reach over the window next to theirs, but nothing else does.
+        // Of the windows on the strip, menus may reach over the one next to theirs, but
+        // nothing else does.
         let menu = || {
             self.strip
                 .visible()
@@ -513,6 +526,7 @@ impl App {
                 .find_map(|placed| window(placed, kind))
         };
         self.layer_surface_under(&ABOVE, point)
+            .or_else(|| self.float_surface_under(point))
             .or_else(menu)
             .or_else(body)
             .or_else(|| self.layer_surface_under(&BELOW, point))
@@ -520,29 +534,26 @@ impl App {
 
     /// Find a window by its main surface, whether or not it is showing yet.
     pub fn window_for(&self, surface: &WlSurface) -> Option<&Window> {
-        self.strip
-            .items()
+        self.windows()
             .chain(&self.unmapped)
             .find(|w| w.wl_surface().as_deref() == Some(surface))
     }
 
-    /// Put a window on the strip now that it has something to show.
+    /// Show a window now that it has something to show.
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|w| *w != window);
         if let Some(output) = &self.output {
             window.output_enter(output, Rectangle::from_size(self.output_size()));
         }
         self.report(&format!("Window opened: {}", title(&window)));
-        let now = self.now();
-        self.strip.insert(window, now);
+        self.place_new(window);
         self.leave_overview();
         self.needs_redraw = true;
     }
 
-    /// Take a window off the strip.
+    /// Take a window off the screen.
     pub fn unmap_window(&mut self, window: &Window) {
-        let now = self.now();
-        if self.strip.remove(window, now) {
+        if self.take_window(window) {
             self.report("Window closed");
             if let Some(output) = &self.output {
                 window.output_leave(output);
@@ -554,7 +565,9 @@ impl App {
     /// Bring a window to the front.
     pub fn go_to(&mut self, window: &Window) {
         let now = self.now();
-        self.strip.focus(window, now);
+        if !self.go_to_float(window) {
+            self.strip.focus(window, now);
+        }
         self.focused_layer = None;
         self.leave_overview();
         self.needs_redraw = true;
@@ -569,10 +582,15 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// Every window with its place on the screen as the strip has it.
+    /// Every window with its place on the screen as the strip has it, except for those that
+    /// float over the empty screen.
     fn slots(&self) -> Vec<(Window, Rectangle<f64, Logical>)> {
+        let floats = (0..self.strip.pages().len()).flat_map(|page| self.floats_on_page(page));
+        let floats = floats.filter_map(|(w, _)| Some((w.clone(), self.float_place(w)?)));
         let placed = self.strip.placed();
-        placed.map(|p| (p.item.clone(), self.slot(&p))).collect()
+        floats
+            .chain(placed.map(|p| (p.item.clone(), self.slot(&p))))
+            .collect()
     }
 
     pub fn toggle_overview(&mut self) {
@@ -603,8 +621,11 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// How wide a window is on the strip.
+    /// How wide a window is, wherever it is.
     pub fn window_width(&self, window: &Window) -> Option<f64> {
+        if let Some(place) = self.float_place(window) {
+            return Some(place.size.w);
+        }
         let placed = self.strip.placed().find(|placed| placed.item == window);
         placed.map(|placed| placed.width.into())
     }
@@ -618,12 +639,14 @@ impl App {
             .strip
             .pages()
             .iter()
-            .map(|page| {
+            .enumerate()
+            .map(|(index, page)| {
+                let floats = self.floats_on_page(index).map(|(w, at)| (w.clone(), at));
                 let windows = page.iter().map(|p| {
                     let size = Size::from((f64::from(p.width), height));
                     (p.item.clone(), Rectangle::new((p.x, 0.0).into(), size))
                 });
-                windows.collect()
+                floats.chain(windows).collect()
             })
             .collect();
         self.overview.arrange(&pages, self.usable.to_f64(), now);
@@ -651,7 +674,12 @@ impl App {
 
     /// Make the focused window the active one and give it the keyboard.
     fn update_focus(&mut self) {
-        let focused = self.strip.focused().cloned();
+        let focused = self.focused_window().cloned();
+        for window in self.floats.windows() {
+            window.set_activated(Some(window) == focused.as_ref());
+        }
+        // This also tells them whether they are active.
+        self.resize_floats();
         for placed in self.strip.placed() {
             let window = placed.item;
             window.set_activated(Some(window) == focused.as_ref());
@@ -739,6 +767,7 @@ impl App {
     /// Whether the next frame will differ even if nothing else happens.
     pub fn is_moving(&self) -> bool {
         self.strip.is_moving()
+            || self.floats_are_moving()
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
             || self.rotation.is_fading()
@@ -755,6 +784,7 @@ impl App {
             self.strip.stop_waiting(now);
         }
         self.strip.tick(now);
+        self.tick_floats(now);
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {
             return;
@@ -814,6 +844,10 @@ impl App {
                 .item
                 .send_frame(output, now, None, |_, _| Some(output.clone()));
         }
+        for float in self.visible_floats() {
+            let window = float.window;
+            window.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
@@ -831,7 +865,7 @@ impl App {
     fn send_hidden_frames(&self) {
         let Some(output) = &self.output else { return };
         let now = self.now();
-        for window in self.strip.items() {
+        for window in self.windows() {
             window.send_frame(output, now, Some(HIDDEN_FRAME_INTERVAL / 2), |_, _| None);
         }
     }
@@ -860,6 +894,15 @@ impl App {
         self.run_in_background(self.shell(command).env("TAPWM_EVENT", event));
     }
 
+    /// The name and process id of the program that a surface comes from, for the log.
+    pub fn program_of(&self, surface: &WlSurface) -> String {
+        let client = self.display.get_client(surface.id());
+        let client = client.ok();
+        let state = client.as_ref().and_then(|c| c.get_data::<ClientState>());
+        let program = state.and_then(|state| state.program.get());
+        program.cloned().unwrap_or_default()
+    }
+
     pub fn quit(&self) {
         self.loop_signal.stop();
     }
@@ -884,22 +927,38 @@ fn program_name(pid: i32) -> String {
 }
 
 /// Whether the window has been told its size yet.
-fn is_configured(window: &Window) -> bool {
+pub fn is_configured(window: &Window) -> bool {
     window
         .toplevel()
         .is_some_and(|toplevel| toplevel.is_initial_configure_sent())
 }
 
-fn title(window: &Window) -> String {
+/// Something that the app has said about its window, or nothing.
+fn described(
+    window: &Window,
+    what: impl FnOnce(&XdgToplevelSurfaceRoleAttributes) -> Option<String>,
+) -> String {
     let Some(toplevel) = window.toplevel() else {
         return String::new();
     };
     with_states(toplevel.wl_surface(), |states| {
         let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
         let data = data.lock().ok()?;
-        data.title.clone().or_else(|| data.app_id.clone())
+        what(&data)
     })
     .unwrap_or_default()
+}
+
+/// The title of a window, or the name of the app if it has none.
+fn title(window: &Window) -> String {
+    described(window, |data| {
+        data.title.clone().or_else(|| data.app_id.clone())
+    })
+}
+
+/// The name by which an app is known to the system.
+pub fn app_id(window: &Window) -> String {
+    described(window, |data| data.app_id.clone())
 }
 
 /// Whether the window has drawn itself at the last size it was given.

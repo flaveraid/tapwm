@@ -32,7 +32,6 @@ use crate::{
     layers::{ABOVE, BELOW},
     panels::Look,
     state::App,
-    strip::Placed,
 };
 
 /// Shown where nothing else draws. Wallpaper is up to a separate program.
@@ -132,8 +131,10 @@ where
         pictures.update(app, renderer);
         return elements;
     }
+    floats(app, renderer, pictures, scale, &mut elements);
     for placed in app.strip.drawn() {
-        menus(app, renderer, scale, &placed, &mut elements);
+        let corner = app.slot(&placed).loc;
+        menus(renderer, scale, placed.item, corner, &mut elements);
     }
     // A closed window slides out above the one that takes its place, but one that
     // shared the page stays below, so that its neighbour can grow over it.
@@ -384,6 +385,95 @@ impl Default for OverviewParts {
     }
 }
 
+fn area(
+    place: Rectangle<f64, Logical>,
+    id: &Id,
+    color: Color32F,
+    scale: Scale<f64>,
+) -> SolidColorRenderElement {
+    SolidColorRenderElement::new(
+        id.clone(),
+        place.to_physical_precise_round(scale),
+        // It has no way to tell that only the colour changed.
+        CommitCounter::from((color.a() * 1000.0) as usize),
+        color,
+        ElementKind::Unspecified,
+    )
+}
+
+/// Lines around a place, just outside it.
+fn frame<R>(
+    place: Rectangle<f64, Logical>,
+    width: f64,
+    color: Color32F,
+    ids: &[Id; 4],
+    scale: Scale<f64>,
+) -> [Drawable<R>; 4]
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    let Size { w, h, .. } = place.size;
+    let edges = [
+        ((-width, -width), (w + 2.0 * width, width)),
+        ((-width, h), (w + 2.0 * width, width)),
+        ((-width, 0.0), (width, h)),
+        ((w, 0.0), (width, h)),
+    ];
+    std::array::from_fn(|side| {
+        let (offset, size) = edges[side];
+        let edge = Rectangle::new(place.loc + Point::from(offset), size.into());
+        area(edge, &ids[side], color, scale).into()
+    })
+}
+
+/// Dialogs and other windows that float over the strip, with their menus.
+fn floats<R>(
+    app: &App,
+    renderer: &mut R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let animations = &app.config.animations;
+    for float in app.visible_floats() {
+        let window = float.window;
+        menus(renderer, scale, window, float.place.loc, elements);
+        let Some(surface) = window.wl_surface() else {
+            continue;
+        };
+        let style = animations.style(Kind::WindowOpen);
+        let pose = Pose::new(style, float.shown, below_screen(app));
+        let place = pose.apply(float.place);
+        let geometry = window.geometry();
+        // Apps that draw a shadow stand out without this.
+        if geometry == window.bbox() {
+            let color = LINE_COLOR * pose.alpha;
+            elements.extend(frame(place, 1.0, color, float.outline, scale));
+        }
+        let corner = place.loc.to_physical_precise_round(scale);
+        let origin = place.loc - geometry.loc.to_f64();
+        let origin = origin.to_physical_precise_round(scale);
+        let parts = surfaces(renderer, &surface, origin, scale, pose.alpha);
+        if pose == Pose::NORMAL {
+            elements.extend(parts.map(Drawable::Surface));
+        } else {
+            elements.extend(parts.map(|part| {
+                Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
+            }));
+        }
+    }
+    let style = animations.style(Kind::WindowClose);
+    for (window, place, left) in app.closing_floats() {
+        let pose = Pose::new(style, left, below_screen(app));
+        let subject = Subject::Window(window.clone());
+        picture(renderer, pictures, scale, &subject, place, pose, elements);
+    }
+}
+
 /// All windows at once, small.
 fn overview<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
 where
@@ -392,30 +482,11 @@ where
 {
     let now = app.now();
     let shade = app.overview.shade(now) as f32;
-    let area = |place: Rectangle<f64, Logical>, id: &Id, color: Color32F| {
-        SolidColorRenderElement::new(
-            id.clone(),
-            place.to_physical_precise_round(scale),
-            // It has no way to tell that only the colour changed.
-            CommitCounter::from((color.a() * 1000.0) as usize),
-            color,
-            ElementKind::Unspecified,
-        )
-    };
+    let focused = app.focused_window();
     for (window, place) in app.overview.placed(now) {
-        if app.strip.focused() == Some(window) {
-            let Size { w, h, .. } = place.size;
-            let edges = [
-                ((-FRAME, -FRAME), (w + 2.0 * FRAME, FRAME)),
-                ((-FRAME, h), (w + 2.0 * FRAME, FRAME)),
-                ((-FRAME, 0.0), (FRAME, h)),
-                ((w, 0.0), (FRAME, h)),
-            ];
-            let color = FRAME_COLOR * shade;
-            for ((offset, size), id) in edges.into_iter().zip(&app.overview_parts.frame) {
-                let edge = Rectangle::new(place.loc + Point::from(offset), size.into());
-                elements.push(area(edge, id, color).into());
-            }
+        if focused == Some(window) {
+            let ids = &app.overview_parts.frame;
+            elements.extend(frame(place, FRAME, FRAME_COLOR * shade, ids, scale));
         }
         let full = app.window_width(window).unwrap_or(place.size.w);
         let mut pose = Pose::NORMAL;
@@ -424,26 +495,25 @@ where
     }
     let screen = Rectangle::from_size(app.output_size().to_f64());
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
-    elements.push(area(screen, &app.overview_parts.shade, color).into());
+    elements.push(area(screen, &app.overview_parts.shade, color, scale).into());
 }
 
-/// Menus of a window, which may reach outside it.
+/// Menus of a window with its corner at `corner`. They may reach outside it.
 fn menus<R>(
-    app: &App,
     renderer: &mut R,
     scale: Scale<f64>,
-    placed: &Placed<Window>,
+    window: &Window,
+    corner: Point<f64, Logical>,
     elements: &mut Vec<Drawable<R>>,
 ) where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    let Some(surface) = placed.item.wl_surface() else {
+    let Some(surface) = window.wl_surface() else {
         return;
     };
-    let origin = app.slot(placed).loc;
     for (popup, offset) in PopupManager::popups_for_surface(&surface) {
-        let origin = origin + (offset - popup.geometry().loc).to_f64();
+        let origin = corner + (offset - popup.geometry().loc).to_f64();
         elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
             renderer,
             popup.wl_surface(),

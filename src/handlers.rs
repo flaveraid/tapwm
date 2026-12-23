@@ -62,7 +62,7 @@ use tracing::debug;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
-    delegate_fractional_scale, delegate_xdg_activation,
+    delegate_fractional_scale, delegate_xdg_activation, delegate_xdg_dialog,
     wayland::{
         compositor::with_states,
         fractional_scale::FractionalScaleHandler,
@@ -77,6 +77,7 @@ use smithay::{
                 DataControlState as WlrDataControlState,
             },
         },
+        shell::xdg::dialog::XdgDialogHandler,
         tablet_manager::TabletSeatHandler,
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
@@ -87,7 +88,7 @@ use smithay::{
 use crate::{
     layers::allow_retired_layers,
     lock_surface::allow_former_lock_surfaces,
-    state::{configure_size, App, ClientState},
+    state::{App, ClientState},
 };
 
 /// How long a program may take to start and come to the front.
@@ -164,20 +165,17 @@ impl CompositorHandler for App {
         let waiting = self.unmapped.contains(&window);
         match (waiting, has_content) {
             (true, true) => self.map_window(window),
-            (true, false) => {
-                configure_size(&window, self.usable.size);
-                if let Some(toplevel) = window.toplevel() {
-                    if !toplevel.is_initial_configure_sent() {
-                        toplevel.send_configure();
-                    }
-                }
-            }
+            (true, false) => self.configure_new(&window),
             (false, false) => {
                 // The app hid its window. It may show it again later.
                 self.unmap_window(&window);
                 self.unmapped.push(window);
             }
-            (false, true) => window.refresh(),
+            (false, true) => {
+                window.refresh();
+                self.float_committed(&window);
+                self.reconsider_float(&root);
+            }
         }
     }
 }
@@ -274,9 +272,10 @@ impl XdgShellHandler for App {
         self.needs_redraw = true;
     }
 
-    // Every window already fills the screen, so these only change what the app
+    // Windows on the strip already fill the screen, so these only change what the app
     // believes. Apps hide their own toolbars when told they are fullscreen.
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.stop_floating(surface.wl_surface());
         set_state(&surface, xdg_toplevel::State::Fullscreen, true);
     }
 
@@ -285,12 +284,24 @@ impl XdgShellHandler for App {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.stop_floating(surface.wl_surface());
         set_state(&surface, xdg_toplevel::State::Maximized, true);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         // The protocol wants an answer even though the size stays the same.
-        set_state(&surface, xdg_toplevel::State::Maximized, true);
+        let floats = self
+            .window_for(surface.wl_surface())
+            .is_some_and(|window| self.floats.contains(window));
+        set_state(&surface, xdg_toplevel::State::Maximized, !floats);
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.reconsider_float(surface.wl_surface());
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.reconsider_float(surface.wl_surface());
     }
 }
 
@@ -350,6 +361,12 @@ fn beside(
         below
     };
     (x, y).into()
+}
+
+impl XdgDialogHandler for App {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, _is_modal: bool) {
+        self.reconsider_float(toplevel.wl_surface());
+    }
 }
 
 impl XdgDecorationHandler for App {
@@ -495,8 +512,7 @@ impl XdgActivationHandler for App {
             return;
         }
         let window = self
-            .strip
-            .items()
+            .windows()
             .find(|w| w.wl_surface().as_deref() == Some(&surface));
         if let Some(window) = window.cloned() {
             self.go_to(&window);
@@ -514,6 +530,7 @@ delegate_shm!(App);
 delegate_dmabuf!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_decoration!(App);
+delegate_xdg_dialog!(App);
 delegate_seat!(App);
 delegate_data_device!(App);
 delegate_primary_selection!(App);

@@ -49,6 +49,7 @@ impl Command {
             Self::Terminal => "terminal",
             Self::Launcher => "launcher",
             Self::Split => "split",
+            Self::Float => "float",
             Self::Overview => "overview",
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
@@ -80,6 +81,8 @@ pub enum Command {
     Launcher,
     /// Put two windows side by side, or back on their own.
     Split,
+    /// Let a window float over the others, or put it on the strip.
+    Float,
     /// Show all windows at once, or go back.
     Overview,
     /// Turn the screen by a quarter.
@@ -276,6 +279,8 @@ pub struct Config {
     pub touchpad: Touchpad,
     pub animations: Animations,
     pub gestures: Gestures,
+    /// Names of apps whose windows always float.
+    pub floating_apps: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,6 +302,7 @@ struct File {
     /// No longer used. Accepted so that an older file still works.
     wallpaper: Option<toml::Value>,
     scale: Option<i32>,
+    floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
     edge_size: Option<f64>,
     touchpad: Option<Touchpad>,
@@ -330,6 +336,7 @@ enum ActionName {
     Terminal,
     Launcher,
     Split,
+    Float,
     Overview,
     Rotate,
     RotationLock,
@@ -360,6 +367,7 @@ impl Default for Config {
             touchpad: Touchpad::default(),
             animations: Animations::default(),
             gestures: Gestures::default(),
+            floating_apps: Vec::new(),
         };
         let problems = config.apply(DEFAULT);
         debug_assert_eq!(problems, Vec::<String>::new());
@@ -410,6 +418,9 @@ impl Config {
         }
         if let Some(names) = file.ignore_keyboards {
             self.ignore_keyboards = names;
+        }
+        if let Some(names) = file.floating_apps {
+            self.floating_apps = names;
         }
         if let Some(startup) = file.startup {
             self.startup = startup;
@@ -525,6 +536,7 @@ impl RawGesture {
                 ActionName::Terminal => Some(Command::Terminal),
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
+                ActionName::Float => Some(Command::Float),
                 ActionName::Overview => Some(Command::Overview),
                 ActionName::Rotate => Some(Command::Rotate),
                 ActionName::RotationLock => Some(Command::RotationLock),

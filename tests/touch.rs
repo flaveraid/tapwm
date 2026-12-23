@@ -45,6 +45,16 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
 };
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
+};
+use wayland_protocols::xdg::foreign::zv1::client::{
+    zxdg_imported_v1::ZxdgImportedV1, zxdg_importer_v1::ZxdgImporterV1,
+};
+use wayland_protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2::{self, ZxdgExportedV2},
+    zxdg_exporter_v2::ZxdgExporterV2,
+};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::ext::data_control::v1::client::{
@@ -119,6 +129,8 @@ enum Kind {
     Window,
     /// A window with a text field.
     Writer,
+    /// A window that chooses its own size.
+    Dialog(Dialog),
     /// Shows 100 by 30 pixels of suggestions for a text field.
     InputMethod,
     /// A panel that shows workspaces.
@@ -138,6 +150,22 @@ enum Kind {
     /// No surface, does what desktop shells ask of a compositor.
     Shell,
 }
+
+/// What a dialog says about itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog {
+    /// 200 by 100 pixels, and it cannot be resized.
+    Fixed,
+    /// 200 by 100 pixels, and marked as a dialog.
+    Modal,
+    /// 200 by 100 pixels, with nothing but the name of its app.
+    Named,
+    /// 500 by 390 pixels. It belongs to the window of another program.
+    Portal,
+}
+
+/// Lets `Dialog::Portal` belong to the window that was exported last.
+static EXPORTED: Mutex<String> = Mutex::new(String::new());
 
 struct Client {
     log: Arc<Mutex<Log>>,
@@ -160,6 +188,9 @@ struct ClientState {
     lock: Option<ExtSessionLockV1>,
     lock_surface: Option<ExtSessionLockSurfaceV1>,
     kind: Kind,
+    dialogs: Option<XdgWmDialogV1>,
+    exporter: Option<ZxdgExporterV2>,
+    importer: Option<ZxdgImporterV1>,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
     shell: Shell,
@@ -266,6 +297,9 @@ fn run_client(
         lock: None,
         lock_surface: None,
         kind,
+        dialogs: None,
+        exporter: None,
+        importer: None,
         surface: None,
         layer: None,
         shell: Shell::default(),
@@ -281,11 +315,29 @@ fn run_client(
         state.lock = Some(lock);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
-    } else if let Kind::Window | Kind::Writer = kind {
+    } else if let Kind::Window | Kind::Writer | Kind::Dialog(_) = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
         toplevel.set_title(format!("{color:06x}"));
+        toplevel.set_app_id("org.example.App".into());
+        match kind {
+            Kind::Dialog(Dialog::Fixed) => {
+                toplevel.set_min_size(200, 100);
+                toplevel.set_max_size(200, 100);
+            }
+            Kind::Dialog(Dialog::Modal) => {
+                let dialogs = state.dialogs.as_ref().unwrap();
+                dialogs.get_xdg_dialog(&toplevel, &qh, ()).set_modal();
+            }
+            Kind::Dialog(Dialog::Portal) => {
+                let handle = EXPORTED.lock().unwrap().clone();
+                let importer = state.importer.as_ref().unwrap();
+                let parent = importer.import(handle, &qh, ());
+                parent.set_parent_of(&surface);
+            }
+            _ => {}
+        }
     } else {
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
@@ -350,6 +402,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
+            "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
+            "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
+            "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => {
@@ -514,7 +569,15 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
     ) {
         let mut log = state.log.lock().unwrap();
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => log.size = (width, height),
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                log.size = match state.kind {
+                    Kind::Dialog(kind) if (width, height) == (0, 0) => match kind {
+                        Dialog::Portal => (500, 390),
+                        _ => (200, 100),
+                    },
+                    _ => (width, height),
+                };
+            }
             xdg_toplevel::Event::Close => log.events.push("close".into()),
             _ => {}
         }
@@ -892,6 +955,26 @@ delegate_noop!(ClientState: ignore ZwpInputPopupSurfaceV2);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
+impl Dispatch<ZxdgExportedV2, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            *EXPORTED.lock().unwrap() = handle;
+        }
+    }
+}
+
+delegate_noop!(ClientState: XdgWmDialogV1);
+delegate_noop!(ClientState: XdgDialogV1);
+delegate_noop!(ClientState: ZxdgExporterV2);
+delegate_noop!(ClientState: ZxdgImporterV1);
+delegate_noop!(ClientState: ignore ZxdgImportedV1);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
@@ -2710,4 +2793,203 @@ fn apps_open_on_the_empty_screen_after_the_last_window() {
     rig.lift();
     rig.until("the first window", |rig| rig.all(RED));
     assert_eq!(rig.app.strip.items().count(), 2);
+}
+
+/// Open a dialog and wait until it is in the middle of the screen.
+fn open_dialog(rig: &mut Rig, color: u32, kind: Dialog) -> Client {
+    let dialog = Client::start_as(&rig.app, color, Kind::Dialog(kind));
+    rig.until("the dialog", |rig| {
+        rig.color_at(300, 200) == color && dialog.focused() && !rig.app.is_moving()
+    });
+    dialog
+}
+
+/// The columns from the first to the last pixel of a colour, and the rows. All are -1 if it
+/// is not there.
+fn place_of(rig: &mut Rig, color: u32) -> [i32; 4] {
+    let pixels = rig.pixels();
+    let at = pixels.iter().enumerate().filter(|(_, c)| **c == color);
+    let at: Vec<_> = at
+        .map(|(i, _)| (i as i32 % WIDTH, i as i32 / WIDTH))
+        .collect();
+    [
+        at.iter().map(|p| p.0).min().unwrap_or(-1),
+        at.iter().map(|p| p.0).max().unwrap_or(-1),
+        at.iter().map(|p| p.1).min().unwrap_or(-1),
+        at.iter().map(|p| p.1).max().unwrap_or(-1),
+    ]
+}
+
+#[test]
+fn dialogs_float_over_the_window_they_opened_from() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
+    assert_eq!(place_of(&mut rig, GREEN), [200, 399, 150, 249]);
+    assert_eq!(rig.color_at(100, 200), RED);
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
+    assert!(!red.focused());
+
+    // Touches go to what they land on, and take the keyboard along.
+    rig.down(0, 210.0, 170.0);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(dialog.events(), ["down 0 10 20", "up 0"]);
+    rig.down(0, 100.0, 200.0);
+    rig.up(0);
+    rig.until("the window below", |_| red.focused());
+    rig.settle();
+    assert_eq!(red.events(), ["down 0 100 200", "up 0"]);
+    assert_eq!(rig.color_at(300, 200), GREEN);
+    rig.down(0, 300.0, 200.0);
+    rig.up(0);
+    rig.until("the dialog again", |_| dialog.focused());
+
+    // It stays with its window.
+    rig.three_finger_drag(-100.0);
+    let right_edge = |rig: &mut Rig, color| place_of(rig, color)[1];
+    assert!(right_edge(&mut rig, RED) < WIDTH - 50);
+    assert_eq!(right_edge(&mut rig, GREEN), right_edge(&mut rig, RED) - 200);
+    rig.lift();
+    rig.until("the empty screen", |rig| rig.all(BACKGROUND));
+    let blue = rig.open(BLUE);
+    assert!(blue.focused());
+    rig.command(Command::FocusLeft);
+    rig.until("the dialog to come back", |rig| {
+        dialog.focused() && rig.color_at(300, 200) == GREEN
+    });
+    rig.settle();
+    assert_eq!(rig.app.strip.items().count(), 2);
+
+    rig.command(Command::CloseWindow);
+    rig.until("the dialog to be asked", |_| {
+        dialog.events().contains(&"close".to_string())
+    });
+    drop(dialog);
+    rig.until("the window without it", |rig| rig.all(RED) && red.focused());
+}
+
+#[test]
+fn a_dialog_can_belong_to_a_window_of_another_program() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    red.run(|client, qh| {
+        let surface = client.surface.as_ref().unwrap();
+        let exporter = client.exporter.as_ref().unwrap();
+        exporter.export_toplevel(surface, qh, ());
+    });
+    rig.until("the handle", |_| !EXPORTED.lock().unwrap().is_empty());
+    let _blue = rig.open(BLUE);
+
+    // It takes us to its window.
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::Portal);
+    assert_eq!(place_of(&mut rig, GREEN), [50, 549, 5, 394]);
+    assert_eq!(rig.color_at(10, 200), RED);
+
+    // It makes room for a panel, or an on-screen keyboard, and grows back.
+    let panel = Client::start_as(&rig.app, 0x0012_3456, Kind::Panel);
+    rig.until("less room", |rig| {
+        dialog.size() == (500, 324) && place_of(rig, GREEN) == [50, 549, 58, 381]
+    });
+    drop(panel);
+    rig.until("more room", |rig| {
+        dialog.size() == (500, 390) && place_of(rig, GREEN) == [50, 549, 5, 394]
+    });
+
+    // Without its window, it is over the next one.
+    drop(red);
+    rig.until("the other window", |rig| rig.color_at(10, 200) == BLUE);
+    assert_eq!(rig.color_at(300, 200), GREEN);
+}
+
+#[test]
+fn windows_float_if_they_say_so_or_the_user_does() {
+    let mut rig = Rig::new(1);
+    // On the empty screen as well, and then over what opens there.
+    let modal = open_dialog(&mut rig, GREEN, Dialog::Modal);
+    assert_eq!(rig.color_at(100, 200), BACKGROUND);
+    let red = Client::start(&rig.app, RED);
+    rig.until("a window below", |rig| {
+        rig.color_at(100, 200) == RED && !rig.app.is_moving()
+    });
+    assert_eq!(rig.color_at(300, 200), GREEN);
+    drop(modal);
+    rig.until("only the window", |rig| rig.all(RED) && red.focused());
+
+    // This one says nothing, so it goes on the strip.
+    let mut plain = Client::start_as(&rig.app, BLUE, Kind::Dialog(Dialog::Named));
+    rig.until("a normal window", |rig| rig.all(BLUE));
+    for _ in 0..2 {
+        rig.command(Command::Float);
+        rig.until("it to float", |rig| {
+            rig.color_at(100, 200) == RED && place_of(rig, BLUE) == [200, 399, 150, 249]
+        });
+        rig.settle();
+        assert!(plain.focused());
+        rig.command(Command::Float);
+        rig.until("it to stop", |rig| rig.all(BLUE) && plain.focused());
+        rig.settle();
+    }
+    plain.kill();
+    rig.until("only the window again", |rig| rig.all(RED));
+
+    rig.app.config.floating_apps = vec!["org.example.app".into()];
+    open_dialog(&mut rig, BLUE, Dialog::Named);
+}
+
+#[test]
+fn overview_shows_dialogs_over_their_window() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
+    let blue = rig.open(BLUE);
+    open_overview(&mut rig);
+    let row = HEIGHT / 2;
+    assert_eq!(windows_on(&mut rig, row, &colors), [RED, GREEN, RED, BLUE]);
+    let [left, right, top, bottom] = place_of(&mut rig, GREEN);
+    let (width, height) = (right - left, bottom - top);
+    assert!(
+        width < 100 && (width - 2 * height).abs() < 4,
+        "{width} {height}"
+    );
+    assert!(!blue.focused());
+
+    rig.down(0, f64::from(left + 5), f64::from(top + 5));
+    rig.up(0);
+    rig.until("the dialog", |rig| {
+        dialog.focused() && !rig.app.overview.is_showing()
+    });
+    rig.settle();
+    assert_eq!(place_of(&mut rig, GREEN), [200, 399, 150, 249]);
+}
+
+#[test]
+fn dialogs_open_and_close_gently() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.animate(
+        "[animations.window-open]
+        style = 'fade'
+        duration = 400
+        [animations.window-close]
+        style = 'fade'
+        duration = 400",
+    );
+    let mut dialog = Client::start_as(&rig.app, BLUE, Kind::Dialog(Dialog::Fixed));
+    let mut steps = Vec::new();
+    rig.until("the dialog", |rig| {
+        steps.push(mix(rig.color_at(300, 200))[2]);
+        steps.last() == Some(&100)
+    });
+    assert!(steps.is_sorted());
+    assert!(steps.iter().any(|part| (30..70).contains(part)));
+    dialog.kill();
+    steps.clear();
+    rig.until("it to go", |rig| {
+        steps.push(mix(rig.color_at(300, 200))[2]);
+        rig.all(RED) && !rig.app.is_moving()
+    });
+    assert!(steps.is_sorted_by(|a, b| a >= b));
+    assert!(steps.iter().any(|part| (30..70).contains(part)));
 }

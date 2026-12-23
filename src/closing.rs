@@ -90,13 +90,28 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
         let strip = &app.strip;
         self.pictures.retain(|(subject, _)| match subject {
             Subject::Window(window) => {
-                strip.old_look(window).is_some() || strip.closing().any(|(p, _)| p.item == window)
+                strip.old_look(window).is_some()
+                    || strip.closing().any(|(p, _)| p.item == window)
+                    || app.floats.is_closing(window)
             }
             Subject::Panel(panel) => app.panels.is_leaving(panel),
         });
         for placed in strip.drawn() {
             let window = placed.item;
             if strip.old_look(window).is_some() {
+                continue;
+            }
+            if let Some(surface) = window.wl_surface() {
+                let corner = Point::default() - window.geometry().loc;
+                let pieces = pieces(renderer, &surface, corner);
+                self.pictures
+                    .push((Subject::Window(window.clone()), pieces));
+            }
+        }
+        for float in app.visible_floats() {
+            let window = float.window;
+            // It may have been on the strip just now.
+            if strip.closing().any(|(p, _)| p.item == window) {
                 continue;
             }
             if let Some(surface) = window.wl_surface() {

@@ -52,9 +52,11 @@ impl App {
                 while let Some(parent) = get_parent(&root) {
                     root = parent;
                 }
-                self.strip
-                    .visible()
-                    .any(|placed| placed.item.wl_surface().as_deref() == Some(&root))
+                let on_strip = self.strip.visible().map(|placed| placed.item);
+                let floating = self.visible_floats().map(|float| float.window);
+                on_strip
+                    .chain(floating)
+                    .any(|window| window.wl_surface().as_deref() == Some(&root))
             });
         self.idle.notifier.set_is_inhibited(inhibited);
     }
