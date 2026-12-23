@@ -149,20 +149,21 @@ fn details(window: &Window, active: bool) -> Details {
 }
 
 impl App {
-    /// Bring panels up to date with the windows on the strip. This keeps count
+    /// Bring panels up to date with the open windows. This keeps count
     /// even when none are listening, so that a new one gets the full list at once.
     pub fn update_toplevels(&mut self) {
-        let strip = &self.strip;
+        let windows: Vec<_> = self.windows().cloned().collect();
+        let focused = self.focused_window().cloned();
         self.toplevels.entries.retain(|entry| {
-            let open = strip.items().any(|window| *window == entry.window);
+            let open = windows.contains(&entry.window);
             if !open {
                 entry.handles.iter().for_each(|handle| handle.closed());
                 self.toplevels.list.remove_toplevel(&entry.listed);
             }
             open
         });
-        for window in strip.items() {
-            let details = details(window, strip.focused() == Some(window));
+        for window in &windows {
+            let details = details(window, focused.as_ref() == Some(window));
             let entries = &mut self.toplevels.entries;
             if let Some(entry) = entries.iter_mut().find(|entry| entry.window == *window) {
                 if entry.details != details {
@@ -271,7 +272,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
                 app.go_to(&window);
             }
             handle::Request::Close => app.close_window(&window),
-            // Windows always fill their place, and cannot be minimized.
+            // Windows have their place, and cannot be minimized.
             _ => {}
         }
     }

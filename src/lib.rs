@@ -5,6 +5,8 @@ pub mod backend;
 mod capture;
 pub mod closing;
 pub mod config;
+pub mod floating;
+mod foreign;
 pub mod gesture;
 mod handlers;
 mod idle;

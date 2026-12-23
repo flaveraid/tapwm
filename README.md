@@ -5,6 +5,7 @@ A touch-first scrolling Wayland compositor for Linux tablets, written in Rust on
 
 Each window fills the screen, and windows sit side by side on a strip. Swipe left
 or right with three fingers to move along it, or up to put two of them side by side.
+Dialogs and password prompts float over the window that they belong to.
 
 ## Build
 
@@ -141,6 +142,7 @@ that need D-Bus, such as notifications.
 | Super+Return | Open a terminal |
 | Super+D | Open the launcher |
 | Super+S | Put two windows side by side, or undo it |
+| Super+F | Let the window float, or put it on the strip |
 | Super+K | Show or hide the on-screen keyboard |
 | Super+R | Turn the screen by a quarter, and keep it that way |
 | Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
@@ -165,6 +167,37 @@ The Super shortcuts also work on the on-screen keyboard: tap Super, then the oth
 When tapwm runs in a window, use Alt in place of Super. `tapwm --help` lists the
 command-line options.
 
+### Floating windows
+
+A window floats in the middle of the screen, at its own size, if its app says one of these
+about it:
+
+- It belongs to another window, as most dialogs do, and file pickers that apps open through the
+  [portal](#file-pickers-dark-mode-and-screen-sharing).
+- It is a dialog that has to be answered first.
+- It cannot be resized, like most password prompts.
+
+All others go on the strip. tapwm does not look at titles, and has no list of apps.
+
+A floating window stays with the window that it opened over: it moves along when you swipe,
+and is there again when you come back. It keeps clear of the on-screen keyboard, and
+shrinks if there is not enough room and its app allows that. Three fingers down close it, like
+any other window.
+
+Super+F changes a window by hand, and so does a gesture with the action `float`. If an app
+says none of the above, you can have all its windows float with its app ID:
+
+```toml
+floating-apps = ["org.gnome.Calculator"]
+```
+
+For each new window, the log has the app ID, what the app said, and why the window floats. After
+[starting from the login screen](#starting-from-the-login-screen), this shows it:
+
+```sh
+grep -a "New window\|Window changed" ~/.local/state/tapwm/tapwm.log
+```
+
 ## Settings
 
 Settings are in `~/.config/tapwm/config.toml`:
@@ -173,6 +206,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - whether the screen turns along with the tablet
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows
+- apps whose windows always [float](#floating-windows)
 - [animations](#animations)
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
 - commands to run when the keyboard is attached or detached
@@ -344,6 +378,7 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 | Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |
 | Workspace indicators | ext-workspace |
 | Bringing a window to the front | xdg-activation |
+| Dialogs | xdg-dialog, and xdg-foreign v1 and v2 for those of other programs |
 | Lock screen | ext-session-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |
@@ -482,6 +517,8 @@ To consider:
 | `src/config.rs` | The settings file |
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
+| `src/floating.rs` | Which windows float, and where they go |
+| `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | Where windows go when all are shown at once |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |

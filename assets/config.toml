@@ -64,6 +64,13 @@ event-command = ""
 
 # scale = 2    # normally chosen to suit the screen
 
+# Dialogs float over the window that they belong to, and so do windows that cannot be
+# resized, such as most password prompts. All others go on the strip. Some apps do not say
+# that a window is a dialog. To have all windows of an app float, list its app ID here. The
+# log gives that after "New window".
+# floating-apps = ["org.gnome.Calculator"]
+floating-apps = []
+
 # Width of the line between two windows, in logical pixels. With 0 there is no line, but
 # you can still drag the handle in the middle.
 separator-width = 2
@@ -164,6 +171,7 @@ curve = "ease-in-out"
 #              "focus-right"   go to the window on the right
 #              "close-window"
 #              "split"         put the window next to its neighbour, or back on its own
+#              "float"         let the window float over the others, or stop that
 #              "overview"      show all windows at once, or go back
 #              "rotate"        turn the screen by a quarter, and keep it that way
 #              "rotation-lock" keep the screen as it is, or let it turn with the tablet

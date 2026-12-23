@@ -203,8 +203,8 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.focus as f64 * self.stride()
     }
 
-    /// Left edge of a page, relative to the screen.
-    fn offset(&self, page: usize) -> f64 {
+    /// Left edge of a page, relative to the screen. The empty screen at the end counts.
+    pub fn offset(&self, page: usize) -> f64 {
         page as f64 * self.stride() - self.view
     }
 
@@ -246,6 +246,11 @@ impl<T: PartialEq + Clone> Strip<T> {
             }
         }
         pages
+    }
+
+    /// Which page a window is on.
+    pub fn page_of(&self, item: &T) -> Option<usize> {
+        self.find(item).map(|(index, _)| index)
     }
 
     /// Counts the empty screen at the end only while it shows.

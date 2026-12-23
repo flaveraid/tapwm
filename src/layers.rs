@@ -351,6 +351,10 @@ impl App {
         let origin = find_popup_root_surface(popup)
             .ok()
             .and_then(|root| {
+                let float = self.window_for(&root).and_then(|w| self.float_place(w));
+                if let Some(place) = float {
+                    return Some(place.loc.to_i32_round());
+                }
                 let window = self
                     .strip
                     .placed()
