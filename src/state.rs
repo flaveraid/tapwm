@@ -632,6 +632,10 @@ impl App {
     pub fn move_focus(&mut self, step: isize) {
         let now = self.now();
         self.strip.move_focus(step, now);
+        if self.overview.is_open() && self.strip.focused().is_none() {
+            // It only shows windows.
+            self.strip.move_focus(-1, now);
+        }
         self.needs_redraw = true;
     }
 

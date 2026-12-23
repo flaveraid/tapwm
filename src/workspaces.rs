@@ -2,7 +2,8 @@
 //! switch (the ext-workspace protocol).
 //!
 //! tapwm has one strip and no workspaces. But what an indicator for them shows, a row of
-//! dots with one lit, is just what is useful here, so each screenful counts as one.
+//! dots with one lit, is just what is useful here, so each screenful counts as one,
+//! and so does the empty screen after the last window while it shows.
 
 use smithay::reexports::{
     wayland_protocols::ext::workspace::v1::server::{
@@ -109,8 +110,7 @@ impl Listener {
 impl App {
     /// Bring panels up to date with the strip.
     pub fn update_workspaces(&mut self) {
-        // An empty strip still fills the screen.
-        let count = self.strip.page_count().max(1);
+        let count = self.strip.page_count();
         let active = self.strip.focused_page();
         let workspaces = &mut self.workspaces;
         if (count, active) == (workspaces.count, workspaces.active) {

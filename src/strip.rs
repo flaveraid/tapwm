@@ -123,6 +123,7 @@ struct Rearranging<T> {
 #[derive(Debug)]
 pub struct Strip<T> {
     pages: Vec<Page<T>>,
+    /// The page to show. One past the last is an empty screen, for the next window.
     focus: usize,
     /// Scroll position in logical pixels. 0 shows the first page.
     view: f64,
@@ -247,8 +248,9 @@ impl<T: PartialEq + Clone> Strip<T> {
         pages
     }
 
+    /// Counts the empty screen at the end only while it shows.
     pub fn page_count(&self) -> usize {
-        self.pages.len()
+        self.pages.len().max(self.focus + 1)
     }
 
     /// Which page has focus.
@@ -258,7 +260,7 @@ impl<T: PartialEq + Clone> Strip<T> {
 
     /// Go to a page.
     pub fn focus_page(&mut self, page: usize, now: Duration) {
-        if page < self.pages.len() {
+        if page <= self.pages.len() {
             self.focus = page;
             self.follow_focus(now);
         }
@@ -486,7 +488,8 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.view = self.target();
     }
 
-    /// Insert a window to the right of the focused page and move to it.
+    /// Insert a window to the right of the focused page and move to it, or put it on the
+    /// empty screen if that is showing.
     pub fn insert(&mut self, item: T, now: Duration) {
         // It comes in where a closed one may be going out.
         self.closing.clear();
@@ -495,7 +498,9 @@ impl<T: PartialEq + Clone> Strip<T> {
             self.pages.push(Page::single(item));
             return;
         }
-        self.focus += 1;
+        if self.focus < self.pages.len() {
+            self.focus += 1;
+        }
         self.pages.insert(self.focus, Page::single(item));
         self.follow_focus(now);
     }
@@ -643,26 +648,21 @@ impl<T: PartialEq + Clone> Strip<T> {
         true
     }
 
-    /// Move focus by `step` windows, stopping at the ends.
+    /// Move focus by `step` windows, stopping at the first one and at the empty screen
+    /// after the last.
     pub fn move_focus(&mut self, step: isize, now: Duration) {
-        let Some(page) = self.pages.get(self.focus) else {
-            return;
-        };
-        let before: usize = self.pages[..self.focus]
-            .iter()
-            .map(|page| page.windows.len())
-            .sum();
-        let wanted = (before + page.active)
-            .saturating_add_signed(step)
-            .min(self.items().count() - 1);
-        let mut first = 0;
+        let before = self.pages.iter().take(self.focus);
+        let before: usize = before.map(|page| page.windows.len()).sum();
+        let active = self.pages.get(self.focus).map_or(0, |page| page.active);
+        let mut wanted = (before + active).saturating_add_signed(step);
+        self.focus = self.pages.len();
         for (index, page) in self.pages.iter_mut().enumerate() {
-            if wanted < first + page.windows.len() {
-                page.active = wanted - first;
+            if wanted < page.windows.len() {
+                page.active = wanted;
                 self.focus = index;
                 break;
             }
-            first += page.windows.len();
+            wanted -= page.windows.len();
         }
         self.settle(0.0, now);
     }
@@ -712,7 +712,7 @@ impl<T: PartialEq + Clone> Strip<T> {
         let Motion::Dragging { origin } = self.motion else {
             return;
         };
-        let end = self.pages.len().saturating_sub(1) as f64 * self.stride();
+        let end = self.pages.len() as f64 * self.stride();
         let wanted = origin - dx;
         let inside = wanted.clamp(0.0, end);
         self.view = inside + (wanted - inside) * RUBBER_BAND;
@@ -733,10 +733,7 @@ impl<T: PartialEq + Clone> Strip<T> {
         } else {
             0
         };
-        self.focus = self
-            .focus
-            .saturating_add_signed(step)
-            .min(self.pages.len().saturating_sub(1));
+        self.focus = self.focus.saturating_add_signed(step).min(self.pages.len());
         self.settle(-velocity, now);
     }
 
@@ -916,12 +913,61 @@ mod tests {
     #[test]
     fn ends_resist_and_spring_back() {
         let mut s = strip(2);
+        s.move_focus(1, T0);
+        settle(&mut s);
         s.drag_begin();
         s.drag_to(-500.0);
-        assert_eq!(s.offset(1), -150.0);
+        assert_eq!(s.offset(2), -150.0);
         s.drag_end(-4000.0, T0);
         settle(&mut s);
-        assert_eq!(on_screen(&s), [(1, 0.0)]);
+        assert_eq!(s.offset(2), 0.0);
+
+        s.move_focus(-2, T0);
+        settle(&mut s);
+        s.drag_begin();
+        s.drag_to(500.0);
+        assert_eq!(s.offset(0), 150.0);
+        s.drag_end(4000.0, T0);
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(0, 0.0)]);
+    }
+
+    #[test]
+    fn there_is_an_empty_screen_after_the_last_window() {
+        let mut s = strip(2);
+        let swipe = |s: &mut Strip<u32>, dx: f64| {
+            s.drag_begin();
+            s.drag_to(dx);
+            s.drag_end(0.0, T0);
+            settle(s);
+        };
+        swipe(&mut s, -500.0);
+        assert_eq!((on_screen(&s), s.focused()), (vec![], None));
+        assert_eq!((s.page_count(), s.focused_page()), (3, 2));
+        assert!(!s.toggle_split(T0));
+        // Only one, and it is gone after leaving it.
+        swipe(&mut s, -500.0);
+        assert_eq!(s.focused_page(), 2);
+        swipe(&mut s, 500.0);
+        assert_eq!((on_screen(&s), s.page_count()), (vec![(1, 0.0)], 2));
+
+        // It stays while others close, and a new window goes there without sliding.
+        s.move_focus(1, T0);
+        settle(&mut s);
+        s.remove(&0, T0);
+        assert_eq!(on_screen(&s), []);
+        s.insert(7, T0);
+        assert_eq!(on_screen(&s), [(7, 0.0)]);
+        assert_eq!(s.items().collect::<Vec<_>>(), [&1, &7]);
+
+        s.move_focus(1, T0);
+        settle(&mut s);
+        s.remove(&1, T0);
+        s.remove(&7, T0);
+        assert_eq!((s.page_count(), s.focused_page()), (1, 0));
+        s.insert(8, T0);
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(8, 0.0)]);
     }
 
     #[test]
@@ -1254,7 +1300,11 @@ mod tests {
         assert_eq!(s.focused(), Some(&1));
         s.move_focus(1, T0);
         assert_eq!(s.focused(), Some(&2));
+        // Then the empty screen, and no further.
         s.move_focus(1, T0);
+        s.move_focus(1, T0);
+        assert_eq!(s.focused(), None);
+        s.move_focus(-1, T0);
         assert_eq!(s.focused(), Some(&2));
     }
 

@@ -153,6 +153,9 @@ Three and four finger swipes work the same on a touchpad. Swipes from an edge ne
 touchscreen, so with a touchpad use Super+Tab for the overview. A four-finger tap on a
 touchpad has to last about a fifth of a second.
 
+Move on past the last window for an empty screen. The next window opens there, and it goes away
+when you move back.
+
 In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
 beside the windows, or another swipe from the left edge, goes back. The left and right
 arrow keys choose a window, and Return or Escape goes to it.
@@ -250,7 +253,7 @@ seconds, `swaylock` takes over, so that you can still unlock it.
 
 The shells do not know tapwm by name, so they leave out what they only offer for
 compositors that they do know. What they call workspaces are the screenfuls on the strip here: one mark
-for each, and a tap on it goes there. Dux reports that background blur is not supported,
+for each, and a tap on it goes there. The empty screen after the last window has one while it shows. Dux reports that background blur is not supported,
 which only means that see-through panels do not blur what is behind them.
 
 `dms systemd enable` only knows a few compositors, and you do not need it with the

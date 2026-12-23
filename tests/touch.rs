@@ -2685,3 +2685,28 @@ fn old_picture_fades_when_the_screen_turns() {
         assert_eq!(rig.color_at(300, 200), BLUE);
     }
 }
+
+#[test]
+fn apps_open_on_the_empty_screen_after_the_last_window() {
+    let mut rig = Rig::new(1);
+    let panel = Client::start_as(&rig.app, 0, Kind::Indicators);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    rig.three_finger_drag(-200.0);
+    rig.lift();
+    rig.until("the empty screen", |rig| rig.all(BACKGROUND));
+    rig.until("the keyboard to be free", |_| !red.focused());
+    rig.until("the indicator", |_| {
+        panel.events().last().is_some_and(|e| e == "1 2*")
+    });
+    // There is nothing to close or to split.
+    rig.command(Command::CloseWindow);
+    rig.command(Command::Split);
+
+    let green = rig.open(GREEN);
+    rig.until("focus", |_| green.focused());
+    rig.three_finger_drag(200.0);
+    rig.lift();
+    rig.until("the first window", |rig| rig.all(RED));
+    assert_eq!(rig.app.strip.items().count(), 2);
+}
