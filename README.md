@@ -190,11 +190,18 @@ startup = ["mako"]
 event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 ```
 
-## Not there yet
+## Roadmap
 
-- Locking the screen
+Next:
+
+- Lock screen, through a separate program such as swaylock
+
+Later, in no particular order:
+
+- Screen rotation
 - Suggestion pop-ups from input methods
-- Screen rotation, external monitors, and X11 apps
+- External monitors
+- X11 apps
 
 ## Code
 
@@ -204,6 +211,7 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 | `src/config.rs` | The settings file |
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
+| `src/closing.rs` | Pictures of closed windows, so that they can slide away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/toplevels.rs` | The window list for panels |

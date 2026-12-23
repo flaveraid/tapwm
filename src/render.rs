@@ -10,10 +10,11 @@ use smithay::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::{SolidColorBuffer, SolidColorRenderElement},
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                texture::TextureRenderElement,
                 utils::CropRenderElement,
                 AsRenderElements, Kind,
             },
-            Color32F, ImportAll, ImportMem, Renderer,
+            Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
         },
     },
     desktop::{PopupManager, Window},
@@ -24,6 +25,7 @@ use smithay::{
 };
 
 use crate::{
+    closing::{KeepTexture, Pictures},
     layers::{ABOVE, BELOW},
     state::App,
     strip::Placed,
@@ -38,16 +40,22 @@ render_elements! {
     Surface = WaylandSurfaceRenderElement<R>,
     Window = CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
+    Closed = CropRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     Handle = SolidColorRenderElement,
 }
 
 /// Everything on screen, topmost first.
 ///
 /// `own_pointer` is false when the host desktop already draws the pointer.
-pub fn elements<R>(app: &App, renderer: &mut R, own_pointer: bool) -> Vec<Drawable<R>>
+pub fn elements<R>(
+    app: &App,
+    renderer: &mut R,
+    pictures: &mut Pictures<R::TextureId>,
+    own_pointer: bool,
+) -> Vec<Drawable<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
-    R::TextureId: Clone + Send + 'static,
+    R: Renderer + ImportAll + ImportMem + KeepTexture,
+    R::TextureId: Texture + Clone + Send + 'static,
 {
     let Some(output) = &app.output else {
         return Vec::new();
@@ -64,6 +72,23 @@ where
     for placed in app.strip.visible() {
         menus(app, renderer, scale, &placed, &mut elements);
     }
+    // A closed window slides out above the one that takes its place, but one that
+    // shared the page stays below, so that its neighbour can grow over it.
+    let growing = app.strip.growing();
+    let closed = |elements: &mut Vec<Drawable<R>>, renderer: &R| {
+        for placed in app.strip.closing() {
+            let slot = app.slot(&placed);
+            let pieces = pictures.elements(renderer, placed.item, slot.loc, scale);
+            let slot = slot.to_physical_precise_round(scale);
+            let pieces = pieces
+                .into_iter()
+                .filter_map(|piece| CropRenderElement::from_element(piece, scale, slot));
+            elements.extend(pieces.map(Drawable::Closed));
+        }
+    };
+    if growing.is_none() {
+        closed(&mut elements, renderer);
+    }
     for x in app.strip.separators() {
         elements.extend(separator_handle(app, scale, x).map(Drawable::from));
     }
@@ -73,7 +98,10 @@ where
             elements.push(solid(&app.separator.line, corner, scale).into());
         }
     }
-    for placed in app.strip.visible() {
+    for mut placed in app.strip.visible() {
+        if let Some((_, x)) = growing.filter(|(window, _)| *window == placed.item) {
+            placed.x = x;
+        }
         let Some(surface) = placed.item.wl_surface() else {
             continue;
         };
@@ -94,7 +122,11 @@ where
             .map(Drawable::Window),
         );
     }
+    if growing.is_some() {
+        closed(&mut elements, renderer);
+    }
     layers(&mut elements, renderer, &BELOW);
+    pictures.update(app, renderer);
     elements
 }
 

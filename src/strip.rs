@@ -70,6 +70,22 @@ pub struct Placed<'a, T> {
     pub width: i32,
 }
 
+/// Room made by a window in a pair is kept for its neighbour this long, for an
+/// app that takes its time to grow.
+const GROW_TIME: Duration = Duration::from_millis(400);
+
+/// A window that is gone but still showing, until something takes its place.
+#[derive(Debug)]
+struct Closing<T> {
+    item: T,
+    /// Left edge on the strip, where 0 is the first page.
+    x: f64,
+    width: f64,
+    /// The other window on its page, which has to grow, where that was, and
+    /// when to stop waiting for it.
+    neighbour: Option<(T, f64, Duration)>,
+}
+
 /// Pages in left-to-right order plus the current scroll position.
 #[derive(Debug)]
 pub struct Strip<T> {
@@ -80,9 +96,10 @@ pub struct Strip<T> {
     motion: Motion,
     width: f64,
     gap: f64,
+    closing: Vec<Closing<T>>,
 }
 
-impl<T: PartialEq> Strip<T> {
+impl<T: PartialEq + Clone> Strip<T> {
     pub fn new(width: i32, gap: i32) -> Self {
         Self {
             pages: Vec::new(),
@@ -91,6 +108,7 @@ impl<T: PartialEq> Strip<T> {
             motion: Motion::Idle,
             width: width.into(),
             gap: gap.into(),
+            closing: Vec::new(),
         }
     }
 
@@ -111,6 +129,11 @@ impl<T: PartialEq> Strip<T> {
     /// Whether the view is still moving on its own.
     pub fn is_settling(&self) -> bool {
         matches!(self.motion, Motion::Settling { .. })
+    }
+
+    /// Whether the next frame will differ even if nothing else happens.
+    pub fn is_moving(&self) -> bool {
+        self.is_settling() || self.growing().is_some()
     }
 
     /// Distance between the left edges of neighbouring pages.
@@ -163,6 +186,7 @@ impl<T: PartialEq> Strip<T> {
 
     /// Change the space between windows. Those on screen stay where they are.
     pub fn set_gap(&mut self, gap: i32) {
+        self.closing.clear();
         let before = self.target();
         self.gap = gap.into();
         let moved = self.target() - before;
@@ -186,6 +210,28 @@ impl<T: PartialEq> Strip<T> {
                 inner.into_iter().chain(outer)
             })
             .filter(|x| *x > -self.gap && *x < self.width)
+    }
+
+    /// Closed windows that are still showing.
+    pub fn closing(&self) -> impl Iterator<Item = Placed<'_, T>> {
+        self.closing.iter().map(|closing| Placed {
+            item: &closing.item,
+            x: closing.x - self.view,
+            width: closing.width.max(1.0) as i32,
+        })
+    }
+
+    /// The window that has to grow into the room of a closed one, and its left
+    /// edge until it has done so.
+    pub fn growing(&self) -> Option<(&T, f64)> {
+        let mut neighbours = self.closing.iter().filter_map(|c| c.neighbour.as_ref());
+        let (item, x, _) = neighbours.next()?;
+        Some((item, x - self.view))
+    }
+
+    /// The growing window has reached its new size.
+    pub fn grown(&mut self) {
+        self.closing.retain(|closing| closing.neighbour.is_none());
     }
 
     /// Centres of the separators between windows that share a page, for pages
@@ -221,12 +267,15 @@ impl<T: PartialEq> Strip<T> {
             return;
         }
         self.width = width.into();
+        self.closing.clear();
         self.motion = Motion::Idle;
         self.view = self.target();
     }
 
     /// Insert a window to the right of the focused page and move to it.
     pub fn insert(&mut self, item: T, now: Duration) {
+        // It comes in where a closed one may be going out.
+        self.closing.clear();
         if self.pages.is_empty() {
             self.pages.push(Page::single(item));
             return;
@@ -243,18 +292,47 @@ impl<T: PartialEq> Strip<T> {
         let Some((index, side)) = self.find(item) else {
             return false;
         };
+        let start = index as f64 * self.stride();
+        let left = self.left_width(&self.pages[index]);
+        let right = start + left + self.gap;
         let page = &mut self.pages[index];
-        page.windows.remove(side);
+        let item = page.windows.remove(side);
         page.active = 0;
         page.share = 0.5;
-        if !page.windows.is_empty() {
+        if let Some(other) = page.windows.first() {
+            if index == self.focus {
+                let (x, width, other_x) = match side {
+                    0 => (start, left, right),
+                    _ => (right, self.width - self.gap - left, start),
+                };
+                self.closing.push(Closing {
+                    item,
+                    x,
+                    width,
+                    neighbour: Some((other.clone(), other_x, now + GROW_TIME)),
+                });
+            }
             return true;
         }
         self.pages.remove(index);
         if index < self.focus {
             self.pages_shifted(-1);
-        } else if index == self.focus && index > 0 {
-            self.focus -= 1;
+        } else if index == self.focus {
+            // It leaves together with whatever slides in: to the right for the
+            // window on the left, or to the left if there is none.
+            let mut x = start;
+            if index > 0 {
+                self.focus -= 1;
+            } else if !self.is_dragging() {
+                x -= self.stride();
+                self.view -= self.stride();
+            }
+            self.closing.push(Closing {
+                item,
+                x,
+                width: self.width,
+                neighbour: None,
+            });
             self.follow_focus(now);
         }
         true
@@ -266,6 +344,9 @@ impl<T: PartialEq> Strip<T> {
         let distance = by as f64 * self.stride();
         self.focus = self.focus.saturating_add_signed(by);
         self.view += distance;
+        for closing in &mut self.closing {
+            closing.x += distance;
+        }
         if let Motion::Dragging { origin } = &mut self.motion {
             *origin += distance;
         }
@@ -438,6 +519,10 @@ impl<T: PartialEq> Strip<T> {
 
     /// Advance the animation to `now`.
     pub fn tick(&mut self, now: Duration) {
+        self.closing.retain(|closing| match closing.neighbour {
+            Some((_, _, until)) => now < until,
+            None => true,
+        });
         let Motion::Settling {
             distance,
             velocity,
@@ -454,6 +539,7 @@ impl<T: PartialEq> Strip<T> {
         if position.abs() < 0.5 && speed.abs() < 10.0 {
             self.view = self.target();
             self.motion = Motion::Idle;
+            self.closing.retain(|closing| closing.neighbour.is_some());
         } else {
             self.view = self.target() + position;
         }
@@ -581,6 +667,7 @@ mod tests {
         s.move_focus(-1, T0);
         settle(&mut s);
         s.remove(&0, T0);
+        settle(&mut s);
         assert_eq!(on_screen(&s), [(1, 0.0)]);
     }
 
@@ -693,6 +780,64 @@ mod tests {
         s.drag_begin();
         s.drag_to(-600.0);
         assert_eq!(s.gaps().collect::<Vec<_>>(), [400.0]);
+    }
+
+    fn closing(s: &Strip<u32>) -> Vec<(u32, f64)> {
+        s.closing().map(|p| (*p.item, p.x)).collect()
+    }
+
+    #[test]
+    fn closed_window_leaves_together_with_the_one_that_comes_in() {
+        // The window on the left comes in, so it goes to the right.
+        let mut s = strip(2);
+        s.remove(&1, T0);
+        assert_eq!(closing(&s), [(1, 0.0)]);
+        s.tick(T0 + Duration::from_millis(100));
+        let (x, coming) = (closing(&s)[0].1, on_screen(&s));
+        assert!(x > 100.0);
+        assert_eq!(coming, [(0, x - 1020.0)]);
+        settle(&mut s);
+        assert_eq!(closing(&s), []);
+
+        // There is none on the left, so the next one comes in from the right.
+        let mut s = strip(2);
+        s.move_focus(-1, T0);
+        settle(&mut s);
+        s.remove(&0, T0);
+        assert_eq!(closing(&s), [(0, 0.0)]);
+        s.tick(T0 + Duration::from_millis(100));
+        let x = closing(&s)[0].1;
+        assert!(x < -100.0);
+        assert_eq!(on_screen(&s), [(1, x + 1020.0)]);
+        settle(&mut s);
+        assert_eq!(closing(&s), []);
+        assert_eq!(on_screen(&s), [(1, 0.0)]);
+
+        // The last one slides away on its own, and a new window ends that.
+        s.remove(&1, T0);
+        assert_eq!(closing(&s), [(1, 0.0)]);
+        s.insert(5, T0);
+        assert_eq!(closing(&s), []);
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(5, 0.0)]);
+    }
+
+    #[test]
+    fn closed_half_stays_until_the_other_has_grown() {
+        for closed in [0, 1] {
+            let mut s = strip(2);
+            s.toggle_split();
+            s.remove(&closed, T0);
+            let x = |item| if item == 0 { 0.0 } else { 510.0 };
+            assert_eq!(closing(&s), [(closed, x(closed))]);
+            let other = 1 - closed;
+            assert_eq!(s.growing(), Some((&other, x(other))));
+            assert!(s.is_moving());
+            assert_eq!(widths(&s), [(other, 0.0, 1000)]);
+            s.tick(T0 + GROW_TIME);
+            assert!(!s.is_moving());
+            assert_eq!(closing(&s), []);
+        }
     }
 
     #[test]

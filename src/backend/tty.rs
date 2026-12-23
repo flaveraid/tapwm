@@ -20,7 +20,10 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{gles::GlesRenderer, ImportDma},
+        renderer::{
+            gles::{GlesRenderer, GlesTexture},
+            ImportDma,
+        },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev,
     },
@@ -44,6 +47,7 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
+    closing::Pictures,
     config::{RightClick, Touchpad},
     render::{self, Drawable},
     state::App,
@@ -57,6 +61,7 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
 pub struct Tty {
     pub session: LibSeatSession,
     pub renderer: GlesRenderer,
+    pictures: Pictures<GlesTexture>,
     // Dropped before the manager so the screen is released in order.
     screen: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
@@ -151,6 +156,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Tty(Box::new(Tty {
         session,
         renderer,
+        pictures: Pictures::default(),
         screen,
         manager,
         libinput,
@@ -482,7 +488,7 @@ impl Tty {
         if !self.active {
             return Ok(false);
         }
-        let elements = render::elements(app, &mut self.renderer, true);
+        let elements = render::elements(app, &mut self.renderer, &mut self.pictures, true);
         let frame = self
             .screen
             .render_frame(

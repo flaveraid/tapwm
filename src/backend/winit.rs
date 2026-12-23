@@ -5,7 +5,11 @@ use std::error::Error;
 use smithay::{
     backend::{
         egl::EGLDevice,
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
+        renderer::{
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
+            ImportDma,
+        },
         winit::{self as smithay_winit, WinitEvent, WinitGraphicsBackend},
     },
     input::pointer::CursorImageStatus,
@@ -18,12 +22,14 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
+    closing::Pictures,
     render,
     state::{virtual_output, App},
 };
 
 pub struct Winit {
     pub graphics: WinitGraphicsBackend<GlesRenderer>,
+    pictures: Pictures<GlesTexture>,
     damage: OutputDamageTracker,
     /// The whole window has to be repainted, for example after a resize.
     repaint: bool,
@@ -55,6 +61,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
 
     app.backend = Some(Backend::Winit(Box::new(Winit {
         graphics,
+        pictures: Pictures::default(),
         damage,
         repaint: true,
     })));
@@ -117,7 +124,7 @@ impl Winit {
         };
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
-            let elements = render::elements(app, renderer, false);
+            let elements = render::elements(app, renderer, &mut self.pictures, false);
             self.damage
                 .render_output(renderer, &mut target, age, &elements, render::BACKGROUND)?
                 .damage

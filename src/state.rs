@@ -521,7 +521,7 @@ impl App {
     }
 
     fn draw_if_needed(&mut self) {
-        if self.frame_pending || !(self.needs_redraw || self.strip.is_settling()) {
+        if self.frame_pending || !(self.needs_redraw || self.strip.is_moving()) {
             return;
         }
         // Taken out so the backend can borrow the rest of the state.
@@ -531,6 +531,9 @@ impl App {
         self.needs_redraw = false;
         let now = self.now();
         self.strip.tick(now);
+        if self.strip.growing().is_some_and(|(w, _)| has_caught_up(w)) {
+            self.strip.grown();
+        }
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);

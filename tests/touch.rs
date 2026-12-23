@@ -926,6 +926,61 @@ fn windows_make_room_for_a_panel() {
 }
 
 #[test]
+fn closed_window_slides_away_without_leaving_a_hole() {
+    // The left neighbour comes in, or for the first window the right one.
+    for first in [false, true] {
+        let mut rig = Rig::new(1);
+        let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+        let red = rig.open(RED);
+        let green = rig.open(GREEN);
+        rig.settle();
+        let (mut closed, order) = if first {
+            rig.app.move_focus(-1);
+            rig.settle();
+            (red, [RED, GREEN])
+        } else {
+            (green, [RED, GREEN])
+        };
+        // As abrupt as it gets: the app is gone at once.
+        closed.kill();
+        let mut both = 0;
+        rig.until("the other window", |rig| {
+            let mut colors = rig.colors();
+            // The line between two windows shows what is behind it.
+            colors.retain(|color| *color != BLUE);
+            let half = rig.row().iter().filter(|c| **c == BLUE).count();
+            assert!(half <= 4, "{half} pixels of wallpaper, first: {first}");
+            both += usize::from(colors == order);
+            rig.app.strip.items().count() == 1 && !rig.app.strip.is_moving()
+        });
+        assert!(both > 3, "only {both} frames with both windows");
+    }
+}
+
+#[test]
+fn closing_one_of_two_leaves_no_hole() {
+    for close_left in [false, true] {
+        let mut rig = Rig::new(1);
+        let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+        let mut red = rig.open(RED);
+        let mut green = rig.open(GREEN);
+        rig.three_finger_swipe_up();
+        rig.until("the split", |_| {
+            red.size().0 == 299 && green.size().0 == 299
+        });
+        rig.settle();
+        let left = if close_left { &mut green } else { &mut red };
+        let left_size = left.log.clone();
+        if close_left { &mut red } else { &mut green }.kill();
+        rig.until("the whole screen", |rig| {
+            let hole = rig.row().iter().filter(|c| **c == BLUE).count();
+            assert!(hole <= 4, "{hole} pixels of wallpaper");
+            rig.colors().len() == 1 && left_size.lock().unwrap().size.0 == WIDTH
+        });
+    }
+}
+
+#[test]
 fn app_crash_during_a_swipe_is_survived() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -955,7 +1010,7 @@ fn closing_every_window_leaves_an_empty_screen() {
         rig.app.strip.items().next().is_none()
     });
     rig.settle();
-    assert!(!rig.colors().contains(&RED));
+    rig.until("it to slide away", |rig| !rig.colors().contains(&RED));
     rig.three_finger_drag(300.0);
     rig.lift();
     rig.open(GREEN);

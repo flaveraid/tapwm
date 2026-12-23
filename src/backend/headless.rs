@@ -7,7 +7,9 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            damage::OutputDamageTracker, pixman::PixmanRenderer, Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            pixman::{PixmanRenderer, PixmanTexture},
+            Bind, ExportMem, Offscreen,
         },
     },
     output::Mode,
@@ -17,12 +19,14 @@ use smithay::{
 
 use super::Backend;
 use crate::{
+    closing::Pictures,
     render,
     state::{virtual_output, App},
 };
 
 pub struct Headless {
     renderer: PixmanRenderer,
+    pictures: Pictures<PixmanTexture>,
     image: Image<'static, 'static>,
     damage: OutputDamageTracker,
     size: (i32, i32),
@@ -39,6 +43,7 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
     let output = app.output.as_ref().ok_or("no output")?;
     app.backend = Some(Backend::Headless(Box::new(Headless {
         renderer,
+        pictures: Pictures::default(),
         image,
         damage: OutputDamageTracker::from_output(output),
         size,
@@ -48,7 +53,7 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
 
 impl Headless {
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let elements = render::elements(app, &mut self.renderer, true);
+        let elements = render::elements(app, &mut self.renderer, &mut self.pictures, true);
         let mut target = self.renderer.bind(&mut self.image)?;
         self.damage.render_output(
             &mut self.renderer,
