@@ -257,6 +257,18 @@ output_path = "~/.config/tapboard/colors.toml"
 In Dux, change the wallpaper or the theme once to have it write the colors. With one of its own
 themes instead of the wallpaper's colors, tapwm and the keyboard get the colors of that theme.
 
+If the color files do not appear, run matugen by hand. This makes everything blue, until the next
+change of wallpaper, and says what is wrong if it cannot:
+
+```sh
+matugen color hex "#3060c0" -m dark
+```
+
+- If a template "doesn't exist", copy the templates as above. While one is missing, Dux may fail to
+  write any colors.
+- If this works and Dux still does not write them, turn on "Run user templates" under "Matugen
+  templates" in the theme settings of Dux.
+
 Noctalia does not need matugen. Copy the templates to `~/.config/noctalia/templates/` and put the
 same four settings, with that directory in `input_path`, in `~/.config/noctalia/templates.toml`.
 The tables are called `[theme.templates.user.tapwm]` and `[theme.templates.user.tapboard]` there.
