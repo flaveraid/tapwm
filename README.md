@@ -232,9 +232,17 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 ## Roadmap
 
-In no particular order:
+For full desktop shells such as Noctalia and Dux (formerly Dank Material Shell):
 
 - Turning off the screen when the tablet is idle
+- Screenshots and screen capture, which Noctalia also uses to blur its lock screen
+- Clipboard history
+- Display settings and night light
+- Workspace indicators. tapwm has one strip of windows and no workspaces, so what these
+  should show is still open.
+
+Also, in no particular order:
+
 - Screen rotation
 - Suggestion pop-ups from input methods
 - External monitors
