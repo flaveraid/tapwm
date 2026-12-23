@@ -2,7 +2,7 @@
 # wallpaper" in tapwm's README. The result goes to ~/.config/tapwm/colors.toml.
 [colors]
 background = "{{colors.surface_container_lowest.default.hex}}"
-line = "{{colors.outline_variant.default.hex}}"
-handle = "{{colors.outline.default.hex}}"
-handle-held = "{{colors.primary.default.hex}}"
+line = "{{colors.inverse_primary.default.hex}}"
+handle = "{{colors.primary.default.hex}}"
+handle-held = "{{colors.on_primary_container.default.hex}}"
 frame = "{{colors.primary.default.hex}}"
