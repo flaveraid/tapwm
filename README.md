@@ -469,6 +469,11 @@ In no particular order:
   keyboard take their colors from the wallpaper. For this, tapwm needs settings for its colors,
   and the keyboard has to notice when its settings change
 
+To consider:
+
+- An app with a graphical interface for the settings of tapwm and tapboard
+- tap-shell, a desktop shell made for touch to go with tapwm
+
 ## Code
 
 | File | What it does |
