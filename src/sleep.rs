@@ -35,6 +35,10 @@ pub struct Sleep {
 }
 
 impl Sleep {
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
     /// A device that connects now was probably there all along.
     pub fn is_reconnecting(&self) -> bool {
         self.asleep || self.woke.is_some_and(|at| at.elapsed() < RECONNECT_TIME)
@@ -128,6 +132,9 @@ impl App {
         }
         // logind may take a while to put the tablet to sleep, or be set up not to.
         self.switch_screen(!closed);
+        if !closed {
+            self.check_keyboards_after_sleep();
+        }
     }
 
     /// Run after every batch of events. Lets the tablet sleep once nothing shows.
@@ -145,6 +152,7 @@ impl App {
         if !lid_closed {
             // The lid may have been opened while nothing was there to notice it.
             self.switch_screen(true);
+            self.check_keyboards_after_sleep();
         }
         self.notify_activity();
         self.needs_redraw = true;

@@ -320,6 +320,7 @@ impl App {
     }
 
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.settle_keyboard_doubt();
         if self.wake_screen() {
             return;
         }

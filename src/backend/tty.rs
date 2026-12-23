@@ -451,9 +451,7 @@ impl App {
         }
         self.keyboard_removed(device.sysname());
         if device.switch_has_switch(Switch::TabletMode) == Ok(true) {
-            // The switch leaves along with the keyboard cover it is in.
-            self.keyboard_folded(false);
-            self.keyboard_detached();
+            self.cover_removed();
         }
     }
 

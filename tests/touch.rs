@@ -1774,12 +1774,33 @@ fn cover_that_reconnects_after_sleep_may_be_folded_back() {
     rig.app.keyboard_added("cover".into());
     rig.app.check_keyboards();
     rig.until("the first command", |_| back.exists());
-    for proof in ["letter", "touchpad", "unfolded"] {
-        std::fs::remove_file(&back).unwrap();
+    std::fs::remove_file(&back).unwrap();
+    let wake_up = |rig: &mut Rig| {
+        // Closing the cover counts as folding it, and it says no more after waking.
+        rig.app.keyboard_folded(true);
         rig.app.lid_moved(true);
+        std::thread::sleep(Duration::from_millis(600));
+        rig.settle();
         rig.app.lid_moved(false);
+        rig.app.cover_removed();
         rig.app.keyboard_removed("cover");
         rig.app.keyboard_added("cover".into());
+        std::thread::sleep(Duration::from_millis(600));
+        rig.settle();
+    };
+    // Nothing happens until someone does something, and then not if it is on the cover.
+    wake_up(&mut rig);
+    rig.app.keyboard_used("cover");
+    rig.app.check_keyboards();
+    rig.down(0, 300.0, 200.0);
+    rig.up(0);
+    rig.settle();
+    assert!(!gone.exists() && !back.exists());
+    for proof in ["letter", "touchpad", "unfolded"] {
+        wake_up(&mut rig);
+        assert!(!gone.exists(), "{proof}");
+        rig.down(0, 300.0, 200.0);
+        rig.up(0);
         rig.until("the detached command", |_| gone.exists());
         std::thread::sleep(Duration::from_millis(600));
         rig.settle();
@@ -1791,7 +1812,12 @@ fn cover_that_reconnects_after_sleep_may_be_folded_back() {
         }
         rig.until(proof, |_| back.exists());
         std::fs::remove_file(&gone).unwrap();
+        std::fs::remove_file(&back).unwrap();
     }
+    // It says so by itself.
+    wake_up(&mut rig);
+    rig.app.keyboard_folded(true);
+    rig.until("the folded cover", |_| gone.exists());
 }
 
 #[test]

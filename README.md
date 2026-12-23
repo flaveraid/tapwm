@@ -325,9 +325,10 @@ Some tablets report a second keyboard that does not exist. So when one keyboard 
 detached, tapwm ignores any others until you type a letter on them. If you use an
 external keyboard as well, press a letter on it to close the on-screen one.
 
-A keyboard cover can connect again when the tablet wakes up, and does not say then whether
-it is folded back. So the on-screen keyboard stays after waking until you type a letter on
-the cover, use its touchpad, or fold it back and out again.
+After waking up, a keyboard cover often does not say whether it is folded back. So tapwm
+waits for what you do first: if you touch the screen, the on-screen keyboard comes up, and
+if you type a letter or use the touchpad of the cover, it does not. If it came up although
+the cover is open, type a letter to close it.
 
 ### Chinese, Japanese and other input methods
 

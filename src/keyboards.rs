@@ -40,6 +40,9 @@ pub struct Keyboards {
     /// Those that connected again after waking. A cover does not say then that it is
     /// folded back, so they do not count until something shows that they are in use.
     unsure: Vec<String>,
+    /// The tablet woke up with a keyboard attached, and nothing shows yet whether that is
+    /// still so. The first key or touch on the screen tells.
+    doubtful: bool,
     /// One was detached since the last check.
     detached: bool,
     /// The keyboard is folded behind the tablet, which turns its keys off.
@@ -78,6 +81,7 @@ impl App {
         let sure = !self.sleep.is_reconnecting();
         if !sure {
             self.keyboards.unsure.push(id.clone());
+            self.doubt_keyboard();
         }
         self.keyboards.devices.insert(id, sure);
         self.check_keyboards_soon();
@@ -85,9 +89,11 @@ impl App {
 
     /// The keyboard cover is not folded back, because its touchpad is off then.
     pub fn cover_in_use(&mut self) {
-        if self.keyboards.unsure.is_empty() {
+        if self.keyboards.unsure.is_empty() && !self.keyboards.doubtful {
             return;
         }
+        self.keyboards.doubtful = false;
+        self.keyboards.folded = false;
         for id in std::mem::take(&mut self.keyboards.unsure) {
             self.keyboards.devices.insert(id, true);
         }
@@ -109,6 +115,9 @@ impl App {
             *counts = false;
         }
         self.keyboards.detached = true;
+        if self.sleep.is_reconnecting() {
+            self.doubt_keyboard();
+        }
         self.check_keyboards_soon();
     }
 
@@ -116,7 +125,8 @@ impl App {
     /// back either, because that turns the keys off.
     pub fn keyboard_used(&mut self, id: &str) {
         let known = self.keyboards.devices.get(id) == Some(&true);
-        if !known || self.keyboards.folded {
+        if !known || self.keyboards.folded || self.keyboards.doubtful {
+            self.keyboards.doubtful = false;
             self.keyboards.devices.insert(id.to_string(), true);
             self.keyboards.folded = false;
             self.check_keyboards_soon();
@@ -131,10 +141,35 @@ impl App {
             "Keyboard not folded"
         });
         self.keyboards.folded = folded;
-        if !folded {
+        if folded {
+            self.keyboards.doubtful = false;
+        } else {
             self.cover_in_use();
         }
         self.check_keyboards_soon();
+    }
+
+    /// The tablet mode switch left, along with the keyboard cover it is in.
+    pub fn cover_removed(&mut self) {
+        self.keyboards.folded = false;
+        self.keyboard_detached();
+    }
+
+    /// The tablet woke up. The keyboard may have been folded back or taken off meanwhile.
+    pub fn check_keyboards_after_sleep(&mut self) {
+        self.doubt_keyboard();
+        self.check_keyboards_soon();
+    }
+
+    fn doubt_keyboard(&mut self) {
+        self.keyboards.doubtful = self.keyboards.is_attached();
+    }
+
+    /// Whoever touches the screen first after waking probably has no keyboard in use.
+    pub fn settle_keyboard_doubt(&mut self) {
+        if std::mem::take(&mut self.keyboards.doubtful) {
+            self.check_keyboards();
+        }
     }
 
     pub fn check_keyboards_soon(&mut self) {
@@ -160,8 +195,15 @@ impl App {
             // Devices go away while another virtual terminal is showing.
             return;
         }
+        if self.sleep.is_asleep() {
+            // A closed cover is no reason to show the on-screen keyboard.
+            return;
+        }
         let present = self.keyboards.devices.values().any(|counts| *counts);
         let attached = present && !self.keyboards.folded;
+        if !attached && self.keyboards.doubtful {
+            return;
+        }
         let detached = std::mem::take(&mut self.keyboards.detached) && !attached;
         let before = self.keyboards.attached.replace(attached);
         // Taking the keyboard off after folding it back is news as well.
