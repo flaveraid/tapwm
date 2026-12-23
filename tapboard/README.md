@@ -33,13 +33,17 @@ bindsym $mod+k exec tapboard --toggle
 
 ## Settings
 
-The height, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
+The height, theme, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
 from the defaults, which explain every setting:
 
 ```sh
 mkdir -p ~/.config/tapboard
 ./target/release/tapboard --print-config > ~/.config/tapboard/config.toml
 ```
+
+It follows the desktop between dark and light, and switches while it is showing. This needs
+xdg-desktop-portal, which desktop shells and GNOME tell about their style. Without it, the
+keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 
 ## Not there yet
 

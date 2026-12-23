@@ -22,20 +22,36 @@ pub struct Colors {
     pub text: Color,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// Like the desktop.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub height: u32,
+    pub theme: Theme,
+    /// The dark ones.
     pub colors: Colors,
+    pub light_colors: Colors,
     pub letters: Layout,
     pub symbols: Layout,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct File {
     height: Option<u32>,
+    theme: Option<Theme>,
     #[serde(default)]
     colors: RawColors,
+    #[serde(default)]
+    light_colors: RawColors,
     #[serde(default)]
     layout: RawLayout,
 }
@@ -93,8 +109,7 @@ impl Config {
             .or_else(|| parse_color(&default?))
             .unwrap_or_default()
         };
-        let (d, u) = (defaults.colors, file.colors);
-        let colors = Colors {
+        let mut all = |d: RawColors, u: RawColors| Colors {
             background: color(d.background, u.background),
             key: color(d.key, u.key),
             special: color(d.special, u.special),
@@ -102,6 +117,8 @@ impl Config {
             active: color(d.active, u.active),
             text: color(d.text, u.text),
         };
+        let colors = all(defaults.colors, file.colors);
+        let light_colors = all(defaults.light_colors, file.light_colors);
         let mut layout = |default: Option<Vec<String>>, user: Option<Vec<String>>| {
             user.and_then(|rows| Layout::parse(&rows).map_err(|err| problems.push(err)).ok())
                 .unwrap_or_else(|| {
@@ -118,7 +135,9 @@ impl Config {
         }
         let config = Self {
             height: height.unwrap_or(300),
+            theme: file.theme.or(defaults.theme).unwrap_or_default(),
             colors,
+            light_colors,
             letters,
             symbols,
         };
@@ -170,7 +189,20 @@ mod tests {
                 .any(|k| k.label(false) == label || k.label(true) == label)
         };
         let missing: Vec<char> = ('!'..='~').filter(|c| !shown(*c)).collect();
-        assert_eq!(missing, []);
+        assert_eq!(missing, Vec::<char>::new());
+    }
+
+    #[test]
+    fn dark_and_light_have_their_own_colors() {
+        let (config, problems) = Config::parse("theme = 'light'\n[light-colors]\ntext = '#010203'");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.theme, Theme::Light);
+        assert_eq!(config.light_colors.text, [3, 2, 1, 255]);
+        let defaults = Config::default();
+        assert_eq!(defaults.theme, Theme::Auto);
+        assert_eq!(config.colors, defaults.colors);
+        assert_eq!(config.light_colors.key, defaults.light_colors.key);
+        assert_ne!(defaults.light_colors.key, defaults.colors.key);
     }
 
     #[test]
@@ -180,6 +212,7 @@ mod tests {
         );
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert_eq!(config.colors.text, [3, 2, 1, 255]);
+        assert_eq!(config.light_colors, Config::default().light_colors);
         assert_eq!(config.letters, Config::default().letters);
         assert_eq!(config.height, 300);
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);

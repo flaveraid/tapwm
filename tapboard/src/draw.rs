@@ -55,6 +55,15 @@ impl Canvas {
         }
     }
 
+    /// Use other colors from the next drawing on.
+    pub fn set_colors(&mut self, colors: Colors) {
+        if self.colors != colors {
+            self.colors = colors;
+            // This has it paint everything again.
+            self.looks.clear();
+        }
+    }
+
     /// Size in physical pixels.
     pub fn physical_size(&self) -> (u32, u32) {
         (self.size.0 * self.scale, self.size.1 * self.scale)
@@ -281,6 +290,16 @@ mod tests {
         assert_eq!(changed.len(), 1);
         let start = ((changed[0].y + 60) * 2500 + changed[0].x + 20) as usize * 4;
         assert_eq!(canvas.pixels()[start..start + 4], config.colors.pressed);
+
+        canvas.set_colors(config.light_colors.clone());
+        assert_eq!(canvas.draw(&board, size, 2), all);
+        assert_eq!(canvas.pixels()[..4], config.light_colors.background);
+        assert_eq!(
+            canvas.pixels()[start..start + 4],
+            config.light_colors.pressed
+        );
+        canvas.set_colors(config.light_colors);
+        assert_eq!(canvas.draw(&board, size, 2), []);
     }
 
     #[test]

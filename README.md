@@ -70,7 +70,7 @@ sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 ```
 
 The log is in `~/.local/state/tapwm/tapwm.log` then, and that of the time before in
-`tapwm.log.old`. This has been tried with SDDM.
+`tapwm.log.old`. This has been tried with GDM and SDDM.
 
 ## Without systemd
 
@@ -358,7 +358,7 @@ When the keyboard is detached or folded back, tapwm starts the on-screen keyboar
 stops it when the keyboard returns. The default is
 [tapboard](tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
-it only with the gesture.
+it only with the gesture. tapboard follows the desktop between dark and light.
 
 Some tablets report a second keyboard that does not exist. So when one keyboard is
 detached, tapwm ignores any others until you type a letter on them. If you use an

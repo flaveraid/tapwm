@@ -1619,6 +1619,7 @@ fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
     let before = rig.app.usable.size.h;
     let config = tapboard::config::Config {
         height: 200,
+        theme: tapboard::config::Theme::Dark,
         ..Default::default()
     };
     let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();

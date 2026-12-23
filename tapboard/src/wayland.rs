@@ -5,6 +5,8 @@ use std::{
     error::Error,
     fs::File,
     os::{fd::AsFd, unix::fs::FileExt},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -38,8 +40,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     board::{Board, Output},
-    config::Config,
+    config::{Colors, Config, Theme},
     draw::Canvas,
+    theme,
 };
 
 /// A complete US keymap, from `xkbcli compile-keymap --layout us`.
@@ -47,6 +50,9 @@ const KEYMAP: &str = include_str!("../assets/us.xkb");
 /// One on screen, one on its way there and one to draw in.
 const BUFFERS: usize = 3;
 const HIDE_DELAY: Duration = Duration::from_millis(150);
+/// How long to wait before the first drawing to hear whether the desktop is light. After
+/// that the keyboard shows in dark colors until the answer comes.
+const THEME_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Touch {
@@ -77,6 +83,8 @@ struct State {
 
     board: Board<Touch>,
     canvas: Canvas,
+    dark: Colors,
+    light: Colors,
     buffers: Vec<Buffer>,
     /// Logical size. Not known until the compositor says so.
     size: Option<(u32, u32)>,
@@ -135,6 +143,16 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     surface.commit();
 
+    let light = match config.theme {
+        Theme::Auto => follow_desktop(connection, &qh),
+        theme => theme == Theme::Light,
+    };
+    let colors = if light {
+        &config.light_colors
+    } else {
+        &config.colors
+    };
+
     let mut state = State {
         shm,
         seat,
@@ -146,7 +164,9 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
         outputs,
         shown_on: None,
         board: Board::new(config.letters, config.symbols),
-        canvas: Canvas::new(config.colors),
+        canvas: Canvas::new(colors.clone()),
+        dark: config.colors,
+        light: config.light_colors,
         buffers: Vec::new(),
         size: None,
         needs_draw: true,
@@ -177,6 +197,26 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
     state.keyboard.destroy();
     queue.roundtrip(&mut state)?;
     Ok(())
+}
+
+/// Says that the desktop became light, or dark if it is false.
+struct Light(bool);
+
+/// Whether the desktop is light. Later changes arrive as events.
+fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
+    let (sender, first) = mpsc::channel();
+    let (connection, qh) = (connection.clone(), qh.clone());
+    thread::spawn(move || {
+        // An error means that there is no portal, and so nothing to follow.
+        let _ = theme::watch(|light| {
+            // Nobody listens to this any more once the keyboard shows.
+            let _ = sender.send(light);
+            // The reply to this wakes up the main thread.
+            connection.display().sync(&qh, Light(light));
+            connection.flush().is_ok()
+        });
+    });
+    first.recv_timeout(THEME_WAIT).unwrap_or(false)
 }
 
 impl State {
@@ -470,6 +510,21 @@ impl Dispatch<WlBuffer, ()> for State {
                 }
             }
         }
+    }
+}
+
+impl Dispatch<WlCallback, Light> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        Light(light): &Light,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let colors = if *light { &state.light } else { &state.dark };
+        state.canvas.set_colors(colors.clone());
+        state.needs_draw = true;
     }
 }
 

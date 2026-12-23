@@ -5,6 +5,7 @@ mod board;
 pub mod config;
 mod draw;
 pub mod layout;
+mod theme;
 mod wayland;
 
 pub use wayland::run;

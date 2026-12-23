@@ -6,6 +6,11 @@
 # Height in logical pixels.
 height = 300
 
+# "dark", "light", or "auto" to follow the desktop. That needs xdg-desktop-portal; without
+# it, auto is dark.
+theme = "auto"
+
+# The dark colors.
 [colors]
 background = "#161616"
 key = "#333333"
@@ -13,6 +18,14 @@ special = "#242424"     # keys that do not type a character
 pressed = "#5a7fb0"
 active = "#3d5a80"      # Shift and the like while they are on
 text = "#f0f0f0"
+
+[light-colors]
+background = "#d3d5da"
+key = "#ffffff"
+special = "#bcc0c8"
+pressed = "#8fb4e8"
+active = "#a8c6f0"
+text = "#1a1a1a"
 
 # Rows of keys from top to bottom, separated by spaces. Each key is a character on a
 # US keyboard or one of these names:
