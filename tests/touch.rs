@@ -982,16 +982,21 @@ impl Rig {
 
     /// Whether every pixel has this colour.
     fn all(&mut self, color: u32) -> bool {
-        (0..HEIGHT).all(|y| self.row_at(y).iter().all(|c| *c == color))
+        self.pixels().iter().all(|c| *c == color)
     }
 
     fn row_at(&mut self, y: i32) -> Vec<u32> {
+        let start = (y * WIDTH) as usize;
+        self.pixels()[start..start + WIDTH as usize].to_vec()
+    }
+
+    /// The whole screen, row by row.
+    fn pixels(&mut self) -> Vec<u32> {
         let Some(Backend::Headless(screen)) = &mut self.app.backend else {
             panic!("not headless");
         };
         let pixels = screen.pixels().unwrap();
-        let start = (y * WIDTH * 4) as usize;
-        pixels[start..start + (WIDTH * 4) as usize]
+        pixels
             .chunks_exact(4)
             .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0]))
             .collect()
@@ -1992,7 +1997,7 @@ fn everything_fits_a_screen_that_turns_meanwhile() {
     // In the overview.
     rig.command(Command::Overview);
     rig.until("both small windows", |rig| {
-        let pixels: Vec<u32> = (0..HEIGHT).flat_map(|y| rig.row_at(y)).collect();
+        let pixels = rig.pixels();
         [RED, GREEN].iter().all(|c| pixels.contains(c))
     });
     rig.app.tablet_turned("normal");
@@ -2435,7 +2440,7 @@ fn suggestions_show_next_to_the_text_cursor() {
     rig.settle();
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
     let shown = |rig: &mut Rig| {
-        let pixels: Vec<u32> = (0..HEIGHT).flat_map(|y| rig.row_at(y)).collect();
+        let pixels = rig.pixels();
         let at = |i: usize| (i as i32 % WIDTH, i as i32 / WIDTH);
         let first = pixels.iter().position(|c| *c == BLUE)?;
         let last = pixels.iter().rposition(|c| *c == BLUE)?;
