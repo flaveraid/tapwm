@@ -23,10 +23,15 @@ use tapwm::{
 use wayland_client::{
     delegate_noop, event_created_child,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, QueueHandle, WEnum,
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
@@ -45,6 +50,8 @@ const HEIGHT: i32 = 400;
 const RED: u32 = 0x00ff_0000;
 const GREEN: u32 = 0x0000_ff00;
 const BLUE: u32 = 0x0000_00ff;
+/// What tapwm shows where nothing else draws.
+const BACKGROUND: u32 = 0x1e1e1e;
 
 // ---- A minimal Wayland client ----
 
@@ -58,6 +65,8 @@ struct Log {
     keys: Vec<String>,
     /// Open windows as a taskbar sees them: title, and whether it is active.
     windows: Vec<(ZwlrForeignToplevelHandleV1, String, bool)>,
+    /// A lock screen should unlock.
+    unlock: bool,
     /// A window for the taskbar to switch to.
     switch_to: Option<String>,
 }
@@ -75,6 +84,8 @@ enum Kind {
     Wallpaper,
     /// No surface, only lists windows.
     Taskbar,
+    /// Locks the screen.
+    Locker,
 }
 
 struct Client {
@@ -93,6 +104,9 @@ struct ClientState {
     layer_shell: Option<ZwlrLayerShellV1>,
     toplevels: Option<ZwlrForeignToplevelManagerV1>,
     seat: Option<wl_seat::WlSeat>,
+    output: Option<wl_output::WlOutput>,
+    lock_manager: Option<ExtSessionLockManagerV1>,
+    lock: Option<ExtSessionLockV1>,
     kind: Kind,
     surface: Option<wl_surface::WlSurface>,
 }
@@ -173,6 +187,9 @@ fn run_client(
         layer_shell: None,
         toplevels: None,
         seat: None,
+        output: None,
+        lock_manager: None,
+        lock: None,
         kind,
         surface: None,
     };
@@ -180,6 +197,10 @@ fn run_client(
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
     if let Kind::Taskbar = kind {
         // Binding the manager is all it takes.
+    } else if let Kind::Locker = kind {
+        let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+        lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
+        state.lock = Some(lock);
     } else if let Kind::Window = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
@@ -201,7 +222,9 @@ fn run_client(
             _ => layer.set_exclusive_zone(height as i32),
         }
     }
-    surface.commit();
+    if !matches!(kind, Kind::Locker) {
+        surface.commit();
+    }
     state.surface = Some(surface);
     while !stop.load(Ordering::SeqCst) {
         {
@@ -209,6 +232,9 @@ fn run_client(
             if let Some(title) = log.switch_to.take() {
                 let window = log.windows.iter().find(|w| w.1 == title).unwrap();
                 window.0.activate(state.seat.as_ref().unwrap());
+            }
+            if std::mem::take(&mut log.unlock) {
+                state.lock.take().unwrap().unlock_and_destroy();
             }
         }
         if queue.roundtrip(&mut state).is_err() {
@@ -238,6 +264,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
+            "wl_output" => state.output = Some(registry.bind(name, 1, qh, ())),
+            "ext_session_lock_manager_v1" => {
+                state.lock_manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_seat" => {
                 state.seat = Some(registry.bind(name, 5, qh, ()));
             }
@@ -294,6 +324,45 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
                 state.surface.take().unwrap().destroy();
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let entry = match event {
+            ext_session_lock_v1::Event::Locked => "locked",
+            _ => "finished",
+        };
+        state.log.lock().unwrap().events.push(entry.into());
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        surface: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.log.lock().unwrap().size = (width as i32, height as i32);
+            state.draw(qh);
         }
     }
 }
@@ -450,6 +519,8 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
 }
 
 delegate_noop!(ClientState: ZwlrLayerShellV1);
+delegate_noop!(ClientState: ExtSessionLockManagerV1);
+delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
@@ -538,6 +609,11 @@ impl Rig {
 
     fn row(&mut self) -> Vec<u32> {
         self.row_at(HEIGHT / 2)
+    }
+
+    /// Whether every pixel has this colour.
+    fn all(&mut self, color: u32) -> bool {
+        (0..HEIGHT).all(|y| self.row_at(y).iter().all(|c| *c == color))
     }
 
     fn row_at(&mut self, y: i32) -> Vec<u32> {
@@ -1224,7 +1300,6 @@ fn tapboard_keys_work_as_shortcuts() {
 
 #[test]
 fn nothing_shows_through_while_tapboard_comes_and_goes() {
-    const BACKGROUND: u32 = 0x1e1e1e;
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
     // Its first commit reserves space without drawing anything.
@@ -1336,4 +1411,150 @@ fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
         }
         rig.until(change, |_| gone.exists());
     }
+}
+
+fn lock(rig: &mut Rig) -> Client {
+    let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
+    rig.until("the lock", |_| locker.events() == ["locked"]);
+    locker
+}
+
+fn unlock(client: &Client) {
+    client.log.lock().unwrap().unlock = true;
+}
+
+#[test]
+fn locked_screen_hides_everything_and_blocks_input() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let _panel = Client::start_as(&rig.app, RED, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) == RED);
+    rig.until("focus", |_| green.focused());
+
+    // Nothing of the session may show once the lock program was told so, and there
+    // must be no empty screen on the way.
+    let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
+    rig.until("the lock", |rig| {
+        assert_ne!(rig.color_at(300, 200), BACKGROUND);
+        locker.events() == ["locked"]
+    });
+    assert!(rig.all(BLUE));
+    assert_eq!(locker.size(), (WIDTH, HEIGHT));
+    rig.until("focus", |_| locker.focused() && !green.focused());
+
+    // Neither what opens now nor gestures make a difference.
+    let _launcher = Client::start_as(&rig.app, RED, Kind::Launcher);
+    let new = Client::start(&rig.app, RED);
+    rig.three_finger_drag(300.0);
+    rig.lift();
+    rig.settle();
+    assert!(rig.all(BLUE));
+    assert!(locker.focused() && !new.focused() && !red.focused());
+    assert_eq!(green.events(), Vec::<String>::new());
+    rig.down(0, 120.0, 20.0);
+    rig.up(0);
+    rig.until("the touch", |_| {
+        locker
+            .events()
+            .ends_with(&["down 0 120 20".into(), "up 0".into()])
+    });
+
+    // Someone else cannot take over or unlock.
+    let other = Client::start_as(&rig.app, RED, Kind::Locker);
+    rig.until("the refusal", |_| other.events() == ["finished"]);
+    unlock(&other);
+    rig.settle();
+    assert!(rig.all(BLUE));
+
+    unlock(&locker);
+    rig.until("the windows", |rig| rig.color_at(300, 20) == RED);
+    assert!(!rig.app.lock.is_locked());
+}
+
+#[test]
+fn screen_stays_locked_when_the_lock_program_dies() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let started = dir.path().join("started");
+    let text = format!("lock-command = 'echo x >> {}'", started.display());
+    std::fs::write(&path, text).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let red = rig.open(RED);
+
+    let mut locker = lock(&mut rig);
+    locker.kill();
+    rig.until("an empty screen", |rig| rig.all(BACKGROUND));
+    // It is started again and again until one of them takes the lock.
+    let starts = || std::fs::read_to_string(&started).map_or(0, |text| text.lines().count());
+    rig.until("two attempts", |rig| {
+        assert!(rig.all(BACKGROUND));
+        starts() >= 2
+    });
+    assert!(!red.focused());
+
+    let locker = lock(&mut rig);
+    rig.until("the lock screen", |rig| rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(RED));
+    rig.until("focus", |_| red.focused());
+    let before = starts();
+    std::thread::sleep(Duration::from_millis(1200));
+    rig.settle();
+    assert_eq!(starts(), before);
+}
+
+/// Not a test. The next one runs this as a program.
+#[test]
+#[ignore = "run by another test"]
+fn tapboard_as_a_program() {
+    let config = tapboard::config::Config {
+        height: 200,
+        ..Default::default()
+    };
+    let _ = tapboard::run(&Connection::connect_to_env().unwrap(), config);
+}
+
+#[test]
+fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let made = dir.path().join("made");
+    let text = format!(
+        "terminal = 'touch {}'
+        on-screen-keyboard = '{} --ignored --exact tapboard_as_a_program'",
+        made.display(),
+        std::env::current_exe().unwrap().display(),
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let red = rig.open(RED);
+    let config = start_tapboard(&mut rig);
+    let locker = lock(&mut rig);
+    assert!(rig.all(BLUE), "a keyboard that tapwm did not start shows");
+    unlock(&locker);
+    rig.until("the window", |rig| rig.color_at(300, 20) == RED);
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+    };
+    tap(&mut rig, "hide");
+    rig.until("the keyboard to go", |rig| rig.all(RED));
+
+    let locker = lock(&mut rig);
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard", |rig| rig.color_at(300, 398) == 0x161616);
+    for name in ["super", "enter", "a"] {
+        tap(&mut rig, name);
+    }
+    let codes = |client: &Client| client.log.lock().unwrap().keys.len();
+    rig.until("the typing", |_| codes(&locker) >= 4);
+    rig.settle();
+    assert!(!made.exists(), "a shortcut worked");
+    assert_eq!(codes(&red), 0);
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard to go", |rig| rig.all(BLUE));
 }

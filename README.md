@@ -13,7 +13,7 @@ Install Rust 1.85 or newer and the development libraries. On Fedora:
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel
+    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel swaylock
 ```
 
 `systemd-devel` is only there for `libudev`. tapwm does not need systemd; see
@@ -44,6 +44,8 @@ By default no touch gesture quits tapwm, so attach the keyboard again for that.
 2. Run `./target/release/tapwm -e foot -e foot`.
 3. Press Super+Shift+E to quit.
 
+Before you try the lock screen, see [Lock screen](#lock-screen).
+
 This needs one of systemd-logind, elogind or seatd running. The Surface touchscreen
 also needs the [linux-surface](https://github.com/linux-surface/linux-surface)
 kernel.
@@ -72,7 +74,7 @@ It needs three things that systemd would otherwise take care of:
 apk add cargo gcc musl-dev pkgconf wayland-dev libinput-dev libseat-dev eudev-dev \
     mesa-dev libxkbcommon-dev libdrm-dev pixman-dev \
     eudev udev-init-scripts-openrc seatd seatd-openrc dbus \
-    mesa-dri-gallium mesa-egl mesa-gbm font-dejavu foot fuzzel
+    mesa-dri-gallium mesa-egl mesa-gbm font-dejavu foot fuzzel swaylock
 for service in udev udev-trigger udev-settle; do rc-update add $service sysinit; done
 rc-update add udev-postmount default
 rc-update add seatd default
@@ -93,7 +95,7 @@ fi
 ```sh
 xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel \
     eudev-libudev-devel libgbm-devel MesaLib-devel libxkbcommon-devel libdrm-devel \
-    pixman-devel eudev elogind dbus mesa-dri dejavu-fonts-ttf foot fuzzel
+    pixman-devel eudev elogind dbus mesa-dri dejavu-fonts-ttf foot fuzzel swaylock
 ln -s /etc/sv/dbus /etc/sv/elogind /var/service/
 ```
 
@@ -112,6 +114,7 @@ that need D-Bus, such as notifications.
 | Drag the line between two windows, or its handle | Resize them |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
+| Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 | Tap outside the launcher | Close the launcher |
@@ -122,6 +125,7 @@ that need D-Bus, such as notifications.
 | Super+S | Put two windows side by side, or undo it |
 | Super+K | Show or hide the on-screen keyboard |
 | Super+Q | Close the window |
+| Super+L | Lock the screen |
 | Super+Shift+E | Quit |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
@@ -140,7 +144,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - gestures, and regions of the screen with gestures of their own
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows
-- the terminal, launcher and on-screen keyboard, and programs to start along with tapwm
+- the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
 - commands to run when the keyboard is attached or detached
 
 Start from the defaults, which explain every setting:
@@ -158,7 +162,9 @@ tapwm picks up changes when you save the file, except for `scale`, `startup` and
 
 tapwm handles the screen, input, gestures and window placement. Launchers, panels,
 on-screen keyboards and notifications are separate programs that connect through the
-layer-shell protocol. On-screen keyboards type through the virtual-keyboard protocol. Panels can list, switch and close windows through the
+layer-shell protocol. Lock screens use ext-session-lock, and programs that wait for the
+tablet to be idle use ext-idle-notify. On-screen keyboards type through the
+virtual-keyboard protocol. Panels can list, switch and close windows through the
 wlr-foreign-toplevel-management protocol.
 
 The wallpaper is a separate program too, and without one the background is dark gray.
@@ -180,6 +186,40 @@ Some tablets report a second keyboard that does not exist. So when one keyboard 
 detached, tapwm ignores any others until you type a letter on them. If you use an
 external keyboard as well, press a letter on it to close the on-screen one.
 
+## Lock screen
+
+Super+L or a four-finger swipe down from the top edge locks the screen. A separate
+program draws the lock screen and checks your password. The default is `swaylock`; set
+`lock-command` to use another one that supports the ext-session-lock protocol. tapwm
+never sees whether a password was right, only that the program unlocked.
+
+While the screen is locked, tapwm shows nothing but the lock screen and the on-screen
+keyboard that it started itself. That one works as usual: it is there when the keyboard
+is detached, and a two-finger swipe up from the bottom edge shows or hides it. Other
+gestures and shortcuts are off, except for switching to another virtual terminal.
+
+Install `swaylock` from your distribution, because it needs permission to check
+passwords. Try it once before you rely on it. If it does not accept your password, press
+Ctrl+Alt+F4, log in there and run `pkill -n -x tapwm`, which closes your apps.
+
+To also lock after five minutes without use, and before the tablet sleeps, install
+`swayidle` and add it to the startup list. Videos that are on screen prevent the first,
+if their player asks for that.
+
+```toml
+startup = ["swayidle -w timeout 300 'swaylock -f -c 1e1e1e' before-sleep 'swaylock -f -c 1e1e1e'"]
+```
+
+`before-sleep` needs systemd-logind or elogind. With only seatd, run the lock program
+from whatever puts the tablet to sleep.
+
+If something crashes while the screen is locked:
+
+- The lock program: the screen stays locked and empty, and tapwm starts it again.
+- tapwm: your login on that console ends, so whoever holds the tablet gets a login prompt
+  and not your shell. For this, `tapwm` runs as two processes, and the first one watches
+  the second. It does not apply when tapwm runs in a window.
+
 ## Seeing what happens
 
 To see gestures, keyboard changes and other events as they happen, set `event-command`.
@@ -192,12 +232,9 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 ## Roadmap
 
-Next:
+In no particular order:
 
-- Lock screen, through a separate program such as swaylock
-
-Later, in no particular order:
-
+- Turning off the screen when the tablet is idle
 - Screen rotation
 - Suggestion pop-ups from input methods
 - External monitors
@@ -214,6 +251,9 @@ Later, in no particular order:
 | `src/closing.rs` | Pictures of closed windows, so that they can slide away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
+| `src/lock.rs` | Locking the screen |
+| `src/watcher.rs` | Ends the login if tapwm dies while locked |
+| `src/idle.rs` | Tells other programs when the tablet is not in use |
 | `src/toplevels.rs` | The window list for panels |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
@@ -227,3 +267,9 @@ simulated fingers. It needs no screen.
 
 Unsafe code is denied by default. The three exceptions are calls that Smithay and
 calloop require, each marked with the reason it is sound.
+
+## License
+
+[MIT](LICENSE). The font in tapboard and the wallpaper have their own terms, in
+[tapboard/assets](tapboard/assets/DejaVuSans-LICENSE.txt) and
+[assets](assets/README.md).

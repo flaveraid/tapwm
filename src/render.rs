@@ -68,6 +68,23 @@ where
             elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
         }
     };
+    if app.lock.is_covered() {
+        for (layer, origin) in app.layers_over_lock() {
+            let origin = origin.to_f64().to_physical_precise_round(scale);
+            elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
+        }
+        if let Some(surface) = app.lock.surface() {
+            elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
+                renderer,
+                surface,
+                (0, 0),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ));
+        }
+        return elements;
+    }
     layers(&mut elements, renderer, &ABOVE);
     for placed in app.strip.visible() {
         menus(app, renderer, scale, &placed, &mut elements);

@@ -18,11 +18,12 @@ use smithay::reexports::{
         timer::{TimeoutAction, Timer},
         RegistrationToken,
     },
-    rustix::process::{kill_process_group, Pid, Signal},
+    rustix::process::{getpgid, kill_process_group, Pid, Signal},
+    wayland_server::Client,
 };
 use tracing::{debug, warn};
 
-use crate::state::App;
+use crate::{state::App, watcher};
 
 /// Wait this long after a change. A keyboard that is being clipped on can
 /// connect several times, and appears as several devices.
@@ -183,6 +184,18 @@ impl App {
         running
     }
 
+    /// Whether this is the on-screen keyboard that tapwm started. Only that one
+    /// works while the screen is locked.
+    pub fn is_own_on_screen_keyboard(&self, client: &Client) -> bool {
+        let Some(child) = &self.keyboards.on_screen else {
+            return false;
+        };
+        let process = client.get_credentials(&self.display).ok();
+        let process = process.and_then(|credentials| Pid::from_raw(credentials.pid));
+        // The shell that started it is in the same process group.
+        process.is_some_and(|pid| getpgid(Some(pid)) == Ok(Pid::from_child(child)))
+    }
+
     fn show_on_screen_keyboard(&mut self) {
         self.keyboards.hiding = false;
         if let Some(timer) = self.keyboards.hide_timer.take() {
@@ -258,6 +271,7 @@ impl App {
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "tapwm")
             .env_remove("DISPLAY");
+        watcher::hide_from(&mut shell);
         shell
     }
 }

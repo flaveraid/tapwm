@@ -57,8 +57,10 @@ use crate::{
     backend::Backend,
     config::{Config, ConfigFile},
     gesture::Recognizer,
+    idle::Idle,
     keyboards::Keyboards,
     layers::{ABOVE, BELOW},
+    lock::Lock,
     render::{Cursor, Separator},
     strip::{Placed, Strip},
     toplevels::Toplevels,
@@ -113,6 +115,8 @@ pub struct App {
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
+    pub lock: Lock,
+    pub idle: Idle,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -210,6 +214,8 @@ impl App {
             typing_clients: HashMap::new(),
             typing_fingers: Vec::new(),
             toplevels: Toplevels::default(),
+            lock: Lock::new(&dh),
+            idle: Idle::new(&dh, loop_handle.clone()),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),
             loop_handle,
             loop_signal: event_loop.get_signal(),
@@ -297,6 +303,7 @@ impl App {
             .unreserved_area()
             .unwrap_or_else(|| Rectangle::from_size(size));
         self.resize_windows();
+        self.resize_lock_surface();
     }
 
     /// Fit all windows to the usable part of the screen. Those on the strip get
@@ -374,6 +381,9 @@ impl App {
         &self,
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.lock.is_locked() {
+            return self.lock_surface_under(point);
+        }
         let window = |placed: Placed<Window>, kind| {
             let origin = self.surface_origin(&placed);
             let (surface, offset) = placed.item.surface_under(point - origin, kind)?;
@@ -462,6 +472,10 @@ impl App {
             }
         }
 
+        if self.lock.is_locked() {
+            self.focus_lock_screen();
+            return;
+        }
         if self
             .popup_grab
             .as_ref()
@@ -514,6 +528,8 @@ impl App {
         if self.needs_redraw && self.cursor.visible && !self.strip.is_dragging() {
             self.refresh_pointer_focus();
         }
+        self.update_lock();
+        self.update_idle();
         self.draw_if_needed();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
@@ -539,7 +555,10 @@ impl App {
         let drawn = backend.draw(self);
         self.backend = Some(backend);
         match drawn {
-            Ok(true) => self.send_visible_frames(),
+            Ok(true) => {
+                self.lock.frame_drawn();
+                self.send_visible_frames();
+            }
             Ok(false) => {}
             Err(err) => {
                 warn!(%err, "could not draw a frame");
@@ -570,6 +589,10 @@ impl App {
     fn send_visible_frames(&self) {
         let Some(output) = &self.output else { return };
         let now = self.now();
+        if self.lock.is_covered() {
+            self.send_lock_frames(output, now);
+            return;
+        }
         for placed in self.strip.visible() {
             placed
                 .item

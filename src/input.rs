@@ -57,8 +57,29 @@ pub enum Shortcut {
     Nothing,
 }
 
+impl Shortcut {
+    pub fn works_when_locked(&self) -> bool {
+        match self {
+            Self::Command(command) => works_when_locked(command),
+            // Logging in on another terminal is the way out if the lock program
+            // does not work.
+            Self::SwitchVt(_) | Self::Nothing => true,
+        }
+    }
+}
+
+fn works_when_locked(command: &Command) -> bool {
+    *command == Command::OnScreenKeyboard
+}
+
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if !matches!(
+            event,
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+        ) {
+            self.notify_activity();
+        }
         let size = self.output_size();
         match event {
             InputEvent::Keyboard { event } => {
@@ -106,7 +127,7 @@ impl App {
                     },
                 );
                 pointer.frame(self);
-                if pressed {
+                if pressed && !self.lock.is_locked() {
                     let under = self.surface_under(pointer.current_location());
                     let surface = under.as_ref().map(|(surface, _)| surface);
                     self.focus_touched_layer(surface);
@@ -336,6 +357,10 @@ impl App {
 
     fn forward_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         let mut under = self.surface_under(pos);
+        if self.lock.is_locked() {
+            self.send_down(slot, under, pos, time);
+            return;
+        }
         let surface = under.as_ref().map(|(surface, _)| surface);
         self.dismiss_popups_outside(surface);
         self.focus_touched_layer(surface);
@@ -346,6 +371,16 @@ impl App {
             return;
         }
         self.focus_touched_window(under.as_ref().map(|(surface, _)| surface));
+        self.send_down(slot, under, pos, time);
+    }
+
+    fn send_down(
+        &mut self,
+        slot: TouchSlot,
+        under: Option<(WlSurface, Point<f64, Logical>)>,
+        pos: Point<f64, Logical>,
+        time: Duration,
+    ) {
         let touch = self.touch.clone();
         touch.down(
             self,
@@ -362,6 +397,7 @@ impl App {
     /// Start dragging the separator if it is at this point.
     fn grab_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         if self.separator_drag.is_some()
+            || self.lock.is_locked()
             || !self.usable.to_f64().contains(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
@@ -501,6 +537,8 @@ impl App {
                 debug!(?command, "gesture");
                 self.run_command(&command);
             }
+            // There is nothing to scroll on the lock screen.
+            _ if self.lock.is_locked() => return,
             Action::ScrollBegin => {
                 self.dismiss_popups();
                 self.strip.drag_begin();
@@ -582,7 +620,10 @@ impl App {
                     };
                 }
                 let plain = key.raw_latin_sym_or_raw_current_sym();
-                match shortcut(modifiers, key.modified_sym(), plain, nested) {
+                let locked = app.lock.is_locked();
+                match shortcut(modifiers, key.modified_sym(), plain, nested)
+                    .filter(|shortcut| !locked || shortcut.works_when_locked())
+                {
                     Some(shortcut) => {
                         app.suppressed_keys.push(code);
                         FilterResult::Intercept(shortcut)
@@ -597,6 +638,9 @@ impl App {
     }
 
     fn run_command(&mut self, command: &Command) {
+        if self.lock.is_locked() && !works_when_locked(command) {
+            return;
+        }
         match command {
             // Handled while the fingers move.
             Command::Scroll => {}
@@ -621,6 +665,7 @@ impl App {
                 self.needs_redraw = true;
             }
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
+            Command::Lock => self.start_lock_program(),
             Command::Quit => self.quit(),
             Command::Run(command) => self.spawn(command),
         }
@@ -670,6 +715,7 @@ pub fn shortcut(
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::k => Command::OnScreenKeyboard,
+        Keysym::l => Command::Lock,
         Keysym::e if modifiers.shift => Command::Quit,
         _ => return None,
     };

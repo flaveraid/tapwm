@@ -5,13 +5,16 @@ pub mod closing;
 pub mod config;
 pub mod gesture;
 mod handlers;
+mod idle;
 mod input;
 mod keyboards;
 mod layers;
+mod lock;
 pub mod render;
 pub mod state;
 pub mod strip;
 mod toplevels;
 pub mod virtual_keyboard;
+pub mod watcher;
 
 pub use state::{App, Options};

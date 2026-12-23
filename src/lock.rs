@@ -1,0 +1,382 @@
+//! The locked screen (the ext-session-lock protocol).
+//!
+//! A separate program asks for the lock, draws the lock screen and checks the
+//! password. tapwm hides everything else until that program says it is done, and
+//! starts it again if it dies before that.
+
+use std::{process::Child, time::Duration};
+
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    desktop::{
+        utils::{send_frames_surface_tree, under_from_surface_tree},
+        LayerSurface, WindowSurfaceType,
+    },
+    input::pointer::CursorImageStatus,
+    output::Output,
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
+        wayland_protocols::ext::session_lock::v1::server::{
+            ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+            ext_session_lock_v1::{ExtSessionLockV1, Request},
+        },
+        wayland_server::{
+            backend::ClientId,
+            delegate_dispatch, delegate_global_dispatch,
+            protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+            Client, DataInit, Dispatch, DisplayHandle, Resource,
+        },
+    },
+    utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
+    wayland::session_lock::{
+        ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+        SessionLockManagerState, SessionLockState, SessionLocker,
+    },
+};
+use tracing::{debug, warn};
+
+use crate::{layers::ABOVE, state::App, watcher};
+
+/// Keep showing the windows for up to this long while the lock program draws, to
+/// not flash an empty screen. Input is cut off from the start.
+const DRAWING_TIME: Duration = Duration::from_secs(1);
+
+/// How often to check that a lock program is there.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug)]
+pub struct Lock {
+    manager: SessionLockManagerState,
+    locked: bool,
+    /// The windows are hidden.
+    covered: bool,
+    /// A frame without the windows was sent to the screen.
+    drawn: bool,
+    /// Tells the lock program that nothing is visible any more. Kept until that is
+    /// true.
+    confirmation: Option<SessionLocker>,
+    /// The only one that can unlock. `None` if the lock program died.
+    owner: Option<ExtSessionLockV1>,
+    surface: Option<LockSurface>,
+    /// The last lock program that tapwm started. It may have gone to the
+    /// background, so that it ended does not mean that it is gone.
+    program: Option<Child>,
+    check: Option<RegistrationToken>,
+}
+
+impl Lock {
+    pub fn new(display: &DisplayHandle) -> Self {
+        Self {
+            manager: SessionLockManagerState::new::<App, _>(display, |_| true),
+            locked: false,
+            covered: false,
+            drawn: false,
+            confirmation: None,
+            owner: None,
+            surface: None,
+            program: None,
+            check: None,
+        }
+    }
+
+    /// Only the lock screen gets input.
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Only the lock screen may be drawn.
+    pub fn is_covered(&self) -> bool {
+        self.covered
+    }
+
+    pub fn surface(&self) -> Option<&WlSurface> {
+        let surface = self.surface.as_ref().map(LockSurface::wl_surface);
+        surface.filter(|surface| surface.alive())
+    }
+
+    /// A frame was sent to the screen.
+    pub fn frame_drawn(&mut self) {
+        self.drawn = self.covered;
+    }
+
+    fn program_running(&mut self) -> bool {
+        let program = self.program.as_mut();
+        let running = program.is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if !running {
+            self.program = None;
+        }
+        running
+    }
+}
+
+impl App {
+    /// Start the lock program, which then asks to lock the screen.
+    pub fn start_lock_program(&mut self) {
+        if self.lock.owner.is_some() {
+            return;
+        }
+        if self.lock.program_running() {
+            // It has not asked for the lock yet.
+            self.check_lock_program_soon();
+            return;
+        }
+        let command = self.config.lock_command.clone();
+        if command.is_empty() {
+            warn!("there is no lock-command in the settings");
+            return;
+        }
+        match self.shell(&command).spawn() {
+            Ok(child) => self.lock.program = Some(child),
+            Err(err) => warn!(command, %err, "could not start the lock program"),
+        }
+        self.check_lock_program_soon();
+    }
+
+    /// Look after the lock program. As long as the screen is locked and there is
+    /// none, keep starting it.
+    fn check_lock_program_soon(&mut self) {
+        if let Some(timer) = self.lock.check.take() {
+            self.loop_handle.remove(timer);
+        }
+        let timer = Timer::from_duration(CHECK_INTERVAL);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.lock.check = None;
+            let status = app.lock.program.as_mut().map(Child::try_wait);
+            if let Some(Ok(Some(status))) = status {
+                app.lock.program = None;
+                if !status.success() {
+                    let command = &app.config.lock_command;
+                    app.report(&format!("Lock program failed: {command} ({status})"));
+                }
+            }
+            if app.lock.locked && app.lock.owner.is_none() {
+                app.start_lock_program();
+            }
+            TimeoutAction::Drop
+        });
+        self.lock.check = timer.ok();
+    }
+
+    /// Run after every batch of events.
+    pub fn update_lock(&mut self) {
+        if !self.lock.locked {
+            return;
+        }
+        let ready = self.lock.surface().is_some_and(|surface| {
+            with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+        });
+        if ready {
+            self.cover();
+        }
+        // On another virtual terminal nothing of this one can be seen.
+        let paused = self.backend.as_ref().is_some_and(|b| b.is_paused());
+        let hidden = self.lock.drawn && !self.frame_pending;
+        if self.lock.covered && (hidden || paused) {
+            if let Some(confirmation) = self.lock.confirmation.take() {
+                confirmation.lock();
+                self.report("Screen locked");
+            }
+        }
+    }
+
+    fn cover(&mut self) {
+        if !self.lock.covered {
+            self.lock.covered = true;
+            self.needs_redraw = true;
+        }
+    }
+
+    fn unlock_screen(&mut self) {
+        self.lock.locked = false;
+        self.lock.covered = false;
+        self.lock.drawn = false;
+        self.lock.owner = None;
+        self.lock.surface = None;
+        self.needs_redraw = true;
+        watcher::set_locked(false);
+        self.report("Screen unlocked");
+    }
+
+    /// Take input away from whatever has it.
+    fn drop_all_input(&mut self) {
+        self.touch_cancelled();
+        self.touchpad_cancelled();
+        self.dismiss_popups();
+        self.separator_drag = None;
+        self.focused_layer = None;
+        self.cursor_status = CursorImageStatus::default_named();
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = self.now().as_millis() as u32;
+        let (keyboard, pointer, touch) = (
+            self.keyboard.clone(),
+            self.pointer.clone(),
+            self.touch.clone(),
+        );
+        keyboard.unset_grab(self);
+        pointer.unset_grab(self, serial, time);
+        touch.unset_grab(self);
+    }
+
+    /// Give the lock screen the size of the display.
+    pub fn resize_lock_surface(&self) {
+        if let Some(surface) = self.lock.surface.as_ref().filter(|s| s.alive()) {
+            let size = self.output_size();
+            surface.with_pending_state(|state| {
+                state.size = Some((size.w as u32, size.h as u32).into());
+            });
+            surface.send_configure();
+        }
+    }
+
+    /// Give the lock screen the keyboard, or nobody while there is none.
+    pub fn focus_lock_screen(&mut self) {
+        let keyboard = self.keyboard.clone();
+        // An input method must not come between the password and the lock screen.
+        if keyboard.is_grabbed() {
+            keyboard.unset_grab(self);
+        }
+        let surface = self.lock.surface().cloned();
+        if keyboard.current_focus() != surface {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// What is under a point on the locked screen.
+    pub fn lock_surface_under(
+        &self,
+        point: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let kind = WindowSurfaceType::ALL;
+        let layers = self.layers_over_lock();
+        let layer = layers.into_iter().find_map(|(layer, origin)| {
+            let (surface, offset) = layer.surface_under(point - origin.to_f64(), kind)?;
+            Some((surface, (origin + offset).to_f64()))
+        });
+        layer.or_else(|| {
+            let (surface, origin) =
+                under_from_surface_tree(self.lock.surface()?, point, (0, 0), kind)?;
+            Some((surface, origin.to_f64()))
+        })
+    }
+
+    /// Tell what is on the locked screen that it is time to draw the next frame.
+    pub fn send_lock_frames(&self, output: &Output, now: Duration) {
+        for (layer, _) in self.layers_over_lock() {
+            layer.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
+        if let Some(surface) = self.lock.surface() {
+            send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
+        }
+    }
+
+    /// Whether this surface may show and get touches while the screen is locked,
+    /// apart from the lock screen itself.
+    fn is_allowed_over_lock(&self, surface: &WlSurface) -> bool {
+        surface
+            .client()
+            .is_some_and(|client| self.is_own_on_screen_keyboard(&client))
+    }
+
+    /// Layers to draw and to touch.
+    pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<i32, Logical>)> {
+        let mut layers = self.layers(&ABOVE);
+        layers.retain(|(layer, _)| self.is_allowed_over_lock(layer.wl_surface()));
+        layers
+    }
+}
+
+impl SessionLockHandler for App {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.lock.manager
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.lock.owner.is_some() {
+            // Dropping the confirmation refuses.
+            debug!("the screen is already locked");
+            return;
+        }
+        self.lock.owner = Some(confirmation.ext_session_lock().clone());
+        self.lock.confirmation = Some(confirmation);
+        if self.lock.locked {
+            // This one takes over from a lock program that died.
+            return;
+        }
+        self.drop_all_input();
+        self.lock.locked = true;
+        self.needs_redraw = true;
+        watcher::set_locked(true);
+        let timer = Timer::from_duration(DRAWING_TIME);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            if app.lock.locked {
+                app.cover();
+            }
+            TimeoutAction::Drop
+        });
+        if timer.is_err() {
+            self.cover();
+        }
+    }
+
+    /// Smithay calls this even if the program never had the lock, so it is dealt
+    /// with below instead.
+    fn unlock(&mut self) {}
+
+    fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
+        let owner = self.lock.owner.as_ref().and_then(Resource::client);
+        if owner.is_none() || surface.wl_surface().client() != owner {
+            return;
+        }
+        self.lock.surface = Some(surface);
+        self.resize_lock_surface();
+    }
+}
+
+delegate_global_dispatch!(App: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
+delegate_dispatch!(App: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
+delegate_dispatch!(App: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
+
+impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
+    fn request(
+        app: &mut Self,
+        client: &Client,
+        resource: &ExtSessionLockV1,
+        request: Request,
+        data: &SessionLockState,
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let unlock = matches!(request, Request::UnlockAndDestroy)
+            && app.lock.owner.as_ref() == Some(resource)
+            && app.lock.confirmation.is_none();
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, App>>::request(
+            app, client, resource, request, data, display, data_init,
+        );
+        if unlock {
+            app.unlock_screen();
+        }
+    }
+
+    fn destroyed(
+        app: &mut Self,
+        _client: ClientId,
+        resource: &ExtSessionLockV1,
+        _data: &SessionLockState,
+    ) {
+        if app.lock.owner.as_ref() != Some(resource) {
+            return;
+        }
+        // It ended without unlocking.
+        app.lock.owner = None;
+        app.lock.surface = None;
+        app.lock.confirmation = None;
+        app.cover();
+        app.needs_redraw = true;
+        app.report("Lock program ended, starting it again");
+        app.check_lock_program_soon();
+    }
+}

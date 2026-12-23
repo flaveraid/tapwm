@@ -204,6 +204,10 @@ impl XdgShellHandler for App {
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
+        if self.lock.is_locked() {
+            surface.send_popup_done();
+            return;
+        }
         let popup = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;

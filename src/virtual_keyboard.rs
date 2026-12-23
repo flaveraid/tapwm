@@ -69,7 +69,7 @@ impl VirtualKeys {
     }
 
     /// The shortcut that a key sets off, or `None` if it is for the app.
-    fn key(&mut self, key: u32, pressed: bool, nested: bool) -> Option<Shortcut> {
+    fn key(&mut self, key: u32, pressed: bool, nested: bool, locked: bool) -> Option<Shortcut> {
         if !pressed {
             let index = self.suppressed.iter().position(|k| *k == key)?;
             self.suppressed.swap_remove(index);
@@ -83,7 +83,8 @@ impl VirtualKeys {
         let keymap = self.state.get_keymap();
         let plain = keymap.key_get_syms_by_level(code, layout, 0).first();
         let modified = self.state.key_get_one_sym(code);
-        let shortcut = shortcut(&modifiers, modified, plain.copied(), nested)?;
+        let shortcut = shortcut(&modifiers, modified, plain.copied(), nested)
+            .filter(|shortcut| !locked || shortcut.works_when_locked())?;
         self.suppressed.push(key);
         Some(shortcut)
     }
@@ -104,6 +105,11 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
+        // Anything else that types could be guessing the password.
+        let types = matches!(request, Request::Key { .. } | Request::Modifiers { .. });
+        if types && app.lock.is_locked() && !app.is_own_on_screen_keyboard(client) {
+            return;
+        }
         let request = match request {
             Request::Keymap { format, fd, size } => match terminated_copy(fd, size) {
                 Ok((fd, size, text)) => {
@@ -132,11 +138,12 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                 request
             }
             Request::Key { key, state, .. } => {
+                let locked = app.lock.is_locked();
                 let nested = matches!(app.backend, Some(Backend::Winit(_)));
                 let keys = app.typing_clients.get_mut(&client.id());
                 let shortcut = keys
                     .and_then(Option::as_mut)
-                    .and_then(|keys| keys.key(key, state == 1, nested));
+                    .and_then(|keys| keys.key(key, state == 1, nested, locked));
                 if let Some(shortcut) = shortcut {
                     app.run_shortcut(shortcut);
                     return;

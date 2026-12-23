@@ -4,7 +4,7 @@ use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend,
     config::{self, Config},
-    App, Options,
+    watcher, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -29,6 +29,7 @@ Gestures, which the settings file can change:
   Three-finger swipe up               Put two windows side by side, or undo it
   Four-finger tap                     Open a terminal
   Four-finger swipe up                Open the launcher
+  Four-finger swipe down from the top Lock the screen
   Swipe up from the bottom edge       Open the launcher
   Two-finger swipe up from the bottom Show or hide the on-screen keyboard
 
@@ -41,6 +42,7 @@ Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+S                   Put two windows side by side, or undo it
   Super+K                   Show or hide the on-screen keyboard
   Super+Q                   Close the window
+  Super+L                   Lock the screen
   Super+Shift+E             Quit
   Ctrl+Alt+F1 to F12        Switch virtual terminal
 ";
@@ -117,7 +119,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
     Ok(Some(parsed))
 }
 
-fn run(args: Args) -> Result<(), Box<dyn Error>> {
+fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
+    let on_desktop =
+        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    let tty = match args.backend {
+        BackendChoice::Auto => !on_desktop,
+        choice => choice == BackendChoice::Tty,
+    };
+    if watcher::is_watched() {
+        watcher::start_watched()?;
+    } else if tty {
+        return watcher::watch();
+    }
+
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let options = Options {
         scale: args.scale,
@@ -128,19 +142,17 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         app.watch_config(path);
     }
 
-    let on_desktop =
-        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-    match args.backend {
-        BackendChoice::Winit => backend::winit::init(&mut app)?,
-        BackendChoice::Auto if on_desktop => backend::winit::init(&mut app)?,
-        BackendChoice::Tty | BackendChoice::Auto => backend::tty::init(&mut app)?,
+    if tty {
+        backend::tty::init(&mut app)?;
+    } else {
+        backend::winit::init(&mut app)?;
     }
 
     for command in app.config.startup.iter().chain(&args.exec) {
         app.spawn(command);
     }
     event_loop.run(None, &mut app, App::after_dispatch)?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn check_config(path: Option<PathBuf>) -> ExitCode {
@@ -187,7 +199,7 @@ fn main() -> ExitCode {
         return check_config(args.config);
     }
     match run(args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("tapwm: {err}");
             ExitCode::FAILURE

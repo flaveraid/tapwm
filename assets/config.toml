@@ -7,6 +7,10 @@
 terminal = "foot"
 launcher = "fuzzel"
 
+# The program that locks the screen and asks for your password. It has to use the
+# ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes.
+lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
+
 # Programs to start along with tapwm, such as a wallpaper or a panel.
 # startup = ["swaybg -m fill -i ~/Pictures/beach.jpg"]
 startup = []
@@ -68,6 +72,7 @@ swipe-speed = 1.0            # the same for three and four finger swipes
 #              "terminal"
 #              "launcher"
 #              "on-screen-keyboard"   show or hide it
+#              "lock"          lock the screen
 #              "quit"
 #              "none"          turn off a default gesture
 #   run      a command to run, instead of an action
@@ -123,6 +128,12 @@ fingers = 2
 swipe = "up"
 edge = "bottom"
 action = "on-screen-keyboard"
+
+[[gesture]]
+fingers = 4
+swipe = "down"
+edge = "top"
+action = "lock"
 
 # Regions are parts of the screen with gestures of their own. Position and size are
 # percentages of the screen, measured from the top left. For example, this makes a

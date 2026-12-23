@@ -48,6 +48,7 @@ impl Command {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::OnScreenKeyboard => "on-screen-keyboard",
+            Self::Lock => "lock",
             Self::Quit => "quit",
             Self::Run(command) => command,
         }
@@ -75,6 +76,7 @@ pub enum Command {
     /// Put two windows side by side, or back on their own.
     Split,
     OnScreenKeyboard,
+    Lock,
     Quit,
     Run(String),
 }
@@ -236,6 +238,8 @@ impl Touchpad {
 pub struct Config {
     pub terminal: String,
     pub launcher: String,
+    /// Program that locks the screen. May be empty.
+    pub lock_command: String,
     /// Programs to start along with tapwm.
     pub startup: Vec<String>,
     /// Program that shows a keyboard for as long as it runs. May be empty.
@@ -261,6 +265,7 @@ pub struct Config {
 struct File {
     terminal: Option<String>,
     launcher: Option<String>,
+    lock_command: Option<String>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
     on_screen_keyboard_auto: Option<bool>,
@@ -304,6 +309,7 @@ enum ActionName {
     Launcher,
     Split,
     OnScreenKeyboard,
+    Lock,
     Quit,
     None,
 }
@@ -313,6 +319,7 @@ impl Default for Config {
         let mut config = Self {
             terminal: String::new(),
             launcher: String::new(),
+            lock_command: String::new(),
             startup: Vec::new(),
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: false,
@@ -351,6 +358,7 @@ impl Config {
         let strings = [
             (&mut self.terminal, file.terminal),
             (&mut self.launcher, file.launcher),
+            (&mut self.lock_command, file.lock_command),
             (&mut self.on_screen_keyboard, file.on_screen_keyboard),
             (&mut self.event_command, file.event_command),
             (&mut self.keyboard_attached, file.keyboard_attached),
@@ -479,6 +487,7 @@ impl RawGesture {
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
                 ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
+                ActionName::Lock => Some(Command::Lock),
                 ActionName::Quit => Some(Command::Quit),
                 ActionName::None => None,
             },
@@ -566,6 +575,9 @@ mod tests {
         let up = Trigger::Swipe(Direction::Up);
         assert_eq!(find("", 1, up, (500.0, 495.0)), Some(Command::Launcher));
         assert_eq!(find("", 1, up, (500.0, 470.0)), None);
+        let down = Trigger::Swipe(Direction::Down);
+        assert_eq!(find("", 4, down, (500.0, 5.0)), Some(Command::Lock));
+        assert_eq!(find("", 4, down, (500.0, 100.0)), None);
 
         let region = "
             [[region]]

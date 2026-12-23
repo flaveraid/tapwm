@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.85"
 description = "An on-screen keyboard for Wayland compositors"
 repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
 publish = false
 
 [dependencies]
