@@ -1,0 +1,531 @@
+//! The overview: every open window at once, to pick one or close some.
+//!
+//! Like the strip, this is plain arithmetic that does not know about Wayland. It works
+//! out where each window goes and how it gets there. Time is always passed in.
+
+use std::time::Duration;
+
+use smithay::utils::{Logical, Point, Rectangle, Size};
+
+use crate::input::Holder;
+
+type Rect = Rectangle<f64, Logical>;
+
+/// How long windows take to get to a new place.
+const MOVE_TIME: Duration = Duration::from_millis(220);
+/// A window that was swiped away comes back if it has not closed by then, because the
+/// app may be asking whether to save.
+const CLOSE_TIME: Duration = Duration::from_millis(900);
+/// Movement in logical pixels before a press becomes a swipe.
+const SLOP: f64 = 12.0;
+/// How much of its height a window has to be moved up to close it.
+const CLOSE_FRACTION: f64 = 0.25;
+/// Room around the screenfuls, as a fraction of the width.
+const MARGIN: f64 = 0.03;
+/// Largest size of a screenful, for when there are few.
+const MAX_ZOOM: f64 = 0.6;
+
+/// A window on its way to its place, or there.
+#[derive(Debug, Clone)]
+struct Cell<T> {
+    item: T,
+    from: Rect,
+    to: Rect,
+    /// When it left `from`.
+    start: Duration,
+    /// It was swiped away at this time.
+    dismissed: Option<Duration>,
+}
+
+impl<T> Cell<T> {
+    fn at(&self, now: Duration) -> Rect {
+        let t = now.saturating_sub(self.start).as_secs_f64() / MOVE_TIME.as_secs_f64();
+        if t >= 1.0 {
+            return self.to;
+        }
+        // Fast at first, and gentle at the end.
+        let done = 1.0 - (1.0 - t).powi(3);
+        let between = |a: f64, b: f64| a + (b - a) * done;
+        Rectangle::new(
+            (
+                between(self.from.loc.x, self.to.loc.x),
+                between(self.from.loc.y, self.to.loc.y),
+            )
+                .into(),
+            (
+                between(self.from.size.w, self.to.size.w),
+                between(self.from.size.h, self.to.size.h),
+            )
+                .into(),
+        )
+    }
+
+    fn send_to(&mut self, to: Rect, now: Duration) {
+        if self.to != to {
+            self.from = self.at(now);
+            self.to = to;
+            self.start = now;
+        }
+    }
+}
+
+/// A finger or mouse button that is down on the overview.
+#[derive(Debug, Clone)]
+struct Press<T> {
+    holder: Holder,
+    item: Option<T>,
+    began: Point<f64, Logical>,
+    /// How far up the window was pulled.
+    pulled: f64,
+    /// It strayed too far to be a tap.
+    moved: bool,
+}
+
+/// What letting go of the overview means.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome<T> {
+    Nothing,
+    /// Go to this window, or back to where it was opened.
+    Leave(Option<T>),
+    Close(T),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    Closed,
+    Open {
+        since: Duration,
+    },
+    /// The windows are on their way back to the strip.
+    Leaving {
+        since: Duration,
+    },
+}
+
+#[derive(Debug)]
+pub struct Overview<T> {
+    phase: Phase,
+    cells: Vec<Cell<T>>,
+    press: Option<Press<T>>,
+}
+
+impl<T: PartialEq + Clone> Overview<T> {
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Closed,
+            cells: Vec::new(),
+            press: None,
+        }
+    }
+
+    /// Whether it gets the input that is meant for windows.
+    pub fn is_open(&self) -> bool {
+        matches!(self.phase, Phase::Open { .. })
+    }
+
+    /// Whether to draw it instead of the strip.
+    pub fn is_showing(&self) -> bool {
+        self.phase != Phase::Closed
+    }
+
+    /// Whether the next frame will differ even if nothing else happens.
+    pub fn is_moving(&self, now: Duration) -> bool {
+        self.is_showing()
+            && (self.shade(now) < 1.0
+                || self.cells.iter().any(|cell| {
+                    now.saturating_sub(cell.start) <= MOVE_TIME || cell.dismissed.is_some()
+                }))
+    }
+
+    /// How dark to make the wallpaper, from 0 to 1.
+    pub fn shade(&self, now: Duration) -> f64 {
+        let part = |since| {
+            let t = now.saturating_sub(since).as_secs_f64() / MOVE_TIME.as_secs_f64();
+            t.min(1.0)
+        };
+        match self.phase {
+            Phase::Closed => 0.0,
+            Phase::Open { since } => part(since),
+            Phase::Leaving { since } => 1.0 - part(since),
+        }
+    }
+
+    /// Open it. `windows` are the places on the strip that they start from.
+    pub fn open(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
+        // It may still be closing, so start from there.
+        let before = std::mem::take(&mut self.cells);
+        self.cells = windows
+            .map(|(item, slot)| {
+                let from = before.iter().find(|cell| cell.item == item);
+                let from = from.map_or(slot, |cell| cell.at(now));
+                Cell {
+                    item,
+                    from,
+                    to: from,
+                    start: now,
+                    dismissed: None,
+                }
+            })
+            .collect();
+        self.phase = if self.cells.is_empty() {
+            Phase::Closed
+        } else {
+            Phase::Open { since: now }
+        };
+        self.press = None;
+    }
+
+    /// Let the windows go back to these places on the strip.
+    pub fn leave(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
+        if !self.is_open() {
+            return;
+        }
+        self.phase = Phase::Leaving { since: now };
+        self.press = None;
+        self.follow(windows, now);
+    }
+
+    /// Stop showing it at once.
+    pub fn end(&mut self) {
+        *self = Self::new();
+    }
+
+    /// While it is open, bring it up to date with the strip. `pages` has the windows of
+    /// each screenful, with their places in it.
+    pub fn arrange(&mut self, pages: &[Vec<(T, Rect)>], area: Rect, now: Duration) {
+        if let Phase::Leaving { since } = self.phase {
+            let same = pages.iter().flatten().count() == self.cells.len();
+            if !same || now.saturating_sub(since) >= MOVE_TIME {
+                self.end();
+            }
+        }
+        if !self.is_open() {
+            return;
+        }
+        if pages.is_empty() {
+            self.end();
+            return;
+        }
+        for cell in &mut self.cells {
+            if cell.dismissed.is_some_and(|at| now >= at + CLOSE_TIME) {
+                cell.dismissed = None;
+            }
+        }
+        let places = grid(pages.len(), area);
+        let windows = pages.iter().zip(places).flat_map(|(page, place)| {
+            let zoom = place.size.w / area.size.w;
+            page.iter().map(move |(item, slot)| {
+                let place =
+                    Rectangle::new(place.loc + slot.loc.upscale(zoom), slot.size.upscale(zoom));
+                (item.clone(), place)
+            })
+        });
+        self.follow(windows, now);
+        let gone = |press: &Press<T>| {
+            let item = press.item.as_ref();
+            item.is_some_and(|item| !self.cells.iter().any(|cell| cell.item == *item))
+        };
+        if self.press.as_ref().is_some_and(gone) {
+            self.press = None;
+        }
+    }
+
+    fn follow(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
+        let mut before = std::mem::take(&mut self.cells);
+        for (item, to) in windows {
+            let known = before.iter().position(|cell| cell.item == item);
+            let mut cell = match known {
+                Some(index) => before.swap_remove(index),
+                None => Cell {
+                    item,
+                    from: to,
+                    to,
+                    start: now,
+                    dismissed: None,
+                },
+            };
+            if cell.dismissed.is_none() {
+                cell.send_to(to, now);
+            }
+            self.cells.push(cell);
+        }
+    }
+
+    /// Every window and where it is now, topmost first.
+    pub fn placed(&self, now: Duration) -> Vec<(&T, Rect)> {
+        let mut placed: Vec<_> = self
+            .cells
+            .iter()
+            .map(|cell| {
+                let mut place = cell.at(now);
+                if let Some(press) = &self.press {
+                    if press.item.as_ref() == Some(&cell.item) {
+                        place.loc.y -= press.pulled;
+                    }
+                }
+                (&cell.item, place)
+            })
+            .collect();
+        // One that is moved goes over the others.
+        let held = self.press.as_ref().and_then(|press| press.item.as_ref());
+        placed.sort_by_key(|(item, _)| held != Some(*item));
+        placed
+    }
+
+    fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
+        self.placed(now)
+            .into_iter()
+            .find(|(_, place)| place.contains(point))
+            .map(|(item, _)| item.clone())
+    }
+
+    /// A finger or mouse button went down.
+    pub fn press(&mut self, holder: Holder, point: Point<f64, Logical>, now: Duration) {
+        if self.press.is_none() {
+            self.press = Some(Press {
+                holder,
+                item: self.item_at(point, now),
+                began: point,
+                pulled: 0.0,
+                moved: false,
+            });
+        }
+    }
+
+    /// Returns false if this is not what is holding the overview.
+    pub fn drag(&mut self, holder: Holder, point: Point<f64, Logical>) -> bool {
+        let Some(press) = self.press.as_mut().filter(|press| press.holder == holder) else {
+            return false;
+        };
+        let moved = point - press.began;
+        press.moved |= moved.x.hypot(moved.y) > SLOP;
+        if press.moved {
+            // There is nothing to do below, so it resists.
+            press.pulled = (-moved.y).max(-moved.y * 0.2);
+        }
+        true
+    }
+
+    /// Returns `None` if this is not what was holding the overview.
+    pub fn release(&mut self, holder: Holder, now: Duration) -> Option<Outcome<T>> {
+        let press = self.press.take_if(|press| press.holder == holder)?;
+        if !press.moved {
+            return Some(Outcome::Leave(press.item));
+        }
+        let height = self.let_go(&press, now);
+        match press.item {
+            Some(item) if press.pulled > height * CLOSE_FRACTION => {
+                self.dismiss(&item, now);
+                Some(Outcome::Close(item))
+            }
+            _ => Some(Outcome::Nothing),
+        }
+    }
+
+    /// Let a window go on from where it was pulled to. Returns its height.
+    fn let_go(&mut self, press: &Press<T>, now: Duration) -> f64 {
+        let held = |cell: &&mut Cell<T>| Some(&cell.item) == press.item.as_ref();
+        let Some(cell) = self.cells.iter_mut().find(held) else {
+            return 0.0;
+        };
+        cell.from = cell.at(now);
+        cell.from.loc.y -= press.pulled;
+        cell.start = now;
+        cell.to.size.h
+    }
+
+    /// Forget a press, because it became something else.
+    pub fn cancel(&mut self, holder: Holder, now: Duration) {
+        if let Some(press) = self.press.take_if(|press| press.holder == holder) {
+            self.let_go(&press, now);
+        }
+    }
+
+    /// Move a window off the screen while its app closes it.
+    pub fn dismiss(&mut self, item: &T, now: Duration) {
+        if let Some(cell) = self.cells.iter_mut().find(|cell| cell.item == *item) {
+            let mut away = cell.to;
+            away.loc.y = -away.size.h - 1.0;
+            cell.send_to(away, now);
+            cell.dismissed = Some(now);
+        }
+    }
+}
+
+impl<T: PartialEq + Clone> Default for Overview<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Rows of places with the shape of `area`, as large as fits, for `count` screenfuls.
+fn grid(count: usize, area: Rect) -> Vec<Rect> {
+    let Size { w, h, .. } = area.size;
+    let margin = w * MARGIN;
+    let fit = |columns: usize| {
+        let rows = count.div_ceil(columns);
+        let (columns, rows) = (columns as f64, rows as f64);
+        let across = (w - margin * (columns + 1.0)) / columns / w;
+        let down = (h - margin * (rows + 1.0)) / rows / h;
+        across.min(down).clamp(0.01, MAX_ZOOM)
+    };
+    let columns = (1..=count)
+        // With equal sizes, prefer a wide row.
+        .max_by(|a, b| fit(*a).total_cmp(&fit(*b)))
+        .unwrap_or(1);
+    let size = area.size.upscale(fit(columns));
+    let rows = count.div_ceil(columns);
+    let total = |n: usize, one: f64| n as f64 * one + n.saturating_sub(1) as f64 * margin;
+    (0..count)
+        .map(|index| {
+            let (row, column) = (index / columns, index % columns);
+            let in_row = (count - row * columns).min(columns);
+            let left = (w - total(in_row, size.w)) / 2.0;
+            let top = (h - total(rows, size.h)) / 2.0;
+            let corner = Point::from((
+                left + column as f64 * (size.w + margin),
+                top + row as f64 * (size.h + margin),
+            ));
+            Rectangle::new(area.loc + corner, size)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: Duration = Duration::from_secs(100);
+    const LATER: Duration = Duration::from_secs(101);
+    const MOUSE: Holder = Holder::Mouse;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn area() -> Rect {
+        rect(0.0, 40.0, 1000.0, 600.0)
+    }
+
+    /// Three screenfuls, where the second one has two windows.
+    fn pages() -> Vec<Vec<(u32, Rect)>> {
+        let whole = rect(0.0, 0.0, 1000.0, 600.0);
+        let half = |x| rect(x, 0.0, 499.0, 600.0);
+        vec![
+            vec![(0, whole)],
+            vec![(1, half(0.0)), (2, half(501.0))],
+            vec![(3, whole)],
+        ]
+    }
+
+    fn strip() -> impl Iterator<Item = (u32, Rect)> {
+        (0..4).map(|n| (n, rect(f64::from(n) * 1000.0, 40.0, 1000.0, 600.0)))
+    }
+
+    fn open() -> Overview<u32> {
+        let mut overview = Overview::new();
+        overview.open(strip(), T0);
+        overview.arrange(&pages(), area(), T0);
+        overview
+    }
+
+    fn place(overview: &Overview<u32>, item: u32, now: Duration) -> Rect {
+        let placed = overview.placed(now);
+        placed.iter().find(|(i, _)| **i == item).unwrap().1
+    }
+
+    fn centre(place: Rect) -> Point<f64, Logical> {
+        place.loc + place.size.downscale(2.0).to_point()
+    }
+
+    #[test]
+    fn grid_fits_the_screen_without_overlap() {
+        for count in 1..30 {
+            let places = grid(count, area());
+            assert_eq!(places.len(), count);
+            for (index, place) in places.iter().enumerate() {
+                assert!(area().contains_rect(*place), "{count}: {place:?}");
+                assert!((place.size.w / place.size.h - 1000.0 / 600.0).abs() < 1e-6);
+                for other in &places[..index] {
+                    assert!(!place.overlaps(*other), "{count}");
+                }
+            }
+        }
+        // A last row that is not full is centred.
+        let places = grid(3, area());
+        assert_eq!(centre(places[2]).x, 500.0);
+    }
+
+    #[test]
+    fn windows_move_from_the_strip_to_the_grid_and_back() {
+        let mut overview = open();
+        assert_eq!(place(&overview, 0, T0), rect(0.0, 40.0, 1000.0, 600.0));
+        assert!(overview.is_moving(T0));
+        assert!(!overview.is_moving(LATER));
+        let (left, right) = (place(&overview, 1, LATER), place(&overview, 2, LATER));
+        assert_eq!(left.loc.y, right.loc.y);
+        assert!(left.loc.x + left.size.w < right.loc.x);
+
+        overview.leave(strip(), LATER);
+        assert!(!overview.is_open() && overview.is_showing());
+        assert_eq!(place(&overview, 1, LATER), left);
+        overview.arrange(&pages(), area(), LATER + MOVE_TIME);
+        assert!(!overview.is_showing());
+    }
+
+    #[test]
+    fn tap_picks_a_window_or_nothing() {
+        for item in 0..4 {
+            let mut overview = open();
+            overview.press(MOUSE, centre(place(&overview, item, LATER)), LATER);
+            let picked = overview.release(MOUSE, LATER);
+            assert_eq!(picked, Some(Outcome::Leave(Some(item))));
+        }
+        let mut overview = open();
+        overview.press(MOUSE, (1.0, 41.0).into(), LATER);
+        assert_eq!(overview.release(MOUSE, LATER), Some(Outcome::Leave(None)));
+        assert_eq!(overview.release(MOUSE, LATER), None);
+    }
+
+    #[test]
+    fn swiping_a_window_up_closes_it_and_the_rest_close_ranks() {
+        let mut overview = open();
+        let before = place(&overview, 3, LATER);
+        let at = centre(before);
+        overview.press(MOUSE, at, LATER);
+        assert!(overview.drag(MOUSE, at - Point::from((0.0, 100.0))));
+        assert_eq!(place(&overview, 3, LATER).loc.y, before.loc.y - 100.0);
+        assert_eq!(overview.release(MOUSE, LATER), Some(Outcome::Close(3)));
+        // It goes on from there, out of sight.
+        assert_eq!(place(&overview, 3, LATER).loc.y, before.loc.y - 100.0);
+        let gone = LATER + MOVE_TIME;
+        overview.arrange(&pages(), area(), gone);
+        assert!(place(&overview, 3, gone).loc.y < -before.size.h);
+
+        // The app did not close.
+        let back = LATER + CLOSE_TIME;
+        overview.arrange(&pages(), area(), back);
+        assert_eq!(place(&overview, 3, back + MOVE_TIME), before);
+
+        let mut pages = pages();
+        let first = place(&overview, 0, back);
+        pages.pop();
+        overview.arrange(&pages, area(), back);
+        assert_eq!(place(&overview, 0, back), first);
+        assert_ne!(place(&overview, 0, back + MOVE_TIME), first);
+        overview.arrange(&[], area(), back);
+        assert!(!overview.is_showing());
+    }
+
+    #[test]
+    fn small_or_downward_swipes_do_nothing() {
+        for y in [-20.0, 200.0] {
+            let mut overview = open();
+            let before = place(&overview, 0, LATER);
+            overview.press(MOUSE, centre(before), LATER);
+            overview.drag(MOUSE, centre(before) + Point::from((0.0, y)));
+            assert_eq!(overview.release(MOUSE, LATER), Some(Outcome::Nothing));
+            assert_eq!(place(&overview, 0, LATER + MOVE_TIME), before);
+        }
+    }
+}

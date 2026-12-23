@@ -68,10 +68,12 @@ use crate::{
     layers::{ABOVE, BELOW},
     lock::Lock,
     output_settings::OutputSettings,
-    render::{Cursor, Separator},
+    overview::Overview,
+    render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip},
     toplevels::Toplevels,
+    workspaces::Workspaces,
 };
 use smithay::{
     desktop::utils::with_surfaces_surface_tree,
@@ -123,6 +125,8 @@ pub struct App {
     /// The part of the screen for windows, without panels.
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
+    pub overview: Overview<Window>,
+    pub overview_parts: OverviewParts,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -137,6 +141,7 @@ pub struct App {
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
+    pub workspaces: Workspaces,
     pub screen: Screen,
     pub output_settings: OutputSettings,
     pub capture: Capture,
@@ -251,6 +256,7 @@ impl App {
             typing_clients: HashMap::new(),
             typing_fingers: Vec::new(),
             toplevels: Toplevels::new(&dh),
+            workspaces: Workspaces::new(&dh),
             screen: Screen::default(),
             output_settings: OutputSettings::default(),
             capture: Capture::default(),
@@ -267,6 +273,8 @@ impl App {
             needs_redraw: true,
             frame_pending: false,
             strip: Strip::new(1, separator_width),
+            overview: Overview::new(),
+            overview_parts: OverviewParts::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -457,6 +465,10 @@ impl App {
             let (surface, offset) = placed.item.surface_under(point - origin, kind)?;
             Some((surface, origin + offset.to_f64()))
         };
+        if self.overview.is_open() {
+            // Windows are pictures then, but panels work as usual.
+            return self.layer_surface_under(&ABOVE, point);
+        }
         // Menus may reach over the window next to theirs, but nothing else does.
         let menu = || {
             self.strip
@@ -493,6 +505,7 @@ impl App {
         self.report(&format!("Window opened: {}", title(&window)));
         let now = self.now();
         self.strip.insert(window, now);
+        self.leave_overview();
         self.needs_redraw = true;
     }
 
@@ -506,6 +519,84 @@ impl App {
             }
             self.needs_redraw = true;
         }
+    }
+
+    /// Bring a window to the front.
+    pub fn go_to(&mut self, window: &Window) {
+        let now = self.now();
+        self.strip.focus(window, now);
+        self.focused_layer = None;
+        self.leave_overview();
+        self.needs_redraw = true;
+    }
+
+    pub fn close_window(&mut self, window: &Window) {
+        let now = self.now();
+        self.overview.dismiss(window, now);
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_close();
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Every window with its place on the screen as the strip has it.
+    fn slots(&self) -> Vec<(Window, Rectangle<f64, Logical>)> {
+        let placed = self.strip.placed();
+        placed.map(|p| (p.item.clone(), self.slot(&p))).collect()
+    }
+
+    pub fn toggle_overview(&mut self) {
+        if self.overview.is_open() {
+            self.leave_overview();
+            return;
+        }
+        self.dismiss_popups();
+        self.separator_drag = None;
+        self.strip.drag_cancel(self.now());
+        let (slots, now) = (self.slots(), self.now());
+        self.overview.open(slots.into_iter(), now);
+        if self.overview.is_open() {
+            self.report("Overview opened");
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Let the windows move back, with the focused one on screen.
+    pub fn leave_overview(&mut self) {
+        if !self.overview.is_open() {
+            return;
+        }
+        self.strip.jump();
+        let (slots, now) = (self.slots(), self.now());
+        self.overview.leave(slots.into_iter(), now);
+        self.report("Overview closed");
+        self.needs_redraw = true;
+    }
+
+    /// How wide a window is on the strip.
+    pub fn window_width(&self, window: &Window) -> Option<f64> {
+        let placed = self.strip.placed().find(|placed| placed.item == window);
+        placed.map(|placed| placed.width.into())
+    }
+
+    fn arrange_overview(&mut self, now: Duration) {
+        if !self.overview.is_showing() {
+            return;
+        }
+        let height = f64::from(self.usable.size.h);
+        let pages: Vec<Vec<_>> = self
+            .strip
+            .pages()
+            .iter()
+            .map(|page| {
+                let windows = page.iter().map(|p| {
+                    let size = Size::from((f64::from(p.width), height));
+                    (p.item.clone(), Rectangle::new((p.x, 0.0).into(), size))
+                });
+                windows.collect()
+            })
+            .collect();
+        self.overview.arrange(&pages, self.usable.to_f64(), now);
     }
 
     pub fn move_focus(&mut self, step: isize) {
@@ -558,7 +649,10 @@ impl App {
             .exclusive_layer()
             .or_else(|| self.focused_layer.clone())
             .map(|layer| layer.wl_surface().clone())
-            .or_else(|| focused.and_then(|w| w.wl_surface().map(|s| s.into_owned())));
+            .or_else(|| {
+                let focused = focused.filter(|_| !self.overview.is_open());
+                focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()))
+            });
         if let Some(grab) = &self.popup_grab {
             let root = grab
                 .current_grab()
@@ -593,6 +687,7 @@ impl App {
         self.update_usable_area();
         self.update_focus();
         self.update_toplevels();
+        self.update_workspaces();
         if self.needs_redraw && self.cursor.visible && !self.strip.is_dragging() {
             self.refresh_pointer_focus();
         }
@@ -607,8 +702,12 @@ impl App {
         }
     }
 
+    fn is_moving(&self) -> bool {
+        self.strip.is_moving() || self.overview.is_moving(self.now())
+    }
+
     fn draw_if_needed(&mut self) {
-        if self.frame_pending || !(self.needs_redraw || self.strip.is_moving()) {
+        if self.frame_pending || !(self.needs_redraw || self.is_moving()) {
             return;
         }
         // Taken out so the backend can borrow the rest of the state.
@@ -621,6 +720,7 @@ impl App {
         if self.strip.growing().is_some_and(|(w, _)| has_caught_up(w)) {
             self.strip.grown();
         }
+        self.arrange_overview(now);
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);
@@ -665,7 +765,10 @@ impl App {
             self.send_lock_frames(output, now);
             return;
         }
-        for placed in self.strip.visible() {
+        let showing = |placed: &Placed<Window>| {
+            self.overview.is_showing() || self.strip.visible().any(|p| p == *placed)
+        };
+        for placed in self.strip.placed().filter(showing) {
             placed
                 .item
                 .send_frame(output, now, None, |_, _| Some(output.clone()));

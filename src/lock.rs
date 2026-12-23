@@ -311,6 +311,7 @@ impl App {
         self.touchpad_cancelled();
         self.dismiss_popups();
         self.separator_drag = None;
+        self.overview.end();
         self.focused_layer = None;
         self.cursor_status = CursorImageStatus::default_named();
         let serial = SERIAL_COUNTER.next_serial();

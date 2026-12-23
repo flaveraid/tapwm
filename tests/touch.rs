@@ -33,6 +33,11 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::ext::workspace::v1::client::{
+    ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
+    ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
+    ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
+};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::ext::data_control::v1::client::{
@@ -100,6 +105,8 @@ struct Log {
 #[derive(Clone, Copy)]
 enum Kind {
     Window,
+    /// A panel that shows workspaces.
+    Indicators,
     /// 100 pixels high at the bottom, keeps the keyboard to itself.
     Launcher,
     /// 40 pixels high at the top, windows make room for it.
@@ -152,6 +159,9 @@ struct Shell {
     clipboard: Option<ExtDataControlManagerV1>,
     screenshots: Option<ZwlrScreencopyManagerV1>,
     picture: Option<std::fs::File>,
+    workspaces: Option<ExtWorkspaceManagerV1>,
+    /// Name of each workspace and whether it is active.
+    indicators: Vec<(ExtWorkspaceHandleV1, String, bool)>,
 }
 
 impl Client {
@@ -245,7 +255,7 @@ fn run_client(
     };
     queue.roundtrip(&mut state).unwrap();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    if let Kind::Taskbar | Kind::Shell = kind {
+    if let Kind::Taskbar | Kind::Shell | Kind::Indicators = kind {
         // Binding the globals is all it takes.
     } else if let Kind::Locker = kind {
         let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
@@ -331,6 +341,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
                 state.toplevels = Some(registry.bind(name, 3, qh, ()));
+            }
+            "ext_workspace_manager_v1" if matches!(state.kind, Kind::Indicators) => {
+                state.shell.workspaces = Some(registry.bind(name, 1, qh, ()));
             }
             _ if !matches!(state.kind, Kind::Shell) => {}
             "zwlr_output_power_manager_v1" => {
@@ -735,6 +748,64 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
     }
 }
 
+impl Dispatch<ExtWorkspaceManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtWorkspaceManagerV1,
+        event: ext_workspace_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_workspace_manager_v1::Event;
+        match event {
+            Event::Workspace { workspace } => {
+                state.shell.indicators.push((workspace, "?".into(), false));
+            }
+            Event::Done => {
+                let shown = state.shell.indicators.iter().map(|(_, name, active)| {
+                    let mark = if *active { "*" } else { "" };
+                    format!("{name}{mark}")
+                });
+                state.note(shown.collect::<Vec<_>>().join(" "));
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(ClientState, ExtWorkspaceManagerV1, [
+        ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE => (ExtWorkspaceGroupHandleV1, ()),
+        ext_workspace_manager_v1::EVT_WORKSPACE_OPCODE => (ExtWorkspaceHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtWorkspaceHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        handle: &ExtWorkspaceHandleV1,
+        event: ext_workspace_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_workspace_handle_v1::{Event, State};
+        let indicators = &mut state.shell.indicators;
+        let index = indicators.iter().position(|w| w.0 == *handle).unwrap();
+        match event {
+            Event::Name { name } => indicators[index].1 = name,
+            Event::State {
+                state: WEnum::Value(state),
+            } => indicators[index].2 = state.contains(State::Active),
+            Event::Removed => {
+                indicators.remove(index);
+                handle.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(ClientState: ignore ExtWorkspaceGroupHandleV1);
 delegate_noop!(ClientState: ZwlrOutputPowerManagerV1);
 delegate_noop!(ClientState: ZwlrOutputConfigurationHeadV1);
 delegate_noop!(ClientState: ignore ZwlrOutputModeV1);
@@ -2041,4 +2112,142 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     rig.app.toggle_on_screen_keyboard();
     rig.until("the keyboard to go", |rig| rig.all(BLUE));
     assert_eq!(locker.size(), (WIDTH, HEIGHT));
+}
+
+/// Distinct colours along a row that belong to windows.
+fn windows_on(rig: &mut Rig, y: i32, colors: &[u32]) -> Vec<u32> {
+    let mut row = rig.row_at(y);
+    row.retain(|color| colors.contains(color));
+    row.dedup();
+    row
+}
+
+/// Open the overview and wait for the windows to be in place.
+fn open_overview(rig: &mut Rig) {
+    let x = |finger: u32| 100.0 + 60.0 * f64::from(finger);
+    for finger in 0..4 {
+        rig.down(finger, x(finger), 100.0);
+    }
+    for step in 1..=10 {
+        for finger in 0..4 {
+            rig.motion(finger, x(finger), 100.0 + 12.0 * f64::from(step));
+        }
+    }
+    for finger in 0..4 {
+        rig.up(finger);
+    }
+    assert!(rig.app.overview.is_open());
+    rig.until("the overview", |rig| {
+        !rig.app.overview.is_moving(rig.app.now())
+    });
+    rig.settle();
+}
+
+#[test]
+fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    open_overview(&mut rig);
+    // Two rows, with the last window in the middle of the second.
+    assert_eq!(windows_on(&mut rig, HEIGHT / 3, &colors), [RED, GREEN]);
+    assert_eq!(windows_on(&mut rig, HEIGHT * 3 / 4, &colors), [BLUE]);
+    assert!(!blue.focused());
+
+    let x = rig.row_at(HEIGHT / 3).iter().position(|c| *c == RED);
+    let at = (x.unwrap() as f64 + 20.0, f64::from(HEIGHT) / 3.0);
+    rig.down(0, at.0, at.1);
+    rig.up(0);
+    rig.until("the red window", |rig| {
+        rig.all(RED) && red.focused() && !rig.app.overview.is_showing()
+    });
+    // The app does not notice any of this.
+    assert_eq!(red.events(), Vec::<String>::new());
+
+    // A tap beside the windows goes back.
+    open_overview(&mut rig);
+    rig.down(0, 2.0, 60.0);
+    rig.up(0);
+    rig.until("the red window again", |rig| rig.all(RED));
+
+    // Three fingers are a gesture here as well.
+    open_overview(&mut rig);
+    rig.app.move_focus(1);
+    rig.app.leave_overview();
+    rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
+}
+
+#[test]
+fn overview_closes_windows_and_makes_way_for_new_ones() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    open_overview(&mut rig);
+    let middle = f64::from(HEIGHT) / 2.0;
+    let x = rig.row().iter().position(|c| *c == RED).unwrap() as f64;
+    rig.down(0, x + 20.0, middle);
+    for step in 1..=10 {
+        rig.motion(0, x + 20.0, middle - 10.0 * f64::from(step));
+    }
+    rig.up(0);
+    rig.until("the red window to be asked", |_| red.events() == ["close"]);
+    rig.until("it to go", |rig| {
+        windows_on(rig, HEIGHT / 2, &colors) == [GREEN]
+    });
+    // This one stays open, as if it asked whether to save.
+    rig.until("it to come back", |rig| {
+        windows_on(rig, HEIGHT / 2, &colors) == [RED, GREEN]
+    });
+    drop(red);
+    rig.until("it to close", |rig| {
+        windows_on(rig, HEIGHT / 2, &colors) == [GREEN]
+    });
+    assert!(rig.app.overview.is_open());
+
+    let _blue = Client::start(&rig.app, BLUE);
+    rig.until("the new window", |rig| rig.all(BLUE));
+
+    // Nothing of it is left on the lock screen or after it.
+    open_overview(&mut rig);
+    let locker = lock(&mut rig);
+    assert!(!rig.app.overview.is_showing());
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(BLUE));
+}
+
+#[test]
+fn panels_show_one_workspace_for_each_screenful() {
+    let mut rig = Rig::new(1);
+    let panel = Client::start_as(&rig.app, 0, Kind::Indicators);
+    let shows = |rig: &mut Rig, wanted: &str| {
+        rig.until(wanted, |_| {
+            panel.events().last().is_some_and(|e| e == wanted)
+        });
+    };
+    shows(&mut rig, "1*");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    shows(&mut rig, "1 2 3*");
+
+    open_overview(&mut rig);
+    panel.run(|state, _| {
+        state.shell.indicators[0].0.activate();
+        state.shell.workspaces.as_ref().unwrap().commit();
+    });
+    shows(&mut rig, "1* 2 3");
+    rig.until("the red window", |rig| rig.all(RED));
+
+    // Two windows side by side are one screenful.
+    rig.app.strip.toggle_split();
+    shows(&mut rig, "1* 2");
+    rig.app.strip.toggle_split();
+    drop(blue);
+    shows(&mut rig, "1* 2");
+    // One that starts later gets the same.
+    let late = Client::start_as(&rig.app, 0, Kind::Indicators);
+    rig.until("the late panel", |_| late.events().contains(&"1* 2".into()));
 }

@@ -59,6 +59,19 @@ TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 If a program quits by itself, look for "Disconnected a program" in it: that is tapwm
 cutting off a program, with the reason.
 
+## Starting from the login screen
+
+This puts tapwm in the list of sessions on the login screen. Run it again after each new
+build:
+
+```sh
+sudo install -Dm755 target/release/tapwm target/release/tapboard assets/tapwm-session -t /usr/local/bin
+sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
+```
+
+The log is in `~/.local/state/tapwm/tapwm.log` then, and that of the time before in
+`tapwm.log.old`. This has been tried with SDDM.
+
 ## Without systemd
 
 tapwm has been tried in a virtual machine on Alpine (OpenRC, musl, seatd) and on Void
@@ -115,6 +128,7 @@ that need D-Bus, such as notifications.
 | Three-finger swipe down | Close the window |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the line between two windows, or its handle | Resize them |
+| Four-finger swipe down | Show all windows at once, or go back |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
 | Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
@@ -123,6 +137,7 @@ that need D-Bus, such as notifications.
 | Tap outside the launcher | Close the launcher |
 | Any other one or two finger touch | Goes to the app |
 | Super+Left, Super+Right | Move between windows |
+| Super+Tab | Show all windows at once, or go back |
 | Super+Return | Open a terminal |
 | Super+D | Open the launcher |
 | Super+S | Put two windows side by side, or undo it |
@@ -134,6 +149,10 @@ that need D-Bus, such as notifications.
 
 Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
 touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
+
+In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
+beside the windows goes back. The left and right arrow keys choose a window, and Return or
+Escape goes to it.
 
 The Super shortcuts also work on the on-screen keyboard: tap Super, then the other key.
 
@@ -170,7 +189,7 @@ You can use a desktop shell that has all of these, or pick a program for each.
 ### A desktop shell
 
 [Noctalia](https://noctalia.dev) 5.8 and [Dux](https://duxlabs.dev) 2.2 (formerly Dank
-Material Shell) have been tried with tapwm in a virtual machine, not yet on a tablet.
+Material Shell) have been tried with tapwm in a virtual machine, and Dux on a Surface.
 For Noctalia, put this in the settings file:
 
 ```toml
@@ -191,8 +210,8 @@ Keep `swaylock` installed. If the shell crashes, or does not lock the screen wit
 seconds, `swaylock` takes over, so that you can still unlock it.
 
 The shells do not know tapwm by name, so they leave out what they only offer for
-compositors that they do know. Workspace indicators stay empty, because tapwm has one
-strip of windows and no workspaces. Dux reports that background blur is not supported,
+compositors that they do know. What they call workspaces are the screenfuls on the strip here: one mark
+for each, and a tap on it goes there. Dux reports that background blur is not supported,
 which only means that see-through panels do not blur what is behind them.
 
 `dms systemd enable` only knows a few compositors, and you do not need it with the
@@ -267,6 +286,7 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 | Panels, launchers, wallpaper, on-screen keyboards | wlr-layer-shell |
 | Typing from on-screen keyboards | virtual-keyboard |
 | Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |
+| Workspace indicators | ext-workspace |
 | Bringing a window to the front | xdg-activation |
 | Lock screen | ext-session-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
@@ -352,12 +372,11 @@ event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 
 In no particular order:
 
-- Workspace indicators in desktop shells. tapwm has one strip of windows and no
-  workspaces, so what these should show is still open.
 - Screen rotation
 - Suggestion pop-ups from input methods
 - External monitors
 - X11 apps
+- Blurring what is behind see-through panels
 
 ## Code
 
@@ -367,6 +386,7 @@ In no particular order:
 | `src/config.rs` | The settings file |
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
+| `src/overview.rs` | Where windows go when all are shown at once |
 | `src/closing.rs` | Pictures of closed windows, so that they can slide away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
@@ -377,6 +397,7 @@ In no particular order:
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |
 | `src/toplevels.rs` | The window list for panels |
+| `src/workspaces.rs` | Workspace indicators for panels |
 | `src/screen.rs` | Turning the screen off, and night light |
 | `src/output_settings.rs` | Display settings |
 | `src/capture.rs` | Screenshots and screen recording |

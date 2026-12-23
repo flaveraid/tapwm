@@ -178,6 +178,42 @@ impl<T: PartialEq + Clone> Strip<T> {
             })
     }
 
+    /// The windows of every page, with their left edge and width on it.
+    pub fn pages(&self) -> Vec<Vec<Placed<'_, T>>> {
+        let mut pages: Vec<Vec<_>> = self.pages.iter().map(|_| Vec::new()).collect();
+        for mut placed in self.placed() {
+            if let Some((index, _)) = self.find(placed.item) {
+                placed.x -= self.offset(index);
+                pages[index].push(placed);
+            }
+        }
+        pages
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Which page has focus.
+    pub fn focused_page(&self) -> usize {
+        self.focus
+    }
+
+    /// Go to a page.
+    pub fn focus_page(&mut self, page: usize, now: Duration) {
+        if page < self.pages.len() {
+            self.focus = page;
+            self.follow_focus(now);
+        }
+    }
+
+    /// Be where the animation is going.
+    pub fn jump(&mut self) {
+        self.motion = Motion::Idle;
+        self.view = self.target();
+        self.closing.clear();
+    }
+
     /// Windows that are at least partly on screen.
     pub fn visible(&self) -> impl Iterator<Item = Placed<'_, T>> {
         self.placed()

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=tapwm
+Comment=Touch-first scrolling desktop for tablets
+Exec=/usr/local/bin/tapwm-session
+TryExec=/usr/local/bin/tapwm
+Type=Application
+DesktopNames=tapwm;wlroots

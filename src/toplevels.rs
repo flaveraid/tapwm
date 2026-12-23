@@ -268,16 +268,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
         };
         match request {
             handle::Request::Activate { .. } => {
-                let now = app.now();
-                app.strip.focus(&window, now);
-                app.focused_layer = None;
-                app.needs_redraw = true;
+                app.go_to(&window);
             }
-            handle::Request::Close => {
-                if let Some(toplevel) = window.toplevel() {
-                    toplevel.send_close();
-                }
-            }
+            handle::Request::Close => app.close_window(&window),
             // Windows always fill their place, and cannot be minimized.
             _ => {}
         }

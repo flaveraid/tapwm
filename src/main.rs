@@ -27,6 +27,7 @@ Gestures, which the settings file can change:
   Three-finger swipe left or right    Move between windows
   Three-finger swipe down             Close the window
   Three-finger swipe up               Put two windows side by side, or undo it
+  Four-finger swipe down              Show all windows at once, or go back
   Four-finger tap                     Open a terminal
   Four-finger swipe up                Open the launcher
   Four-finger swipe down from the top Lock the screen
@@ -37,6 +38,7 @@ Three and four finger swipes also work on a touchpad.
 
 Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+Left, Super+Right   Move between windows
+  Super+Tab                 Show all windows at once, or go back
   Super+Return              Open a terminal
   Super+D                   Open the launcher
   Super+S                   Put two windows side by side, or undo it

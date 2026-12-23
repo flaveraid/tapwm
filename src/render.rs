@@ -11,16 +11,17 @@ use smithay::{
                 solid::{SolidColorBuffer, SolidColorRenderElement},
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
-                utils::CropRenderElement,
-                AsRenderElements, Kind,
+                utils::{CropRenderElement, RescaleRenderElement},
+                AsRenderElements, Id, Kind,
             },
+            utils::CommitCounter,
             Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
         },
     },
     desktop::{PopupManager, Window},
     input::pointer::{CursorImageAttributes, CursorImageStatus},
     render_elements,
-    utils::{IsAlive, Logical, Point, Scale, Transform},
+    utils::{IsAlive, Logical, Point, Rectangle, Scale, Size, Transform},
     wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 
@@ -39,6 +40,7 @@ render_elements! {
     pub Drawable<R> where R: ImportAll + ImportMem;
     Surface = WaylandSurfaceRenderElement<R>,
     Window = CropRenderElement<WaylandSurfaceRenderElement<R>>,
+    Small = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
     Closed = CropRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     Handle = SolidColorRenderElement,
@@ -98,6 +100,12 @@ where
         return elements;
     }
     layers(&mut elements, renderer, &ABOVE);
+    if app.overview.is_showing() {
+        overview(app, renderer, scale, &mut elements);
+        layers(&mut elements, renderer, &BELOW);
+        pictures.update(app, renderer);
+        return elements;
+    }
     for placed in app.strip.visible() {
         menus(app, renderer, scale, &placed, &mut elements);
     }
@@ -157,6 +165,96 @@ where
     layers(&mut elements, renderer, &BELOW);
     pictures.update(app, renderer);
     elements
+}
+
+/// How dark the wallpaper gets behind the overview.
+const SHADE: f64 = 0.5;
+/// Width of the frame around the window that has focus, in logical pixels.
+const FRAME: f64 = 3.0;
+const FRAME_COLOR: Color32F = Color32F::new(0.9, 0.9, 0.9, 1.0);
+
+/// The parts of the overview that are not windows, which need to be told apart to only
+/// draw what changed.
+#[derive(Debug)]
+pub struct OverviewParts {
+    shade: Id,
+    frame: [Id; 4],
+}
+
+impl Default for OverviewParts {
+    fn default() -> Self {
+        Self {
+            shade: Id::new(),
+            frame: std::array::from_fn(|_| Id::new()),
+        }
+    }
+}
+
+/// All windows at once, small.
+fn overview<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let now = app.now();
+    let shade = app.overview.shade(now) as f32;
+    let area = |place: Rectangle<f64, Logical>, id: &Id, color: Color32F| {
+        SolidColorRenderElement::new(
+            id.clone(),
+            place.to_physical_precise_round(scale),
+            // It has no way to tell that only the colour changed.
+            CommitCounter::from((color.a() * 1000.0) as usize),
+            color,
+            Kind::Unspecified,
+        )
+    };
+    for (window, place) in app.overview.placed(now) {
+        if app.strip.focused() == Some(window) {
+            let Size { w, h, .. } = place.size;
+            let edges = [
+                ((-FRAME, -FRAME), (w + 2.0 * FRAME, FRAME)),
+                ((-FRAME, h), (w + 2.0 * FRAME, FRAME)),
+                ((-FRAME, 0.0), (FRAME, h)),
+                ((w, 0.0), (FRAME, h)),
+            ];
+            let color = FRAME_COLOR * shade;
+            for ((offset, size), id) in edges.into_iter().zip(&app.overview_parts.frame) {
+                let edge = Rectangle::new(place.loc + Point::from(offset), size.into());
+                elements.push(area(edge, id, color).into());
+            }
+        }
+        let Some(surface) = window.wl_surface() else {
+            continue;
+        };
+        // Shrinking keeps this corner where it is.
+        let corner = place.loc.to_physical_precise_round(scale);
+        let origin = place.loc - window.geometry().loc.to_f64();
+        let full = app.window_width(window).unwrap_or(place.size.w);
+        let zoom = place.size.w / full.max(1.0);
+        elements.extend(
+            render_elements_from_surface_tree(
+                renderer,
+                &surface,
+                origin.to_physical_precise_round(scale),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(|element| RescaleRenderElement::from_element(element, corner, zoom))
+            .filter_map(|element| {
+                CropRenderElement::from_element(
+                    element,
+                    scale,
+                    place.to_physical_precise_round(scale),
+                )
+            })
+            .map(Drawable::Small),
+        );
+    }
+    let screen = Rectangle::from_size(app.output_size().to_f64());
+    let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
+    elements.push(area(screen, &app.overview_parts.shade, color).into());
 }
 
 /// Menus of a window, which may reach outside it.

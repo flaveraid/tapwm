@@ -378,6 +378,7 @@ impl PrimarySelectionHandler for App {
 impl OutputHandler for App {
     fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
         self.toplevels.output_bound(&wl_output);
+        self.workspaces.output_bound(&wl_output);
     }
 }
 
@@ -440,9 +441,7 @@ impl XdgActivationHandler for App {
             .items()
             .find(|w| w.wl_surface().as_deref() == Some(&surface));
         if let Some(window) = window.cloned() {
-            let now = self.now();
-            self.strip.focus(&window, now);
-            self.needs_redraw = true;
+            self.go_to(&window);
         }
     }
 }

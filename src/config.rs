@@ -47,6 +47,7 @@ impl Command {
             Self::Terminal => "terminal",
             Self::Launcher => "launcher",
             Self::Split => "split",
+            Self::Overview => "overview",
             Self::OnScreenKeyboard => "on-screen-keyboard",
             Self::Lock => "lock",
             Self::Quit => "quit",
@@ -75,6 +76,8 @@ pub enum Command {
     Launcher,
     /// Put two windows side by side, or back on their own.
     Split,
+    /// Show all windows at once, or go back.
+    Overview,
     OnScreenKeyboard,
     Lock,
     Quit,
@@ -311,6 +314,7 @@ enum ActionName {
     Terminal,
     Launcher,
     Split,
+    Overview,
     OnScreenKeyboard,
     Lock,
     Quit,
@@ -493,6 +497,7 @@ impl RawGesture {
                 ActionName::Terminal => Some(Command::Terminal),
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
+                ActionName::Overview => Some(Command::Overview),
                 ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
                 ActionName::Lock => Some(Command::Lock),
                 ActionName::Quit => Some(Command::Quit),
@@ -584,7 +589,7 @@ mod tests {
         assert_eq!(find("", 1, up, (500.0, 470.0)), None);
         let down = Trigger::Swipe(Direction::Down);
         assert_eq!(find("", 4, down, (500.0, 5.0)), Some(Command::Lock));
-        assert_eq!(find("", 4, down, (500.0, 100.0)), None);
+        assert_eq!(find("", 4, down, (500.0, 100.0)), Some(Command::Overview));
 
         let region = "
             [[region]]

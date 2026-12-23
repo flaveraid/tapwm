@@ -1,0 +1,20 @@
+#!/bin/sh
+# Starts tapwm from a login screen. tapwm.desktop runs this.
+
+# These would make tapwm think that it runs inside another desktop.
+unset DISPLAY WAYLAND_DISPLAY
+
+# With systemd there is a D-Bus session already. Elsewhere there may not be.
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ ! -S "$XDG_RUNTIME_DIR/bus" ] &&
+    command -v dbus-run-session >/dev/null; then
+    set -- dbus-run-session --
+fi
+
+# The log, and that of the time before.
+logs="${XDG_STATE_HOME:-$HOME/.local/state}/tapwm"
+if mkdir -p "$logs"; then
+    [ -f "$logs/tapwm.log" ] && mv -f "$logs/tapwm.log" "$logs/tapwm.log.old"
+    exec 2>"$logs/tapwm.log" >&2
+fi
+
+exec "$@" "$(dirname "$0")/tapwm"

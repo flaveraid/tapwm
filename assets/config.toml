@@ -86,6 +86,7 @@ swipe-speed = 1.0            # the same for three and four finger swipes
 #              "focus-right"   go to the window on the right
 #              "close-window"
 #              "split"         put the window next to its neighbour, or back on its own
+#              "overview"      show all windows at once, or go back
 #              "terminal"
 #              "launcher"
 #              "on-screen-keyboard"   show or hide it
@@ -133,6 +134,11 @@ action = "terminal"
 fingers = 4
 swipe = "up"
 action = "launcher"
+
+[[gesture]]
+fingers = 4
+swipe = "down"
+action = "overview"
 
 [[gesture]]
 fingers = 1

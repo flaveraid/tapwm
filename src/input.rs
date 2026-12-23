@@ -31,6 +31,7 @@ use crate::{
     config::Command,
     gesture::{Action, HOLD_TIME},
     layers::ABOVE,
+    overview::Outcome,
     state::App,
 };
 
@@ -53,6 +54,8 @@ pub enum Holder {
 pub enum Shortcut {
     Command(Command),
     SwitchVt(i32),
+    /// In the overview: go to the window that has focus.
+    Pick,
     /// Release of a key whose press was a shortcut.
     Nothing,
 }
@@ -64,6 +67,7 @@ impl Shortcut {
             // Logging in on another terminal is the way out if the lock program
             // does not work.
             Self::SwitchVt(_) | Self::Nothing => true,
+            Self::Pick => false,
         }
     }
 }
@@ -125,6 +129,12 @@ impl App {
             InputEvent::PointerButton { event } => {
                 let pressed = event.state() == ButtonState::Pressed;
                 let at = self.pointer.current_location();
+                if pressed && self.press_overview(Holder::Mouse, at) {
+                    return;
+                }
+                if !pressed && self.release_overview(Holder::Mouse) {
+                    return;
+                }
                 if pressed && self.grab_separator(Holder::Mouse, at) {
                     return;
                 }
@@ -253,11 +263,12 @@ impl App {
     }
 
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let under = if self.drag_separator(Holder::Mouse, pos) {
-            None
-        } else {
-            self.surface_under(pos)
-        };
+        let under =
+            if self.drag_overview(Holder::Mouse, pos) || self.drag_separator(Holder::Mouse, pos) {
+                None
+            } else {
+                self.surface_under(pos)
+            };
         let pointer = self.pointer.clone();
         pointer.motion(
             self,
@@ -388,6 +399,9 @@ impl App {
             self.send_down(slot, under, pos, time);
             return;
         }
+        if self.press_overview(Holder::Finger(slot), pos) {
+            return;
+        }
         let surface = under.as_ref().map(|(surface, _)| surface);
         self.dismiss_popups_outside(surface);
         self.focus_touched_layer(surface);
@@ -419,6 +433,55 @@ impl App {
                 time: millis(time),
             },
         );
+    }
+
+    /// Returns whether this press is for the overview.
+    fn press_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        if !self.overview.is_open() || self.layer_surface_under(&ABOVE, pos).is_some() {
+            return false;
+        }
+        self.focused_layer = None;
+        // A press outside an open launcher only closes that.
+        if !self.dismiss_launcher_outside(None) {
+            let now = self.now();
+            self.overview.press(holder, pos, now);
+        }
+        true
+    }
+
+    /// Returns false if this is not what holds the overview.
+    fn drag_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        let held = self.overview.drag(holder, pos);
+        self.needs_redraw |= held;
+        held
+    }
+
+    fn release_overview(&mut self, holder: Holder) -> bool {
+        let now = self.now();
+        let Some(outcome) = self.overview.release(holder, now) else {
+            return false;
+        };
+        self.needs_redraw = true;
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::Leave(Some(window)) => self.go_to(&window),
+            Outcome::Leave(None) => self.leave_overview(),
+            Outcome::Close(window) => self.close_window(&window),
+        }
+        true
+    }
+
+    /// Keys that work in the overview without Super.
+    fn overview_key(&self, key: Keysym) -> Option<Shortcut> {
+        if !self.overview.is_open() || self.keyboard.current_focus().is_some() {
+            return None;
+        }
+        Some(match key {
+            Keysym::Left => Shortcut::Command(Command::FocusLeft),
+            Keysym::Right => Shortcut::Command(Command::FocusRight),
+            Keysym::Return | Keysym::Escape => Shortcut::Pick,
+            _ => return None,
+        })
     }
 
     /// Start dragging the separator if it is at this point.
@@ -490,7 +553,9 @@ impl App {
     }
 
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
-        if self.release_separator(Holder::Finger(slot)) {
+        if self.release_overview(Holder::Finger(slot))
+            || self.release_separator(Holder::Finger(slot))
+        {
             return;
         }
         let touch = self.touch.clone();
@@ -505,7 +570,9 @@ impl App {
     }
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
-        if self.drag_separator(Holder::Finger(slot), pos) {
+        if self.drag_overview(Holder::Finger(slot), pos)
+            || self.drag_separator(Holder::Finger(slot), pos)
+        {
             return;
         }
         let under = self.surface_under(pos);
@@ -543,6 +610,7 @@ impl App {
         for (slot, pos) in fingers {
             self.forward_motion(slot, pos.into(), time);
             self.release_separator(Holder::Finger(slot));
+            self.overview.cancel(Holder::Finger(slot), self.now());
         }
     }
 
@@ -649,6 +717,7 @@ impl App {
                 let plain = key.raw_latin_sym_or_raw_current_sym();
                 let locked = app.lock.is_locked();
                 match shortcut(modifiers, key.modified_sym(), plain, nested)
+                    .or_else(|| app.overview_key(plain?))
                     .filter(|shortcut| !locked || shortcut.works_when_locked())
                 {
                     Some(shortcut) => {
@@ -678,8 +747,8 @@ impl App {
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
-                if let Some(toplevel) = self.strip.focused().and_then(|w| w.toplevel()) {
-                    toplevel.send_close();
+                if let Some(window) = self.strip.focused().cloned() {
+                    self.close_window(&window);
                 }
             }
             Command::Terminal => {
@@ -691,6 +760,7 @@ impl App {
                 self.strip.toggle_split();
                 self.needs_redraw = true;
             }
+            Command::Overview => self.toggle_overview(),
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Lock => self.start_lock_program(),
             Command::Quit => self.quit(),
@@ -708,6 +778,7 @@ impl App {
                     }
                 }
             }
+            Shortcut::Pick => self.leave_overview(),
             Shortcut::Nothing => {}
         }
     }
@@ -741,6 +812,7 @@ pub fn shortcut(
         Keysym::d => Command::Launcher,
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
+        Keysym::Tab => Command::Overview,
         Keysym::k => Command::OnScreenKeyboard,
         Keysym::l => Command::Lock,
         Keysym::e if modifiers.shift => Command::Quit,
