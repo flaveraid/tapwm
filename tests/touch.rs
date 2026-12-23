@@ -1912,9 +1912,10 @@ fn display_settings_can_change_scale_and_rotation() {
     assert_eq!(red.size(), (WIDTH / 2, HEIGHT / 2));
     configure(2.0, Transform::_90);
     rig.until("the turned window", |rig| {
-        red.size() == (HEIGHT / 2, WIDTH / 2) && rig.color_at(300, 200) == RED
+        red.size() == (HEIGHT / 2, WIDTH / 2)
+            && rig.color_at(300, 200) == RED
+            && shell.events().contains(&"_90".into())
     });
-    assert!(shell.events().contains(&"_90".into()));
 }
 
 #[test]
