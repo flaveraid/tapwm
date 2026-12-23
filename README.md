@@ -179,8 +179,8 @@ mkdir -p ~/.config/tapwm
 ./target/release/tapwm --print-config > ~/.config/tapwm/config.toml
 ```
 
-tapwm picks up changes when you save the file, except for `scale`, `startup` and
-`ignore-keyboards`, which need a restart. It skips entries with mistakes, and
+tapwm picks up changes when you save the file, except for `scale`, `startup`,
+`ignore-keyboards` and `x11-command`, which need a restart. It skips entries with mistakes, and
 `tapwm --check-config` explains what is wrong with them.
 
 ## What tapwm leaves to other programs
@@ -250,6 +250,18 @@ startup = [
     "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
 ]
 ```
+
+### X11 apps
+
+Apps that only know X11, such as many games and older programs, need `xwayland-satellite`
+0.7 or newer. On Fedora:
+
+```sh
+sudo dnf install xwayland-satellite
+```
+
+There is nothing to set up. tapwm starts it when the first such app opens, and gives
+everything that it starts the right `DISPLAY`. Set `x11-command = ""` to turn this off.
 
 ### File pickers, dark mode and screen sharing
 
@@ -412,7 +424,6 @@ In no particular order:
 
 - Typing with an input method on the on-screen keyboard
 - External monitors
-- X11 apps
 - Blurring what is behind see-through panels
 
 ## Code
@@ -433,6 +444,7 @@ In no particular order:
 | `src/rotation.rs` | Turns the screen along with the tablet |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
+| `src/x11.rs` | Starts the program that lets X11 apps run |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |
 | `src/toplevels.rs` | The window list for panels |
 | `src/workspaces.rs` | Workspace indicators for panels |

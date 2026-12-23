@@ -25,5 +25,6 @@ mod toplevels;
 pub mod virtual_keyboard;
 pub mod watcher;
 mod workspaces;
+pub mod x11;
 
 pub use state::{App, Options};

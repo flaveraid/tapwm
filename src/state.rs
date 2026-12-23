@@ -89,7 +89,9 @@ use smithay::{
     },
 };
 
-use crate::{input::Holder, rotation::Rotation, sleep::Sleep, virtual_keyboard::VirtualKeys};
+use crate::{
+    input::Holder, rotation::Rotation, sleep::Sleep, virtual_keyboard::VirtualKeys, x11::X11,
+};
 
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
@@ -149,6 +151,7 @@ pub struct App {
     pub idle: Idle,
     pub sleep: Sleep,
     pub rotation: Rotation,
+    pub x11: X11,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -276,6 +279,7 @@ impl App {
             strip: Strip::new(1, separator_width),
             overview: Overview::new(),
             rotation: Rotation::default(),
+            x11: X11::default(),
             overview_parts: OverviewParts::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),

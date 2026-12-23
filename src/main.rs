@@ -1,10 +1,14 @@
-use std::{error::Error, path::PathBuf, process::ExitCode};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend,
     config::{self, Config},
-    rotation, session, sleep, watcher, App, Options,
+    rotation, session, sleep, watcher, x11, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -148,11 +152,13 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
 
     if tty {
         backend::tty::init(&mut app)?;
-        session::announce(&app.socket_name);
+        x11::listen(&mut app, Path::new("/tmp"));
+        session::announce(&app.socket_name, app.x11.display().as_deref());
         sleep::watch(&app);
         rotation::watch(&app);
     } else {
         backend::winit::init(&mut app)?;
+        x11::listen(&mut app, Path::new("/tmp"));
     }
 
     for command in app.config.startup.iter().chain(&args.exec) {

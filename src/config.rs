@@ -263,6 +263,8 @@ pub struct Config {
     pub ignore_keyboards: Vec<String>,
     /// Command to run for everything that happens, for testing. May be empty.
     pub event_command: String,
+    /// Program that lets X11 apps run. May be empty.
+    pub x11_command: String,
     /// Commands to run when the physical keyboard comes and goes. May be empty.
     pub keyboard_attached: String,
     pub keyboard_detached: String,
@@ -286,6 +288,7 @@ struct File {
     on_screen_keyboard_auto: Option<bool>,
     ignore_keyboards: Option<Vec<String>>,
     event_command: Option<String>,
+    x11_command: Option<String>,
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
     /// No longer used. Accepted so that an older file still works.
@@ -345,6 +348,7 @@ impl Default for Config {
             on_screen_keyboard_auto: false,
             ignore_keyboards: Vec::new(),
             event_command: String::new(),
+            x11_command: String::new(),
             keyboard_attached: String::new(),
             keyboard_detached: String::new(),
             scale: None,
@@ -381,6 +385,7 @@ impl Config {
             (&mut self.lock_command, file.lock_command),
             (&mut self.on_screen_keyboard, file.on_screen_keyboard),
             (&mut self.event_command, file.event_command),
+            (&mut self.x11_command, file.x11_command),
             (&mut self.keyboard_attached, file.keyboard_attached),
             (&mut self.keyboard_detached, file.keyboard_detached),
         ];

@@ -2,7 +2,7 @@
 #
 # Copy this file to ~/.config/tapwm/config.toml and change what you like. Anything
 # you leave out keeps its default. tapwm notices when you save the file, so there
-# is no need to restart it (except for scale, startup and ignore-keyboards).
+# is no need to restart it (except for scale, startup, ignore-keyboards and x11-command).
 
 terminal = "foot"
 launcher = "fuzzel"
@@ -35,6 +35,10 @@ auto-rotate = true
 # Programs to start along with tapwm, such as a wallpaper or a panel.
 # startup = ["swaybg -m fill -i ~/Pictures/beach.jpg"]
 startup = []
+
+# The program for apps that only know X11. tapwm starts it when the first one opens. With
+# "" they do not run.
+x11-command = "xwayland-satellite"
 
 # The on-screen keyboard, which is a separate program. tapwm starts it to show it and
 # stops it to hide it. With auto on, that happens whenever the physical keyboard is

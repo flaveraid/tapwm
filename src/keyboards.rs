@@ -288,6 +288,12 @@ impl App {
         std::thread::spawn(move || child.wait());
     }
 
+    /// Whether a program can be found.
+    pub fn is_installed(&self, program: &str) -> bool {
+        // This also works for a program given with its whole path.
+        std::env::split_paths(&search_path()).any(|dir| dir.join(program).is_file())
+    }
+
     /// A shell command set up to run as a client of this compositor.
     pub fn shell(&self, command: &str) -> Command {
         let mut shell = Command::new("/bin/sh");
@@ -297,7 +303,8 @@ impl App {
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", session::DESKTOP)
-            .env_remove("DISPLAY");
+            .env_remove("DISPLAY")
+            .envs(self.x11.display().map(|display| ("DISPLAY", display)));
         watcher::hide_from(&mut shell);
         shell
     }

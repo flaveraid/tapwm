@@ -23,7 +23,7 @@ const UNIT: &str = "tapwm-session.service";
 
 /// Only for tapwm on a real screen. In a window, the desktop around it has done this for
 /// itself, and must not be told otherwise.
-pub fn announce(socket_name: &OsStr) {
+pub fn announce(socket_name: &OsStr, x11_display: Option<&str>) {
     let mut update = Command::new("dbus-update-activation-environment");
     if has_systemd() {
         update.arg("--systemd");
@@ -31,6 +31,9 @@ pub fn announce(socket_name: &OsStr) {
     let mut display = OsString::from("WAYLAND_DISPLAY=");
     display.push(socket_name);
     update.arg(display);
+    if let Some(display) = x11_display {
+        update.arg(format!("DISPLAY={display}"));
+    }
     update.arg(format!("XDG_CURRENT_DESKTOP={DESKTOP}"));
     update.arg("XDG_SESSION_TYPE=wayland");
     if let Err(err) = run(&mut update) {
@@ -70,7 +73,12 @@ pub fn end() {
     }
     let mut forget = Command::new("systemctl");
     forget.args(["--user", "unset-environment"]);
-    forget.args(["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"]);
+    forget.args([
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ]);
     if let Err(err) = run(&mut forget) {
         debug!("could not clear the systemd environment: {err}");
     }
