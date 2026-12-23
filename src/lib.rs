@@ -14,6 +14,7 @@ mod lock;
 mod output_settings;
 pub mod render;
 mod screen;
+pub mod session;
 pub mod state;
 pub mod strip;
 mod toplevels;

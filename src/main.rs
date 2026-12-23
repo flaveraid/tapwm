@@ -4,7 +4,7 @@ use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend,
     config::{self, Config},
-    watcher, App, Options,
+    session, watcher, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -144,6 +144,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
 
     if tty {
         backend::tty::init(&mut app)?;
+        session::announce(&app.socket_name);
     } else {
         backend::winit::init(&mut app)?;
     }

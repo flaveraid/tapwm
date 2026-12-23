@@ -189,7 +189,16 @@ takes over, so that you can still unlock it.
 
 The shells do not know tapwm by name, so they leave out what they only offer for
 compositors that they do know. Workspace indicators stay empty, because tapwm has one
-strip of windows and no workspaces.
+strip of windows and no workspaces. Dux reports that background blur is not supported,
+which only means that see-through panels do not blur what is behind them.
+
+`dms systemd enable` only knows a few compositors, and you do not need it with the
+`startup` line above. If you would rather have systemd run Dux, leave it out of `startup`
+and run this instead:
+
+```sh
+systemctl --user add-wants tapwm-session.service dms.service
+```
 
 ### Separate programs
 
@@ -216,6 +225,28 @@ startup = [
     "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
 ]
 ```
+
+### File pickers, dark mode and screen sharing
+
+Apps ask xdg-desktop-portal for these. Install it with two of its helpers. On Fedora:
+
+```sh
+sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
+```
+
+On Alpine and Void the packages have the same names. There is nothing to enable. When
+tapwm starts on a console, it tells D-Bus which screen to use, and systemd, if there is
+one, that a graphical session has started. The portal waits for both. Without systemd,
+start tapwm with `dbus-run-session` as shown [above](#without-systemd).
+
+Portals older than 1.22 also need a file that says which helper does what:
+
+```sh
+mkdir -p ~/.config/xdg-desktop-portal
+cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
+```
+
+Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 
 ### Good to know
 
@@ -322,6 +353,7 @@ In no particular order:
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/lock.rs` | Locking the screen |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
+| `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |
 | `src/toplevels.rs` | The window list for panels |
 | `src/screen.rs` | Turning the screen off, and night light |

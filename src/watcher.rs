@@ -20,6 +20,8 @@ use smithay::reexports::rustix::{
 };
 use tracing::{error, warn};
 
+use crate::session;
+
 /// Tells the second process that it is the compositor, and where to leave the
 /// note that the screen is locked.
 const VARIABLE: &str = "TAPWM_LOCKED_FILE";
@@ -76,6 +78,7 @@ pub fn watch() -> Result<ExitCode, Box<dyn Error>> {
         error!(%status, "tapwm ended while the screen was locked, so this login ends too");
         end_login();
     }
+    session::end();
     remove(&note)?;
     if let Some(signal) = status.signal() {
         error!(signal, "tapwm crashed or was killed");

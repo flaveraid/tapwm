@@ -23,7 +23,7 @@ use smithay::reexports::{
 };
 use tracing::{debug, warn};
 
-use crate::{state::App, watcher};
+use crate::{session, state::App, watcher};
 
 /// Wait this long after a change. A keyboard that is being clipped on can
 /// connect several times, and appears as several devices.
@@ -269,7 +269,7 @@ impl App {
             .env("PATH", search_path())
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "tapwm")
+            .env("XDG_CURRENT_DESKTOP", session::DESKTOP)
             .env_remove("DISPLAY");
         watcher::hide_from(&mut shell);
         shell
