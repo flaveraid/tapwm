@@ -65,6 +65,7 @@ use crate::{
     animation::Kind,
     backend::Backend,
     capture::Capture,
+    colors::{self, Colors},
     config::{Config, ConfigFile},
     floating::Floats,
     foreign::Foreign,
@@ -119,6 +120,11 @@ pub struct App {
     pub options: Options,
     pub config: Config,
     config_file: Option<ConfigFile>,
+    color_file: Option<ConfigFile>,
+    /// What the color file says.
+    color_text: String,
+    /// The ones from the settings with those from the color file on top.
+    pub colors: Colors,
     pub display: DisplayHandle,
     pub loop_handle: LoopHandle<'static, App>,
     pub loop_signal: LoopSignal,
@@ -258,6 +264,7 @@ impl App {
         Foreign::create_globals(&dh);
 
         let config = Config::default();
+        let colors = config.colors;
         let separator_width = config.separator_width;
         let mut app = Self {
             options,
@@ -266,6 +273,9 @@ impl App {
             hold_timer: None,
             config,
             config_file: None,
+            color_file: None,
+            color_text: String::new(),
+            colors,
             usable: Rectangle::from_size((1, 1).into()),
             focused_layer: None,
             separator_drag: None,
@@ -326,7 +336,7 @@ impl App {
             pointer,
             touch,
             cursor: Cursor::new(),
-            separator: Separator::new(),
+            separator: Separator::new(&colors),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
             display: dh,
@@ -411,29 +421,46 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// Use this settings file, now and whenever it changes.
+    /// Use this settings file and the color file next to it, now and whenever they change.
     pub fn watch_config(&mut self, path: PathBuf) {
+        self.color_file = Some(ConfigFile::new(colors::path(&path)));
         self.config_file = Some(ConfigFile::new(path));
         self.reload_config();
     }
 
     fn reload_config(&mut self) {
-        let Some(file) = &mut self.config_file else {
-            return;
-        };
-        let text = match file.poll() {
-            Some(Ok(text)) => text,
-            Some(Err(err)) => {
-                warn!(path = ?file.path(), %err, "could not read settings");
-                return;
-            }
-            None => return,
-        };
-        let (config, problems) = Config::parse(&text);
-        for problem in problems {
-            warn!(path = ?file.path(), "problem in settings: {problem}");
+        let settings = changed(&mut self.config_file);
+        let colors = changed(&mut self.color_file);
+        let any = settings.is_some() || colors.is_some();
+        if let Some(text) = settings {
+            self.use_settings(&text);
         }
-        info!(path = ?file.path(), "settings loaded");
+        if let Some(text) = colors {
+            self.color_text = text;
+        }
+        if any {
+            self.use_colors();
+        }
+    }
+
+    fn use_colors(&mut self) {
+        let (colors, problems) = self.config.colors.with_file(&self.color_text);
+        let path = self.color_file.as_ref().map(ConfigFile::path);
+        for problem in problems {
+            warn!(?path, "problem in colors: {problem}");
+        }
+        self.colors = colors;
+        self.separator.set_colors(&colors);
+        self.needs_redraw = true;
+    }
+
+    fn use_settings(&mut self, text: &str) {
+        let path = self.config_file.as_ref().map(ConfigFile::path);
+        let (config, problems) = Config::parse(text);
+        for problem in problems {
+            warn!(?path, "problem in settings: {problem}");
+        }
+        info!(?path, "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
         self.touchpad.set_gestures(config.gestures.clone());
         self.strip.set_gap(config.separator_width);
@@ -1030,6 +1057,18 @@ impl ClientData for ClientState {
                 "Disconnected a program that broke the rules: {}",
                 err.message
             ),
+        }
+    }
+}
+
+/// The text of a settings file, if it changed since the last call.
+fn changed(file: &mut Option<ConfigFile>) -> Option<String> {
+    let file = file.as_mut()?;
+    match file.poll()? {
+        Ok(text) => Some(text),
+        Err(err) => {
+            warn!(path = ?file.path(), %err, "could not read settings");
+            None
         }
     }
 }

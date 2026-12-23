@@ -89,6 +89,17 @@ pointer-speed = 0.0          # from -1.0 (slowest) to 1.0 (fastest)
 scroll-speed = 1.0           # 2.0 is twice as far, 0.5 half as far
 swipe-speed = 1.0            # the same for three and four finger swipes
 
+# Colors
+#
+# What tapwm draws itself. To have them follow the wallpaper, a program such as matugen can
+# write the same table to colors.toml, next to this file. Those go on top of these.
+[colors]
+background = "#1e1e1e"       # behind the windows, while there is no wallpaper
+line = "#4c4c4c"             # between two windows, and around floating ones without a shadow
+handle = "#999999"           # the part of that line to drag
+handle-held = "#e5e5e5"
+frame = "#e5e5e5"            # around the current window in the overview
+
 # Animations
 #
 #   enabled   false to turn it off

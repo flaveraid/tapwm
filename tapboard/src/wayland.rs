@@ -40,7 +40,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     board::{Board, Output},
-    config::{Colors, Config, Theme},
+    config::{Colors, Config, Theme, Watch},
     draw::Canvas,
     theme,
 };
@@ -53,6 +53,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait before the first drawing to hear whether the desktop is light. After
 /// that the keyboard shows in dark colors until the answer comes.
 const THEME_WAIT: Duration = Duration::from_millis(100);
+/// How often to look for changes to the settings. The keyboard only runs while it shows.
+const FILE_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Touch {
@@ -85,6 +87,7 @@ struct State {
     canvas: Canvas,
     dark: Colors,
     light: Colors,
+    is_light: bool,
     buffers: Vec<Buffer>,
     /// Logical size. Not known until the compositor says so.
     size: Option<(u32, u32)>,
@@ -94,8 +97,13 @@ struct State {
     done: bool,
 }
 
-/// Show the keyboard until it is hidden or the compositor goes away.
-pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>> {
+/// Show the keyboard until it is hidden or the compositor goes away. New colors in the
+/// files of `watch` apply at once.
+pub fn run(
+    connection: &Connection,
+    config: Config,
+    watch: Option<Watch>,
+) -> Result<(), Box<dyn Error>> {
     let (globals, mut queue) = registry_queue_init::<State>(connection)?;
     let qh = queue.handle();
     let missing =
@@ -153,6 +161,10 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
         &config.colors
     };
 
+    if let Some(watch) = watch {
+        follow_files(watch, connection, &qh);
+    }
+
     let mut state = State {
         shm,
         seat,
@@ -167,6 +179,7 @@ pub fn run(connection: &Connection, config: Config) -> Result<(), Box<dyn Error>
         canvas: Canvas::new(colors.clone()),
         dark: config.colors,
         light: config.light_colors,
+        is_light: light,
         buffers: Vec::new(),
         size: None,
         needs_draw: true,
@@ -219,7 +232,39 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
     first.recv_timeout(THEME_WAIT).unwrap_or(false)
 }
 
+/// The dark and light colors from the settings, after a change.
+struct NewColors(Colors, Colors);
+
+/// Have changes to the colors in the settings arrive as events.
+fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<State>) {
+    let (connection, qh) = (connection.clone(), qh.clone());
+    thread::spawn(move || loop {
+        thread::sleep(FILE_INTERVAL);
+        let Some((config, problems)) = watch.poll() else {
+            continue;
+        };
+        for problem in problems {
+            eprintln!("tapboard: {problem}");
+        }
+        let colors = NewColors(config.colors, config.light_colors);
+        connection.display().sync(&qh, colors);
+        if connection.flush().is_err() {
+            break;
+        }
+    });
+}
+
 impl State {
+    fn use_colors(&mut self) {
+        let colors = if self.is_light {
+            &self.light
+        } else {
+            &self.dark
+        };
+        self.canvas.set_colors(colors.clone());
+        self.needs_draw = true;
+    }
+
     /// Pixels per logical pixel on the screen the keyboard is on. Until that is
     /// known, assume the sharpest one.
     fn scale(&self) -> u32 {
@@ -522,9 +567,22 @@ impl Dispatch<WlCallback, Light> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let colors = if *light { &state.light } else { &state.dark };
-        state.canvas.set_colors(colors.clone());
-        state.needs_draw = true;
+        state.is_light = *light;
+        state.use_colors();
+    }
+}
+
+impl Dispatch<WlCallback, NewColors> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        NewColors(dark, light): &NewColors,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        (state.dark, state.light) = (dark.clone(), light.clone());
+        state.use_colors();
     }
 }
 

@@ -220,7 +220,7 @@ where
         &mut target,
         0,
         &elements,
-        render::BACKGROUND,
+        app.colors.background,
     )?;
     let area = Rectangle::new((area.loc.x, area.loc.y).into(), in_buffer(area.size));
     let mapping = renderer.copy_framebuffer(&target, area, Fourcc::Xrgb8888)?;

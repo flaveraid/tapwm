@@ -1,0 +1,8 @@
+# Template for matugen, and for desktop shells that take its templates. See "Colors from the
+# wallpaper" in tapwm's README. The result goes to ~/.config/tapwm/colors.toml.
+[colors]
+background = "{{colors.surface_container_lowest.default.hex}}"
+line = "{{colors.outline_variant.default.hex}}"
+handle = "{{colors.outline.default.hex}}"
+handle-held = "{{colors.primary.default.hex}}"
+frame = "{{colors.primary.default.hex}}"

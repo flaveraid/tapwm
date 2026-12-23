@@ -1,0 +1,20 @@
+# Template for matugen, and for desktop shells that take its templates. See "Colors from the
+# wallpaper" in tapboard's README. The result goes to ~/.config/tapboard/colors.toml.
+#
+# Text is readable on all of these in every scheme type of matugen. It is not on
+# primary_container, and Dux makes secondary_container look like the other keys.
+[colors]
+background = "{{colors.surface_container_lowest.dark.hex}}"
+key = "{{colors.surface_container_highest.dark.hex}}"
+special = "{{colors.surface_container.dark.hex}}"
+pressed = "{{colors.inverse_primary.dark.hex}}"
+active = "{{colors.inverse_primary.dark.hex}}"
+text = "{{colors.on_surface.dark.hex}}"
+
+[light-colors]
+background = "{{colors.surface_dim.light.hex}}"
+key = "{{colors.surface_container_lowest.light.hex}}"
+special = "{{colors.surface_container_high.light.hex}}"
+pressed = "{{colors.inverse_primary.light.hex}}"
+active = "{{colors.inverse_primary.light.hex}}"
+text = "{{colors.on_surface.light.hex}}"
