@@ -1603,6 +1603,45 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
 }
 
 #[test]
+fn cover_that_reconnects_after_sleep_may_be_folded_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let (gone, back) = (dir.path().join("gone"), dir.path().join("back"));
+    let text = format!(
+        "lock-on-sleep = false
+        on-screen-keyboard-auto = false
+        keyboard-detached = 'touch {}'
+        keyboard-attached = 'touch {}'",
+        gone.display(),
+        back.display()
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    rig.until("the first command", |_| back.exists());
+    for proof in ["letter", "touchpad", "unfolded"] {
+        std::fs::remove_file(&back).unwrap();
+        rig.app.lid_moved(true);
+        rig.app.lid_moved(false);
+        rig.app.keyboard_removed("cover");
+        rig.app.keyboard_added("cover".into());
+        rig.until("the detached command", |_| gone.exists());
+        std::thread::sleep(Duration::from_millis(600));
+        rig.settle();
+        assert!(!back.exists(), "{proof}");
+        match proof {
+            "letter" => rig.app.keyboard_used("cover"),
+            "touchpad" => rig.app.cover_in_use(),
+            _ => rig.app.keyboard_folded(false),
+        }
+        rig.until(proof, |_| back.exists());
+        std::fs::remove_file(&gone).unwrap();
+    }
+}
+
+#[test]
 fn keyboard_that_is_not_there_does_not_hide_a_detached_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

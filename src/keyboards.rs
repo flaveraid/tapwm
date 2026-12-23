@@ -37,6 +37,9 @@ const HIDE_DELAY: Duration = Duration::from_millis(150);
 pub struct Keyboards {
     /// Connected devices that have letter keys, and whether they count.
     devices: HashMap<String, bool>,
+    /// Those that connected again after waking. A cover does not say then that it is
+    /// folded back, so they do not count until something shows that they are in use.
+    unsure: Vec<String>,
     /// One was detached since the last check.
     detached: bool,
     /// The keyboard is folded behind the tablet, which turns its keys off.
@@ -68,11 +71,27 @@ fn search_path() -> OsString {
 impl App {
     /// A device with letter keys was connected. `id` tells it apart from others.
     pub fn keyboard_added(&mut self, id: String) {
-        self.keyboards.devices.insert(id, true);
+        let sure = !self.sleep.is_reconnecting();
+        if !sure {
+            self.keyboards.unsure.push(id.clone());
+        }
+        self.keyboards.devices.insert(id, sure);
+        self.check_keyboards_soon();
+    }
+
+    /// The keyboard cover is not folded back, because its touchpad is off then.
+    pub fn cover_in_use(&mut self) {
+        if self.keyboards.unsure.is_empty() {
+            return;
+        }
+        for id in std::mem::take(&mut self.keyboards.unsure) {
+            self.keyboards.devices.insert(id, true);
+        }
         self.check_keyboards_soon();
     }
 
     pub fn keyboard_removed(&mut self, id: &str) {
+        self.keyboards.unsure.retain(|unsure| unsure != id);
         if self.keyboards.devices.remove(id).is_some() {
             self.keyboard_detached();
         }
@@ -108,6 +127,9 @@ impl App {
             "Keyboard not folded"
         });
         self.keyboards.folded = folded;
+        if !folded {
+            self.cover_in_use();
+        }
         self.check_keyboards_soon();
     }
 

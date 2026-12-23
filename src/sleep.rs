@@ -5,16 +5,23 @@
 //! time, so what shows on waking does not depend on how fast a lock program is, or on
 //! whether it works at all.
 
-use std::os::fd::OwnedFd;
+use std::{
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
 
 use smithay::reexports::calloop::channel::{self, Event, Sender};
 use tracing::{debug, info, warn};
 use zbus::{
-    blocking::{Connection, Proxy},
+    blocking::{proxy, Connection, Proxy},
+    proxy::CacheProperties,
     zvariant,
 };
 
 use crate::state::App;
+
+/// Keyboard covers and touchscreens can take this long to connect again after waking.
+const RECONNECT_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default)]
 pub struct Sleep {
@@ -22,13 +29,28 @@ pub struct Sleep {
     delay: Option<OwnedFd>,
     /// The tablet is waiting for the screen to be hidden.
     waiting: bool,
+    /// The tablet is asleep, or its cover is closed.
+    asleep: bool,
+    woke: Option<Instant>,
+}
+
+impl Sleep {
+    /// A device that connects now was probably there all along.
+    pub fn is_reconnecting(&self) -> bool {
+        self.asleep || self.woke.is_some_and(|at| at.elapsed() < RECONNECT_TIME)
+    }
+
+    fn set_asleep(&mut self, asleep: bool) {
+        self.asleep = asleep;
+        self.woke = (!asleep).then(Instant::now);
+    }
 }
 
 #[derive(Debug)]
 enum Message {
     MayDelay(OwnedFd),
     Sleeping,
-    Woke,
+    Woke { lid_closed: bool },
 }
 
 /// Start listening. Only for tapwm on a real screen.
@@ -41,9 +63,10 @@ pub fn watch(app: &App) {
             Event::Msg(Message::Sleeping) => {
                 info!("the tablet is about to sleep");
                 app.sleep.waiting = true;
+                app.sleep.set_asleep(true);
                 app.lock_before_sleep();
             }
-            Event::Msg(Message::Woke) => app.woke_up(),
+            Event::Msg(Message::Woke { lid_closed }) => app.woke_up(lid_closed),
             Event::Closed => {}
         });
     if let Err(err) = source {
@@ -61,12 +84,13 @@ pub fn watch(app: &App) {
 
 fn listen(sender: &Sender<Message>) -> zbus::Result<()> {
     let bus = Connection::system()?;
-    let logind = Proxy::new(
-        &bus,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-    )?;
+    let logind: Proxy = proxy::Builder::new(&bus)
+        .destination("org.freedesktop.login1")?
+        .path("/org/freedesktop/login1")?
+        .interface("org.freedesktop.login1.Manager")?
+        // It does not announce when the lid moves.
+        .cache_properties(CacheProperties::No)
+        .build()?;
     let announcements = logind.receive_signal("PrepareForSleep")?;
     let ask_for_delay = || -> zbus::Result<()> {
         let reason = ("sleep", "tapwm", "Locking the screen", "delay");
@@ -80,7 +104,8 @@ fn listen(sender: &Sender<Message>) -> zbus::Result<()> {
         if announcement.body().deserialize::<bool>()? {
             let _ = sender.send(Message::Sleeping);
         } else {
-            let _ = sender.send(Message::Woke);
+            let lid_closed = logind.get_property("LidClosed").unwrap_or(false);
+            let _ = sender.send(Message::Woke { lid_closed });
             // Each one is good for one time.
             ask_for_delay()?;
         }
@@ -97,6 +122,7 @@ impl App {
 
     pub fn lid_moved(&mut self, closed: bool) {
         self.report(if closed { "Lid closed" } else { "Lid opened" });
+        self.sleep.set_asleep(closed);
         if closed {
             self.lock_before_sleep();
         }
@@ -113,8 +139,13 @@ impl App {
         }
     }
 
-    fn woke_up(&mut self) {
+    fn woke_up(&mut self, lid_closed: bool) {
         self.sleep.waiting = false;
+        self.sleep.set_asleep(lid_closed);
+        if !lid_closed {
+            // The lid may have been opened while nothing was there to notice it.
+            self.switch_screen(true);
+        }
         self.notify_activity();
         self.needs_redraw = true;
         self.report("Woke up");

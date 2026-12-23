@@ -384,6 +384,11 @@ impl App {
                         self.keyboard_used(event.device().sysname());
                     }
                 }
+                if let InputEvent::PointerMotion { event } = &event {
+                    if is_touchpad(&event.device()) {
+                        self.cover_in_use();
+                    }
+                }
                 self.process_input(event);
             }
         }

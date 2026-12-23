@@ -288,6 +288,10 @@ Some tablets report a second keyboard that does not exist. So when one keyboard 
 detached, tapwm ignores any others until you type a letter on them. If you use an
 external keyboard as well, press a letter on it to close the on-screen one.
 
+A keyboard cover can connect again when the tablet wakes up, and does not say then whether
+it is folded back. So the on-screen keyboard stays after waking until you type a letter on
+the cover, use its touchpad, or fold it back and out again.
+
 ## Lock screen
 
 Super+L or a four-finger swipe down from the top edge locks the screen. A separate
@@ -309,11 +313,12 @@ lock program has even started, and holds up sleep until that is done. So the win
 show on waking, whatever the lock program or shell does. This needs systemd-logind or
 elogind, which tell tapwm that the tablet is about to sleep.
 
-Closing the cover locks the screen and turns it off at once, also with only seatd. Putting
-the tablet to sleep is up to the system. systemd-logind ignores the cover for the first 30
-seconds after starting or waking up (`HoldoffTimeoutSec` in `logind.conf`), so it can take
-a while. With only seatd, also run the lock program from whatever puts the tablet to sleep
-in other ways, such as the power button.
+Closing the cover locks the screen and turns it off at once, also with only seatd.
+Opening it, or waking the tablet, turns the screen on again. Putting the tablet to sleep
+is up to the system. systemd-logind ignores the cover for the first 30 seconds after
+starting or waking up (`HoldoffTimeoutSec` in `logind.conf`), so it can take a while.
+With only seatd, also run the lock program from whatever puts the tablet to sleep in
+other ways, such as the power button.
 
 Set `lock-on-sleep = false` to not lock in either case.
 
