@@ -257,8 +257,8 @@ output_path = "~/.config/tapboard/colors.toml"
 In Dux, change the wallpaper or the theme once to have it write the colors. With one of its own
 themes instead of the wallpaper's colors, tapwm and the keyboard get the colors of that theme.
 
-If the color files do not appear, run matugen by hand. This makes everything blue, until the next
-change of wallpaper, and says what is wrong if it cannot:
+If the color files do not appear, run matugen by hand. This makes tapwm and the
+keyboard blue until the next change of wallpaper, or says what is wrong:
 
 ```sh
 matugen color hex "#3060c0" -m dark
