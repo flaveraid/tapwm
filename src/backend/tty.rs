@@ -370,8 +370,11 @@ impl App {
             InputEvent::DeviceAdded { device } => self.device_added(device),
             InputEvent::DeviceRemoved { device } => self.device_removed(&device),
             InputEvent::SwitchToggle { event } => {
-                if event.switch() == Some(Switch::TabletMode) {
-                    self.keyboard_folded(event.switch_state() == SwitchState::On);
+                let on = event.switch_state() == SwitchState::On;
+                match event.switch() {
+                    Some(Switch::TabletMode) => self.keyboard_folded(on),
+                    Some(Switch::Lid) => self.lid_moved(on),
+                    _ => {}
                 }
             }
             event => {

@@ -135,6 +135,7 @@ struct ClientState {
     output: Option<wl_output::WlOutput>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     lock: Option<ExtSessionLockV1>,
+    lock_surface: Option<ExtSessionLockSurfaceV1>,
     kind: Kind,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
@@ -236,6 +237,7 @@ fn run_client(
         output: None,
         lock_manager: None,
         lock: None,
+        lock_surface: None,
         kind,
         surface: None,
         layer: None,
@@ -247,7 +249,8 @@ fn run_client(
         // Binding the globals is all it takes.
     } else if let Kind::Locker = kind {
         let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
-        lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
+        let output = state.output.as_ref().unwrap();
+        state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
         state.lock = Some(lock);
     } else if let Kind::Window = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
@@ -777,6 +780,8 @@ impl Rig {
         };
         let mut app = App::new(&event_loop, options).unwrap();
         backend::headless::init(&mut app, (WIDTH, HEIGHT)).unwrap();
+        // The tests say which lock program they want.
+        app.lock.fallback.clear();
         Self {
             event_loop,
             app,
@@ -1826,6 +1831,35 @@ fn locked_screen_hides_everything_and_blocks_input() {
     assert!(!rig.app.lock.is_locked());
 }
 
+/// Dux does this, and it must not be disconnected for it.
+#[test]
+fn a_shell_may_empty_its_lock_screen_after_unlocking() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let locker = lock(&mut rig);
+    rig.until("the lock screen", |rig| rig.all(BLUE));
+    locker.run(|state, _| {
+        state.lock.take().unwrap().unlock_and_destroy();
+        state.lock_surface.take().unwrap().destroy();
+        let surface = state.surface.as_ref().unwrap();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    });
+    rig.until("the window", |rig| rig.all(RED));
+    // It gets a new surface when it locks again.
+    locker.run(|state, qh| {
+        let lock = state.lock_manager.as_ref().unwrap().lock(qh, ());
+        let surface = state.compositor.as_ref().unwrap().create_surface(qh, ());
+        let output = state.output.as_ref().unwrap();
+        state.lock_surface = Some(lock.get_lock_surface(&surface, output, qh, ()));
+        state.lock = Some(lock);
+        state.surface = Some(surface);
+    });
+    rig.until("the second lock", |rig| {
+        locker.events() == ["locked", "locked"] && rig.all(BLUE)
+    });
+}
+
 #[test]
 fn screen_stays_locked_when_the_lock_program_dies() {
     let dir = tempfile::tempdir().unwrap();
@@ -1857,6 +1891,59 @@ fn screen_stays_locked_when_the_lock_program_dies() {
     std::thread::sleep(Duration::from_millis(1200));
     rig.settle();
     assert_eq!(starts(), before);
+}
+
+#[test]
+fn nothing_shows_after_sleep_when_the_lock_program_is_stuck() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let fallback = dir.path().join("fallback");
+    std::fs::write(&path, "lock-command = 'sleep 100'").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.lock.fallback = format!("touch {}", fallback.display());
+    let red = rig.open(RED);
+
+    rig.app.lid_moved(true);
+    rig.settle();
+    assert!(rig.app.lock.is_locked() && rig.app.screen.is_off());
+    rig.app.lid_moved(false);
+    let start = Instant::now();
+    while !fallback.exists() {
+        rig.settle();
+        assert!(rig.all(BACKGROUND));
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+    assert!(!red.focused());
+
+    let locker = lock(&mut rig);
+    rig.until("the lock screen", |rig| rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(RED));
+}
+
+#[test]
+fn sleep_does_not_lock_forever_without_a_lock_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "lock-command = '/nowhere/lock'").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.lock.fallback = "/nowhere/swaylock".into();
+    let _red = rig.open(RED);
+    rig.app.lock_now();
+    rig.settle();
+    assert!(rig.all(BACKGROUND));
+    rig.until("the screen to unlock", |rig| rig.all(RED));
+
+    // Once one has worked, the screen stays locked no matter what.
+    let mut locker = lock(&mut rig);
+    locker.kill();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        rig.settle();
+        assert!(!rig.all(RED));
+    }
 }
 
 /// Not a test. The next one runs this as a program.

@@ -11,6 +11,10 @@ launcher = "fuzzel"
 # ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes.
 lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 
+# Lock before the tablet sleeps, and when its cover closes. tapwm hides everything itself,
+# then starts the lock program.
+lock-on-sleep = true
+
 # To use a desktop shell, replace launcher and lock-command above and startup below.
 # If the shell crashes while the screen is locked, swaylock takes over.
 #

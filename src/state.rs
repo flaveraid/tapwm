@@ -2,7 +2,12 @@
 
 use std::collections::HashMap;
 use std::{
-    error::Error, ffi::OsString, path::PathBuf, process::Command, sync::Arc, time::Duration,
+    error::Error,
+    ffi::OsString,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 use smithay::{
@@ -51,7 +56,7 @@ use smithay::{
         virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
     backend::Backend,
@@ -82,7 +87,7 @@ use smithay::{
     },
 };
 
-use crate::{input::Holder, virtual_keyboard::VirtualKeys};
+use crate::{input::Holder, sleep::Sleep, virtual_keyboard::VirtualKeys};
 
 /// Windows that are off screen are told to draw this often, so that apps which
 /// wait for a frame before doing anything else do not hang.
@@ -137,6 +142,7 @@ pub struct App {
     pub capture: Capture,
     pub lock: Lock,
     pub idle: Idle,
+    pub sleep: Sleep,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -194,11 +200,14 @@ impl App {
         let socket_name = socket.socket_name().to_os_string();
         info!(socket = ?socket_name, "listening");
         loop_handle.insert_source(socket, |stream, _, app| {
-            if let Err(err) = app
-                .display
-                .insert_client(stream, Arc::new(ClientState::default()))
-            {
-                warn!(%err, "could not accept client");
+            let state = Arc::new(ClientState::default());
+            match app.display.insert_client(stream, state.clone()) {
+                Ok(client) => {
+                    if let Ok(credentials) = client.get_credentials(&app.display) {
+                        let _ = state.program.set(program_name(credentials.pid));
+                    }
+                }
+                Err(err) => warn!(%err, "could not accept client"),
             }
         })?;
         loop_handle.insert_source(
@@ -247,6 +256,7 @@ impl App {
             capture: Capture::default(),
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
+            sleep: Sleep::default(),
             layer_shell_state: WlrLayerShellState::new::<App>(&dh),
             loop_handle,
             loop_signal: event_loop.get_signal(),
@@ -590,6 +600,7 @@ impl App {
         self.update_idle();
         self.update_output_settings();
         self.draw_if_needed();
+        self.update_sleep();
         self.take_pictures();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
@@ -722,6 +733,12 @@ fn dispatch_clients(
     Ok(())
 }
 
+/// The name and process id of a program, for the log.
+fn program_name(pid: i32) -> String {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    format!("{} ({pid})", name.trim_end())
+}
+
 /// Whether the window has been told its size yet.
 fn is_configured(window: &Window) -> bool {
     window
@@ -793,11 +810,25 @@ pub fn virtual_output() -> PhysicalProperties {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// For the log.
+    program: OnceLock<String>,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        let program = self.program.get().map_or("unknown", String::as_str);
+        match reason {
+            DisconnectReason::ConnectionClosed => debug!(program, "Program disconnected"),
+            DisconnectReason::ProtocolError(err) => warn!(
+                program,
+                object = err.object_interface,
+                code = err.code,
+                "Disconnected a program that broke the rules: {}",
+                err.message
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

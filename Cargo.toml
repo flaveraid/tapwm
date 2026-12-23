@@ -6,7 +6,7 @@ default-members = [".", "tapboard"]
 name = "tapwm"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "A touch-first scrolling Wayland compositor for Linux tablets"
 repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
@@ -17,6 +17,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dependencies.smithay]
 version = "0.7.1"

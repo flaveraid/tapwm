@@ -86,6 +86,7 @@ use smithay::{
 
 use crate::{
     layers::allow_retired_layers,
+    lock_surface::allow_former_lock_surfaces,
     state::{configure_size, App, ClientState},
 };
 
@@ -106,6 +107,7 @@ impl CompositorHandler for App {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         allow_retired_layers(surface);
+        allow_former_lock_surfaces(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {

@@ -8,7 +8,7 @@ or right with three fingers to move along it, or up to put two of them side by s
 
 ## Build
 
-Install Rust 1.85 or newer and the development libraries. On Fedora:
+Install Rust 1.87 or newer and the development libraries. On Fedora:
 
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
@@ -55,6 +55,9 @@ If something goes wrong, run it with a log and look at `tapwm.log`:
 ```sh
 TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 ```
+
+If a program quits by itself, look for "Disconnected a program" in it: that is tapwm
+cutting off a program, with the reason.
 
 ## Without systemd
 
@@ -184,8 +187,8 @@ launcher = "dms ipc call launcher toggle"
 lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
 ```
 
-Keep `swaylock` installed. If the shell crashes while the screen is locked, `swaylock`
-takes over, so that you can still unlock it.
+Keep `swaylock` installed. If the shell crashes, or does not lock the screen within a few
+seconds, `swaylock` takes over, so that you can still unlock it.
 
 The shells do not know tapwm by name, so they leave out what they only offer for
 compositors that they do know. Workspace indicators stay empty, because tapwm has one
@@ -301,20 +304,31 @@ Install `swaylock` from your distribution, because it needs permission to check
 passwords. Try it once before you rely on it. If it does not accept your password, press
 Ctrl+Alt+F4, log in there and run `pkill -n -x tapwm`, which closes your apps.
 
-To also lock after five minutes without use, and before the tablet sleeps, install
-`swayidle` and add it to the startup list. Videos that are on screen prevent the first,
-if their player asks for that.
+The screen also locks before the tablet sleeps. tapwm hides everything itself, before the
+lock program has even started, and holds up sleep until that is done. So the windows never
+show on waking, whatever the lock program or shell does. This needs systemd-logind or
+elogind, which tell tapwm that the tablet is about to sleep.
+
+Closing the cover locks the screen and turns it off at once, also with only seatd. Putting
+the tablet to sleep is up to the system. systemd-logind ignores the cover for the first 30
+seconds after starting or waking up (`HoldoffTimeoutSec` in `logind.conf`), so it can take
+a while. With only seatd, also run the lock program from whatever puts the tablet to sleep
+in other ways, such as the power button.
+
+Set `lock-on-sleep = false` to not lock in either case.
+
+To also lock after five minutes without use, install `swayidle` and add it to the startup
+list. Videos that are on screen prevent it, if their player asks for that.
 
 ```toml
-startup = ["swayidle -w timeout 300 'swaylock -f -c 1e1e1e' before-sleep 'swaylock -f -c 1e1e1e'"]
+startup = ["swayidle -w timeout 300 'swaylock -f -c 1e1e1e'"]
 ```
-
-`before-sleep` needs systemd-logind or elogind. With only seatd, run the lock program
-from whatever puts the tablet to sleep.
 
 If something crashes while the screen is locked:
 
-- The lock program: the screen stays locked and empty, and tapwm starts it again.
+- The lock program: the screen stays locked and empty, and tapwm starts it again. It stops
+  one that hangs, and takes turns between `lock-command` and `swaylock` until one works.
+  Only if neither is installed does the screen unlock, because nothing else could do it.
 - tapwm: your login on that console ends, so whoever holds the tablet gets a login prompt
   and not your shell. For this, `tapwm` runs as two processes, and the first one watches
   the second. It does not apply when tapwm runs in a window.
@@ -352,6 +366,8 @@ In no particular order:
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/lock.rs` | Locking the screen |
+| `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
+| `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |

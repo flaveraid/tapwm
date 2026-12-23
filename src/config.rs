@@ -240,6 +240,8 @@ pub struct Config {
     pub launcher: String,
     /// Program that locks the screen. May be empty.
     pub lock_command: String,
+    /// Lock before the tablet sleeps and when its cover closes.
+    pub lock_on_sleep: bool,
     /// Programs to start along with tapwm.
     pub startup: Vec<String>,
     /// Program that shows a keyboard for as long as it runs. May be empty.
@@ -266,6 +268,7 @@ struct File {
     terminal: Option<String>,
     launcher: Option<String>,
     lock_command: Option<String>,
+    lock_on_sleep: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
     on_screen_keyboard_auto: Option<bool>,
@@ -320,6 +323,7 @@ impl Default for Config {
             terminal: String::new(),
             launcher: String::new(),
             lock_command: String::new(),
+            lock_on_sleep: false,
             startup: Vec::new(),
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: false,
@@ -371,6 +375,9 @@ impl Config {
         }
         if let Some(auto) = file.on_screen_keyboard_auto {
             self.on_screen_keyboard_auto = auto;
+        }
+        if let Some(lock) = file.lock_on_sleep {
+            self.lock_on_sleep = lock;
         }
         if let Some(names) = file.ignore_keyboards {
             self.ignore_keyboards = names;

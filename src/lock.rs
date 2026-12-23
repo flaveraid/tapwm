@@ -4,7 +4,11 @@
 //! password. tapwm hides everything else until that program says it is done, and
 //! starts it again if it dies before that.
 
-use std::{process::Child, time::Duration};
+use std::{
+    os::unix::process::CommandExt,
+    process::{Child, ExitStatus},
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
@@ -19,9 +23,9 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             RegistrationToken,
         },
+        rustix::process::{kill_process_group, Pid, Signal},
         wayland_protocols::ext::session_lock::v1::server::{
             ext_session_lock_manager_v1::ExtSessionLockManagerV1,
-            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
             ext_session_lock_v1::{ExtSessionLockV1, Request},
         },
         wayland_server::{
@@ -33,13 +37,13 @@ use smithay::{
     },
     utils::{IsAlive, Logical, Point, Size, SERIAL_COUNTER},
     wayland::session_lock::{
-        ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
-        SessionLockManagerState, SessionLockState, SessionLocker,
+        LockSurface, SessionLockHandler, SessionLockManagerGlobalData, SessionLockManagerState,
+        SessionLockState, SessionLocker,
     },
 };
 use tracing::{debug, warn};
 
-use crate::{layers::ABOVE, state::App, watcher};
+use crate::{config::Config, layers::ABOVE, lock_surface::LockSurfaces, state::App, watcher};
 
 /// Keep showing the windows for up to this long while the lock program draws, to
 /// not flash an empty screen. Input is cut off from the start.
@@ -47,6 +51,15 @@ const DRAWING_TIME: Duration = Duration::from_secs(1);
 
 /// How often to check that a lock program is there.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// A lock program that has not locked the screen after this long is stuck.
+const STUCK_TIME: Duration = Duration::from_secs(5);
+
+/// A command that tells a desktop shell to lock ends before the shell has done so.
+const SHELL_TIME: Duration = Duration::from_secs(2);
+
+/// What a command ends with if it is not installed.
+const NOT_FOUND: i32 = 127;
 
 #[derive(Debug)]
 pub struct Lock {
@@ -62,11 +75,24 @@ pub struct Lock {
     /// The only one that can unlock. `None` if the lock program died.
     owner: Option<ExtSessionLockV1>,
     surface: Option<LockSurface>,
+    /// All of them, including those that are not used.
+    pub surfaces: LockSurfaces,
     /// The size it was given.
     size: Option<Size<i32, Logical>>,
     /// The last lock program that tapwm started. It may have gone to the
     /// background, so that it ended does not mean that it is gone.
     program: Option<Child>,
+    /// When it was started.
+    started: Instant,
+    /// How many were started since the screen was last locked by one.
+    attempts: usize,
+    /// How many of these were not installed.
+    missing: usize,
+    /// A lock program has worked before.
+    works: bool,
+    /// Takes turns with the one from the settings if that does not lock the screen.
+    /// May be empty.
+    pub fallback: String,
     check: Option<RegistrationToken>,
 }
 
@@ -80,8 +106,14 @@ impl Lock {
             confirmation: None,
             owner: None,
             surface: None,
+            surfaces: LockSurfaces::default(),
             size: None,
             program: None,
+            started: Instant::now(),
+            attempts: 0,
+            missing: 0,
+            works: false,
+            fallback: Config::default().lock_command,
             check: None,
         }
     }
@@ -105,34 +137,54 @@ impl Lock {
     pub fn frame_drawn(&mut self) {
         self.drawn = self.covered;
     }
-
-    fn program_running(&mut self) -> bool {
-        let program = self.program.as_mut();
-        let running = program.is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if !running {
-            self.program = None;
-        }
-        running
-    }
 }
 
 impl App {
     /// Start the lock program, which then asks to lock the screen.
     pub fn start_lock_program(&mut self) {
-        if self.lock.owner.is_some() {
+        if self.lock.owner.is_some() || self.lock.check.is_some() {
             return;
         }
-        if self.lock.program_running() {
-            // It has not asked for the lock yet.
-            self.check_lock_program_soon();
+        self.lock.attempts = 0;
+        self.lock.missing = 0;
+        self.try_lock_program();
+    }
+
+    /// Lock and hide the screen without waiting for a lock program, and start one.
+    pub fn lock_now(&mut self) {
+        if self.config.lock_command.is_empty() {
+            // Nothing could unlock it.
             return;
         }
-        let command = self.config.lock_command.clone();
+        self.begin_lock();
+        self.cover();
+        self.start_lock_program();
+    }
+
+    /// Cut off input. What is on the screen stays until it is covered.
+    fn begin_lock(&mut self) {
+        if self.lock.locked {
+            return;
+        }
+        self.drop_all_input();
+        self.lock.locked = true;
+        self.needs_redraw = true;
+        watcher::set_locked(true);
+    }
+
+    fn try_lock_program(&mut self) {
+        let mut command = self.config.lock_command.clone();
         if command.is_empty() {
             warn!("there is no lock-command in the settings");
             return;
         }
-        match self.shell(&command).spawn() {
+        if self.lock.attempts % 2 == 1 && !self.lock.fallback.is_empty() {
+            command = self.lock.fallback.clone();
+        }
+        self.lock.attempts += 1;
+        self.lock.started = Instant::now();
+        // A group of its own, so that stopping it also reaches what the shell started.
+        match self.shell(&command).process_group(0).spawn() {
             Ok(child) => self.lock.program = Some(child),
             Err(err) => warn!(command, %err, "could not start the lock program"),
         }
@@ -140,7 +192,7 @@ impl App {
     }
 
     /// Look after the lock program. As long as the screen is locked and there is
-    /// none, keep starting it.
+    /// none, keep starting one.
     fn check_lock_program_soon(&mut self) {
         if let Some(timer) = self.lock.check.take() {
             self.loop_handle.remove(timer);
@@ -148,20 +200,59 @@ impl App {
         let timer = Timer::from_duration(CHECK_INTERVAL);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
             app.lock.check = None;
-            let status = app.lock.program.as_mut().map(Child::try_wait);
-            if let Some(Ok(Some(status))) = status {
-                app.lock.program = None;
-                if !status.success() {
-                    let command = &app.config.lock_command;
-                    app.report(&format!("Lock program failed: {command} ({status})"));
-                }
-            }
-            if app.lock.locked && app.lock.owner.is_none() {
-                app.start_lock_program();
-            }
+            app.check_lock_program();
             TimeoutAction::Drop
         });
         self.lock.check = timer.ok();
+    }
+
+    fn check_lock_program(&mut self) {
+        if self.lock.owner.is_some() {
+            return;
+        }
+        let waited = self.lock.started.elapsed();
+        match self.lock.program.as_mut().map(Child::try_wait) {
+            Some(Ok(None)) if waited < STUCK_TIME => return self.check_lock_program_soon(),
+            Some(Ok(None)) => {
+                self.report("The lock program is stuck, stopping it");
+                self.stop_lock_program();
+            }
+            Some(Ok(Some(status))) if status.success() && waited < SHELL_TIME => {
+                return self.check_lock_program_soon();
+            }
+            Some(Ok(Some(status))) => self.lock_program_ended(status),
+            Some(Err(_)) | None => {}
+        }
+        self.lock.program = None;
+        if self.lock.locked && !self.lock.works && self.lock.missing >= 2 {
+            // Nobody could ever unlock it, and it was never protected before.
+            self.unlock_screen();
+            self.report("No lock program is installed, so the screen does not lock");
+            return;
+        }
+        if self.lock.locked || (self.lock.attempts == 1 && !self.lock.fallback.is_empty()) {
+            self.try_lock_program();
+        }
+    }
+
+    fn lock_program_ended(&mut self, status: ExitStatus) {
+        if status.code() == Some(NOT_FOUND) {
+            self.lock.missing += 1;
+        }
+        if !status.success() {
+            self.report(&format!("Lock program failed ({status})"));
+        }
+    }
+
+    fn stop_lock_program(&mut self) {
+        let Some(mut child) = self.lock.program.take() else {
+            return;
+        };
+        // It is stuck, so do not ask nicely.
+        if let Err(err) = kill_process_group(Pid::from_child(&child), Signal::KILL) {
+            debug!(%err, "could not stop the lock program");
+        }
+        std::thread::spawn(move || child.wait());
     }
 
     /// Run after every batch of events.
@@ -176,15 +267,21 @@ impl App {
         if ready {
             self.cover();
         }
-        // On another virtual terminal nothing of this one can be seen.
-        let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
-        let hidden = self.lock.drawn && !self.frame_pending;
-        if self.lock.covered && (hidden || paused) {
+        if self.is_hidden() {
             if let Some(confirmation) = self.lock.confirmation.take() {
                 confirmation.lock();
+                self.lock.works = true;
                 self.report("Screen locked");
             }
         }
+    }
+
+    /// Whether the windows are really gone from the screen.
+    pub fn is_hidden(&self) -> bool {
+        // On another virtual terminal nothing of this one can be seen.
+        let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
+        let hidden = self.lock.drawn && !self.frame_pending;
+        self.lock.covered && (hidden || paused)
     }
 
     fn cover(&mut self) {
@@ -200,6 +297,9 @@ impl App {
         self.lock.drawn = false;
         self.lock.owner = None;
         self.lock.surface = None;
+        if let Some(timer) = self.lock.check.take() {
+            self.loop_handle.remove(timer);
+        }
         self.needs_redraw = true;
         watcher::set_locked(false);
         self.report("Screen unlocked");
@@ -315,15 +415,14 @@ impl SessionLockHandler for App {
             return;
         }
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
+        self.lock.attempts = 0;
+        self.lock.missing = 0;
         self.lock.confirmation = Some(confirmation);
         if self.lock.locked {
-            // This one takes over from a lock program that died.
+            // This one takes over from a lock program that died, or from tapwm.
             return;
         }
-        self.drop_all_input();
-        self.lock.locked = true;
-        self.needs_redraw = true;
-        watcher::set_locked(true);
+        self.begin_lock();
         let timer = Timer::from_duration(DRAWING_TIME);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
             if app.lock.locked {
@@ -341,6 +440,7 @@ impl SessionLockHandler for App {
     fn unlock(&mut self) {}
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
+        self.lock.surfaces.add(surface.wl_surface());
         let owner = self.lock.owner.as_ref().and_then(Resource::client);
         if owner.is_none() || surface.wl_surface().client() != owner {
             return;
@@ -353,7 +453,6 @@ impl SessionLockHandler for App {
 
 delegate_global_dispatch!(App: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
 delegate_dispatch!(App: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
-delegate_dispatch!(App: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
 
 impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
     fn request(
