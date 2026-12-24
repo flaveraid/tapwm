@@ -64,9 +64,9 @@ and the commit added, so that dnf puts them in the right order:
 
 | Version | What it is |
 |---|---|
-| `0.3.0~20261224193437.gc9c40dc` | a build before 0.3.0 was released |
+| `0.3.0~20261224120000.g1234567` | a build before 0.3.0 was released |
 | `0.3.0` | the release |
-| `0.3.0^20261230120000.g1234567` | a build after that, before `Cargo.toml` says 0.4.0 |
+| `0.3.0^20261224193437.gc9c40dc` | a build after that, before `Cargo.toml` says 0.4.0 |
 
 ## Copr
 
