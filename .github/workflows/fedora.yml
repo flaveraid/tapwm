@@ -1,0 +1,51 @@
+name: Fedora package
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".copr/**"
+      - ".github/workflows/fedora.yml"
+      - "assets/**"
+      - "packaging/fedora/**"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+      # Fedora's sway does not start without this, and the last step uses it
+      options: --cap-add SYS_NICE
+    timeout-minutes: 60
+    steps:
+      - name: Install the tools
+        run: dnf -y install git-core make rpm-build rpmlint 'dnf5-command(builddep)'
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Make the source package, as Copr does
+        run: make -f .copr/Makefile srpm outdir="$PWD/out"
+      - name: Build
+        run: |
+          dnf -y builddep out/*.src.rpm
+          rpmbuild --rebuild --define "_rpmdir $PWD/out" out/*.src.rpm
+      - name: Check the packages
+        run: |
+          rm -f out/*/*-debug*.rpm
+          rpmlint packaging/fedora/tapwm.spec out/*/*.rpm || true
+          for package in out/*/*.rpm; do rpm -qp --requires --recommends --list "$package"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-packages
+          path: out/
+      - name: Install and start
+        run: |
+          dnf -y install out/*/*.rpm sway procps-ng dejavu-sans-mono-fonts
+          packaging/fedora/smoke-test.sh

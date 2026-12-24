@@ -1,0 +1,115 @@
+# Build this with packaging/fedora/srpm.sh, which fills in the version and packs the
+# sources. See docs/packaging.md.
+
+# There is no changelog to take the date of the files from.
+%global source_date_epoch_from_changelog 0
+
+Name:           tapwm
+Version:        0
+Release:        1%{?dist}
+Summary:        Touch-first scrolling Wayland compositor for tablets
+
+# tapwm itself is MIT, and the wallpaper CC0-1.0. The rest is what the Rust libraries that
+# are built into it use; LICENSE.dependencies lists them one by one.
+%global libraries_license Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND Unicode-3.0 AND Zlib AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Unlicense) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND (MIT OR Apache-2.0 OR Zlib) AND (MIT OR Unlicense)
+License:        %{libraries_license} AND CC0-1.0
+URL:            https://github.com/flaveraid/tapwm
+Source0:        %{name}-%{version}.tar.gz
+# The Rust libraries, because the build has no network
+Source1:        %{name}-%{version}-vendor.tar.zst
+
+# What the Surface and most other tablets have, and what it has been built for
+ExclusiveArch:  x86_64 aarch64
+
+BuildRequires:  cargo-rpm-macros >= 25
+BuildRequires:  gcc
+BuildRequires:  xkeyboard-config
+BuildRequires:  zstd
+BuildRequires:  pkgconfig(egl)
+BuildRequires:  pkgconfig(gbm)
+BuildRequires:  pkgconfig(libdrm)
+BuildRequires:  pkgconfig(libinput)
+BuildRequires:  pkgconfig(libseat)
+BuildRequires:  pkgconfig(libudev)
+BuildRequires:  pkgconfig(pixman-1)
+BuildRequires:  pkgconfig(wayland-server)
+BuildRequires:  pkgconfig(xkbcommon)
+
+# Opened while running, so rpm does not see that they are needed
+Requires:       libglvnd-egl%{?_isa}
+Requires:       libglvnd-gles%{?_isa}
+Requires:       mesa-dri-drivers%{?_isa}
+# The same, when tapwm runs in a window
+Requires:       libwayland-client%{?_isa}
+Requires:       libwayland-egl%{?_isa}
+Requires:       xkeyboard-config
+# Without this, programs that D-Bus starts do not find the screen
+Requires:       /usr/bin/dbus-update-activation-environment
+
+# The programs in the default settings. tapwm runs without them.
+Recommends:     tapboard
+Recommends:     foot
+Recommends:     fuzzel
+Recommends:     swaylock
+Recommends:     xwayland-satellite
+# Turning the screen along with the tablet
+Recommends:     iio-sensor-proxy
+# File pickers, dark mode and screen sharing
+Recommends:     xdg-desktop-portal-gtk
+Recommends:     xdg-desktop-portal-wlr
+
+%description
+tapwm is a Wayland compositor made for touch. Each window fills the screen, and
+windows sit side by side on a strip that you move along with three fingers. It
+is an early prototype.
+
+%package -n tapboard
+Summary:        On-screen keyboard for Wayland compositors
+# The font that is built into it is DejaVu Sans
+License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain
+Requires:       xkeyboard-config
+
+%description -n tapboard
+tapboard is an on-screen keyboard for Wayland compositors that have the
+layer-shell and virtual-keyboard protocols, such as tapwm and Sway.
+
+%prep
+%autosetup -a1
+%cargo_prep -v vendor
+# The files in the source are for an installation by hand
+sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
+
+%build
+%cargo_build
+%{cargo_license_summary}
+%{cargo_license} > LICENSE.dependencies
+%{cargo_vendor_manifest}
+
+%install
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
+install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
+# programs.toml is not in /etc/tapwm because it would turn the limits on
+install -Dpm644 assets/wallpaper.jpg assets/programs.toml -t %{buildroot}%{_datadir}/tapwm
+install -Dpm644 assets/matugen/*.toml -t %{buildroot}%{_datadir}/tapwm/matugen
+
+%check
+# Optimizing the test programs as a whole would take long and test nothing more
+export CARGO_PROFILE_RPM_LTO=off
+%cargo_test -- --workspace
+
+%files
+%license LICENSE LICENSE.dependencies cargo-vendor.txt
+%doc README.md docs
+%{_bindir}/tapwm
+%{_bindir}/tapwm-session
+%{_datadir}/tapwm/
+%{_datadir}/wayland-sessions/tapwm.desktop
+%dir %{_datadir}/xdg-desktop-portal
+%{_datadir}/xdg-desktop-portal/tapwm-portals.conf
+
+%files -n tapboard
+%license LICENSE LICENSE.dependencies cargo-vendor.txt
+%license tapboard/assets/DejaVuSans-LICENSE.txt
+%doc tapboard/README.md
+%{_bindir}/tapboard
