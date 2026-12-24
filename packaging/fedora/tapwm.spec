@@ -39,6 +39,9 @@ BuildRequires:  pkgconfig(xkbcommon)
 Requires:       libglvnd-egl%{?_isa}
 Requires:       libglvnd-gles%{?_isa}
 Requires:       mesa-dri-drivers%{?_isa}
+# The same, when tapwm runs in a window
+Requires:       libwayland-client%{?_isa}
+Requires:       libwayland-egl%{?_isa}
 Requires:       xkeyboard-config
 # Without this, programs that D-Bus starts do not find the screen
 Requires:       /usr/bin/dbus-update-activation-environment
