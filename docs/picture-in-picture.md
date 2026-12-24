@@ -8,7 +8,7 @@ overview or the lock screen shows.
 
 - **Move:** drag it by the handle above it, with a finger or the mouse, and it goes to the
   nearest corner when you let go. If its app allows it, as Firefox does, you can drag the video
-  itself. Super+P sends it to the next corner. You can give a gesture the action
+  itself. Super+V sends it to the next corner. You can give a gesture the action
   `picture-in-picture` to do the same.
 - **Resize:** drag its corners or sides, if its app allows it. This is meant for a mouse, as they
   are thin. tapwm has no gesture for it yet.

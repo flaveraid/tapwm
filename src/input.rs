@@ -878,7 +878,7 @@ pub fn shortcut(
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::f => Command::Float,
-        Keysym::p => Command::PictureInPicture,
+        Keysym::v => Command::PictureInPicture,
         Keysym::Tab => Command::Overview,
         Keysym::r if modifiers.shift => Command::RotationLock,
         Keysym::r => Command::Rotate,

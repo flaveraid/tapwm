@@ -31,7 +31,7 @@ These are the defaults. You can change the gestures in the [settings](settings.m
 | Super+D | Open the launcher |
 | Super+S | Put two windows side by side, or undo it |
 | Super+F | Let the window float, or put it on the strip |
-| Super+P | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |
+| Super+V | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |
 | Super+K | Show or hide the on-screen keyboard |
 | Super+R | Turn the screen by a quarter, and keep it that way |
 | Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
