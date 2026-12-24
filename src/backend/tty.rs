@@ -48,7 +48,7 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     config::{RightClick, Touchpad},
     monitors::MonitorId,
@@ -65,6 +65,8 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
 pub struct Tty {
     pub session: LibSeatSession,
     pub renderer: GlesRenderer,
+    /// Pictures for recordings of any screen.
+    pub canvases: Canvases<GlesTexture>,
     // Dropped before the manager so they are released in order.
     screens: Vec<Screen>,
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
@@ -170,6 +172,10 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     let formats = renderer.dmabuf_formats();
     let feedback =
         DmabufFeedbackBuilder::new(render_node.unwrap_or(node).dev_id(), formats).build()?;
+    app.capture.offer_graphics_card(
+        render_node.unwrap_or(node).dev_id(),
+        renderer.egl_context().dmabuf_render_formats().iter(),
+    );
     app.dmabuf_state
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
 
@@ -207,6 +213,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Tty(Box::new(Tty {
         session,
         renderer,
+        canvases: Canvases::default(),
         screens: Vec::new(),
         manager,
         libinput,
@@ -727,6 +734,18 @@ impl Tty {
         let screen = find(&mut self.screens, app.here)?;
         let renderer = &mut self.renderer;
         capture::draw::<_, GlesTexture>(app, renderer, &mut screen.pictures, source, pointer)
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let screen = find(&mut self.screens, app.here)?;
+        let renderer = &mut self.renderer;
+        capture::record(
+            app,
+            renderer,
+            &mut screen.pictures,
+            &mut self.canvases,
+            shot,
+        )
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {

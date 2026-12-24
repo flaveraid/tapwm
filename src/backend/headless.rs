@@ -20,7 +20,7 @@ use smithay::{
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     monitors::MonitorId,
     render::{self, PointerIn},
@@ -30,6 +30,7 @@ use crate::{
 pub struct Headless {
     renderer: PixmanRenderer,
     screens: Vec<Screen>,
+    pub canvases: Canvases<Image<'static, 'static>>,
 }
 
 struct Screen {
@@ -45,6 +46,7 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Headless(Box::new(Headless {
         renderer: PixmanRenderer::new()?,
         screens: Vec::new(),
+        canvases: Canvases::default(),
     })));
     connect(app, "headless", size)?;
     Ok(())
@@ -100,6 +102,12 @@ impl Headless {
         let pictures = &mut screen(&mut self.screens, app.here)?.pictures;
         let renderer = &mut self.renderer;
         capture::draw::<_, Image<'static, 'static>>(app, renderer, pictures, source, pointer)
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let pictures = &mut screen(&mut self.screens, app.here)?.pictures;
+        let renderer = &mut self.renderer;
+        capture::record(app, renderer, pictures, &mut self.canvases, shot)
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {

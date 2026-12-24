@@ -103,6 +103,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
+use wayland_protocols::ext::{
+    image_capture_source::v1::client::{
+        ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+        ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
+        ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options as Recording},
+        ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+    },
+};
 use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1,
     zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
@@ -278,7 +289,14 @@ struct Shell {
     serial: u32,
     clipboard: Option<ExtDataControlManagerV1>,
     screenshots: Option<ZwlrScreencopyManagerV1>,
+    /// Only take pictures when something changed.
+    wait: bool,
     picture: Option<std::fs::File>,
+    recorder: Option<ExtImageCopyCaptureManagerV1>,
+    sources: Option<ExtOutputImageCaptureSourceManagerV1>,
+    recording: Option<ExtImageCopyCaptureSessionV1>,
+    /// What the recording is written to, as wide as the screen.
+    buffer: Option<(wl_buffer::WlBuffer, std::fs::File)>,
     workspaces: Option<ExtWorkspaceManagerV1>,
     text: Option<ZwpTextInputV3>,
     input_method: Option<ZwpInputMethodV2>,
@@ -546,7 +564,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 state.shell.clipboard = Some(registry.bind(name, 1, qh, ()));
             }
             "zwlr_screencopy_manager_v1" => {
-                state.shell.screenshots = Some(registry.bind(name, 1, qh, ()));
+                state.shell.screenshots = Some(registry.bind(name, 2, qh, ()));
+            }
+            "ext_image_copy_capture_manager_v1" => {
+                state.shell.recorder = Some(registry.bind(name, 1, qh, ()));
+            }
+            "ext_output_image_capture_source_manager_v1" => {
+                state.shell.sources = Some(registry.bind(name, 1, qh, ()));
             }
             _ => {}
         }
@@ -1060,7 +1084,12 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
                 let shm = state.shm.as_ref().unwrap();
                 let pool = shm.create_pool(file.as_fd(), bytes, qh, ());
                 let (w, h) = (width as i32, height as i32);
-                frame.copy(&pool.create_buffer(0, w, h, stride as i32, format, qh, ()));
+                let buffer = pool.create_buffer(0, w, h, stride as i32, format, qh, ());
+                if state.shell.wait {
+                    frame.copy_with_damage(&buffer);
+                } else {
+                    frame.copy(&buffer);
+                }
                 state.shell.picture = Some(file);
             }
             zwlr_screencopy_frame_v1::Event::Ready { .. } => {
@@ -1071,6 +1100,61 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
                 state.note(format!("picture {color:06x}"));
             }
             zwlr_screencopy_frame_v1::Event::Failed => state.note("no picture".into()),
+            zwlr_screencopy_frame_v1::Event::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => state.note(format!("changed {x},{y} {width}x{height}")),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let ext_image_copy_capture_session_v1::Event::BufferSize { width, height } = event {
+            let (w, h) = (width as i32, height as i32);
+            let file = tempfile::tempfile().unwrap();
+            file.set_len((w * h * 4) as u64).unwrap();
+            let shm = state.shm.as_ref().unwrap();
+            let pool = shm.create_pool(file.as_fd(), w * h * 4, qh, ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
+            state.shell.buffer = Some((buffer, file));
+            state.note(format!("recording {w}x{h}"));
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        frame: &ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_image_copy_capture_frame_v1::Event;
+        match event {
+            Event::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => state.note(format!("changed {x},{y} {width}x{height}")),
+            Event::Ready => {
+                frame.destroy();
+                state.note("recorded".into());
+            }
+            Event::Failed { reason } => state.note(format!("failed {reason:?}")),
             _ => {}
         }
     }
@@ -1140,6 +1224,9 @@ delegate_noop!(ClientState: ignore ZwlrOutputModeV1);
 delegate_noop!(ClientState: ExtDataControlManagerV1);
 delegate_noop!(ClientState: ignore ExtDataControlSourceV1);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
+delegate_noop!(ClientState: ExtImageCopyCaptureManagerV1);
+delegate_noop!(ClientState: ExtOutputImageCaptureSourceManagerV1);
+delegate_noop!(ClientState: ignore ExtImageCaptureSourceV1);
 delegate_noop!(ClientState: ZwlrLayerShellV1);
 delegate_noop!(ClientState: ZwpTextInputManagerV3);
 delegate_noop!(ClientState: ZwpInputMethodManagerV2);
@@ -2481,6 +2568,307 @@ fn screenshots_show_what_is_on_the_screen() {
     assert_eq!(take(&mut rig), "picture ff0000");
     let _locker = lock(&mut rig);
     assert_eq!(take(&mut rig), "picture 0000ff");
+}
+
+/// Give a client another color.
+fn repaint(client: &Client, color: u32) {
+    client.run(move |state, qh| {
+        state.color = color;
+        state.draw(qh);
+    });
+}
+
+/// What a client noted about pictures. It also hears about the display settings.
+fn picture_events(client: &Client) -> Vec<String> {
+    let kinds = ["asked", "changed", "picture", "record", "failed"];
+    let about_pictures = |event: &String| kinds.iter().any(|kind| event.starts_with(kind));
+    client.events().into_iter().filter(about_pictures).collect()
+}
+
+/// A program that records the screen into one buffer.
+struct Recorder(Client);
+
+impl Recorder {
+    /// Bigger than any color.
+    const UNTOUCHED: u32 = 0x7700_0000;
+
+    fn start(rig: &mut Rig) -> Self {
+        Self::start_on(rig, 0)
+    }
+
+    /// Record a screen, which has to be as large as the tablet's.
+    fn start_on(rig: &mut Rig, screen: usize) -> Self {
+        let client = Client::start_as(&rig.app, 0, Kind::Shell);
+        client.run(move |state, qh| {
+            let sources = state.shell.sources.as_ref().unwrap();
+            let source = sources.create_source(&state.outputs[screen], qh, ());
+            let recorder = state.shell.recorder.as_ref().unwrap();
+            let session = recorder.create_session(&source, Recording::empty(), qh, ());
+            state.shell.recording = Some(session);
+        });
+        rig.until("the size of the recording", |_| {
+            !picture_events(&client).is_empty()
+        });
+        assert_eq!(
+            picture_events(&client),
+            [format!("recording {WIDTH}x{HEIGHT}")]
+        );
+        Self(client)
+    }
+
+    /// Ask for the next picture, in a buffer that is out of date in one place.
+    fn ask(&self, (x, y, w, h): (i32, i32, i32, i32)) {
+        self.0.log.lock().unwrap().events.clear();
+        self.0.run(move |state, qh| {
+            let (buffer, file) = state.shell.buffer.as_ref().unwrap();
+            let pixels = Self::UNTOUCHED
+                .to_le_bytes()
+                .repeat((WIDTH * HEIGHT) as usize);
+            std::os::unix::fs::FileExt::write_all_at(file, &pixels, 0).unwrap();
+            let session = state.shell.recording.as_ref().unwrap();
+            let frame = session.create_frame(qh, ());
+            frame.attach_buffer(buffer);
+            if w > 0 {
+                frame.damage_buffer(x, y, w, h);
+            }
+            frame.capture();
+            state.note("asked".into());
+        });
+    }
+
+    /// What changed in the picture, once it is there.
+    fn changed(&self, rig: &mut Rig) -> Vec<String> {
+        let mut events = Vec::new();
+        rig.until("the next picture", |_| {
+            events = picture_events(&self.0);
+            events.last().is_some_and(|last| last == "recorded")
+        });
+        events[1..events.len() - 1].to_vec()
+    }
+
+    fn pixels(&self, rig: &mut Rig) -> Vec<u32> {
+        let pixels = Arc::new(Mutex::new(Vec::new()));
+        let result = pixels.clone();
+        self.0.run(move |state, _| {
+            let (_, file) = state.shell.buffer.as_ref().unwrap();
+            let mut bytes = vec![0; (WIDTH * HEIGHT * 4) as usize];
+            std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, 0).unwrap();
+            *result.lock().unwrap() = bytes
+                .chunks_exact(4)
+                .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+                .map(|p| {
+                    if p == Self::UNTOUCHED {
+                        p
+                    } else {
+                        p & 0x00ff_ffff
+                    }
+                })
+                .collect();
+        });
+        rig.until("the recorder", |_| !pixels.lock().unwrap().is_empty());
+        let pixels = pixels.lock().unwrap().clone();
+        pixels
+    }
+}
+
+const ALL: (i32, i32, i32, i32) = (0, 0, WIDTH, HEIGHT);
+const UP_TO_DATE: (i32, i32, i32, i32) = (0, 0, 0, 0);
+
+#[test]
+fn recordings_only_get_what_changed() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) == GREEN);
+    rig.settle();
+
+    // The first picture comes at once.
+    let recorder = Recorder::start(&mut rig);
+    recorder.ask(ALL);
+    assert_eq!(recorder.changed(&mut rig), ["changed 0,0 600x400"]);
+    assert_eq!(recorder.pixels(&mut rig), rig.pixels());
+
+    // The next one waits for a change, not just for another frame.
+    recorder.ask(UP_TO_DATE);
+    rig.settle();
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(picture_events(&recorder.0), ["asked"]);
+    repaint(&panel, BLUE);
+    assert_eq!(recorder.changed(&mut rig), ["changed 0,0 600x40"]);
+    let pixels = recorder.pixels(&mut rig);
+    let (top, rest) = pixels.split_at((WIDTH * 40) as usize);
+    assert!(top.iter().all(|color| *color == BLUE));
+    assert!(rest.iter().all(|color| *color == Recorder::UNTOUCHED));
+
+    // A program with several buffers says what the next one has missed.
+    repaint(&panel, GREEN);
+    rig.settle();
+    recorder.ask((10, 100, 20, 30));
+    assert_eq!(recorder.changed(&mut rig), ["changed 0,0 600x40"]);
+    let pixels = recorder.pixels(&mut rig);
+    let at = |x: i32, y: i32| pixels[(y * WIDTH + x) as usize];
+    assert_eq!((at(0, 0), at(599, 39)), (GREEN, GREEN));
+    assert_eq!((at(10, 100), at(29, 129)), (RED, RED));
+    for (x, y) in [(9, 100), (10, 99), (30, 129), (29, 130)] {
+        assert_eq!(at(x, y), Recorder::UNTOUCHED);
+    }
+}
+
+#[test]
+fn recordings_of_two_screens_are_kept_apart() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let monitor = backend::headless::connect(&mut rig.app, "A", (WIDTH, HEIGHT)).unwrap();
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    let has_only = |pixels: Vec<u32>, color: u32| pixels.iter().all(|c| *c == color);
+    rig.until("the window on the monitor", |rig| {
+        has_only(rig.pixels_of(monitor), GREEN)
+    });
+    rig.settle();
+
+    let (tablet, other) = (Recorder::start(&mut rig), Recorder::start_on(&mut rig, 1));
+    for (recorder, color) in [(&tablet, RED), (&other, GREEN)] {
+        recorder.ask(ALL);
+        assert_eq!(recorder.changed(&mut rig), ["changed 0,0 600x400"]);
+        assert!(has_only(recorder.pixels(&mut rig), color));
+        recorder.ask(UP_TO_DATE);
+    }
+    // A change on one is nothing new for the other.
+    repaint(&green, BLUE);
+    assert_eq!(other.changed(&mut rig), ["changed 0,0 600x400"]);
+    assert!(has_only(other.pixels(&mut rig), BLUE));
+    rig.settle();
+    assert_eq!(picture_events(&tablet.0), ["asked"]);
+    repaint(&red, GREEN);
+    assert_eq!(tablet.changed(&mut rig), ["changed 0,0 600x400"]);
+    assert!(has_only(tablet.pixels(&mut rig), GREEN));
+
+    // Older programs ask for both in the same way.
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    let ask = |screen: usize| {
+        shell.log.lock().unwrap().events.clear();
+        shell.run(move |state, qh| {
+            state.shell.wait = true;
+            let screenshots = state.shell.screenshots.as_ref().unwrap();
+            screenshots.capture_output(0, &state.outputs[screen], qh, ());
+            state.note("asked".into());
+        });
+    };
+    for (screen, picture) in [(0, "picture 00ff00"), (1, "picture 0000ff")] {
+        ask(screen);
+        rig.until("the picture", |_| {
+            picture_events(&shell).last().is_some_and(|e| e == picture)
+        });
+    }
+    ask(0);
+    rig.settle();
+    assert_eq!(picture_events(&shell), ["asked"]);
+
+    // One of a screen that is unplugged ends.
+    other.ask(UP_TO_DATE);
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.until("the end", |_| picture_events(&other.0).len() > 1);
+    assert!(!picture_events(&other.0).contains(&"recorded".to_string()));
+}
+
+#[test]
+fn recordings_follow_a_turned_screen() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) == GREEN);
+    rig.settle();
+    let recorder = Recorder::start(&mut rig);
+    for side_up in ["right-up", "bottom-up", "left-up"] {
+        rig.app.tablet_turned(side_up);
+        repaint(&panel, GREEN);
+        rig.settle();
+        recorder.ask(ALL);
+        assert_eq!(recorder.changed(&mut rig), ["changed 0,0 600x400"]);
+        assert_eq!(recorder.pixels(&mut rig), rig.pixels(), "{side_up}");
+
+        recorder.ask(UP_TO_DATE);
+        repaint(&panel, BLUE);
+        let area = match side_up {
+            "bottom-up" => "changed 0,360 600x40",
+            "right-up" => "changed 560,0 40x400",
+            _ => "changed 0,0 40x400",
+        };
+        assert_eq!(recorder.changed(&mut rig), [area], "{side_up}");
+        // Only what changed is there, and that is where the screen has it.
+        for (recorded, shown) in recorder.pixels(&mut rig).into_iter().zip(rig.pixels()) {
+            let expected = if shown == BLUE {
+                BLUE
+            } else {
+                Recorder::UNTOUCHED
+            };
+            assert_eq!(recorded, expected, "{side_up}");
+        }
+    }
+}
+
+#[test]
+fn older_recorders_also_wait_for_changes() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) == GREEN);
+    rig.settle();
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    let ask = || {
+        shell.log.lock().unwrap().events.clear();
+        shell.run(|state, qh| {
+            state.shell.wait = true;
+            let screenshots = state.shell.screenshots.as_ref().unwrap();
+            screenshots.capture_output(0, &state.outputs[0], qh, ());
+            state.note("asked".into());
+        });
+    };
+    let done = |shell: &Client| {
+        picture_events(shell)
+            .iter()
+            .any(|e| e.starts_with("picture"))
+    };
+    ask();
+    rig.until("the first picture", |_| done(&shell));
+    let first = ["asked", "changed 0,0 600x400", "picture 00ff00"];
+    assert_eq!(picture_events(&shell), first);
+
+    ask();
+    rig.settle();
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(picture_events(&shell), ["asked"]);
+    repaint(&panel, BLUE);
+    rig.until("the second picture", |_| done(&shell));
+    let second = ["asked", "changed 0,0 600x40", "picture 0000ff"];
+    assert_eq!(picture_events(&shell), second);
+}
+
+#[test]
+fn a_part_of_a_turned_screen_can_be_captured() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) == GREEN);
+    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
+    for side_up in ["normal", "right-up", "bottom-up", "left-up"] {
+        rig.app.tablet_turned(side_up);
+        rig.settle();
+        for (y, picture) in [(10, "picture 00ff00"), (60, "picture ff0000")] {
+            shell.log.lock().unwrap().events.clear();
+            shell.run(move |state, qh| {
+                let screenshots = state.shell.screenshots.as_ref().unwrap();
+                let output = &state.outputs[0];
+                screenshots.capture_output_region(0, output, 5, y, 25, 25, qh, ());
+                state.note("asked".into());
+            });
+            rig.until("the picture", |_| picture_events(&shell).len() > 1);
+            assert_eq!(picture_events(&shell), ["asked", picture], "{side_up}");
+        }
+    }
 }
 
 #[test]

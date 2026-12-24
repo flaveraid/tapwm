@@ -980,7 +980,7 @@ impl App {
         match drawn {
             Ok(true) => {
                 self.lock_screen.drawn = self.lock.is_covered();
-                self.capture.changed.insert(self.here);
+                self.capture.drawn(self.here);
                 self.send_visible_frames();
             }
             Ok(false) => {}
