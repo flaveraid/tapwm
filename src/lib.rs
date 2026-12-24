@@ -19,6 +19,7 @@ mod layers;
 pub mod limits;
 mod lock;
 mod lock_surface;
+pub mod memory;
 mod output_settings;
 pub mod overview;
 mod panels;
