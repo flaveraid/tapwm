@@ -12,7 +12,7 @@ use std::{
 };
 
 use smithay::{
-    backend::input::TouchSlot,
+    backend::{input::TouchSlot, renderer::element::Id},
     desktop::{
         layer_map_for_output, space::SpaceElement, LayerSurface, PopupGrab, PopupManager,
         PopupUngrabStrategy, Window, WindowSurfaceType,
@@ -214,6 +214,8 @@ pub struct App {
     pub hold_timer: Option<RegistrationToken>,
     pub cursor: Cursor,
     pub separator: Separator,
+    /// Marks the active one of two windows.
+    pub active_line: Id,
     pub cursor_status: CursorImageStatus,
     /// Keys whose press was a shortcut, so the release is not sent to the app.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
@@ -354,6 +356,7 @@ impl App {
             touch,
             cursor: Cursor::new(),
             separator: Separator::new(&colors),
+            active_line: Id::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
             display: dh,

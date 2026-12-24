@@ -149,6 +149,13 @@ where
             elements.push(solid(&app.separator.line, corner, scale).into());
         }
     }
+    if app.config.active_line_width > 0 {
+        for placed in app.marked_windows() {
+            let mut top = app.slot(&placed);
+            top.size.h = app.config.active_line_width.into();
+            elements.push(area(top, &app.active_line, app.colors.handle, scale).into());
+        }
+    }
     let style = app.config.animations.style(Kind::WindowOpen);
     for placed in app.strip.drawn() {
         let window = placed.item;

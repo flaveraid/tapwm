@@ -1713,6 +1713,51 @@ fn touching_a_shared_window_gives_it_focus() {
 }
 
 #[test]
+fn a_line_marks_the_active_one_of_two_windows() {
+    const LINE: u32 = 0x401112;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let settings = format!("[colors]\nhandle = '#{LINE:06x}'");
+    std::fs::write(&path, &settings).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.settle();
+    assert!(!rig.pixels().contains(&LINE), "one window needs no mark");
+
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| {
+        red.size().0 == 299 && green.size().0 == 299
+    });
+    rig.settle();
+    let marked = |rig: &mut Rig| {
+        let (first, second) = (rig.row_at(0), rig.row_at(1));
+        assert_eq!(first, second);
+        assert!(!rig.row_at(2).contains(&LINE));
+        let place = |x: &usize| first[*x] == LINE;
+        (0..first.len()).filter(place).collect::<Vec<_>>()
+    };
+    assert!(green.focused());
+    assert_eq!(marked(&mut rig), Vec::from_iter(301..600));
+    rig.down(0, 100.0, 50.0);
+    rig.up(0);
+    rig.until("focus to move", |_| red.focused());
+    rig.settle();
+    assert_eq!(marked(&mut rig), Vec::from_iter(0..299));
+
+    // A dialog in front has the keyboard instead.
+    let dialog = open_dialog(&mut rig, BLUE, Dialog::Fixed);
+    rig.settle();
+    assert_eq!(marked(&mut rig), Vec::<usize>::new());
+    drop(dialog);
+    rig.until("the mark to come back", |rig| rig.row_at(0)[100] == LINE);
+
+    std::fs::write(&path, format!("active-line-width = 0\n{settings}")).unwrap();
+    rig.until("no line", |rig| !rig.row_at(0).contains(&LINE));
+}
+
+#[test]
 fn separator_drag_ends_when_more_fingers_land() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);

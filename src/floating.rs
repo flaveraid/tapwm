@@ -26,6 +26,7 @@ use tracing::info;
 use crate::{
     animation::Kind,
     state::{app_id, configure_size, is_configured, App},
+    strip::Placed,
 };
 
 /// Some apps only say after opening a window what it is. This is how long tapwm goes along
@@ -474,6 +475,16 @@ impl App {
             .find(|float| float.active && self.float_page(float) == page)
             .map(|float| &float.window)
             .or_else(|| self.strip.focused())
+    }
+
+    /// The windows to mark as the active one of two. There is none where a floating window
+    /// has the keyboard instead.
+    pub fn marked_windows(&self) -> impl Iterator<Item = Placed<'_, Window>> {
+        self.strip.active_of_two().filter(|placed| {
+            let page = self.strip.page_of(placed.item);
+            let mut floats = self.floats.floats.iter();
+            !floats.any(|float| float.active && Some(self.float_page(float)) == page)
+        })
     }
 
     /// Every open window.
