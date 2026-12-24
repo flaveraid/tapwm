@@ -1,6 +1,8 @@
 # Install and run
 
-Run the commands on this page from the folder with the tapwm source.
+Run the commands on this page from the folder with the tapwm source. On Fedora, you can also
+[make a package](packaging.md) and install that. It brings what tapwm needs, and adds it to the
+login screen.
 
 ## Build
 
@@ -58,6 +60,13 @@ build:
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard assets/tapwm-session -t /usr/local/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
+```
+
+To undo it, for example before you install a package:
+
+```sh
+sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tapwm-session \
+    /usr/share/wayland-sessions/tapwm.desktop
 ```
 
 This has been tried with GDM and SDDM. The [log](troubleshooting.md#get-a-log) goes to a file

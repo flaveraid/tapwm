@@ -38,6 +38,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 **Getting started**
 
 - [Install and run](docs/install.md): build it, try it, and add it to the login screen
+- [Fedora package](docs/packaging.md): make one and install it
 - [Without systemd](docs/without-systemd.md): Alpine and Void
 - [When something goes wrong](docs/troubleshooting.md): logs, and seeing what tapwm notices
 
