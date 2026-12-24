@@ -59,6 +59,12 @@ may = ["display"]
 path = "/usr/bin/wlsunset"
 may = ["display"]
 
+# An input method, for Chinese and Japanese for example. It also types the keys that it has no
+# use for.
+[[program]]
+path = "/usr/bin/fcitx5"
+may = ["input-method", "typing"]
+
 # Screenshots and screen sharing for apps that ask the portal
 [[program]]
 path = "/usr/libexec/xdg-desktop-portal-wlr"

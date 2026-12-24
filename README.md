@@ -71,7 +71,6 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 In no particular order:
 
-- Typing with an input method on the on-screen keyboard
 - External monitors
 - Blurring what is behind see-through panels
 
