@@ -509,8 +509,8 @@ passwords. Try it once before you rely on it. If it does not accept your passwor
 Ctrl+Alt+F4, log in there and run `pkill -n -x tapwm`, which closes your apps.
 
 The screen also locks before the tablet sleeps. tapwm hides everything itself, before the
-lock program has even started, and holds up sleep until that is done. So the windows never
-show on waking, whatever the lock program or shell does. This needs systemd-logind or
+lock program has even started, and holds up sleep until that is done. So the windows should
+not show on waking, whatever the lock program or shell does. This needs systemd-logind or
 elogind, which tell tapwm that the tablet is about to sleep.
 
 Closing the cover locks the screen and turns it off at once, also with only seatd.
@@ -541,9 +541,14 @@ If something crashes while the screen is locked:
 
 ## What apps may do
 
-This is tapwm's security policy. Panels, lock screens, clipboard managers and on-screen
-keyboards need more access than ordinary apps should have. tapwm keeps that access from apps
-that run in a sandbox. It never asks questions, and there is nothing to set up.
+Panels, lock screens, clipboard managers and on-screen keyboards need more access than
+ordinary apps should have. tapwm tries to keep that access from apps that run in a sandbox,
+and only from those. This is a small part of keeping a computer safe, and most of the work
+is done by Flatpak and the portals.
+
+tapwm is a young prototype. No security expert has reviewed it, and this part has only been
+tried with a small test app in Flatpak, not with everyday apps. Please do not rely on it for
+anything important, and report what you find.
 
 | | Sandboxed app (Flatpak) | Any other program |
 |---|---|---|
@@ -558,12 +563,12 @@ that run in a sandbox. It never asks questions, and there is nothing to set up.
 | Lock the screen, and unlock it again | No | Yes |
 | Turn off the screen, or change its scale, rotation or colors | No | Yes |
 
-A sandboxed app is not even told that these features exist. For screenshots, screen sharing
-and files it asks [a portal](#file-pickers-dark-mode-and-screen-sharing), which decides
-whether to ask you.
+The features with a "No" are not offered to a sandboxed app, and asking anyway ends its
+connection. For screenshots, screen sharing and files it asks
+[a portal](#file-pickers-dark-mode-and-screen-sharing), which decides whether to ask you.
 
 **How tapwm tells them apart.** Flatpak itself marks the connection of each app it starts
-(the security-context protocol), and the app cannot remove the mark. This needs Flatpak
+(the security-context protocol), and the app should not be able to remove it. This needs Flatpak
 1.15.6 or newer, built with support for it, which is up to your distribution: at the end of
 2026, the package in Void had it and the one in Alpine did not. To check yours, open a
 Flatpak app and look for its name in the log:
@@ -575,24 +580,25 @@ grep -a "starts in a sandbox" ~/.local/state/tapwm/tapwm.log
 If nothing is there, tapwm treats Flatpak apps like any other program. The log is only
 written when tapwm starts from the login screen.
 
-**What this does not protect against:**
+**What this does not protect against**, as far as we know:
 
 - Programs that you install normally. They can read and change your files, and so could
   replace your lock screen or tapwm itself. Blocking them here would not stop a harmful
-  one. Install what you do not trust as a Flatpak.
+  one. A Flatpak is the safer choice for what you do not fully trust, but no guarantee.
 - X11 apps from each other. They all share one X server, where each can see what you type
   into the others and what they show. That includes a Flatpak app with permission to use
   X11. It cannot see Wayland windows this way.
 - Permissions that you give a Flatpak app. With access to your home folder, for example,
   it can change your settings. `flatpak info --show-permissions APP` lists them.
+- Mistakes in tapwm, Flatpak, the portals or the system below them.
 
-**While the screen is locked**, keys only go to the lock screen, and never through an input
-method. If tapwm crashes then, [your login ends](#lock-screen).
+**While the screen is locked**, tapwm sends keys to the lock screen only, past any input
+method. If tapwm crashes then, it is meant to [end your login](#lock-screen).
 
-**Other users of the same computer** cannot connect to tapwm, as long as only you can open
-`XDG_RUNTIME_DIR`, which is how logind and elogind set it up. X11 apps are turned off if
-`/tmp/.X11-unix` belongs to another user or if others may change what is in it, because they
-could then pose as the X server. The log says so when that happens.
+**Other users of the same computer** should not be able to connect to tapwm, as long
+as only you can open `XDG_RUNTIME_DIR`, which is how logind and elogind set it up. X11 apps
+are turned off if `/tmp/.X11-unix` belongs to another user or if others may change what is
+in it, because they could then pose as the X server. The log says so when that happens.
 
 ## Seeing what happens
 
