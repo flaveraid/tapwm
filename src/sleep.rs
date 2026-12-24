@@ -18,7 +18,7 @@ use zbus::{
     zvariant,
 };
 
-use crate::state::App;
+use crate::{backend::tty, state::App};
 
 /// Keyboard covers and touchscreens can take this long to connect again after waking.
 const RECONNECT_TIME: Duration = Duration::from_secs(10);
@@ -154,8 +154,10 @@ impl App {
             self.switch_screen(true);
             self.check_keyboards_after_sleep();
         }
+        // Monitors come and go meanwhile.
+        tty::check_monitors(self);
         self.notify_activity();
-        self.needs_redraw = true;
+        self.redraw_all();
         self.report("Woke up");
     }
 }

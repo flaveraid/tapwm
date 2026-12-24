@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use smithay::{
     backend::renderer::element::Id,
-    desktop::{Window, WindowSurfaceType},
+    desktop::{space::SpaceElement, Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         seat::WaylandFocus,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
     },
@@ -36,7 +36,7 @@ use crate::{
 const MAKING_UP_ITS_MIND: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
-struct Float {
+pub struct Float {
     window: Window,
     /// The window on the strip that it belongs to. Without one, it is on the empty screen
     /// after the last window.
@@ -50,6 +50,12 @@ struct Float {
     moved: Point<f64, Logical>,
     outline: [Id; 4],
     handle: [Id; 2],
+}
+
+impl Float {
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
 }
 
 /// One that is gone but still showing.
@@ -79,6 +85,14 @@ struct Drag {
     window: Window,
     /// From the corner of the window to where it is held.
     held_at: Point<f64, Logical>,
+}
+
+/// A finger or mouse button that an app gave up, so that its window can be dragged.
+pub struct AppDrag {
+    pub holder: Holder,
+    /// Where it landed, and where it is now.
+    pub start: Point<f64, Logical>,
+    pub pos: Point<f64, Logical>,
 }
 
 #[derive(Debug, Default)]
@@ -116,8 +130,26 @@ impl Floats {
         }
     }
 
+    /// The window that this one floats over.
+    pub fn window_below(&self, window: &Window) -> Option<&Window> {
+        self.get(window)?.over.as_ref()
+    }
+
+    /// Take away those over `window`, or over the empty screen, to put them on another screen.
+    pub fn take_over(&mut self, window: Option<&Window>) -> Vec<Float> {
+        self.drag = None;
+        let floats = std::mem::take(&mut self.floats);
+        let (taken, rest) = floats.into_iter().partition(|f| f.over.as_ref() == window);
+        self.floats = rest;
+        taken
+    }
+
+    pub fn put(&mut self, floats: Vec<Float>) {
+        self.floats.extend(floats);
+    }
+
     /// Those over `window` now belong to another one.
-    fn move_over(&mut self, window: Option<&Window>, to: Option<&Window>) {
+    pub fn move_over(&mut self, window: Option<&Window>, to: Option<&Window>) {
         for float in &mut self.floats {
             if float.over.as_ref() == window {
                 float.over = to.cloned();
@@ -137,6 +169,15 @@ const HANDLE_ABOVE: f64 = 9.0;
 /// How far from the middle of the handle it can be grabbed, across and down.
 const FINGER_REACH: (f64, f64) = (60.0, 20.0);
 const MOUSE_REACH: (f64, f64) = (34.0, 6.0);
+
+/// Whether a handle can be grabbed from this far away.
+pub fn is_on_handle(holder: Holder, away: Point<f64, Logical>) -> bool {
+    let reach = match holder {
+        Holder::Finger(_) => FINGER_REACH,
+        Holder::Mouse => MOUSE_REACH,
+    };
+    away.x.abs() <= reach.0 && away.y.abs() <= reach.1
+}
 
 /// Where the corner of something of this size goes that was moved away from the middle. All
 /// of it stays in view, or at least its top left corner if it does not fit.
@@ -300,6 +341,19 @@ impl App {
         let now = self.now();
         let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
         let parent = parent.and_then(|parent| self.window_for(&parent).cloned());
+        let elsewhere = parent.as_ref().and_then(|parent| self.monitor_of(parent));
+        if let Some(monitor) = elsewhere.filter(|monitor| *monitor != self.here) {
+            // It belongs to a window on another screen, so it opens there.
+            if let Some(output) = &self.output {
+                window.output_leave(output);
+            }
+            self.on(monitor, |app| {
+                app.enter_monitor(&window);
+                app.add_float(window);
+                app.needs_redraw = true;
+            });
+            return;
+        }
         let over = parent.and_then(|parent| match self.floats.get(&parent) {
             Some(float) => float.over.clone(),
             None => self.strip.page_of(&parent).map(|_| parent),
@@ -366,14 +420,22 @@ impl App {
 
     /// Put a window on the strip that asks for the whole screen.
     pub fn stop_floating(&mut self, surface: &WlSurface) {
-        let window = self.window_for(surface).cloned();
-        if let Some(window) = window.filter(|window| self.floats.contains(window)) {
-            self.toggle_float(&window);
-        }
+        let Some(window) = self.window_for(surface).cloned() else {
+            return;
+        };
+        self.where_window_is(&window, |app| {
+            if app.floats.contains(&window) {
+                app.toggle_float(&window);
+            }
+        });
     }
 
     /// The app may have told more about a window that it has just opened.
     pub fn reconsider_float(&mut self, surface: &WlSurface) {
+        self.on_each(|app| app.reconsider_float_here(surface));
+    }
+
+    fn reconsider_float_here(&mut self, surface: &WlSurface) {
         let now = self.now();
         self.floats
             .recent
@@ -516,18 +578,12 @@ impl App {
     pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         if self.floats.drag.is_some()
             || self.lock.is_locked()
+            || self.is_on_pip(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;
         }
-        let reach = match holder {
-            Holder::Finger(_) => FINGER_REACH,
-            Holder::Mouse => MOUSE_REACH,
-        };
-        let on_handle = |float: &Floating| {
-            let away = pos - self.handle_of(float.place);
-            away.x.abs() <= reach.0 && away.y.abs() <= reach.1
-        };
+        let on_handle = |float: &Floating| is_on_handle(holder, pos - self.handle_of(float.place));
         // The window itself keeps what lands on it, except where the handle has to cover it.
         let found = self.visible_floats().find_map(|float| {
             let covered = float.place.loc.y < self.handle_of(float.place).y;
@@ -562,44 +618,64 @@ impl App {
         let Some(window) = self.window_for(surface).cloned() else {
             return;
         };
-        let Some(place) = self.float_place(&window) else {
+        self.where_window_is(&window, |app| {
+            app.move_window_requested(&window, surface, serial)
+        });
+    }
+
+    fn move_window_requested(&mut self, window: &Window, surface: &WlSurface, serial: Serial) {
+        let Some(place) = self.float_place(window) else {
             return;
         };
+        let window = window.clone();
         if self.floats.drag.is_some() || self.lock.is_locked() {
             return;
         }
-        let ours = |focus: Option<&WlSurface>| {
-            focus.is_some_and(|focus| focus.id().same_client_as(&surface.id()))
-        };
-        if self.touch.has_grab(serial) {
-            let Some(start) = self.touch.grab_start_data() else {
-                return;
-            };
-            let finger = self
-                .recognizer
-                .fingers()
-                .find(|(slot, _)| *slot == start.slot);
-            let Some((slot, pos)) = finger else {
-                return;
-            };
-            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
-                return;
-            }
-            // From here on, the finger is no longer the app's.
-            self.take_app_touches();
-            let holder = Holder::Finger(slot);
-            self.start_float_drag(holder, window, start.location - place.loc);
-            self.drag_float(holder, pos.into());
-        } else if self.pointer.has_grab(serial) {
-            let Some(start) = self.pointer.grab_start_data() else {
-                return;
-            };
-            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
-                return;
-            }
-            self.start_float_drag(Holder::Mouse, window, start.location - place.loc);
-            self.drag_float(Holder::Mouse, self.pointer.current_location());
+        if let Some(drag) = self.take_app_drag(surface, serial) {
+            self.start_float_drag(drag.holder, window, drag.start - place.loc);
+            self.drag_float(drag.holder, drag.pos);
         }
+    }
+
+    /// Take the finger or mouse button with this serial away from the app that it is on, for
+    /// dragging. The places are on this screen.
+    pub fn take_app_drag(&mut self, surface: &WlSurface, serial: Serial) -> Option<AppDrag> {
+        // Firefox sends the serial of what it heard last, which need not be the touch. That
+        // is fine for the window that the touch is on.
+        let is_on_it = |focus: &WlSurface| {
+            let mut root = focus.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            root == *surface
+        };
+        let ours = |focus: Option<&WlSurface>, is_its_serial: bool| {
+            focus.is_some_and(|focus| {
+                is_on_it(focus) || is_its_serial && focus.id().same_client_as(&surface.id())
+            })
+        };
+        if let Some(start) = self.touch.grab_start_data() {
+            let focus = start.focus.as_ref().map(|(surface, _)| surface);
+            if ours(focus, self.touch.has_grab(serial)) {
+                let mut fingers = self.recognizer.fingers();
+                let (slot, pos) = fingers.find(|(slot, _)| *slot == start.slot)?;
+                drop(fingers);
+                // From here on, the finger is no longer the app's.
+                self.take_app_touches();
+                return Some(AppDrag {
+                    holder: Holder::Finger(slot),
+                    start: start.location,
+                    pos: pos.into(),
+                });
+            }
+        }
+        let start = self.pointer.grab_start_data()?;
+        let focus = start.focus.as_ref().map(|(surface, _)| surface);
+        ours(focus, self.pointer.has_grab(serial)).then(|| AppDrag {
+            holder: Holder::Mouse,
+            start: start.location - self.origin(),
+            pos: self.pointer.current_location() - self.origin(),
+        })
     }
 
     /// Returns false if this is not what holds a floating window.
@@ -664,8 +740,8 @@ impl App {
         })
     }
 
-    /// Every open window.
-    pub fn windows(&self) -> impl Iterator<Item = &Window> {
+    /// Every open window on this screen.
+    pub fn windows_here(&self) -> impl Iterator<Item = &Window> {
         self.strip.items().chain(self.floats.windows())
     }
 

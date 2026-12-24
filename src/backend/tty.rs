@@ -1,4 +1,4 @@
-//! Drives the real screen and input devices from a text console.
+//! Drives the real screens and input devices from a text console.
 //!
 //! Device access goes through libseat, which talks to seatd, elogind or
 //! systemd-logind, whichever is running. Nothing here depends on systemd.
@@ -21,15 +21,16 @@ use smithay::{
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
+            element::RenderElement,
             gles::{GlesRenderer, GlesTexture},
-            ImportDma,
+            Color32F, ImportDma,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
-        udev,
+        udev::{self, UdevBackend, UdevEvent},
     },
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
-        drm::control::{connector, crtc, property, Device as _, Mode as DrmMode, ModeTypeFlags},
+        drm::control::{connector, crtc, property, Device as _, ModeTypeFlags},
         input::{
             event::keyboard::KeyboardEventTrait,
             event::{
@@ -47,9 +48,10 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     config::{RightClick, Touchpad},
+    monitors::MonitorId,
     render::{self, Drawable, PointerIn},
     screen::plain_ramps,
     state::App,
@@ -63,15 +65,25 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Xrgb8888, Fourcc::Argb8888];
 pub struct Tty {
     pub session: LibSeatSession,
     pub renderer: GlesRenderer,
-    pictures: Pictures<GlesTexture>,
-    // Dropped before the manager so the screen is released in order.
-    screen: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    /// Pictures for recordings of any screen.
+    pub canvases: Canvases<GlesTexture>,
+    // Dropped before the manager so they are released in order.
+    screens: Vec<Screen>,
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
     libinput: Libinput,
     touchpads: Vec<InputDevice>,
     /// False while another virtual terminal is showing.
     active: bool,
-    /// The display was told to turn off.
+}
+
+struct Screen {
+    id: MonitorId,
+    connector: connector::Handle,
+    /// What the monitor calls itself, to notice when it is another one.
+    model: Option<String>,
+    drm: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    pictures: Pictures<GlesTexture>,
+    /// It was told to turn off.
     off: bool,
     /// Colours that a night light has set.
     gamma: Option<Vec<u16>>,
@@ -82,33 +94,67 @@ struct Card {
     fd: DrmDeviceFd,
     device: DrmDevice,
     events: DrmDeviceNotifier,
-    connector: connector::Info,
-    crtc: crtc::Handle,
-    mode: DrmMode,
 }
 
-impl Card {
-    /// Some tablets have a panel that was made for a phone and is built in sideways.
-    fn panel_side_up(&self) -> Option<&'static str> {
-        let properties = self.device.get_properties(self.connector.handle()).ok()?;
-        for (id, value) in &properties {
-            let info = self.device.get_property(*id).ok()?;
-            if info.name().to_bytes() != b"panel orientation" {
-                continue;
-            }
-            let kind = info.value_type();
-            let property::Value::Enum(Some(side)) = kind.convert_value(*value) else {
-                return None;
-            };
-            return match side.name().to_bytes() {
-                b"Upside Down" => Some("bottom-up"),
-                b"Left Side Up" => Some("left-up"),
-                b"Right Side Up" => Some("right-up"),
-                _ => None,
-            };
-        }
-        None
+/// The value of a property of a connector.
+fn property_of(
+    device: &DrmDevice,
+    connector: connector::Handle,
+    name: &[u8],
+) -> Option<(property::Info, property::RawValue)> {
+    let properties = device.get_properties(connector).ok()?;
+    let mut found = properties
+        .iter()
+        .filter_map(|(id, value)| Some((device.get_property(*id).ok()?, *value)));
+    found.find(|(info, _)| info.name().to_bytes() == name)
+}
+
+/// Some tablets have a panel that was made for a phone and is built in sideways.
+fn panel_side_up(device: &DrmDevice, connector: connector::Handle) -> Option<&'static str> {
+    let (info, value) = property_of(device, connector, b"panel orientation")?;
+    let kind = info.value_type();
+    let property::Value::Enum(Some(side)) = kind.convert_value(value) else {
+        return None;
+    };
+    match side.name().to_bytes() {
+        b"Upside Down" => Some("bottom-up"),
+        b"Left Side Up" => Some("left-up"),
+        b"Right Side Up" => Some("right-up"),
+        _ => None,
     }
+}
+
+/// What a monitor calls itself.
+fn model(device: &DrmDevice, connector: connector::Handle) -> Option<String> {
+    let (info, value) = property_of(device, connector, b"EDID")?;
+    let property::Value::Blob(blob) = info.value_type().convert_value(value) else {
+        return None;
+    };
+    model_in_edid(&device.get_property_blob(blob).ok()?)
+}
+
+/// The data that a monitor describes itself with has four fields of 18 bytes, one of which
+/// can be its name.
+fn model_in_edid(edid: &[u8]) -> Option<String> {
+    let mut fields = edid.get(54..126)?.chunks_exact(18);
+    let name = fields.find(|field| field.starts_with(&[0, 0, 0, 0xfc]))?;
+    let name = String::from_utf8_lossy(&name[5..]);
+    let name = name.lines().next()?.trim();
+    let is_fine = !name.is_empty() && !name.contains(char::is_control);
+    is_fine.then(|| name.to_string())
+}
+
+/// The screens that are plugged in. The tablet's own panel comes first.
+fn connected(device: &DrmDevice) -> Result<Vec<connector::Info>, Box<dyn Error>> {
+    let mut connected: Vec<connector::Info> = device
+        .resource_handles()?
+        .connectors()
+        .iter()
+        .filter_map(|handle| device.get_connector(*handle, true).ok())
+        .filter(|info| info.state() == connector::State::Connected && !info.modes().is_empty())
+        .collect();
+    connected.sort_by_key(|info| !is_built_in(info.interface()));
+    Ok(connected)
 }
 
 pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
@@ -119,33 +165,21 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
 
     let card = open_card(&mut session, &seat)?;
     let gbm = GbmDevice::new(card.fd.clone())?;
-    let mut renderer = create_renderer(gbm.clone())?;
+    let renderer = create_renderer(gbm.clone())?;
     let node = DrmNode::from_file(&card.fd)?;
     let render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
 
     let formats = renderer.dmabuf_formats();
     let feedback =
         DmabufFeedbackBuilder::new(render_node.unwrap_or(node).dev_id(), formats).build()?;
+    app.capture.offer_graphics_card(
+        render_node.unwrap_or(node).dev_id(),
+        renderer.egl_context().dmabuf_render_formats().iter(),
+    );
     app.dmabuf_state
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
 
-    let (width, height) = card.connector.size().unwrap_or((0, 0));
-    app.add_output(
-        connector_name(&card.connector),
-        PhysicalProperties {
-            size: (width as i32, height as i32).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Unknown".into(),
-            model: "Unknown".into(),
-        },
-        Mode::from(card.mode),
-    );
-    if let Some(side_up) = card.panel_side_up() {
-        app.set_panel_rotation(side_up);
-    }
-    let output = app.output.clone().ok_or("no output")?;
-
-    let mut manager = DrmOutputManager::new(
+    let manager = DrmOutputManager::new(
         card.device,
         GbmAllocator::new(
             gbm.clone(),
@@ -156,16 +190,6 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         COLOR_FORMATS,
         renderer.egl_context().dmabuf_render_formats().clone(),
     );
-    let screen = manager.initialize_output(
-        card.crtc,
-        card.mode,
-        &[card.connector.handle()],
-        &output,
-        None,
-        &mut renderer,
-        &DrmOutputRenderElements::<GlesRenderer, Drawable<GlesRenderer>>::new(),
-    )?;
-
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput
         .udev_assign_seat(&seat)
@@ -189,18 +213,158 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Tty(Box::new(Tty {
         session,
         renderer,
-        pictures: Pictures::default(),
-        screen,
+        canvases: Canvases::default(),
+        screens: Vec::new(),
         manager,
         libinput,
         touchpads: Vec::new(),
         active: true,
-        off: false,
-        gamma: None,
     })));
+    check_monitors(app);
+    if app.output.is_none() {
+        return Err("no screen could be used".into());
+    }
+    match UdevBackend::new(&seat) {
+        Ok(cards) => {
+            app.loop_handle
+                .insert_source(cards, |event, (), app| {
+                    if matches!(event, UdevEvent::Changed { .. }) {
+                        check_monitors(app);
+                    }
+                })
+                .map_err(|err| err.error)?;
+        }
+        Err(err) => warn!(%err, "monitors that are plugged in later will not be noticed"),
+    }
     app.handle_waiting_devices();
     app.check_keyboards();
     Ok(())
+}
+
+/// Look for screens that were plugged in or unplugged.
+pub fn check_monitors(app: &mut App) {
+    let Some(Backend::Tty(tty)) = &app.backend else {
+        return;
+    };
+    if !tty.active {
+        // This is done when this virtual terminal shows again.
+        return;
+    }
+    let device = tty.manager.device();
+    let connected = match connected(device) {
+        Ok(connected) => connected,
+        Err(err) => {
+            warn!(%err, "could not look for monitors");
+            return;
+        }
+    };
+    let is_there = |screen: &Screen| {
+        let mut connected = connected.iter();
+        connected.any(|info| info.handle() == screen.connector)
+            && model(device, screen.connector) == screen.model
+    };
+    let gone = tty.screens.iter().filter(|screen| !is_there(screen));
+    let gone: Vec<_> = gone.map(|screen| screen.id).collect();
+    let remove = |app: &mut App| {
+        for id in &gone {
+            // The last one is kept, so that there always is one.
+            if app.remove_output(*id) {
+                if let Some(Backend::Tty(tty)) = &mut app.backend {
+                    tty.screens.retain(|screen| screen.id != *id);
+                }
+            }
+        }
+    };
+    remove(app);
+    let mut is_new = false;
+    for connector in &connected {
+        match add_monitor(app, connector) {
+            Ok(added) => is_new |= added,
+            Err(err) => {
+                let name = connector_name(connector);
+                app.report(&format!("Monitor {name} cannot be used: {err}"));
+            }
+        }
+    }
+    if is_new {
+        // The one that was the last may go now.
+        let left = |app: &App| match &app.backend {
+            Some(Backend::Tty(tty)) => tty.screens.iter().any(|screen| gone.contains(&screen.id)),
+            _ => false,
+        };
+        if left(app) {
+            remove(app);
+        }
+    }
+}
+
+/// Use a screen. Returns false if it is in use.
+fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<dyn Error>> {
+    let Some(Backend::Tty(tty)) = &app.backend else {
+        return Ok(false);
+    };
+    let mut screens = tty.screens.iter();
+    if screens.any(|screen| screen.connector == connector.handle()) {
+        return Ok(false);
+    }
+    let modes = connector.modes();
+    let mode = modes
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or(modes.first())
+        .copied()
+        .ok_or("it reports no modes")?;
+    let crtc = tty.free_crtc(connector)?;
+    let device = tty.manager.device();
+    let model = model(device, connector.handle());
+    let side_up = panel_side_up(device, connector.handle());
+
+    let is_first = app.output.is_none();
+    let (width, height) = connector.size().unwrap_or((0, 0));
+    let id = app.add_output(
+        connector_name(connector),
+        PhysicalProperties {
+            size: (width as i32, height as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Unknown".into(),
+            model: model.clone().unwrap_or_else(|| "Unknown".into()),
+        },
+        Mode::from(mode),
+    );
+    if let Some(side_up) = side_up.filter(|_| is_first) {
+        app.set_panel_rotation(side_up);
+    }
+    let output = app.output_of(id).cloned().ok_or("no output")?;
+    let Some(Backend::Tty(tty)) = &mut app.backend else {
+        return Ok(false);
+    };
+    let drm = tty.manager.initialize_output(
+        crtc,
+        mode,
+        &[connector.handle()],
+        &output,
+        None,
+        &mut tty.renderer,
+        &DrmOutputRenderElements::<GlesRenderer, Drawable<GlesRenderer>>::new(),
+    );
+    match drm {
+        Ok(drm) => {
+            tty.screens.push(Screen {
+                id,
+                connector: connector.handle(),
+                model,
+                drm,
+                pictures: Pictures::default(),
+                off: false,
+                gamma: None,
+            });
+            Ok(true)
+        }
+        Err(err) => {
+            app.remove_output(id);
+            Err(err.into())
+        }
+    }
 }
 
 #[allow(unsafe_code)]
@@ -239,47 +403,10 @@ fn try_card(session: &mut LibSeatSession, path: &std::path::Path) -> Result<Card
     let fd = DrmDeviceFd::new(DeviceFd::from(session.open(path, flags)?));
     let (device, events) = DrmDevice::new(fd.clone(), true)?;
 
-    let resources = device.resource_handles()?;
-    let mut connected: Vec<connector::Info> = resources
-        .connectors()
-        .iter()
-        .filter_map(|handle| device.get_connector(*handle, true).ok())
-        .filter(|info| info.state() == connector::State::Connected && !info.modes().is_empty())
-        .collect();
-    // The tablet's own panel comes first, then anything plugged in.
-    connected.sort_by_key(|info| !is_built_in(info.interface()));
-    let connector = connected
-        .into_iter()
-        .next()
-        .ok_or("no screen is connected")?;
-
-    let mode = connector
-        .modes()
-        .iter()
-        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or(connector.modes().first())
-        .copied()
-        .ok_or("the screen reports no modes")?;
-    let crtc = connector
-        .encoders()
-        .iter()
-        .filter_map(|handle| device.get_encoder(*handle).ok())
-        .find_map(|encoder| {
-            resources
-                .filter_crtcs(encoder.possible_crtcs())
-                .into_iter()
-                .next()
-        })
-        .ok_or("the screen has no usable display controller")?;
-
-    Ok(Card {
-        fd,
-        device,
-        events,
-        connector,
-        crtc,
-        mode,
-    })
+    if connected(&device)?.is_empty() {
+        return Err("no screen is connected".into());
+    }
+    Ok(Card { fd, device, events })
 }
 
 fn is_built_in(interface: connector::Interface) -> bool {
@@ -382,11 +509,17 @@ impl App {
             return;
         };
         match event {
-            DrmEvent::VBlank(_) => {
-                if let Err(err) = tty.screen.frame_submitted() {
+            DrmEvent::VBlank(crtc) => {
+                let mut screens = tty.screens.iter();
+                let Some(screen) = screens.find(|screen| screen.drm.crtc() == crtc) else {
+                    // It was unplugged in the meantime.
+                    return;
+                };
+                if let Err(err) = screen.drm.frame_submitted() {
                     warn!(%err, "could not finish a frame");
                 }
-                self.frame_pending = false;
+                let id = screen.id;
+                self.set_frame_pending(id, false);
             }
             DrmEvent::Error(err) => warn!(%err, "display error"),
         }
@@ -504,13 +637,17 @@ impl App {
                     warn!(%err, "could not take the screen back");
                 }
                 tty.active = true;
-                if tty.gamma.is_some() {
-                    if let Err(err) = tty.apply_gamma() {
+                for screen in tty.screens.iter().filter(|screen| screen.gamma.is_some()) {
+                    if let Err(err) = tty.apply_gamma(screen) {
                         warn!(%err, "could not set the colours of the screen again");
                     }
                 }
-                self.frame_pending = false;
-                self.needs_redraw = true;
+                let ids: Vec<_> = tty.screens.iter().map(|screen| screen.id).collect();
+                for id in ids {
+                    self.set_frame_pending(id, false);
+                }
+                check_monitors(self);
+                self.redraw_all();
                 self.switch_screen(true);
                 self.handle_waiting_devices();
                 self.check_keyboards_soon();
@@ -531,9 +668,137 @@ impl Tty {
         }
     }
 
+    fn screen(&self, id: MonitorId) -> Option<&Screen> {
+        self.screens.iter().find(|screen| screen.id == id)
+    }
+
+    /// Something to drive one more screen with.
+    fn free_crtc(&self, connector: &connector::Info) -> Result<crtc::Handle, Box<dyn Error>> {
+        let device = self.manager.device();
+        let resources = device.resource_handles()?;
+        let is_free = |crtc: &crtc::Handle| self.screens.iter().all(|s| s.drm.crtc() != *crtc);
+        let mut usable = connector
+            .encoders()
+            .iter()
+            .filter_map(|handle| device.get_encoder(*handle).ok())
+            .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()));
+        usable
+            .find(is_free)
+            .ok_or_else(|| "the graphics card cannot drive any more screens".into())
+    }
+
+    /// How finely the colours can be set, or `None` if they cannot.
+    pub fn gamma_size(&self, id: MonitorId) -> Option<u32> {
+        self.gamma_size_of(self.screen(id)?)
+    }
+
+    fn gamma_size_of(&self, screen: &Screen) -> Option<u32> {
+        let info = self.manager.device().get_crtc(screen.drm.crtc()).ok()?;
+        Some(info.gamma_length()).filter(|size| *size > 1)
+    }
+
+    /// Set red, green and blue ramps, or the normal colours again.
+    pub fn set_gamma(
+        &mut self,
+        id: MonitorId,
+        ramps: Option<Vec<u16>>,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut screens = self.screens.iter_mut();
+        let screen = screens.find(|screen| screen.id == id);
+        screen.ok_or("the monitor is gone")?.gamma = ramps;
+        self.screen(id).map_or(Ok(()), |s| self.apply_gamma(s))
+    }
+
+    fn apply_gamma(&self, screen: &Screen) -> Result<(), Box<dyn Error>> {
+        let size = self
+            .gamma_size_of(screen)
+            .ok_or("the display has fixed colours")?;
+        let ramps = screen.gamma.clone().unwrap_or_else(|| plain_ramps(size));
+        let size = size as usize;
+        if !self.active || ramps.len() != 3 * size {
+            // It is applied when this virtual terminal shows again.
+            return Ok(());
+        }
+        let (red, rest) = ramps.split_at(size);
+        let (green, blue) = rest.split_at(size);
+        let device = self.manager.device();
+        Ok(device.set_gamma(screen.drm.crtc(), red, green, blue)?)
+    }
+
+    pub fn capture(
+        &mut self,
+        app: &App,
+        source: &Source,
+        pointer: bool,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let screen = find(&mut self.screens, app.here)?;
+        let renderer = &mut self.renderer;
+        capture::draw::<_, GlesTexture>(app, renderer, &mut screen.pictures, source, pointer)
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let screen = find(&mut self.screens, app.here)?;
+        let renderer = &mut self.renderer;
+        capture::record(
+            app,
+            renderer,
+            &mut screen.pictures,
+            &mut self.canvases,
+            shot,
+        )
+    }
+
+    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
+        let screen = find(&mut self.screens, app.here)?;
+        if !self.active {
+            return Ok(false);
+        }
+        if app.screen.is_off() {
+            screen.turn_off()?;
+            return Ok(false);
+        }
+        let elements = render::elements(
+            app,
+            &mut self.renderer,
+            &mut screen.pictures,
+            PointerIn::Picture,
+            true,
+        );
+        screen.show(app, &mut self.renderer, &elements, app.colors.background)?;
+        Ok(true)
+    }
+
+    pub fn draw_mirror(&mut self, app: &mut App, id: MonitorId) -> Result<(), Box<dyn Error>> {
+        if !self.active {
+            return Ok(());
+        }
+        if app.screen.is_off() {
+            return find(&mut self.screens, id)?.turn_off();
+        }
+        let elements = render::elements(
+            app,
+            &mut self.renderer,
+            &mut find(&mut self.screens, app.here)?.pictures,
+            PointerIn::Picture,
+            true,
+        );
+        let output = app.output_of(id).and_then(|output| output.current_mode());
+        let size = output.ok_or("the monitor is gone")?.size;
+        let elements = render::mirror(app, elements, size);
+        let screen = find(&mut self.screens, id)?;
+        screen.show(app, &mut self.renderer, &elements, Color32F::BLACK)
+    }
+}
+
+fn find(screens: &mut [Screen], id: MonitorId) -> Result<&mut Screen, &'static str> {
+    let mut screens = screens.iter_mut();
+    screens.find(|s| s.id == id).ok_or("no such screen")
+}
+
+impl Screen {
     fn turn_off(&mut self) -> Result<(), Box<dyn Error>> {
         if !self.off {
-            self.screen.with_compositor(|compositor| {
+            self.drm.with_compositor(|compositor| {
                 // The next frame has to be drawn in full, which turns it on again.
                 compositor.reset_buffers();
                 compositor.clear()
@@ -543,66 +808,17 @@ impl Tty {
         Ok(())
     }
 
-    /// How finely the colours can be set, or `None` if they cannot.
-    pub fn gamma_size(&self) -> Option<u32> {
-        let info = self.manager.device().get_crtc(self.screen.crtc()).ok()?;
-        Some(info.gamma_length()).filter(|size| *size > 1)
-    }
-
-    /// Set red, green and blue ramps, or the normal colours again.
-    pub fn set_gamma(&mut self, ramps: Option<Vec<u16>>) -> Result<(), Box<dyn Error>> {
-        self.gamma = ramps;
-        self.apply_gamma()
-    }
-
-    fn apply_gamma(&self) -> Result<(), Box<dyn Error>> {
-        let size = self.gamma_size().ok_or("the display has fixed colours")?;
-        let ramps = self.gamma.clone().unwrap_or_else(|| plain_ramps(size));
-        let size = size as usize;
-        if !self.active || ramps.len() != 3 * size {
-            // It is applied when this virtual terminal shows again.
-            return Ok(());
-        }
-        let (red, rest) = ramps.split_at(size);
-        let (green, blue) = rest.split_at(size);
-        let device = self.manager.device();
-        Ok(device.set_gamma(self.screen.crtc(), red, green, blue)?)
-    }
-
-    pub fn capture(
+    fn show(
         &mut self,
-        app: &App,
-        source: &Source,
-        pointer: bool,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let renderer = &mut self.renderer;
-        capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
-    }
-
-    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        if !self.active {
-            return Ok(false);
-        }
-        if app.screen.is_off() {
-            self.turn_off()?;
-            return Ok(false);
-        }
+        app: &mut App,
+        renderer: &mut GlesRenderer,
+        elements: &[impl RenderElement<GlesRenderer>],
+        background: Color32F,
+    ) -> Result<(), Box<dyn Error>> {
         self.off = false;
-        let elements = render::elements(
-            app,
-            &mut self.renderer,
-            &mut self.pictures,
-            PointerIn::Picture,
-            true,
-        );
         let frame = self
-            .screen
-            .render_frame(
-                &mut self.renderer,
-                &elements,
-                app.colors.background,
-                FrameFlags::DEFAULT,
-            )
+            .drm
+            .render_frame(renderer, elements, background, FrameFlags::DEFAULT)
             .map_err(|err| format!("{err}"))?;
         if frame.needs_sync() {
             // The display cannot wait for the GPU by itself, so wait here.
@@ -617,13 +833,25 @@ impl Tty {
         drop(frame);
         if empty {
             // Nothing visible changed, so the display will not report back.
-            app.wait_one_frame();
+            app.wait_one_frame(self.id);
         } else {
-            self.screen
-                .queue_frame(())
-                .map_err(|err| format!("{err}"))?;
-            app.frame_pending = true;
+            self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
+            app.set_frame_pending(self.id, true);
         }
-        Ok(true)
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitors_tell_their_name() {
+        let mut edid = vec![0; 128];
+        assert_eq!(model_in_edid(&edid), None);
+        edid[72..90].copy_from_slice(b"\0\0\0\xfc\0DELL U2720Q\n ");
+        assert_eq!(model_in_edid(&edid).as_deref(), Some("DELL U2720Q"));
+        assert_eq!(model_in_edid(&edid[..60]), None);
     }
 }

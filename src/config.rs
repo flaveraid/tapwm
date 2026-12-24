@@ -12,6 +12,7 @@ use crate::{
     animation::{Animations, RawAnimations},
     colors::{Colors, RawColors},
     labels::Style,
+    monitors::Settings,
 };
 
 /// The built-in settings, which double as the documentation for the file.
@@ -54,7 +55,11 @@ impl Command {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::Float => "float",
+            Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
+            Self::NextMonitor => "next-monitor",
+            Self::MoveToMonitor => "move-to-monitor",
+            Self::Mirror => "mirror",
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
@@ -87,8 +92,16 @@ pub enum Command {
     Split,
     /// Let a window float over the others, or put it on the strip.
     Float,
+    /// Send a picture-in-picture window to the next corner.
+    PictureInPicture,
     /// Show all windows at once, or go back.
     Overview,
+    /// Use the other screen.
+    NextMonitor,
+    /// Take the window there.
+    MoveToMonitor,
+    /// Let monitors show the same as the tablet, or give them their own windows.
+    Mirror,
     /// Turn the screen by a quarter.
     Rotate,
     /// Keep the screen as it is, or let it turn with the tablet again.
@@ -290,6 +303,7 @@ pub struct Config {
     pub floating_apps: Vec<String>,
     /// What to show below the windows in the overview.
     pub overview: Style,
+    pub monitors: Settings,
 }
 
 #[derive(Debug, Deserialize)]
@@ -319,6 +333,7 @@ struct File {
     animations: Option<RawAnimations>,
     colors: Option<RawColors>,
     overview: Option<Style>,
+    monitors: Option<Settings>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -349,7 +364,11 @@ enum ActionName {
     Launcher,
     Split,
     Float,
+    PictureInPicture,
     Overview,
+    NextMonitor,
+    MoveToMonitor,
+    Mirror,
     Rotate,
     RotationLock,
     OnScreenKeyboard,
@@ -383,6 +402,7 @@ impl Default for Config {
             gestures: Gestures::default(),
             floating_apps: Vec::new(),
             overview: Style::default(),
+            monitors: Settings::default(),
         };
         let problems = config.apply(DEFAULT);
         debug_assert_eq!(problems, Vec::<String>::new());
@@ -490,6 +510,10 @@ impl Config {
             overview.check(&mut problems);
             self.overview = overview;
         }
+        if let Some(mut monitors) = file.monitors {
+            monitors.check(&mut problems);
+            self.monitors = monitors;
+        }
         if let Some(animations) = file.animations {
             self.animations.apply(animations, &mut problems);
         }
@@ -571,7 +595,11 @@ impl RawGesture {
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
                 ActionName::Float => Some(Command::Float),
+                ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
+                ActionName::NextMonitor => Some(Command::NextMonitor),
+                ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
+                ActionName::Mirror => Some(Command::Mirror),
                 ActionName::Rotate => Some(Command::Rotate),
                 ActionName::RotationLock => Some(Command::RotationLock),
                 ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),

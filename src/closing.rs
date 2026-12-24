@@ -65,6 +65,7 @@ struct Piece<T> {
 pub enum Subject {
     Window(Window),
     Panel(LayerSurface),
+    Pip(WlSurface),
 }
 
 /// The last picture of everything on screen, and of what is closing.
@@ -95,6 +96,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                     || app.floats.is_closing(window)
             }
             Subject::Panel(panel) => app.panels.is_leaving(panel),
+            Subject::Pip(surface) => app.pips.is_closing(surface),
         });
         for placed in strip.drawn() {
             let window = placed.item;
@@ -120,6 +122,12 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                 self.pictures
                     .push((Subject::Window(window.clone()), pieces));
             }
+        }
+        for pip in app.visible_pips() {
+            let corner = Point::default() - pip.inset;
+            let pieces = pieces(renderer, pip.surface, corner);
+            self.pictures
+                .push((Subject::Pip(pip.surface.clone()), pieces));
         }
         for (panel, _) in app.layers(&ABOVE) {
             let surface = panel.wl_surface();

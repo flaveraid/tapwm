@@ -48,6 +48,9 @@ Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+D                   Open the launcher
   Super+S                   Put two windows side by side, or undo it
   Super+K                   Show or hide the on-screen keyboard
+  Super+M                   Go to the next monitor
+  Super+Shift+M             Move the window to the next monitor
+  Super+P                   Let monitors show the same as the tablet, or stop that
   Super+Q                   Close the window
   Super+R                   Turn the screen by a quarter, and keep it that way
   Super+Shift+R             Let it turn with the tablet, or keep it as it is

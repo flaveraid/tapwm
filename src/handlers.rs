@@ -7,9 +7,9 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_input_method_manager,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
-    delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager,
+    delegate_viewporter, delegate_xdg_decoration,
     desktop::{
         find_popup_root_surface, space::SpaceElement, utils::bbox_from_surface_tree,
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
@@ -112,13 +112,21 @@ impl CompositorHandler for App {
     }
 
     fn destroyed(&mut self, _surface: &WlSurface) {
-        self.needs_redraw = true;
+        self.redraw_all();
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
-        self.needs_redraw = true;
+        match self.monitor_showing(surface) {
+            Some(monitor) => {
+                // The overview shows windows of all screens.
+                self.on_each(|app| {
+                    app.needs_redraw |= app.here == monitor || app.overview.is_open();
+                });
+            }
+            None => self.redraw_all(),
+        }
         if is_sync_subsurface(surface) {
             return;
         }
@@ -149,7 +157,12 @@ impl CompositorHandler for App {
             return;
         }
 
-        if self.commit_layer(&root) {
+        if self.commit_pip(&root) {
+            return;
+        }
+        let mut is_layer = false;
+        self.on_each(|app| is_layer |= app.commit_layer(&root));
+        if is_layer {
             return;
         }
 
@@ -173,7 +186,7 @@ impl CompositorHandler for App {
             }
             (false, true) => {
                 window.refresh();
-                self.float_committed(&window);
+                self.where_window_is(&window, |app| app.float_committed(&window));
                 self.reconsider_float(&root);
             }
         }
@@ -269,7 +282,7 @@ impl XdgShellHandler for App {
     }
 
     fn popup_destroyed(&mut self, _surface: PopupSurface) {
-        self.needs_redraw = true;
+        self.redraw_all();
     }
 
     // Windows on the strip already fill the screen, so these only change what the app
@@ -292,7 +305,9 @@ impl XdgShellHandler for App {
         // The protocol wants an answer even though the size stays the same.
         let floats = self
             .window_for(surface.wl_surface())
-            .is_some_and(|window| self.floats.contains(window));
+            .cloned()
+            .and_then(|window| self.where_window_is(&window, |app| app.floats.contains(&window)))
+            == Some(true);
         set_state(&surface, xdg_toplevel::State::Maximized, !floats);
     }
 
@@ -301,11 +316,11 @@ impl XdgShellHandler for App {
     }
 
     fn title_changed(&mut self, _surface: ToplevelSurface) {
-        self.needs_redraw |= self.overview.is_open();
+        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        self.needs_redraw |= self.overview.is_open();
+        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
         self.reconsider_float(surface.wl_surface());
     }
 
@@ -330,13 +345,21 @@ fn set_state(surface: &ToplevelSurface, state: xdg_toplevel::State, on: bool) {
 
 impl App {
     /// Position a popup, moving it as needed to keep it on screen.
-    pub fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
+    pub fn place_popup(&mut self, surface: &PopupSurface, positioner: PositionerState) {
         let popup = PopupKind::Xdg(surface.clone());
-        let screen = self.screen_around(&popup);
+        let screen = self.where_popup_is(&popup, |app| app.screen_around(&popup));
         surface.with_pending_state(|state| {
             state.geometry = positioner.get_unconstrained_geometry(screen);
             state.positioner = positioner;
         });
+    }
+
+    /// Do something on the screen that has the window or panel which a menu belongs to.
+    fn where_popup_is<O>(&mut self, popup: &PopupKind, what: impl FnOnce(&mut Self) -> O) -> O {
+        let root = find_popup_root_surface(popup).ok();
+        let monitor = root.and_then(|root| self.monitor_showing(&root));
+        let monitor = monitor.unwrap_or(self.here);
+        self.on(monitor, what).expect("the screen was just found")
     }
 
     /// Put suggestions below the text cursor, or above it if there is no room.
@@ -345,11 +368,12 @@ impl App {
             return;
         };
         let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
-        let mut area = self.around_popup(&PopupKind::InputMethod(popup.clone()), self.usable);
+        let kind = PopupKind::InputMethod(popup.clone());
+        let mut area = self.where_popup_is(&kind, |app| app.around_popup(&kind, app.usable));
         // The app counts from the corner of its surface.
         area.loc += parent.location.loc;
         popup.set_location(beside(popup.text_input_rectangle(), size, area));
-        self.needs_redraw = true;
+        self.redraw_all();
     }
 }
 
@@ -418,7 +442,7 @@ impl SeatHandler for App {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
-        self.needs_redraw = true;
+        self.on(self.pointer_on, |app| app.needs_redraw = true);
     }
 }
 
@@ -445,8 +469,10 @@ impl PrimarySelectionHandler for App {
 
 impl OutputHandler for App {
     fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
-        self.toplevels.output_bound(&wl_output);
-        self.workspaces.output_bound(&wl_output);
+        if let Some(monitor) = self.monitor_for(&wl_output) {
+            self.toplevels.output_bound(&wl_output, monitor);
+            self.workspaces.output_bound(&wl_output, monitor);
+        }
     }
 }
 
@@ -467,7 +493,7 @@ impl InputMethodHandler for App {
         };
         // Fails only if the app is gone, and the suggestions with it.
         let _ = PopupManager::dismiss_popup(&parent, &PopupKind::InputMethod(surface));
-        self.needs_redraw = true;
+        self.redraw_all();
     }
 
     fn popup_repositioned(&mut self, surface: InputMethodPopup) {
@@ -495,7 +521,10 @@ impl ExtDataControlHandler for App {
 
 impl FractionalScaleHandler for App {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        with_states(&surface, |states| self.send_scale(states));
+        let monitor = self.monitor_showing(&surface).unwrap_or(self.in_use);
+        self.on(monitor, |app| {
+            with_states(&surface, |states| app.send_scale(states));
+        });
     }
 }
 
@@ -537,7 +566,6 @@ delegate_cursor_shape!(App);
 delegate_xdg_activation!(App);
 delegate_shm!(App);
 delegate_dmabuf!(App);
-delegate_xdg_shell!(App);
 delegate_xdg_decoration!(App);
 delegate_xdg_dialog!(App);
 delegate_seat!(App);
@@ -545,7 +573,6 @@ delegate_data_device!(App);
 delegate_primary_selection!(App);
 delegate_output!(App);
 delegate_viewporter!(App);
-delegate_input_method_manager!(App);
 delegate_text_input_manager!(App);
 
 #[cfg(test)]

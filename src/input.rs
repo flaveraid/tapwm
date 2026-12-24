@@ -21,7 +21,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Size, SERIAL_COUNTER},
     wayland::compositor::get_parent,
 };
 use tracing::{debug, warn};
@@ -89,6 +89,15 @@ fn works_when_locked(command: &Command) -> bool {
     *command == Command::OnScreenKeyboard
 }
 
+/// Whether a gesture on the tablet's screen leaves another one in use. The on-screen keyboard is
+/// always on the tablet, but may be for typing into a window elsewhere.
+fn leaves_monitor(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::OnScreenKeyboard | Command::NextMonitor | Command::Mirror | Command::Lock
+    )
+}
+
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         if !matches!(
@@ -105,70 +114,19 @@ impl App {
                 self.key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
-                let size = self.output_size();
-                let limit = (f64::from(size.w) - 1.0, f64::from(size.h) - 1.0);
-                let mut pos = self.pointer.current_location() + event.delta();
-                pos.x = pos.x.clamp(0.0, limit.0.max(0.0));
-                pos.y = pos.y.clamp(0.0, limit.1.max(0.0));
-                let under = self.surface_under(pos);
-                let pointer = self.pointer.clone();
-                pointer.relative_motion(
-                    self,
-                    under,
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
-                );
-                self.pointer_moved(pos, event.time_msec());
+                self.move_pointer(&RelativeMotionEvent {
+                    delta: event.delta(),
+                    delta_unaccel: event.delta_unaccel(),
+                    utime: event.time(),
+                });
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let pos = self.from_panel(|size| event.position_transformed(size));
+                let pos = self.place_on_tablet(&event);
+                let pos = self.lead_pointer(pos);
                 self.pointer_moved(pos, event.time_msec());
             }
             InputEvent::PointerButton { event } => {
-                let pressed = event.state() == ButtonState::Pressed;
-                let at = self.pointer.current_location();
-                if pressed && self.press_overview(Holder::Mouse, at) {
-                    return;
-                }
-                if !pressed && self.release_overview(Holder::Mouse) {
-                    return;
-                }
-                if pressed
-                    && (self.grab_float(Holder::Mouse, at)
-                        || self.grab_separator(Holder::Mouse, at))
-                {
-                    return;
-                }
-                if !pressed && self.release_separator(Holder::Mouse) {
-                    return;
-                }
-                if !pressed && self.release_float(Holder::Mouse) && !self.pointer.is_grabbed() {
-                    // Otherwise the app knows about the button, because it asked for this.
-                    return;
-                }
-                self.refresh_pointer_focus();
-                let pointer = self.pointer.clone();
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button: event.button_code(),
-                        state: event.state(),
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
-                if pressed && !self.lock.is_locked() {
-                    let under = self.surface_under(pointer.current_location());
-                    let surface = under.as_ref().map(|(surface, _)| surface);
-                    self.focus_touched_layer(surface);
-                    self.dismiss_launcher_outside(surface);
-                    self.focus_touched_window(surface);
-                    self.show_cursor(true);
-                }
+                self.pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
                 self.refresh_pointer_focus();
@@ -200,11 +158,11 @@ impl App {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event } => {
-                let pos = self.from_panel(|size| event.position_transformed(size));
+                let pos = self.place_on_tablet(&event);
                 self.touch_down(event.slot(), pos, micros(event.time()));
             }
             InputEvent::TouchMotion { event } => {
-                let pos = self.from_panel(|size| event.position_transformed(size));
+                let pos = self.place_on_tablet(&event);
                 self.touch_motion(event.slot(), pos, micros(event.time()));
             }
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), micros(event.time())),
@@ -237,10 +195,25 @@ impl App {
         }
     }
 
+    /// Where on the tablet's screen a finger landed, or a pen or the like.
+    fn place_on_tablet<B: InputBackend>(
+        &mut self,
+        event: &impl AbsolutePositionEvent<B>,
+    ) -> Point<f64, Logical> {
+        let place = |app: &mut Self| app.from_panel(|size| event.position_transformed(size));
+        self.on(self.tablet, place).unwrap_or_default()
+    }
+
     /// Fingers landed on a touchpad, and are `moving` or resting.
     pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
         // Fewer fingers move the pointer and scroll.
         if fingers >= 3 {
+            // The swipe is for the screen that the user looks at.
+            self.touchpad_on = if self.cursor.visible {
+                self.pointer_on
+            } else {
+                self.in_use
+            };
             self.touchpad.touchpad_begin(fingers as usize, moving, time);
         }
     }
@@ -267,17 +240,110 @@ impl App {
         if let Some(report) = self.touchpad.take_report() {
             self.report(&format!("Touchpad: {report}"));
         }
-        self.gesture(action, time);
+        self.on(self.touchpad_on, |app| app.gesture(action, time));
+    }
+
+    /// The surface under the mouse pointer, and where that starts, as the pointer has it.
+    fn surface_under_pointer(
+        &mut self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let found = self.on(self.pointer_on, |app| {
+            let (surface, corner) = app.surface_under(pos - app.origin())?;
+            Some((surface, corner + app.origin()))
+        });
+        found.flatten()
+    }
+
+    pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
+        let pressed = state == ButtonState::Pressed;
+        if pressed {
+            self.pressed_on = Some(self.pointer_on);
+        }
+        // Letting go is for the screen where it began.
+        let monitor = if pressed {
+            self.pointer_on
+        } else {
+            self.pressed_on.take().unwrap_or(self.pointer_on)
+        };
+        let taken = self.on(monitor, |app| {
+            let at = app.pointer.current_location() - app.origin();
+            if pressed && !app.is_on_keys(at) {
+                app.use_this_monitor();
+            }
+            app.take_button(pressed, at)
+        });
+        if taken == Some(true) {
+            return;
+        }
+        self.refresh_pointer_focus();
+        let pointer = self.pointer.clone();
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+        if pressed && !self.lock.is_locked() {
+            let under = self.surface_under_pointer(pointer.current_location());
+            let surface = under.as_ref().map(|(surface, _)| surface);
+            self.focus_touched_layer(surface);
+            self.dismiss_launcher_outside(surface);
+            self.focus_touched_window(surface);
+            self.show_cursor(true);
+        }
+    }
+
+    /// Whether a mouse button is for tapwm and not for an app.
+    fn take_button(&mut self, pressed: bool, at: Point<f64, Logical>) -> bool {
+        let mouse = Holder::Mouse;
+        if pressed {
+            self.press_overview(mouse, at)
+                || self.grab_pip(mouse, at)
+                || self.grab_float(mouse, at)
+                || self.grab_separator(mouse, at)
+        } else {
+            self.release_overview(mouse)
+                || self.release_separator(mouse)
+                // If the app asked for this, it knows about the button.
+                || ((self.release_pip(mouse) || self.release_float(mouse))
+                    && !self.pointer.is_grabbed())
+        }
+    }
+
+    /// Whether there is an on-screen keyboard at this point.
+    fn is_on_keys(&self, pos: Point<f64, Logical>) -> bool {
+        self.surface_under(pos)
+            .is_some_and(|(surface, _)| self.is_on_screen_keyboard(&surface))
+    }
+
+    /// Move the mouse pointer from where it is.
+    pub fn move_pointer(&mut self, event: &RelativeMotionEvent) {
+        let pos = self.lead_pointer(self.pointer.current_location() + event.delta);
+        let under = self.surface_under_pointer(pos);
+        let pointer = self.pointer.clone();
+        pointer.relative_motion(self, under, event);
+        self.pointer_moved(pos, (event.utime / 1000) as u32);
     }
 
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let under = if self.drag_overview(Holder::Mouse, pos)
-            || self.drag_separator(Holder::Mouse, pos)
-            || self.drag_float(Holder::Mouse, pos)
-        {
+        // What is held stays on its screen.
+        let monitor = self.pressed_on.unwrap_or(self.pointer_on);
+        let held = self.on(monitor, |app| {
+            let pos = pos - app.origin();
+            app.drag_overview(Holder::Mouse, pos)
+                || app.drag_separator(Holder::Mouse, pos)
+                || app.drag_pip(Holder::Mouse, pos)
+                || app.drag_float(Holder::Mouse, pos)
+        });
+        let under = if held == Some(true) {
             None
         } else {
-            self.surface_under(pos)
+            self.surface_under_pointer(pos)
         };
         let pointer = self.pointer.clone();
         pointer.motion(
@@ -297,7 +363,7 @@ impl App {
     /// pointer that stays still, most of all with swipes on a touchpad.
     pub fn refresh_pointer_focus(&mut self) {
         let pos = self.pointer.current_location();
-        let under = self.surface_under(pos);
+        let under = self.surface_under_pointer(pos);
         let surface = under.as_ref().map(|(surface, _)| surface);
         let pointer = self.pointer.clone();
         // While a button is held, the app it was pressed in keeps the pointer.
@@ -315,7 +381,7 @@ impl App {
 
     fn show_cursor(&mut self, visible: bool) {
         if visible || self.cursor.visible {
-            self.needs_redraw = true;
+            self.on(self.pointer_on, |app| app.needs_redraw = true);
         }
         self.cursor.visible = visible;
     }
@@ -328,7 +394,12 @@ impl App {
         was_off
     }
 
+    /// A finger landed on the tablet's screen.
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.on(self.tablet, |app| app.finger_down(slot, pos, time));
+    }
+
+    fn finger_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.settle_keyboard_doubt();
         if self.wake_screen() {
             return;
@@ -351,12 +422,14 @@ impl App {
     fn starts_typing(&self, pos: Point<f64, Logical>) -> bool {
         !self.recognizer.is_captured()
             && !self.recognizer.holds((pos.x, pos.y))
-            && self
-                .surface_under(pos)
-                .is_some_and(|(surface, _)| self.is_on_screen_keyboard(&surface))
+            && self.is_on_keys(pos)
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.on(self.tablet, |app| app.finger_moved(slot, pos, time));
+    }
+
+    fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
             finger.1 = pos;
             self.forward_motion(slot, pos, time);
@@ -369,6 +442,10 @@ impl App {
     }
 
     pub fn touch_up(&mut self, slot: TouchSlot, time: Duration) {
+        self.on(self.tablet, |app| app.finger_up(slot, time));
+    }
+
+    fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
         if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
             self.typing_fingers.swap_remove(index);
             self.forward_up(slot, time);
@@ -393,6 +470,10 @@ impl App {
 
     /// The touch device gave up on its current touches or went away.
     pub fn touch_cancelled(&mut self) {
+        self.on(self.tablet, Self::cancel_touches);
+    }
+
+    fn cancel_touches(&mut self) {
         let time = self.now();
         self.nudge_app_touches(None, time);
         for (slot, pos) in std::mem::take(&mut self.typing_fingers) {
@@ -410,6 +491,9 @@ impl App {
             self.send_down(slot, under, pos, time);
             return;
         }
+        if !self.is_on_keys(pos) {
+            self.use_this_monitor();
+        }
         if self.press_overview(Holder::Finger(slot), pos) {
             return;
         }
@@ -419,7 +503,8 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.grab_float(Holder::Finger(slot), pos)
+        } else if self.grab_pip(Holder::Finger(slot), pos)
+            || self.grab_float(Holder::Finger(slot), pos)
             || self.grab_separator(Holder::Finger(slot), pos)
         {
             return;
@@ -471,7 +556,12 @@ impl App {
     }
 
     /// Returns false if this is not what holds the overview.
-    fn drag_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+    fn drag_overview(&mut self, holder: Holder, mut pos: Point<f64, Logical>) -> bool {
+        // The mouse can go on to the next screen, whose windows are at this side as well.
+        let last = self.usable.to_f64().size - Size::from((1.0, 1.0));
+        let corner = self.usable.loc.to_f64();
+        pos.x = pos.x.clamp(corner.x, corner.x + last.w.max(0.0));
+        pos.y = pos.y.clamp(corner.y, corner.y + last.h.max(0.0));
         let held = self.overview.drag(holder, pos, self.now());
         self.needs_redraw |= held;
         held
@@ -487,13 +577,12 @@ impl App {
             Outcome::Nothing => {}
             Outcome::Leave(Some(window)) => self.go_to(&window),
             Outcome::Leave(None) => self.leave_overview(),
-            Outcome::Close(window) => self.close_window(&window),
-            Outcome::Move(window, to) => {
-                self.report("Window moved");
-                if let Some(from) = self.page_with(&window) {
-                    self.strip.move_page(from, to);
-                }
+            Outcome::Visit(monitor) => {
+                self.leave_overview();
+                self.use_monitor(monitor);
             }
+            Outcome::Close(window) => self.close_window(&window),
+            Outcome::Move(window, monitor, to) => self.move_screenful(&window, monitor, to),
         }
         true
     }
@@ -516,6 +605,7 @@ impl App {
         if self.separator_drag.is_some()
             || self.lock.is_locked()
             || !self.usable.to_f64().contains(pos)
+            || self.is_on_pip(pos)
             || self.is_on_float(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
@@ -572,17 +662,19 @@ impl App {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let window = self
-            .root_window_surface(&root)
-            .and_then(|root| self.window_for(&root).cloned());
-        if let Some(window) = window {
-            self.focus_touched(&window);
+        let Some(root) = self.root_window_surface(&root) else {
+            return;
+        };
+        self.focus_touched_pip(&root);
+        if let Some(window) = self.window_for(&root).cloned() {
+            self.where_window_is(&window, |app| app.focus_touched(&window));
         }
     }
 
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
         if self.release_overview(Holder::Finger(slot))
             || self.release_separator(Holder::Finger(slot))
+            || self.release_pip(Holder::Finger(slot))
             || self.release_float(Holder::Finger(slot))
         {
             return;
@@ -601,6 +693,7 @@ impl App {
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         if self.drag_overview(Holder::Finger(slot), pos)
             || self.drag_separator(Holder::Finger(slot), pos)
+            || self.drag_pip(Holder::Finger(slot), pos)
             || self.drag_float(Holder::Finger(slot), pos)
         {
             return;
@@ -628,7 +721,8 @@ impl App {
 
     /// The same for all fingers that are down.
     pub fn take_app_touches(&mut self) {
-        self.nudge_app_touches(None, self.now());
+        let now = self.now();
+        self.on(self.tablet, |app| app.nudge_app_touches(None, now));
         let touch = self.touch.clone();
         touch.cancel(self);
     }
@@ -647,6 +741,7 @@ impl App {
         for (slot, pos) in fingers {
             self.forward_motion(slot, pos.into(), time);
             self.release_separator(Holder::Finger(slot));
+            self.release_pip(Holder::Finger(slot));
             self.release_float(Holder::Finger(slot));
             self.overview.cancel(Holder::Finger(slot), self.now());
         }
@@ -657,6 +752,14 @@ impl App {
             self.report(&report);
         }
         let now = self.now();
+        let is_for_this = match &action {
+            Action::Trigger(command) => !leaves_monitor(command),
+            Action::ScrollBegin => true,
+            _ => false,
+        };
+        if is_for_this && !self.lock.is_locked() {
+            self.use_this_monitor();
+        }
         match action {
             Action::Hold => {
                 self.start_hold_timer();
@@ -711,7 +814,7 @@ impl App {
             app.hold_timer = None;
             let action = app.recognizer.give_up();
             if action == Action::Release {
-                app.gesture(action, started + HOLD_TIME);
+                app.on(app.tablet, |app| app.gesture(action, started + HOLD_TIME));
                 app.touch_frame();
             }
             TimeoutAction::Drop
@@ -738,6 +841,7 @@ impl App {
             // Something may have asked for the keys since the last batch of events.
             self.focus_lock_screen();
         }
+        self.use_physical_keymap();
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
         let keyboard = self.keyboard.clone();
         let shortcut = keyboard.input(
@@ -789,6 +893,9 @@ impl App {
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
+                if self.close_pip() {
+                    return;
+                }
                 if let Some(window) = self.focused_window().cloned() {
                     self.close_window(&window);
                 }
@@ -808,7 +915,11 @@ impl App {
                     self.toggle_float(&window);
                 }
             }
+            Command::PictureInPicture => self.move_pip_on(),
             Command::Overview => self.toggle_overview(),
+            Command::NextMonitor => self.go_to_next_monitor(),
+            Command::MoveToMonitor => self.move_to_next_monitor(),
+            Command::Mirror => self.toggle_mirroring(),
             Command::Rotate => self.rotate_right(),
             Command::RotationLock => self.toggle_rotation_lock(),
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
@@ -863,7 +974,11 @@ pub fn shortcut(
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::f => Command::Float,
+        Keysym::v => Command::PictureInPicture,
         Keysym::Tab => Command::Overview,
+        Keysym::m if modifiers.shift => Command::MoveToMonitor,
+        Keysym::m => Command::NextMonitor,
+        Keysym::p => Command::Mirror,
         Keysym::r if modifiers.shift => Command::RotationLock,
         Keysym::r => Command::Rotate,
         Keysym::k => Command::OnScreenKeyboard,

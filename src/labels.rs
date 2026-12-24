@@ -1,4 +1,4 @@
-//! The icons and names below the windows in the overview.
+//! The icons and names below the windows in the overview, and the names of monitors there.
 //!
 //! Finding and painting them takes a while, so a thread does that while the overview is
 //! open. When it closes, the thread ends and with it the fonts that it has loaded.
@@ -29,6 +29,7 @@ use tracing::{debug, warn};
 
 use crate::{
     icons::{Entry, Library},
+    monitors::{monitor_name, MonitorId},
     state::{app_id, window_title, App},
 };
 
@@ -155,29 +156,54 @@ struct Slot {
     label: Option<Label>,
 }
 
+/// What a label is for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Named {
+    Window(Window),
+    Monitor(MonitorId),
+}
+
 #[derive(Debug)]
 struct Worker {
-    requests: mpsc::Sender<(Window, Wanted)>,
+    requests: mpsc::Sender<(Named, Wanted)>,
     source: RegistrationToken,
 }
 
 #[derive(Debug, Default)]
 pub struct Labels {
-    slots: HashMap<Window, Slot>,
+    slots: HashMap<Named, Slot>,
     worker: Option<Worker>,
 }
 
 impl Labels {
-    pub fn get(&self, window: &Window) -> Option<&Label> {
-        self.slots.get(window)?.label.as_ref()
+    pub fn get(&self, named: &Named) -> Option<&Label> {
+        self.slots.get(named)?.label.as_ref()
     }
 }
 
 impl App {
-    /// Have labels made for the windows in the overview, or stop if it is closed.
+    /// The style for names of monitors, which show whether or not those of windows do.
+    fn name_style(&self) -> Style {
+        Style {
+            icons: false,
+            names: Names::Title,
+            ..self.config.overview.clone()
+        }
+    }
+
+    /// The room that these take.
+    pub fn name_room(&self) -> f64 {
+        self.name_style().room()
+    }
+
+    /// Have labels made for what is in the overview, or stop if it is closed on all screens.
     pub fn update_labels(&mut self) {
+        let mut parked = self.parked.iter();
+        if parked.any(|monitor| monitor.overview.is_open()) {
+            return;
+        }
         let style = &self.config.overview;
-        if !self.overview.is_open() || style.room() == 0.0 {
+        if !self.overview.is_open() {
             if let Some(worker) = self.labels.worker.take() {
                 self.loop_handle.remove(worker.source);
                 for slot in self.labels.slots.values_mut().filter(|slot| slot.waiting) {
@@ -189,41 +215,57 @@ impl App {
             }
             return;
         }
+        let has_labels = style.room() > 0.0;
         let scale = self.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
-        let windows: Vec<_> = self.strip.items().cloned().collect();
-        self.labels
-            .slots
-            .retain(|window, _| windows.contains(window));
-        for window in windows {
-            let Some(width) = self.overview.final_width(&window) else {
-                continue;
-            };
+        let items = self.overview.items().filter(|window| {
+            let mut strips =
+                std::iter::once(&self.strip).chain(self.parked.iter().map(|m| &m.strip));
+            has_labels && strips.any(|strip| strip.page_of(window).is_some())
+        });
+        let windows = items.filter_map(|window| {
             let wanted = Wanted {
-                app_id: app_id(&window),
-                title: window_title(&window),
-                width: width as i32,
+                app_id: app_id(window),
+                title: window_title(window),
+                width: self.overview.final_width(window)? as i32,
                 scale,
                 style: self.config.overview.clone(),
             };
-            let slot = self.labels.slots.entry(window.clone()).or_default();
+            Some((Named::Window(window.clone()), wanted))
+        });
+        let monitors = self.overview.zones().filter_map(|(monitor, area, _)| {
+            let wanted = Wanted {
+                app_id: String::new(),
+                title: monitor_name(self.output_of(monitor)?),
+                width: area.size.w as i32,
+                scale,
+                style: self.name_style(),
+            };
+            Some((Named::Monitor(monitor), wanted))
+        });
+        let all: Vec<_> = windows.chain(monitors).collect();
+        self.labels
+            .slots
+            .retain(|known, _| all.iter().any(|(named, _)| named == known));
+        for (named, wanted) in all {
+            let slot = self.labels.slots.entry(named.clone()).or_default();
             // One at a time, for apps that change their title all the time.
             if slot.waiting || slot.asked.as_ref() == Some(&wanted) {
                 continue;
             }
             slot.asked = Some(wanted.clone());
             slot.waiting = true;
-            self.ask(window, wanted);
+            self.ask(named, wanted);
         }
     }
 
-    fn ask(&mut self, window: Window, wanted: Wanted) {
+    fn ask(&mut self, named: Named, wanted: Wanted) {
         if self.labels.worker.is_none() {
             self.labels.worker = self.start_worker();
         }
         if let Some(worker) = &self.labels.worker {
             // If the thread is gone, there is just no label.
-            let _ = worker.requests.send((window, wanted));
+            let _ = worker.requests.send((named, wanted));
         }
     }
 
@@ -233,8 +275,8 @@ impl App {
         let source = self
             .loop_handle
             .insert_source(pictures, |event, _, app| {
-                if let Event::Msg((window, picture)) = event {
-                    app.label_painted(&window, picture);
+                if let Event::Msg((named, picture)) = event {
+                    app.label_painted(&named, picture);
                 }
             })
             .inspect_err(|err| warn!(%err, "cannot show names in the overview"))
@@ -243,8 +285,8 @@ impl App {
         Some(Worker { requests, source })
     }
 
-    fn label_painted(&mut self, window: &Window, picture: Option<Picture>) {
-        let Some(slot) = self.labels.slots.get_mut(window) else {
+    fn label_painted(&mut self, named: &Named, picture: Option<Picture>) {
+        let Some(slot) = self.labels.slots.get_mut(named) else {
             return;
         };
         slot.waiting = false;
@@ -260,19 +302,19 @@ impl App {
             ),
             size: (picture.size.0 / scale, picture.size.1 / scale).into(),
         });
-        self.needs_redraw = true;
+        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
     }
 }
 
-type Request = (Window, Wanted);
+type Request = (Named, Wanted);
 
 /// What the thread does, until there is nobody to ask any more.
-fn work(inbox: &mpsc::Receiver<Request>, outbox: &Sender<(Window, Option<Picture>)>) {
+fn work(inbox: &mpsc::Receiver<Request>, outbox: &Sender<(Named, Option<Picture>)>) {
     let mut painter: Option<Painter> = None;
-    for (window, wanted) in inbox {
+    for (named, wanted) in inbox {
         let painter = painter.get_or_insert_with(|| Painter::new(Library::system()));
         let picture = painter.paint(&wanted);
-        if outbox.send((window, picture)).is_err() {
+        if outbox.send((named, picture)).is_err() {
             return;
         }
     }

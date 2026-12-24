@@ -10,6 +10,7 @@ use smithay::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKind, WindowSurfaceType,
     },
+    output::Output,
     reexports::wayland_server::{
         protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         Resource,
@@ -82,19 +83,31 @@ impl WlrLayerShellHandler for App {
     fn new_layer_surface(
         &mut self,
         surface: WlrLayerSurface,
-        _output: Option<WlOutput>,
+        output: Option<WlOutput>,
         _layer: Layer,
         namespace: String,
     ) {
         set_retired(surface.wl_surface(), false);
-        let Some(output) = &self.output else {
-            surface.send_close();
-            return;
+        // Keys have to be where fingers can reach them. Everything else goes where it wants, or
+        // to the screen in use.
+        let client = surface.wl_surface().client();
+        let monitor = if client.is_some_and(|client| self.is_own_on_screen_keyboard(&client)) {
+            self.tablet
+        } else {
+            let wanted = output.and_then(|output| self.monitor_for(&output));
+            wanted.unwrap_or(self.in_use)
         };
-        let layer = LayerSurface::new(surface, namespace);
-        if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
-            warn!(%err, "could not add a layer surface");
-        }
+        self.on(monitor, |app| {
+            let Some(output) = &app.output else {
+                surface.send_close();
+                return;
+            };
+            let layer = LayerSurface::new(surface, namespace);
+            layer.with_surfaces(|_, states| app.send_scale(states));
+            if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
+                warn!(%err, "could not add a layer surface");
+            }
+        });
     }
 
     fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
@@ -105,35 +118,40 @@ impl WlrLayerShellHandler for App {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         set_retired(surface.wl_surface(), true);
-        if let Some(output) = &self.output {
+        self.on_each(|app| {
+            let Some(output) = &app.output else { return };
             let mut map = layer_map_for_output(output);
             let layer = map
                 .layers()
                 .find(|layer| *layer.layer_surface() == surface)
                 .cloned();
-            if let Some(layer) = layer {
-                map.unmap_layer(&layer);
-            }
-        }
-        self.update_usable_area();
-        self.needs_redraw = true;
+            let Some(layer) = layer else { return };
+            map.unmap_layer(&layer);
+            drop(map);
+            app.update_usable_area();
+            app.needs_redraw = true;
+        });
     }
 }
 
 delegate_layer_shell!(App);
 
 impl App {
-    /// Layer surfaces on the given layers with their positions, in the order
+    /// Layer surfaces of this screen on the given layers with their positions, in the order
     /// given and newest first within a layer.
     pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<i32, Logical>)> {
-        let Some(output) = &self.output else {
-            return Vec::new();
-        };
-        let map = layer_map_for_output(output);
-        wanted
-            .iter()
-            .flat_map(|layer| map.layers_on(*layer).rev())
-            .filter_map(|layer| Some((layer.clone(), map.layer_geometry(layer)?.loc)))
+        self.output
+            .as_ref()
+            .map_or(Vec::new(), |output| layers_of(output, wanted))
+    }
+
+    /// The same for all screens, without their positions. This screen comes first.
+    fn all_layers(&self, wanted: &[Layer]) -> Vec<LayerSurface> {
+        let parked = self.parked.iter().filter_map(|m| m.output.as_ref());
+        let outputs = self.output.iter().chain(parked);
+        outputs
+            .flat_map(|output| layers_of(output, wanted))
+            .map(|(layer, _)| layer)
             .collect()
     }
 
@@ -241,13 +259,10 @@ impl App {
     /// The surface that wants the keyboard ahead of the windows, such as a
     /// launcher.
     pub fn exclusive_layer(&self) -> Option<LayerSurface> {
-        self.layers(&ABOVE)
-            .into_iter()
-            .map(|(layer, _)| layer)
-            .find(|layer| {
-                layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
-                    && has_content(layer.wl_surface())
-            })
+        self.all_layers(&ABOVE).into_iter().find(|layer| {
+            layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                && has_content(layer.wl_surface())
+        })
     }
 
     /// Give the keyboard to a panel that was touched, if it wants it, or back
@@ -264,10 +279,9 @@ impl App {
     /// The layer surface that a surface, such as its menu, belongs to.
     fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
         let root = self.root_window_surface(surface)?;
-        self.layers(&ABOVE)
+        self.all_layers(&ABOVE)
             .into_iter()
-            .chain(self.layers(&BELOW))
-            .map(|(layer, _)| layer)
+            .chain(self.all_layers(&BELOW))
             .find(|layer| *layer.wl_surface() == root)
     }
 
@@ -337,7 +351,7 @@ impl App {
         true
     }
 
-    /// Screen area in the coordinates of the popup's parent, to keep it visible.
+    /// Area of this screen in the coordinates of the popup's parent, to keep it visible.
     pub fn screen_around(&self, popup: &PopupKind) -> Rectangle<i32, Logical> {
         self.around_popup(popup, Rectangle::from_size(self.output_size()))
     }
@@ -352,7 +366,7 @@ impl App {
             .ok()
             .and_then(|root| {
                 let float = self.window_for(&root).and_then(|w| self.float_place(w));
-                if let Some(place) = float {
+                if let Some(place) = float.or_else(|| self.place_of_pip(&root)) {
                     return Some(place.loc.to_i32_round());
                 }
                 let window = self
@@ -371,6 +385,15 @@ impl App {
         area.loc -= origin + get_popup_toplevel_coords(popup);
         area
     }
+}
+
+fn layers_of(output: &Output, wanted: &[Layer]) -> Vec<(LayerSurface, Point<i32, Logical>)> {
+    let map = layer_map_for_output(output);
+    wanted
+        .iter()
+        .flat_map(|layer| map.layers_on(*layer).rev())
+        .filter_map(|layer| Some((layer.clone(), map.layer_geometry(layer)?.loc)))
+        .collect()
 }
 
 pub fn has_content(surface: &WlSurface) -> bool {
