@@ -17,12 +17,13 @@ use std::{
 };
 
 use smithay::{
-    backend::input::{KeyState, TouchSlot},
+    backend::input::{ButtonState, KeyState, TouchSlot},
     input::{
         keyboard::{
             GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode,
             ModifiersState,
         },
+        pointer::RelativeMotionEvent,
         SeatHandler,
     },
     output::Scale,
@@ -35,6 +36,7 @@ use tapwm::{
     config::{Command, Config},
     input::Shortcut,
     limits::{Access, Feature, Limits},
+    monitors::MonitorId,
     state::ClientState as Connected,
     App, Options,
 };
@@ -204,10 +206,11 @@ struct ClientState {
     layer_shell: Option<ZwlrLayerShellV1>,
     toplevels: Option<ZwlrForeignToplevelManagerV1>,
     seat: Option<wl_seat::WlSeat>,
-    output: Option<wl_output::WlOutput>,
+    /// The first one is the tablet's.
+    outputs: Vec<wl_output::WlOutput>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     lock: Option<ExtSessionLockV1>,
-    lock_surface: Option<ExtSessionLockSurfaceV1>,
+    lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
     dialogs: Option<XdgWmDialogV1>,
     exporter: Option<ZxdgExporterV2>,
@@ -320,10 +323,10 @@ fn run_client(
         layer_shell: None,
         toplevels: None,
         seat: None,
-        output: None,
+        outputs: Vec::new(),
         lock_manager: None,
         lock: None,
-        lock_surface: None,
+        lock_surfaces: Vec::new(),
         kind,
         dialogs: None,
         exporter: None,
@@ -340,8 +343,14 @@ fn run_client(
         // Binding the globals is all it takes.
     } else if let Kind::Locker = kind {
         let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
-        let output = state.output.as_ref().unwrap();
-        state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
+        let surfaces = std::iter::once(surface.clone()).chain(std::iter::repeat_with(|| {
+            let compositor = state.compositor.as_ref().unwrap();
+            compositor.create_surface(&qh, ())
+        }));
+        for (output, surface) in state.outputs.iter().zip(surfaces) {
+            let lock_surface = lock.get_lock_surface(&surface, output, &qh, ());
+            state.lock_surfaces.push((lock_surface, surface));
+        }
         state.lock = Some(lock);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
@@ -437,7 +446,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
-            "wl_output" => state.output = Some(registry.bind(name, 1, qh, ())),
+            "wl_output" => state.outputs.push(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => {
                 state.lock_manager = Some(registry.bind(name, 1, qh, ()));
             }
@@ -560,6 +569,8 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
         {
             surface.ack_configure(serial);
             state.log.lock().unwrap().size = (width as i32, height as i32);
+            let mut surfaces = state.lock_surfaces.iter();
+            state.surface = surfaces.find(|s| s.0 == *surface).map(|s| s.1.clone());
             state.draw(qh);
         }
     }
@@ -1146,12 +1157,16 @@ impl Rig {
         self.pixels()[start..start + WIDTH as usize].to_vec()
     }
 
-    /// The whole screen, row by row.
+    /// The whole screen of the tablet, row by row.
     fn pixels(&mut self) -> Vec<u32> {
+        self.pixels_of(self.app.tablet)
+    }
+
+    fn pixels_of(&mut self, monitor: MonitorId) -> Vec<u32> {
         let Some(Backend::Headless(screen)) = &mut self.app.backend else {
             panic!("not headless");
         };
-        let pixels = screen.pixels().unwrap();
+        let pixels = screen.pixels(monitor).unwrap();
         pixels
             .chunks_exact(4)
             .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0]))
@@ -2149,7 +2164,7 @@ fn first_touch_only_turns_the_screen_on() {
     let shell = Client::start_as(&rig.app, 0, Kind::Shell);
     shell.run(|state, qh| {
         let power = state.shell.power.as_ref().unwrap();
-        let switch = power.get_output_power(state.output.as_ref().unwrap(), qh, ());
+        let switch = power.get_output_power(&state.outputs[0], qh, ());
         switch.set_mode(zwlr_output_power_v1::Mode::Off);
     });
     rig.until("the screen to go off", |rig| {
@@ -2312,7 +2327,7 @@ fn screenshots_show_what_is_on_the_screen() {
         let before = shell.events().len();
         shell.run(|state, qh| {
             let screenshots = state.shell.screenshots.as_ref().unwrap();
-            screenshots.capture_output(0, state.output.as_ref().unwrap(), qh, ());
+            screenshots.capture_output(0, &state.outputs[0], qh, ());
         });
         rig.until("the picture", |_| shell.events().len() > before);
         shell.events().last().unwrap().clone()
@@ -2418,7 +2433,7 @@ fn a_shell_may_empty_its_lock_screen_after_unlocking() {
     rig.until("the lock screen", |rig| rig.all(BLUE));
     locker.run(|state, _| {
         state.lock.take().unwrap().unlock_and_destroy();
-        state.lock_surface.take().unwrap().destroy();
+        state.lock_surfaces.remove(0).0.destroy();
         let surface = state.surface.as_ref().unwrap();
         surface.attach(None, 0, 0);
         surface.commit();
@@ -2428,8 +2443,8 @@ fn a_shell_may_empty_its_lock_screen_after_unlocking() {
     locker.run(|state, qh| {
         let lock = state.lock_manager.as_ref().unwrap().lock(qh, ());
         let surface = state.compositor.as_ref().unwrap().create_surface(qh, ());
-        let output = state.output.as_ref().unwrap();
-        state.lock_surface = Some(lock.get_lock_surface(&surface, output, qh, ()));
+        let lock_surface = lock.get_lock_surface(&surface, &state.outputs[0], qh, ());
+        state.lock_surfaces.push((lock_surface, surface.clone()));
         state.lock = Some(lock);
         state.surface = Some(surface);
     });
@@ -2535,17 +2550,19 @@ fn tapboard_as_a_program() {
     let _ = tapboard::run(&Connection::connect_to_env().unwrap(), config, None);
 }
 
+/// The setting for it.
+fn own_tapboard() -> String {
+    let tests = std::env::current_exe().unwrap();
+    let tests = tests.display();
+    format!("on-screen-keyboard = '{tests} --ignored --exact tapboard_as_a_program'")
+}
+
 #[test]
 fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let made = dir.path().join("made");
-    let text = format!(
-        "terminal = 'touch {}'
-        on-screen-keyboard = '{} --ignored --exact tapboard_as_a_program'",
-        made.display(),
-        std::env::current_exe().unwrap().display(),
-    );
+    let text = format!("terminal = 'touch {}'\n{}", made.display(), own_tapboard());
     std::fs::write(&path, text).unwrap();
     let mut rig = Rig::new(1);
     rig.app.watch_config(path);
@@ -2952,7 +2969,7 @@ fn panels_come_and_go_gently_but_are_not_in_the_way_of_screenshots() {
     let before = shell.events().len();
     shell.run(|state, qh| {
         let screenshots = state.shell.screenshots.as_ref().unwrap();
-        let output = state.output.as_ref().unwrap();
+        let output = &state.outputs[0];
         screenshots.capture_output_region(0, output, 300, 350, 10, 10, qh, ());
     });
     rig.until("the picture", |_| shell.events().len() > before);
@@ -3644,4 +3661,438 @@ fn apps_can_have_their_dialogs_dragged_by_the_title_bar() {
         .events()
         .ends_with(&["down 0 10 10".into(), "up 0".into()]));
     dialog_at(&mut rig, [150, 349, 200, 299]);
+}
+
+// ---- Monitors ----
+
+/// Unlike the tablet's screen, so that they cannot be mixed up.
+const MONITOR: (i32, i32) = (900, 300);
+
+impl Rig {
+    /// Plug in a monitor, which goes to the right of the tablet.
+    fn plug(&mut self, name: &str) -> MonitorId {
+        backend::headless::connect(&mut self.app, name, MONITOR).unwrap()
+    }
+
+    /// Distinct colours along the middle row of a monitor, left to right.
+    fn colors_of(&mut self, monitor: MonitorId) -> Vec<u32> {
+        let start = (MONITOR.1 / 2 * MONITOR.0) as usize;
+        let mut row = self.pixels_of(monitor)[start..start + MONITOR.0 as usize].to_vec();
+        row.dedup();
+        row
+    }
+
+    fn mouse_by(&mut self, x: f64, y: f64) {
+        self.app.move_pointer(&RelativeMotionEvent {
+            delta: (x, y).into(),
+            delta_unaccel: (x, y).into(),
+            utime: 0,
+        });
+        self.step();
+    }
+
+    /// Move the mouse to a place, counted from the corner of the tablet's screen.
+    fn mouse_to(&mut self, x: f64, y: f64) {
+        let way = smithay::utils::Point::from((x, y)) - self.app.pointer.current_location();
+        for _ in 0..10 {
+            self.mouse_by(way.x / 10.0, way.y / 10.0);
+        }
+    }
+
+    fn mouse_button(&mut self, state: ButtonState) {
+        self.app.pointer_button(0x110, state, 0);
+        self.step();
+    }
+
+    fn tap(&mut self, (x, y): (f64, f64)) {
+        self.down(0, x, y);
+        self.up(0);
+    }
+}
+
+#[test]
+fn each_monitor_has_its_own_windows() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let monitor = rig.plug("A");
+    rig.until("the monitor", |rig| rig.colors_of(monitor) == [BACKGROUND]);
+    assert_eq!(rig.colors(), [GREEN]);
+
+    // With the keyboard, a window goes there and takes the focus along.
+    rig.command(Command::MoveToMonitor);
+    rig.until("the window to move", |rig| {
+        rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED] && green.focused()
+    });
+    assert_eq!(green.size(), MONITOR);
+    // New windows open where the focus is.
+    let blue = Client::start(&rig.app, BLUE);
+    rig.until("the new window", |rig| rig.colors_of(monitor) == [BLUE]);
+    rig.until("focus", |_| blue.focused());
+    assert_eq!(rig.colors(), [RED]);
+    // Each strip moves by itself.
+    rig.command(Command::FocusLeft);
+    rig.until("the one before", |rig| rig.colors_of(monitor) == [GREEN]);
+    assert_eq!(rig.colors(), [RED]);
+
+    // The focus follows a touch, or a key.
+    rig.tap((100.0, 100.0));
+    rig.until("focus", |_| red.focused() && !green.focused());
+    rig.command(Command::NextMonitor);
+    rig.until("focus", |_| green.focused() && !red.focused());
+    rig.command(Command::NextMonitor);
+    rig.until("focus", |_| red.focused());
+
+    // Taskbars know all windows, and can go to any of them.
+    let taskbar = Client::start_as(&rig.app, 0, Kind::Taskbar);
+    rig.until("the list", |_| taskbar.windows().len() == 3);
+    taskbar.log.lock().unwrap().switch_to = Some(format!("{BLUE:06x}"));
+    rig.until("the chosen window", |rig| {
+        rig.colors_of(monitor) == [BLUE] && blue.focused()
+    });
+    assert_eq!(rig.colors(), [RED]);
+
+    // One of two windows that share a screen can go alone.
+    rig.command(Command::Split);
+    rig.until("both", |rig| rig.colors_of(monitor).len() >= 2);
+    rig.command(Command::MoveToMonitor);
+    rig.until("the window to move", |rig| {
+        rig.colors() == [BLUE] && rig.colors_of(monitor) == [GREEN] && blue.focused()
+    });
+}
+
+#[test]
+fn windows_can_be_dragged_to_a_monitor_and_back() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let monitor = rig.plug("A");
+    rig.settle();
+    open_overview(&mut rig);
+    // The monitor has a part at the right, where it is.
+    let zone = (f64::from(WIDTH) * 0.88, f64::from(HEIGHT) / 2.0);
+    let from = middle_of(&mut rig, GREEN);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, zone);
+    rig.settle();
+    // Nothing happens before the finger lets go.
+    assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
+    rig.up(0);
+    rig.until("the window to move", |rig| {
+        rig.colors_of(monitor) == [GREEN]
+    });
+    rig.settle();
+    assert_eq!(green.size(), MONITOR);
+    assert!(rig.app.overview.is_open());
+    // It shows there now, in the shape that it has on the monitor.
+    let [left, right, top, bottom] = place_of(&mut rig, GREEN);
+    assert!(left > WIDTH * 3 / 4, "{left}");
+    assert!((right - left) > 2 * (bottom - top));
+
+    // It can be pulled back the same way.
+    let (from, to) = (middle_of(&mut rig, GREEN), middle_of(&mut rig, RED));
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, to);
+    rig.up(0);
+    rig.until("the window to come back", |rig| {
+        rig.colors_of(monitor) == [BACKGROUND]
+    });
+    rig.settle();
+    assert!(place_of(&mut rig, GREEN)[1] < WIDTH * 3 / 4);
+
+    // A tap on one that is there goes to it.
+    let from = middle_of(&mut rig, RED);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, zone);
+    rig.up(0);
+    rig.settle();
+    let at = middle_of(&mut rig, RED);
+    rig.tap(at);
+    rig.until("the window on the monitor", |rig| {
+        red.focused() && !rig.app.overview.is_showing()
+    });
+    assert_eq!(rig.colors_of(monitor), [RED]);
+    rig.until("the tablet", |rig| rig.all(GREEN));
+
+    // So does one beside them.
+    open_overview(&mut rig);
+    rig.until("the tablet", |_| !red.focused());
+    rig.tap((zone.0, f64::from(HEIGHT) - 30.0));
+    rig.until("the monitor", |_| red.focused());
+}
+
+#[test]
+fn the_mouse_goes_from_one_monitor_to_the_other() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.settle();
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the second window", |rig| {
+        rig.colors_of(monitor) == [GREEN] && green.focused()
+    });
+
+    // It stops at the outer edges.
+    rig.mouse_to(300.0, 200.0);
+    rig.mouse_by(-1000.0, 0.0);
+    assert_eq!(rig.app.pointer.current_location().x, 0.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the first window", |_| red.focused());
+    // Moving over does not change the focus yet, but a click does.
+    rig.mouse_to(700.0, 200.0);
+    rig.settle();
+    assert!(red.focused());
+    let under = rig.app.pointer.current_focus();
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the second window", |_| green.focused());
+    let window = rig.app.strip.focused().and_then(|w| w.wl_surface());
+    assert_eq!(under, window.map(|surface| surface.into_owned()));
+    rig.mouse_by(5000.0, 0.0);
+    assert_eq!(rig.app.pointer.current_location().x, 1499.0);
+
+    // In the overview, a window can be dragged across the edge.
+    rig.mouse_to(300.0, 200.0);
+    open_overview(&mut rig);
+    let (x, y) = middle_of(&mut rig, RED);
+    rig.mouse_to(x, y);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_to(900.0, 200.0);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the window to move", |rig| {
+        let monitor = rig.app.monitor_ids()[1];
+        rig.app.on(monitor, |app| app.strip.items().count()) == Some(2)
+    });
+}
+
+#[test]
+fn windows_return_when_a_monitor_does() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the first window", |rig| rig.colors_of(monitor) == [GREEN]);
+    let blue = Client::start(&rig.app, BLUE);
+    rig.until("the second window", |rig| {
+        rig.colors_of(monitor) == [BLUE] && blue.focused()
+    });
+    let dialog = Client::start_as(&rig.app, 0x123456, Kind::Dialog(Dialog::Fixed));
+    rig.until("the dialog", |rig| {
+        rig.colors_of(monitor).contains(&0x123456) && dialog.focused()
+    });
+
+    // Without it, nothing is lost, and the same window has the focus.
+    rig.mouse_to(700.0, 200.0);
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.until("the windows on the tablet", |rig| {
+        rig.colors().contains(&0x123456) && dialog.focused()
+    });
+    assert_eq!(blue.size(), (WIDTH, HEIGHT));
+    assert_eq!(rig.app.strip.items().count(), 3);
+    assert_eq!(rig.app.pointer.current_location(), (300.0, 200.0).into());
+
+    // Another monitor gets none of them.
+    let other = rig.plug("B");
+    rig.settle();
+    assert_eq!(rig.colors_of(other), [BACKGROUND]);
+    backend::headless::disconnect(&mut rig.app, other);
+    // One of them closes meanwhile.
+    drop(green);
+    rig.until("it to close", |rig| rig.app.strip.items().count() == 2);
+    let monitor = rig.plug("A");
+    // This hides the mouse pointer, which would be in the middle.
+    rig.tap((100.0, 100.0));
+    rig.until("the windows to return", |rig| {
+        rig.colors_of(monitor).contains(&0x123456) && rig.colors() == [RED]
+    });
+    assert_eq!(blue.size(), MONITOR);
+    rig.until("focus", |_| red.focused());
+
+    // The last screen stays, even if it says that it is gone.
+    backend::headless::disconnect(&mut rig.app, monitor);
+    let tablet = rig.app.tablet;
+    backend::headless::disconnect(&mut rig.app, tablet);
+    rig.settle();
+    assert_eq!(rig.app.monitor_ids(), [tablet]);
+}
+
+#[test]
+fn monitors_can_mirror_the_tablet() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.settle();
+    rig.command(Command::MoveToMonitor);
+    rig.until("the window to move", |rig| rig.colors_of(monitor) == [RED]);
+
+    rig.command(Command::Mirror);
+    // The tablet has another shape, so there is black at the sides.
+    let mirrored = |color| [0, color, 0];
+    rig.until("the picture on both", |rig| {
+        rig.colors() == [RED] && rig.colors_of(monitor) == mirrored(RED)
+    });
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
+    // It is as high as the monitor and in the middle.
+    let row = &rig.pixels_of(monitor)[..MONITOR.0 as usize];
+    let red_ones = row.iter().filter(|c| **c == RED).count();
+    assert!((448..=450).contains(&red_ones), "{red_ones}");
+    assert_eq!((row[224], row[226]), (0, RED));
+
+    // It follows, and there is nowhere to move windows to.
+    let green = rig.open(GREEN);
+    rig.until("the new window", |rig| {
+        rig.colors_of(monitor) == mirrored(GREEN)
+    });
+    rig.command(Command::MoveToMonitor);
+    rig.command(Command::NextMonitor);
+    rig.settle();
+    assert_eq!(rig.colors(), [GREEN]);
+    assert!(green.focused());
+    let locker = lock(&mut rig);
+    rig.until("the lock screen on both", |rig| {
+        rig.colors_of(monitor) == mirrored(BLUE)
+    });
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(GREEN));
+
+    // The window that was there goes back.
+    rig.command(Command::Mirror);
+    rig.until("the monitor's own window", |rig| {
+        rig.colors_of(monitor) == [RED] && rig.colors() == [GREEN]
+    });
+    assert_eq!(red.size(), MONITOR);
+
+    rig.command(Command::Mirror);
+    backend::headless::disconnect(&mut rig.app, monitor);
+    let monitor = rig.plug("A");
+    rig.until("the mirror after plugging it in again", |rig| {
+        rig.colors_of(monitor) == mirrored(GREEN)
+    });
+}
+
+#[test]
+fn monitor_settings_apply_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut rig = Rig::new(1);
+    std::fs::write(&path, "[monitors]\nscale = 1.5\nposition = 'left'").unwrap();
+    rig.app.watch_config(path.clone());
+    let _red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the window", |_| green.size() == (600, 200));
+    rig.mouse_to(-100.0, 200.0);
+    assert_eq!(rig.app.pointer_on, monitor);
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&path, "[monitors]\nscale = 1.0\nposition = 'above'").unwrap();
+    rig.until("the new size", |_| green.size() == MONITOR);
+    // It is still on the monitor.
+    let at = rig.app.pointer.current_location();
+    assert!(at.y < 0.0, "{at:?}");
+
+    std::fs::write(&path, "[monitors]\nmode = 'mirror'").unwrap();
+    // This also hides the mouse pointer.
+    rig.until("the setting", |rig| !rig.app.mirrors.is_empty());
+    rig.tap((100.0, 100.0));
+    rig.until("the mirror", |rig| {
+        rig.colors_of(monitor) == [0, GREEN, 0] && green.size() == (WIDTH, HEIGHT)
+    });
+}
+
+#[test]
+fn the_lock_screen_covers_every_monitor() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the windows", |rig| rig.colors_of(monitor) == [GREEN]);
+
+    let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
+    rig.until("the lock", |_| locker.events() == ["locked"]);
+    // Nothing may show anywhere once the program was told so.
+    assert!(rig.all(BLUE));
+    assert_eq!(rig.colors_of(monitor), [BLUE]);
+    rig.until("focus", |_| locker.focused() && !green.focused());
+    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Mirror);
+    rig.tap((100.0, 100.0));
+    rig.settle();
+    assert_eq!(rig.colors_of(monitor), [BLUE]);
+
+    // The lock program does not know about this one yet.
+    let other = rig.plug("B");
+    rig.settle();
+    assert_eq!(rig.colors_of(other), [BACKGROUND]);
+    // Taking a monitor away does not unlock the rest.
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.settle();
+    assert!(rig.all(BLUE));
+    assert_eq!(rig.colors_of(other), [BACKGROUND]);
+
+    unlock(&locker);
+    rig.until("the windows", |rig| rig.all(GREEN));
+    rig.until("the monitor", |rig| rig.colors_of(other) == [BACKGROUND]);
+}
+
+#[test]
+fn the_on_screen_keyboard_types_into_windows_on_a_monitor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.settle();
+    rig.command(Command::NextMonitor);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the window", |rig| {
+        rig.colors_of(monitor) == [GREEN] && green.focused()
+    });
+    // The one in use is the monitor, but the keyboard is where it can be touched.
+    let before = green.size();
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard", |rig| rig.color_at(300, 398) == 0x161616);
+    let at = key(&tapboard::config::Config::default(), "a");
+    rig.tap(at);
+    rig.until("the typing", |_| {
+        green.log.lock().unwrap().keys == ["0 +30", "0 -30"]
+    });
+    assert!(green.focused() && !red.focused());
+    assert_eq!(green.size(), before);
+    assert_eq!(red.log.lock().unwrap().keys, Vec::<String>::new());
+}
+
+#[test]
+fn panels_and_dialogs_open_on_the_right_monitor() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let monitor = rig.plug("A");
+    rig.settle();
+    rig.command(Command::NextMonitor);
+    let _green = Client::start(&rig.app, GREEN);
+    rig.until("the window", |rig| rig.colors_of(monitor) == [GREEN]);
+
+    // One that does not say where it belongs goes to the screen in use.
+    let panel = Client::start_as(&rig.app, BLUE, Kind::Panel);
+    rig.until("the panel", |rig| rig.pixels_of(monitor)[0] == BLUE);
+    assert!(rig.all(RED));
+    assert_eq!(panel.size(), (MONITOR.0, 40));
+    // It is closed together with the monitor.
+    let indicators = Client::start_as(&rig.app, 0, Kind::Indicators);
+    rig.until("the workspaces of both", |_| {
+        indicators.events().last().is_some_and(|e| e == "1* 1*")
+    });
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.until("the panel to go", |_| panel.events() == ["closed"]);
+    rig.until("the workspaces of the tablet", |_| {
+        indicators.events().last().is_some_and(|e| e == "1 2*")
+    });
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
 }

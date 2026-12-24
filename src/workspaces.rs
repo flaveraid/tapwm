@@ -1,7 +1,7 @@
 //! Tells panels how many screenfuls there are and which one is showing, and lets them
 //! switch (the ext-workspace protocol).
 //!
-//! tapwm has one strip and no workspaces. But what an indicator for them shows, a row of
+//! tapwm has one strip for each screen and no workspaces. But what an indicator for them shows, a row of
 //! dots with one lit, is just what is useful here, so each screenful counts as one,
 //! and so does the empty screen after the last window while it shows.
 
@@ -20,6 +20,7 @@ use tracing::debug;
 
 use crate::{
     limits::{may, Feature},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -27,19 +28,35 @@ use crate::{
 #[derive(Debug)]
 struct Listener {
     manager: ExtWorkspaceManagerV1,
+    groups: Vec<Group>,
+    /// What to switch to once it says so.
+    wanted: Option<(MonitorId, usize)>,
+}
+
+/// What a panel knows about one screen.
+#[derive(Debug)]
+struct Group {
+    monitor: MonitorId,
     group: ExtWorkspaceGroupHandleV1,
     /// Numbered from the left.
     handles: Vec<ExtWorkspaceHandleV1>,
-    /// What to switch to once it says so.
-    wanted: Option<usize>,
+    /// Which one it thinks is showing.
+    active: Option<usize>,
+}
+
+/// The screenfuls of one screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pages {
+    monitor: MonitorId,
+    count: usize,
+    active: usize,
 }
 
 /// Screenfuls as last announced, and who is listening.
 #[derive(Debug)]
 pub struct Workspaces {
     listeners: Vec<Listener>,
-    count: usize,
-    active: usize,
+    pages: Vec<Pages>,
 }
 
 impl Workspaces {
@@ -47,15 +64,20 @@ impl Workspaces {
         display.create_global::<App, ExtWorkspaceManagerV1, _>(1, ());
         Self {
             listeners: Vec::new(),
-            count: 1,
-            active: 0,
+            pages: Vec::new(),
         }
     }
 
-    pub fn output_bound(&self, output: &WlOutput) {
+    /// A program has just found out about a monitor.
+    pub fn output_bound(&self, output: &WlOutput, monitor: MonitorId) {
         for listener in &self.listeners {
-            if listener.group.id().same_client_as(&output.id()) {
-                listener.group.output_enter(output);
+            let mut groups = listener.groups.iter();
+            let group = groups.find(|group| group.monitor == monitor);
+            let Some(Group { group, .. }) = group else {
+                continue;
+            };
+            if group.id().same_client_as(&output.id()) {
+                group.output_enter(output);
                 listener.manager.done();
             }
         }
@@ -63,24 +85,76 @@ impl Workspaces {
 }
 
 impl Listener {
-    /// Bring it up to date. `before` is which one it thinks is showing.
-    fn update(
-        &mut self,
-        display: &DisplayHandle,
-        count: usize,
-        active: usize,
-        before: Option<usize>,
-    ) {
+    /// Bring it up to date.
+    fn update(&mut self, app: &App, pages: &[Pages]) {
+        self.groups.retain(|group| {
+            let there = pages.iter().any(|p| p.monitor == group.monitor);
+            if !there {
+                group.remove();
+            }
+            there
+        });
+        for pages in pages {
+            let known = self.groups.iter().position(|g| g.monitor == pages.monitor);
+            let index = known.or_else(|| {
+                self.groups.push(self.new_group(app, pages.monitor)?);
+                Some(self.groups.len() - 1)
+            });
+            if let Some(index) = index {
+                self.groups[index].update(&app.display, &self.manager, *pages);
+            }
+        }
+        self.manager.done();
+    }
+
+    fn new_group(&self, app: &App, monitor: MonitorId) -> Option<Group> {
+        let client = self.manager.client()?;
+        let group = client
+            .create_resource::<ExtWorkspaceGroupHandleV1, _, App>(
+                &app.display,
+                self.manager.version(),
+                (),
+            )
+            .inspect_err(|err| debug!(%err, "could not announce the workspaces"))
+            .ok()?;
+        self.manager.workspace_group(&group);
+        group.capabilities(group::GroupCapabilities::empty());
+        let output = app.output_of(monitor);
+        for output in output.iter().flat_map(|o| o.client_outputs(&client)) {
+            group.output_enter(&output);
+        }
+        Some(Group {
+            monitor,
+            group,
+            handles: Vec::new(),
+            active: None,
+        })
+    }
+}
+
+impl Group {
+    /// Its monitor is gone.
+    fn remove(&self) {
+        for handle in &self.handles {
+            self.group.workspace_leave(handle);
+            handle.removed();
+        }
+        self.group.removed();
+    }
+
+    fn update(&mut self, display: &DisplayHandle, manager: &ExtWorkspaceManagerV1, pages: Pages) {
+        let Pages { count, active, .. } = pages;
+        let before = self.active.replace(active);
         for handle in self.handles.drain(count.min(self.handles.len())..) {
             self.group.workspace_leave(&handle);
             handle.removed();
         }
         let known = self.handles.len();
         for index in known..count {
-            let Some(handle) = self.create(display) else {
+            let Some(handle) = create(display, manager) else {
                 return;
             };
-            self.manager.workspace(&handle);
+            manager.workspace(&handle);
             handle.name((index + 1).to_string());
             handle.coordinates((index as u32).to_ne_bytes().to_vec());
             handle.capabilities(handle::WorkspaceCapabilities::Activate);
@@ -97,33 +171,40 @@ impl Listener {
                 });
             }
         }
-        self.manager.done();
-    }
-
-    fn create(&self, display: &DisplayHandle) -> Option<ExtWorkspaceHandleV1> {
-        let client = self.manager.client()?;
-        let version = self.manager.version();
-        client
-            .create_resource::<_, _, App>(display, version, ())
-            .inspect_err(|err| debug!(%err, "could not announce a workspace"))
-            .ok()
     }
 }
 
+fn create(
+    display: &DisplayHandle,
+    manager: &ExtWorkspaceManagerV1,
+) -> Option<ExtWorkspaceHandleV1> {
+    let client = manager.client()?;
+    client
+        .create_resource::<_, _, App>(display, manager.version(), ())
+        .inspect_err(|err| debug!(%err, "could not announce a workspace"))
+        .ok()
+}
+
 impl App {
-    /// Bring panels up to date with the strip.
+    /// Bring panels up to date with the strips.
     pub fn update_workspaces(&mut self) {
-        let count = self.strip.page_count();
-        let active = self.strip.focused_page();
-        let workspaces = &mut self.workspaces;
-        if (count, active) == (workspaces.count, workspaces.active) {
+        let mut pages = Vec::new();
+        self.on_each(|app| {
+            pages.push(Pages {
+                monitor: app.here,
+                count: app.strip.page_count(),
+                active: app.strip.focused_page(),
+            });
+        });
+        if pages == self.workspaces.pages {
             return;
         }
-        let before = std::mem::replace(&mut workspaces.active, active);
-        workspaces.count = count;
-        for listener in &mut workspaces.listeners {
-            listener.update(&self.display, count, active, Some(before));
+        let mut listeners = std::mem::take(&mut self.workspaces.listeners);
+        for listener in &mut listeners {
+            listener.update(self, &pages);
         }
+        self.workspaces.listeners = listeners;
+        self.workspaces.pages = pages;
     }
 
     fn go_to_page(&mut self, page: usize) {
@@ -132,40 +213,26 @@ impl App {
         self.focused_layer = None;
         self.leave_overview();
         self.needs_redraw = true;
+        self.use_this_monitor();
     }
 }
 
 impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for App {
     fn bind(
         app: &mut Self,
-        display: &DisplayHandle,
-        client: &Client,
+        _display: &DisplayHandle,
+        _client: &Client,
         resource: New<ExtWorkspaceManagerV1>,
         _data: &(),
         data_init: &mut DataInit<'_, Self>,
     ) {
-        let manager = data_init.init(resource, ());
-        let group = client.create_resource::<_, _, App>(display, manager.version(), ());
-        let group: ExtWorkspaceGroupHandleV1 = match group {
-            Ok(group) => group,
-            Err(err) => {
-                debug!(%err, "could not announce the workspaces");
-                return;
-            }
-        };
-        manager.workspace_group(&group);
-        group.capabilities(group::GroupCapabilities::empty());
-        for output in app.output.iter().flat_map(|o| o.client_outputs(client)) {
-            group.output_enter(&output);
-        }
+        app.update_workspaces();
         let mut listener = Listener {
-            manager,
-            group,
-            handles: Vec::new(),
+            manager: data_init.init(resource, ()),
+            groups: Vec::new(),
             wanted: None,
         };
-        let Workspaces { count, active, .. } = app.workspaces;
-        listener.update(display, count, active, None);
+        listener.update(app, &app.workspaces.pages);
         app.workspaces.listeners.push(listener);
     }
     fn can_view(client: Client, _data: &()) -> bool {
@@ -187,8 +254,9 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for App {
         match request {
             manager::Request::Commit => {
                 let listener = listeners.iter_mut().find(|l| l.manager == *resource);
-                if let Some(page) = listener.and_then(|listener| listener.wanted.take()) {
-                    app.go_to_page(page);
+                let wanted = listener.and_then(|listener| listener.wanted.take());
+                if let Some((monitor, page)) = wanted {
+                    app.on(monitor, |app| app.go_to_page(page));
                 }
             }
             manager::Request::Stop => {
@@ -231,10 +299,11 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for App {
     ) {
         if let handle::Request::Activate = request {
             for listener in &mut app.workspaces.listeners {
-                let index = listener.handles.iter().position(|h| h == resource);
-                if index.is_some() {
-                    listener.wanted = index;
-                }
+                let place = listener.groups.iter().find_map(|group| {
+                    let index = group.handles.iter().position(|h| h == resource)?;
+                    Some((group.monitor, index))
+                });
+                listener.wanted = place.or(listener.wanted);
             }
         }
     }

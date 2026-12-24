@@ -27,6 +27,7 @@ use tracing::{debug, warn};
 use crate::{
     backend::Backend,
     limits::{may, Feature},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -34,8 +35,8 @@ use crate::{
 pub struct Screen {
     off: bool,
     switches: Vec<ZwlrOutputPowerV1>,
-    /// Only one program at a time can set the colours.
-    gamma: Option<ZwlrGammaControlV1>,
+    /// Only one program at a time can set the colours of each screen.
+    gamma: Vec<(MonitorId, ZwlrGammaControlV1)>,
 }
 
 impl Screen {
@@ -58,12 +59,22 @@ impl Screen {
 }
 
 impl App {
+    /// Tell programs that set the colours of a monitor that it is gone.
+    pub fn end_gamma(&mut self, monitor: MonitorId) {
+        self.screen.gamma.retain(|(id, control)| {
+            if *id == monitor {
+                control.failed();
+            }
+            *id != monitor
+        });
+    }
+
     pub fn switch_screen(&mut self, on: bool) {
         if self.screen.off != on {
             return;
         }
         self.screen.off = !on;
-        self.needs_redraw = true;
+        self.redraw_all();
         for switch in &self.screen.switches {
             switch.mode(self.screen.mode());
         }
@@ -71,11 +82,11 @@ impl App {
     }
 
     /// `None` puts the normal colours back. Returns whether that worked.
-    fn set_gamma(&mut self, ramps: Option<Vec<u16>>) -> bool {
+    fn set_gamma(&mut self, monitor: MonitorId, ramps: Option<Vec<u16>>) -> bool {
         let Some(Backend::Tty(tty)) = &mut self.backend else {
             return false;
         };
-        match tty.set_gamma(ramps) {
+        match tty.set_gamma(monitor, ramps) {
             Ok(()) => true,
             Err(err) => {
                 warn!(%err, "could not change the colours of the screen");
@@ -85,9 +96,9 @@ impl App {
     }
 
     /// Entries for each of red, green and blue.
-    fn gamma_size(&self) -> Option<u32> {
+    fn gamma_size(&self, monitor: MonitorId) -> Option<u32> {
         match &self.backend {
-            Some(Backend::Tty(tty)) => tty.gamma_size(),
+            Some(Backend::Tty(tty)) => tty.gamma_size(monitor),
             _ => None,
         }
     }
@@ -119,7 +130,7 @@ impl Dispatch<ZwlrOutputPowerManagerV1, ()> for App {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        // There is only one screen, so the output does not matter.
+        // They all go off and on together, because a touch or key turns them on.
         if let power_manager::Request::GetOutputPower { id, .. } = request {
             let switch = data_init.init(id, ());
             switch.mode(app.screen.mode());
@@ -179,12 +190,17 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for App {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let gamma_manager::Request::GetGammaControl { id, .. } = request {
+        if let gamma_manager::Request::GetGammaControl { id, output } = request {
             let control = data_init.init(id, ());
-            match app.gamma_size().filter(|_| app.screen.gamma.is_none()) {
-                Some(size) => {
+            let monitor = app.monitor_for(&output);
+            let taken = |monitor| app.screen.gamma.iter().any(|(id, _)| *id == monitor);
+            let size = monitor
+                .filter(|monitor| !taken(*monitor))
+                .and_then(|monitor| Some((monitor, app.gamma_size(monitor)?)));
+            match size {
+                Some((monitor, size)) => {
                     control.gamma_size(size);
-                    app.screen.gamma = Some(control);
+                    app.screen.gamma.push((monitor, control));
                 }
                 None => control.failed(),
             }
@@ -205,23 +221,26 @@ impl Dispatch<ZwlrGammaControlV1, ()> for App {
         let gamma::Request::SetGamma { fd } = request else {
             return;
         };
-        if app.screen.gamma.as_ref() != Some(resource) {
+        let mut controls = app.screen.gamma.iter();
+        let Some((monitor, _)) = controls.find(|(_, control)| control == resource) else {
             return;
-        }
-        let ramps = read_ramps(fd, app.gamma_size().unwrap_or(0));
+        };
+        let monitor = *monitor;
+        let ramps = read_ramps(fd, app.gamma_size(monitor).unwrap_or(0));
         if ramps.is_none() {
             debug!("a program sent colours that could not be read");
         }
-        if ramps.is_none() || !app.set_gamma(ramps) {
+        if ramps.is_none() || !app.set_gamma(monitor, ramps) {
             resource.failed();
-            app.screen.gamma = None;
+            app.screen.gamma.retain(|(_, control)| control != resource);
         }
     }
 
     fn destroyed(app: &mut Self, _client: ClientId, resource: &ZwlrGammaControlV1, _data: &()) {
-        if app.screen.gamma.as_ref() == Some(resource) {
-            app.screen.gamma = None;
-            app.set_gamma(None);
+        let mut controls = app.screen.gamma.iter();
+        if let Some(index) = controls.position(|(_, control)| control == resource) {
+            let (monitor, _) = app.screen.gamma.swap_remove(index);
+            app.set_gamma(monitor, None);
         }
     }
 }

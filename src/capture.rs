@@ -5,6 +5,7 @@
 //! screen. Windows cannot be captured one by one while it is locked.
 
 use std::{
+    collections::HashSet,
     error::Error,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -69,6 +70,7 @@ use tracing::warn;
 use crate::{
     closing::{KeepTexture, Pictures},
     limits::{may, Feature},
+    monitors::MonitorId,
     render::{self, PointerIn},
     state::App,
 };
@@ -80,18 +82,27 @@ const BYTES: i32 = 4;
 /// What to take a picture of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    /// A part of the panel. Programs get it as the panel shows it, which is on its
+    /// A part of the panel of a screen. Programs get it as the panel shows it, which is on its
     /// side when the screen is turned, and turn it back themselves.
-    Screen(Rectangle<i32, Physical>),
+    Screen(MonitorId, Rectangle<i32, Physical>),
     Window(Window),
 }
 
 impl Source {
+    /// The screen to draw it for.
+    fn monitor(&self, app: &App) -> Option<MonitorId> {
+        match self {
+            Self::Screen(monitor, _) => app.output_of(*monitor).map(|_| *monitor),
+            Self::Window(window) => app.monitor_of(window),
+        }
+    }
+
     fn size(&self, app: &App) -> Option<Size<i32, Physical>> {
+        let monitor = self.monitor(app)?;
         let size = match self {
-            Self::Screen(area) => area.size,
+            Self::Screen(_, area) => area.size,
             Self::Window(window) if window.alive() => {
-                let scale = app.output.as_ref()?.current_scale().fractional_scale();
+                let scale = app.output_of(monitor)?.current_scale().fractional_scale();
                 window.geometry().size.to_physical_precise_round(scale)
             }
             Self::Window(_) => return None,
@@ -167,8 +178,8 @@ struct Session {
 pub struct Capture {
     requests: Vec<Request>,
     sessions: Vec<Session>,
-    /// A frame was drawn since the last pictures were taken.
-    pub changed: bool,
+    /// The screens that were drawn since the last pictures were taken.
+    pub changed: HashSet<MonitorId>,
 }
 
 impl Capture {
@@ -180,7 +191,7 @@ impl Capture {
     }
 }
 
-/// Draw `source` into memory and return it as rows without gaps.
+/// Draw `source`, which is on this screen, into memory and return it as rows without gaps.
 pub fn draw<R, T>(
     app: &App,
     renderer: &mut R,
@@ -196,7 +207,7 @@ where
     let output = app.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
     let (elements, whole, area, turn) = match source {
-        Source::Screen(area) => {
+        Source::Screen(_, area) => {
             let pointer = if pointer {
                 PointerIn::Picture
             } else {
@@ -269,16 +280,25 @@ impl App {
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.capture.requests)
             .into_iter()
             .filter(|request| request.frame.is_alive())
-            .partition(|request| changed || !request.wait);
+            .partition(|request| {
+                let monitor = request.source.monitor(self);
+                // Those of screens and windows that are gone fail.
+                !request.wait || monitor.is_none_or(|monitor| changed.contains(&monitor))
+            });
         self.capture.requests = later;
         for request in now {
-            let result = self.take_picture(&request);
-            match result {
-                Ok(size) => {
+            let monitor = request.source.monitor(self);
+            let result = monitor.and_then(|monitor| {
+                self.on(monitor, |app| {
                     let turn = match request.source {
-                        Source::Screen(_) => self.rotation.current(),
+                        Source::Screen(..) => app.rotation.current(),
                         Source::Window(_) => Transform::Normal,
                     };
+                    app.take_picture(&request).map(|size| (size, turn))
+                })
+            });
+            match result.unwrap_or(Err(FailureReason::Stopped)) {
+                Ok((size, turn)) => {
                     request.frame.ready(size, turn, self.now());
                 }
                 Err(reason) => request.frame.failed(reason),
@@ -307,21 +327,23 @@ impl App {
         }
     }
 
-    fn whole_screen(&self) -> Option<Source> {
-        let size = self.output.as_ref()?.current_mode()?.size;
-        Some(Source::Screen(Rectangle::from_size(size)))
+    fn whole_screen(&self, monitor: MonitorId) -> Option<Source> {
+        let size = self.output_of(monitor)?.current_mode()?.size;
+        Some(Source::Screen(monitor, Rectangle::from_size(size)))
     }
 
     /// Tell programs about windows that changed size or closed.
     fn update_sessions(&mut self) {
         let mut sessions = std::mem::take(&mut self.capture.sessions);
         for session in &mut sessions {
-            if let Some(Source::Screen(_)) = session.source {
-                session.source = self.whole_screen();
-            }
-            let Some(source) = &session.source else {
+            let Some(source) = &mut session.source else {
                 continue;
             };
+            if let Source::Screen(monitor, _) = source {
+                if let Some(whole) = self.whole_screen(*monitor) {
+                    *source = whole;
+                }
+            }
             match source.size(self) {
                 Some(size) if size != session.size => {
                     session.size = size;
@@ -338,23 +360,27 @@ impl App {
     }
 
     fn new_wlr_frame(
-        &self,
+        &mut self,
         id: New<ZwlrScreencopyFrameV1>,
+        monitor: Option<MonitorId>,
         area: Option<Rectangle<i32, Physical>>,
         pointer: bool,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        let area = match (self.whole_screen(), area) {
-            (Some(Source::Screen(all)), Some(area)) => {
-                let turn = self.rotation.current();
+        let whole = monitor.and_then(|monitor| self.whole_screen(monitor));
+        let turn = monitor.and_then(|id| self.on(id, |app| app.rotation.current()));
+        let turn = turn.unwrap_or(Transform::Normal);
+        let area = match (whole, area) {
+            (Some(Source::Screen(_, all)), Some(area)) => {
                 let turned = turn.transform_size(all.size);
                 all.intersection(turn.invert().transform_rect_in(area, &turned))
             }
-            (Some(Source::Screen(all)), None) => Some(all),
+            (Some(Source::Screen(_, all)), None) => Some(all),
             _ => None,
         };
         let area = area.filter(|area| !area.is_empty());
         let data = WlrFrame {
+            monitor: monitor.unwrap_or(self.here),
             area: area.unwrap_or_default(),
             pointer,
             used: AtomicBool::new(false),
@@ -382,6 +408,7 @@ fn announce(session: &ExtImageCopyCaptureSessionV1, size: Size<i32, Physical>) {
 
 #[derive(Debug)]
 pub struct WlrFrame {
+    monitor: MonitorId,
     area: Rectangle<i32, Physical>,
     pointer: bool,
     used: AtomicBool,
@@ -429,8 +456,11 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
             wlr_manager::Request::CaptureOutput {
                 frame,
                 overlay_cursor,
-                ..
-            } => app.new_wlr_frame(frame, None, overlay_cursor != 0, data_init),
+                output,
+            } => {
+                let monitor = app.monitor_for(&output);
+                app.new_wlr_frame(frame, monitor, None, overlay_cursor != 0, data_init);
+            }
             wlr_manager::Request::CaptureOutputRegion {
                 frame,
                 overlay_cursor,
@@ -438,16 +468,17 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 y,
                 width,
                 height,
-                ..
+                output,
             } => {
-                let scale = app
-                    .output
-                    .as_ref()
+                let monitor = app.monitor_for(&output);
+                let scale = monitor
+                    .and_then(|monitor| app.output_of(monitor))
                     .map_or(1.0, |o| o.current_scale().fractional_scale());
                 let area = Rectangle::new((x, y).into(), (width.max(0), height.max(0)).into())
                     .to_f64()
                     .to_physical_precise_round(scale);
-                app.new_wlr_frame(frame, Some(area), overlay_cursor != 0, data_init);
+                let pointer = overlay_cursor != 0;
+                app.new_wlr_frame(frame, monitor, Some(area), pointer, data_init);
             }
             _ => {}
         }
@@ -476,7 +507,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, WlrFrame> for App {
         app.capture.requests.push(Request {
             frame: Frame::Wlr(resource.clone(), wait),
             buffer,
-            source: Source::Screen(data.area),
+            source: Source::Screen(data.monitor, data.area),
             pointer: data.pointer,
             wait,
         });
@@ -497,8 +528,12 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for App {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let output_source::Request::CreateSource { source, .. } = request {
-            data_init.init(source, app.whole_screen());
+        if let output_source::Request::CreateSource { source, output } = request {
+            let monitor = app.monitor_for(&output);
+            data_init.init(
+                source,
+                monitor.and_then(|monitor| app.whole_screen(monitor)),
+            );
         }
     }
 }

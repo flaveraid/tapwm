@@ -147,7 +147,7 @@ impl Winit {
                 warn!(%err, "could not show the frame");
             }
         }
-        app.wait_one_frame();
+        app.wait_one_frame(app.here);
         Ok(true)
     }
 }
