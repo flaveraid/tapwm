@@ -13,6 +13,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["socket"] }
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 serde = { version = "1.0.230", features = ["derive"] }

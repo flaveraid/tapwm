@@ -9,7 +9,7 @@ use tapwm::{
     backend, colors,
     config::{self, Config},
     limits::{self, Limits},
-    rotation, session, sleep, watcher, x11, App, Options,
+    memory, rotation, session, sleep, watcher, x11, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -141,6 +141,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         return watcher::watch();
     }
 
+    memory::return_early();
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let options = Options {
         scale: args.scale,
