@@ -51,8 +51,8 @@ and older than the next release.
 
 [Copr](https://copr.fedorainfracloud.org) can build the packages and offer them to others, with
 updates through dnf. In a Copr project, add a package with the source type SCM, this repository
-as the clone URL, and `make srpm` as the way to build the source package. `.copr/Makefile` does
-the rest. The build itself needs no network.
+as the clone URL, `main` or a release tag as the committish, and `make srpm` as the way to build
+the source package. `.copr/Makefile` does the rest. The build itself needs no network.
 
 ## Tests
 
