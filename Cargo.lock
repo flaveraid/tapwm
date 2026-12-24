@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "tapboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "rustix 1.1.7",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "tapwm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde",

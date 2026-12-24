@@ -4,7 +4,7 @@ default-members = [".", "tapboard"]
 
 [package]
 name = "tapwm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
 description = "A touch-first scrolling Wayland compositor for Linux tablets"
@@ -48,4 +48,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 unsafe_code = "deny"
 
 [profile.release]
+# Optimize the whole program at once. Slower to build, but smaller.
+lto = "fat"
+codegen-units = 1
 debug = "line-tables-only"
