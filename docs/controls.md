@@ -8,6 +8,7 @@
 | Three-finger swipe down | Close the window |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the line between two windows, or its handle | Resize them |
+| Drag the handle above a [floating window](floating-windows.md) | Move it |
 | Swipe in from the left edge | Show all windows at once, or go back |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |

@@ -30,6 +30,7 @@ use crate::{
     animation::{Kind, Pose},
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
+    floating::Floating,
     layers::{ABOVE, BELOW},
     panels::Look,
     state::App,
@@ -432,6 +433,30 @@ where
     })
 }
 
+/// What to drag a floating window by, with an outline as for the separator.
+fn float_handle(
+    app: &App,
+    float: &Floating,
+    place: Rectangle<f64, Logical>,
+    alpha: f32,
+    scale: Scale<f64>,
+) -> [SolidColorRenderElement; 2] {
+    let ((height, width), color) = if app.is_float_held(float.window) {
+        (HANDLE_HELD, app.colors.handle_held)
+    } else {
+        (HANDLE, app.colors.handle)
+    };
+    let size = Size::<i32, Logical>::from((width, height)).to_f64();
+    let rim = Point::from((1.0, 1.0));
+    let corner = app.handle_of(place) - size.downscale(2.0).to_point();
+    let outline = Rectangle::new(corner - rim, size + Size::from((2.0, 2.0)));
+    let [inner, outer] = float.handle;
+    [
+        area(Rectangle::new(corner, size), inner, color * alpha, scale),
+        area(outline, outer, app.colors.line * alpha, scale),
+    ]
+}
+
 /// Dialogs and other windows that float over the strip, with their menus.
 fn floats<R>(
     app: &App,
@@ -454,6 +479,8 @@ fn floats<R>(
         let pose = Pose::new(style, float.shown, below_screen(app));
         let place = pose.apply(float.place);
         let geometry = window.geometry();
+        let handle = float_handle(app, &float, place, pose.alpha, scale);
+        elements.extend(handle.map(Drawable::from));
         // Apps that draw a shadow stand out without this.
         if geometry == window.bbox() {
             let color = app.colors.line * pose.alpha;

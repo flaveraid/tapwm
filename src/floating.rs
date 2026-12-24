@@ -1,8 +1,8 @@
 //! Windows that float over the others instead of going on the strip, such as dialogs and
 //! password prompts.
 //!
-//! Each belongs to the window that it opened over and moves along the strip with it. It is
-//! always in the middle of the screen, at the size that its app wants.
+//! Each belongs to the window that it opened over and moves along the strip with it. It opens
+//! in the middle of the screen, at the size that its app wants, and can be dragged from there.
 
 use std::time::Duration;
 
@@ -11,9 +11,9 @@ use smithay::{
     desktop::{Window, WindowSurfaceType},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor::with_states,
         seat::WaylandFocus,
@@ -25,6 +25,8 @@ use tracing::info;
 
 use crate::{
     animation::Kind,
+    input::Holder,
+    layers::ABOVE,
     state::{app_id, configure_size, is_configured, App},
 };
 
@@ -43,7 +45,10 @@ struct Float {
     opened: Duration,
     /// The size that the app chose, once it has.
     natural: Option<Size<i32, Logical>>,
+    /// How far it was dragged away from the middle.
+    moved: Point<f64, Logical>,
     outline: [Id; 4],
+    handle: [Id; 2],
 }
 
 /// One that is gone but still showing.
@@ -62,6 +67,17 @@ pub struct Floating<'a> {
     pub shown: f64,
     /// What tells the parts of its outline apart.
     pub outline: &'a [Id; 4],
+    /// The same for its handle and the outline of that.
+    pub handle: &'a [Id; 2],
+}
+
+/// A floating window that is being dragged.
+#[derive(Debug)]
+struct Drag {
+    holder: Holder,
+    window: Window,
+    /// From the corner of the window to where it is held.
+    held_at: Point<f64, Logical>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +85,7 @@ pub struct Floats {
     /// Topmost last.
     floats: Vec<Float>,
     closing: Vec<Closing>,
+    drag: Option<Drag>,
     /// All windows that have just opened, and when.
     recent: Vec<(Window, Duration)>,
     /// The time of the last tick.
@@ -112,11 +129,27 @@ impl Floats {
     }
 }
 
-/// Where something of this size goes to be in the middle. If it does not fit, its top left
-/// corner stays in view.
-fn centred(size: Size<i32, Logical>, area: Size<i32, Logical>) -> Point<i32, Logical> {
-    let middle = |size: i32, area: i32| ((area - size) / 2).max(0);
-    (middle(size.w, area.w), middle(size.h, area.h)).into()
+/// Room for the handle above a window, if there is any to spare.
+const HANDLE_ROOM: f64 = 16.0;
+/// From the middle of the handle down to the window.
+const HANDLE_ABOVE: f64 = 9.0;
+/// How far from the middle of the handle it can be grabbed, across and down.
+const FINGER_REACH: (f64, f64) = (60.0, 20.0);
+const MOUSE_REACH: (f64, f64) = (34.0, 6.0);
+
+/// Where the corner of something of this size goes that was moved away from the middle. All
+/// of it stays in view, or at least its top left corner if it does not fit.
+fn position(
+    size: Size<i32, Logical>,
+    area: Size<i32, Logical>,
+    moved: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    let place = |size: i32, area: i32, moved: f64, start: f64| {
+        let spare = f64::from((area - size).max(0));
+        ((spare / 2.0).floor() + moved).clamp(start.min(spare), spare)
+    };
+    let x = place(size.w, area.w, moved.x, 0.0);
+    (x, place(size.h, area.h, moved.y, HANDLE_ROOM)).into()
 }
 
 /// The most that a window should take that could fill the screen, so that it can be told that
@@ -279,6 +312,8 @@ impl App {
             active: true,
             opened: now,
             natural: None,
+            moved: Point::default(),
+            handle: std::array::from_fn(|_| Id::new()),
             outline: std::array::from_fn(|_| Id::new()),
             window,
         });
@@ -296,6 +331,7 @@ impl App {
     pub fn take_window(&mut self, window: &Window) -> bool {
         let now = self.now();
         self.floats.recent.retain(|(recent, _)| recent != window);
+        self.floats.drag.take_if(|drag| drag.window == *window);
         if self.strip.remove(window, now) {
             let next = self.strip.focused().cloned();
             self.floats.move_over(Some(window), next.as_ref());
@@ -391,7 +427,8 @@ impl App {
     /// Where it goes, relative to its place on the strip.
     fn place_on_page(&self, float: &Float) -> Rectangle<f64, Logical> {
         let size = float.window.geometry().size;
-        Rectangle::new(centred(size, self.usable.size), size).to_f64()
+        let corner = position(size, self.usable.size, float.moved);
+        Rectangle::new(corner, size.to_f64())
     }
 
     fn place_of(&self, float: &Float) -> Rectangle<f64, Logical> {
@@ -417,6 +454,7 @@ impl App {
                 place,
                 shown: timing.progress(float.opened, self.floats.now),
                 outline: &float.outline,
+                handle: &float.handle,
             })
         })
     }
@@ -464,6 +502,145 @@ impl App {
     pub fn is_on_float(&self, point: Point<f64, Logical>) -> bool {
         self.visible_floats()
             .any(|float| float.place.contains(point))
+    }
+
+    /// The middle of the handle that floating windows have above them, for one at `place`.
+    pub fn handle_of(&self, place: Rectangle<f64, Logical>) -> Point<f64, Logical> {
+        let top = f64::from(self.usable.loc.y) + HANDLE_ROOM - HANDLE_ABOVE;
+        let y = (place.loc.y - HANDLE_ABOVE).max(top);
+        (place.loc.x + place.size.w / 2.0, y).into()
+    }
+
+    /// Start dragging a floating window if its handle is at this point.
+    pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        if self.floats.drag.is_some()
+            || self.lock.is_locked()
+            || self.layer_surface_under(&ABOVE, pos).is_some()
+        {
+            return false;
+        }
+        let reach = match holder {
+            Holder::Finger(_) => FINGER_REACH,
+            Holder::Mouse => MOUSE_REACH,
+        };
+        let on_handle = |float: &Floating| {
+            let away = pos - self.handle_of(float.place);
+            away.x.abs() <= reach.0 && away.y.abs() <= reach.1
+        };
+        // The window itself keeps what lands on it, except where the handle has to cover it.
+        let found = self.visible_floats().find_map(|float| {
+            let covered = float.place.loc.y < self.handle_of(float.place).y;
+            if float.place.contains(pos) && !covered {
+                return Some(None);
+            }
+            if on_handle(&float) {
+                return Some(Some((float.window.clone(), float.place.loc)));
+            }
+            float.place.contains(pos).then_some(None)
+        });
+        let Some((window, corner)) = found.flatten() else {
+            return false;
+        };
+        self.start_float_drag(holder, window, pos - corner);
+        true
+    }
+
+    fn start_float_drag(&mut self, holder: Holder, window: Window, held_at: Point<f64, Logical>) {
+        self.report("Floating window grabbed");
+        self.focus_touched(&window);
+        self.floats.drag = Some(Drag {
+            holder,
+            window,
+            held_at,
+        });
+        self.needs_redraw = true;
+    }
+
+    /// An app wants its window to follow the finger or mouse that is on its title bar.
+    pub fn move_requested(&mut self, surface: &WlSurface, serial: Serial) {
+        let Some(window) = self.window_for(surface).cloned() else {
+            return;
+        };
+        let Some(place) = self.float_place(&window) else {
+            return;
+        };
+        if self.floats.drag.is_some() || self.lock.is_locked() {
+            return;
+        }
+        let ours = |focus: Option<&WlSurface>| {
+            focus.is_some_and(|focus| focus.id().same_client_as(&surface.id()))
+        };
+        if self.touch.has_grab(serial) {
+            let Some(start) = self.touch.grab_start_data() else {
+                return;
+            };
+            let finger = self
+                .recognizer
+                .fingers()
+                .find(|(slot, _)| *slot == start.slot);
+            let Some((slot, pos)) = finger else {
+                return;
+            };
+            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
+                return;
+            }
+            // From here on, the finger is no longer the app's.
+            self.take_app_touches();
+            let holder = Holder::Finger(slot);
+            self.start_float_drag(holder, window, start.location - place.loc);
+            self.drag_float(holder, pos.into());
+        } else if self.pointer.has_grab(serial) {
+            let Some(start) = self.pointer.grab_start_data() else {
+                return;
+            };
+            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
+                return;
+            }
+            self.start_float_drag(Holder::Mouse, window, start.location - place.loc);
+            self.drag_float(Holder::Mouse, self.pointer.current_location());
+        }
+    }
+
+    /// Returns false if this is not what holds a floating window.
+    pub fn drag_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        let Some(drag) = self.floats.drag.as_ref().filter(|d| d.holder == holder) else {
+            return false;
+        };
+        let (window, corner) = (drag.window.clone(), pos - drag.held_at);
+        let Some(float) = self.floats.get(&window) else {
+            return false;
+        };
+        let size = window.geometry().size;
+        let area = self.usable.size;
+        let mut corner = corner - self.usable.loc.to_f64();
+        corner.x -= self.strip.offset(self.float_page(float));
+        let middle = Point::from((
+            f64::from((area.w - size.w).max(0) / 2),
+            f64::from((area.h - size.h).max(0) / 2),
+        ));
+        // Without the part that would take it off the screen, or it would seem stuck when it is
+        // dragged back later.
+        let moved = position(size, area, corner - middle) - middle;
+        let mut floats = self.floats.floats.iter_mut();
+        if let Some(float) = floats.find(|float| float.window == window) {
+            float.moved = moved;
+        }
+        self.needs_redraw = true;
+        true
+    }
+
+    pub fn release_float(&mut self, holder: Holder) -> bool {
+        let held = self.floats.drag.take_if(|drag| drag.holder == holder);
+        if held.is_some() {
+            self.report("Floating window released");
+            self.needs_redraw = true;
+        }
+        held.is_some()
+    }
+
+    pub fn is_float_held(&self, window: &Window) -> bool {
+        let drag = self.floats.drag.as_ref();
+        drag.is_some_and(|drag| drag.window == *window)
     }
 
     /// The window that gets the keyboard.
@@ -537,14 +714,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn floats_are_centred_and_keep_their_top_left_corner_in_view() {
-        let place = |w, h| {
-            let place = centred((w, h).into(), (600, 400).into());
+    fn floats_are_in_the_middle_until_they_are_moved_and_stay_in_view() {
+        let place = |w, h, moved: (f64, f64)| {
+            let place = position((w, h).into(), (600, 400).into(), moved.into());
             (place.x, place.y)
         };
-        assert_eq!(place(200, 100), (200, 150));
-        assert_eq!(place(700, 100), (0, 150));
-        assert_eq!(place(200, 500), (200, 0));
+        let still = (0.0, 0.0);
+        assert_eq!(place(200, 100, still), (200.0, 150.0));
+        assert_eq!(place(700, 100, still), (0.0, 150.0));
+        assert_eq!(place(200, 500, still), (200.0, 0.0));
+        assert_eq!(place(200, 390, still), (200.0, 10.0));
+        assert_eq!(place(200, 100, (50.0, -20.0)), (250.0, 130.0));
+        assert_eq!(place(200, 100, (900.0, 900.0)), (400.0, 300.0));
+        assert_eq!(place(200, 100, (-900.0, -900.0)), (0.0, 16.0));
     }
 
     #[test]

@@ -96,7 +96,7 @@ swipe-speed = 1.0            # the same for three and four finger swipes
 [colors]
 background = "#1e1e1e"       # behind the windows, while there is no wallpaper
 line = "#4c4c4c"             # between two windows, and around floating ones without a shadow
-handle = "#999999"           # the part of that line to drag
+handle = "#999999"           # the part of that line to drag, and above floating windows
 handle-held = "#e5e5e5"
 frame = "#e5e5e5"            # around the current window in the overview
 

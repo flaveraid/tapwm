@@ -179,6 +179,8 @@ enum Dialog {
     Modal,
     /// 200 by 100 pixels, with nothing but the name of its app.
     Named,
+    /// The same as `Fixed`, but it asks to be moved when a finger moves on it.
+    TitleBar,
     /// 500 by 390 pixels. It belongs to the window of another program.
     Portal,
 }
@@ -209,6 +211,9 @@ struct ClientState {
     kind: Kind,
     dialogs: Option<XdgWmDialogV1>,
     exporter: Option<ZxdgExporterV2>,
+    toplevel: Option<xdg_toplevel::XdgToplevel>,
+    /// Of the last finger that landed.
+    touch_serial: u32,
     importer: Option<ZxdgImporterV1>,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
@@ -322,6 +327,8 @@ fn run_client(
         kind,
         dialogs: None,
         exporter: None,
+        toplevel: None,
+        touch_serial: 0,
         importer: None,
         surface: None,
         layer: None,
@@ -345,7 +352,7 @@ fn run_client(
         toplevel.set_title(format!("{color:06x}"));
         toplevel.set_app_id("org.example.App".into());
         match kind {
-            Kind::Dialog(Dialog::Fixed) => {
+            Kind::Dialog(Dialog::Fixed | Dialog::TitleBar) => {
                 toplevel.set_min_size(200, 100);
                 toplevel.set_max_size(200, 100);
             }
@@ -361,6 +368,7 @@ fn run_client(
             }
             _ => {}
         }
+        state.toplevel = Some(toplevel);
     } else {
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
@@ -635,6 +643,14 @@ impl Dispatch<wl_touch::WlTouch, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.touch_serial = serial;
+        }
+        let title_bar = matches!(state.kind, Kind::Dialog(Dialog::TitleBar));
+        if let (true, wl_touch::Event::Motion { .. }) = (title_bar, &event) {
+            let (seat, toplevel) = (state.seat.as_ref(), state.toplevel.as_ref());
+            toplevel.unwrap()._move(seat.unwrap(), state.touch_serial);
+        }
         let entry = match event {
             wl_touch::Event::Down { id, x, y, .. } => format!("down {id} {x} {y}"),
             wl_touch::Event::Up { id, .. } => format!("up {id}"),
@@ -2962,7 +2978,7 @@ fn a_dialog_can_belong_to_a_window_of_another_program() {
 
     // It takes us to its window.
     let dialog = open_dialog(&mut rig, GREEN, Dialog::Portal);
-    assert_eq!(place_of(&mut rig, GREEN), [50, 549, 5, 394]);
+    assert_eq!(place_of(&mut rig, GREEN), [50, 549, 10, 399]);
     assert_eq!(rig.color_at(10, 200), RED);
 
     // It makes room for a panel, or an on-screen keyboard, and grows back.
@@ -2972,7 +2988,7 @@ fn a_dialog_can_belong_to_a_window_of_another_program() {
     });
     drop(panel);
     rig.until("more room", |rig| {
-        dialog.size() == (500, 390) && place_of(rig, GREEN) == [50, 549, 5, 394]
+        dialog.size() == (500, 390) && place_of(rig, GREEN) == [50, 549, 10, 399]
     });
 
     // Without its window, it is over the next one.
@@ -3401,4 +3417,91 @@ fn without_a_program_that_may_lock_the_screen_unlocks_again() {
     rig.app.lock_now();
     assert!(rig.app.lock.is_locked());
     rig.until("unlocking", |rig| !rig.app.lock.is_locked());
+}
+
+fn dialog_at(rig: &mut Rig, wanted: [i32; 4]) {
+    rig.until("the dialog to be there", |rig| {
+        place_of(rig, GREEN) == wanted
+    });
+}
+
+#[test]
+fn floating_windows_can_be_dragged_by_their_handle() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
+    rig.down(0, 100.0, 200.0);
+    rig.up(0);
+    rig.until("the window below", |_| red.focused());
+
+    // Just above the dialog, which gets the keyboard but not the touch.
+    rig.down(0, 310.0, 141.0);
+    rig.motion(0, 340.0, 161.0);
+    dialog_at(&mut rig, [230, 429, 170, 269]);
+    rig.until("the dialog", |_| dialog.focused());
+    // It stops at the edges and leaves room for its handle.
+    rig.motion(0, 600.0, 0.0);
+    dialog_at(&mut rig, [400, 599, 16, 115]);
+    rig.motion(0, 300.0, 391.0);
+    rig.up(0);
+    dialog_at(&mut rig, [190, 389, 300, 399]);
+    rig.motion(0, 100.0, 100.0);
+    rig.settle();
+    dialog_at(&mut rig, [190, 389, 300, 399]);
+    rig.settle();
+    assert_eq!(dialog.events(), Vec::<String>::new());
+    assert_eq!(red.events(), ["down 0 100 200", "up 0"]);
+
+    // It moves out of the way of an on-screen keyboard, and back.
+    start_tapboard(&mut rig);
+    rig.until("room for the keyboard", |rig| {
+        let bottom = place_of(rig, GREEN)[3];
+        rig.app.usable.size.h < HEIGHT && bottom == rig.app.usable.size.h - 1
+    });
+
+    // Three fingers take over.
+    let y = f64::from(place_of(&mut rig, GREEN)[2]) - 9.0;
+    rig.down(0, 290.0, y);
+    rig.motion(0, 300.0, y);
+    rig.down(1, 350.0, y);
+    rig.down(2, 400.0, y);
+    rig.settle();
+    let before = place_of(&mut rig, GREEN);
+    assert_eq!(before[0], 200);
+    rig.lift();
+    rig.settle();
+    dialog_at(&mut rig, before);
+}
+
+#[test]
+fn apps_can_have_their_dialogs_dragged_by_the_title_bar() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::TitleBar);
+    rig.down(0, 250.0, 160.0);
+    rig.motion(0, 255.0, 160.0);
+    rig.until("the app to let go", |_| {
+        dialog.events().contains(&"cancel".to_string())
+    });
+    // It catches up with the finger.
+    dialog_at(&mut rig, [205, 404, 150, 249]);
+    rig.motion(0, 200.0, 210.0);
+    dialog_at(&mut rig, [150, 349, 200, 299]);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(dialog.events().last().unwrap(), "cancel");
+
+    // A request without a touch does nothing, and the next touch is the app's again.
+    dialog.run(|client, _| {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel._move(client.seat.as_ref().unwrap(), client.touch_serial);
+    });
+    rig.settle();
+    rig.down(0, 160.0, 210.0);
+    rig.up(0);
+    rig.settle();
+    assert!(dialog
+        .events()
+        .ends_with(&["down 0 10 10".into(), "up 0".into()]));
+    dialog_at(&mut rig, [150, 349, 200, 299]);
 }
