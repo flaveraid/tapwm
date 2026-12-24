@@ -303,13 +303,15 @@ impl App {
         let mouse = Holder::Mouse;
         if pressed {
             self.press_overview(mouse, at)
+                || self.grab_pip(mouse, at)
                 || self.grab_float(mouse, at)
                 || self.grab_separator(mouse, at)
         } else {
             self.release_overview(mouse)
                 || self.release_separator(mouse)
                 // If the app asked for this, it knows about the button.
-                || (self.release_float(mouse) && !self.pointer.is_grabbed())
+                || ((self.release_pip(mouse) || self.release_float(mouse))
+                    && !self.pointer.is_grabbed())
         }
     }
 
@@ -335,6 +337,7 @@ impl App {
             let pos = pos - app.origin();
             app.drag_overview(Holder::Mouse, pos)
                 || app.drag_separator(Holder::Mouse, pos)
+                || app.drag_pip(Holder::Mouse, pos)
                 || app.drag_float(Holder::Mouse, pos)
         });
         let under = if held == Some(true) {
@@ -500,7 +503,8 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.grab_float(Holder::Finger(slot), pos)
+        } else if self.grab_pip(Holder::Finger(slot), pos)
+            || self.grab_float(Holder::Finger(slot), pos)
             || self.grab_separator(Holder::Finger(slot), pos)
         {
             return;
@@ -601,6 +605,7 @@ impl App {
         if self.separator_drag.is_some()
             || self.lock.is_locked()
             || !self.usable.to_f64().contains(pos)
+            || self.is_on_pip(pos)
             || self.is_on_float(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
@@ -657,10 +662,11 @@ impl App {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let window = self
-            .root_window_surface(&root)
-            .and_then(|root| self.window_for(&root).cloned());
-        if let Some(window) = window {
+        let Some(root) = self.root_window_surface(&root) else {
+            return;
+        };
+        self.focus_touched_pip(&root);
+        if let Some(window) = self.window_for(&root).cloned() {
             self.where_window_is(&window, |app| app.focus_touched(&window));
         }
     }
@@ -668,6 +674,7 @@ impl App {
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
         if self.release_overview(Holder::Finger(slot))
             || self.release_separator(Holder::Finger(slot))
+            || self.release_pip(Holder::Finger(slot))
             || self.release_float(Holder::Finger(slot))
         {
             return;
@@ -686,6 +693,7 @@ impl App {
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         if self.drag_overview(Holder::Finger(slot), pos)
             || self.drag_separator(Holder::Finger(slot), pos)
+            || self.drag_pip(Holder::Finger(slot), pos)
             || self.drag_float(Holder::Finger(slot), pos)
         {
             return;
@@ -733,6 +741,7 @@ impl App {
         for (slot, pos) in fingers {
             self.forward_motion(slot, pos.into(), time);
             self.release_separator(Holder::Finger(slot));
+            self.release_pip(Holder::Finger(slot));
             self.release_float(Holder::Finger(slot));
             self.overview.cancel(Holder::Finger(slot), self.now());
         }
@@ -884,6 +893,9 @@ impl App {
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
+                if self.close_pip() {
+                    return;
+                }
                 if let Some(window) = self.focused_window().cloned() {
                     self.close_window(&window);
                 }
@@ -903,6 +915,7 @@ impl App {
                     self.toggle_float(&window);
                 }
             }
+            Command::PictureInPicture => self.move_pip_on(),
             Command::Overview => self.toggle_overview(),
             Command::NextMonitor => self.go_to_next_monitor(),
             Command::MoveToMonitor => self.move_to_next_monitor(),
@@ -961,6 +974,7 @@ pub fn shortcut(
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::f => Command::Float,
+        Keysym::v => Command::PictureInPicture,
         Keysym::Tab => Command::Overview,
         Keysym::m if modifiers.shift => Command::MoveToMonitor,
         Keysym::m => Command::NextMonitor,

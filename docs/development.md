@@ -10,6 +10,8 @@
 | `src/layers.rs` | Launchers, panels and other parts of a shell |
 | `src/strip.rs` | Window positions, scrolling and animation |
 | `src/floating.rs` | Which windows float, and where they go |
+| `src/pip.rs` | Picture-in-picture windows, and the corners that they stay in |
+| `src/pip_shell.rs` | The protocol for those, which Smithay does not have |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | Where windows go when all are shown at once |
 | `src/labels.rs` | Paints the icons and names in the overview, in a thread of its own |
@@ -76,6 +78,7 @@ give memory back to the system early.
 | Workspace indicators | ext-workspace |
 | Bringing a window to the front | xdg-activation |
 | Dialogs | xdg-dialog, and xdg-foreign v1 and v2 for those of other programs |
+| Picture-in-picture | xx-pip v1, which is experimental. Its description is in `protocols/`, taken from KWin |
 | Lock screen | ext-session-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |

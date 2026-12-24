@@ -61,9 +61,11 @@ impl App {
                 }
                 let on_strip = self.strip.visible().map(|placed| placed.item);
                 let floating = self.visible_floats().map(|float| float.window);
+                let mut pips = self.visible_pips();
                 on_strip
                     .chain(floating)
                     .any(|window| window.wl_surface().as_deref() == Some(&root))
+                    || pips.any(|pip| *pip.surface == root)
             })
     }
 }

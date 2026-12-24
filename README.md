@@ -45,6 +45,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 - [Gestures and shortcuts](docs/controls.md)
 - [Floating windows](docs/floating-windows.md): which windows float, and how to change it
+- [Picture-in-picture](docs/picture-in-picture.md): a video that stays in a corner
 - [Keyboards](docs/keyboards.md): detaching, the on-screen keyboard and input methods
 - [Turning the screen](docs/rotation.md)
 - [External monitors](docs/monitors.md): windows of their own, or the same as the tablet

@@ -15,7 +15,7 @@ use smithay::{
     },
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         seat::WaylandFocus,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
     },
@@ -85,6 +85,14 @@ struct Drag {
     window: Window,
     /// From the corner of the window to where it is held.
     held_at: Point<f64, Logical>,
+}
+
+/// A finger or mouse button that an app gave up, so that its window can be dragged.
+pub struct AppDrag {
+    pub holder: Holder,
+    /// Where it landed, and where it is now.
+    pub start: Point<f64, Logical>,
+    pub pos: Point<f64, Logical>,
 }
 
 #[derive(Debug, Default)]
@@ -161,6 +169,15 @@ const HANDLE_ABOVE: f64 = 9.0;
 /// How far from the middle of the handle it can be grabbed, across and down.
 const FINGER_REACH: (f64, f64) = (60.0, 20.0);
 const MOUSE_REACH: (f64, f64) = (34.0, 6.0);
+
+/// Whether a handle can be grabbed from this far away.
+pub fn is_on_handle(holder: Holder, away: Point<f64, Logical>) -> bool {
+    let reach = match holder {
+        Holder::Finger(_) => FINGER_REACH,
+        Holder::Mouse => MOUSE_REACH,
+    };
+    away.x.abs() <= reach.0 && away.y.abs() <= reach.1
+}
 
 /// Where the corner of something of this size goes that was moved away from the middle. All
 /// of it stays in view, or at least its top left corner if it does not fit.
@@ -561,18 +578,12 @@ impl App {
     pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         if self.floats.drag.is_some()
             || self.lock.is_locked()
+            || self.is_on_pip(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;
         }
-        let reach = match holder {
-            Holder::Finger(_) => FINGER_REACH,
-            Holder::Mouse => MOUSE_REACH,
-        };
-        let on_handle = |float: &Floating| {
-            let away = pos - self.handle_of(float.place);
-            away.x.abs() <= reach.0 && away.y.abs() <= reach.1
-        };
+        let on_handle = |float: &Floating| is_on_handle(holder, pos - self.handle_of(float.place));
         // The window itself keeps what lands on it, except where the handle has to cover it.
         let found = self.visible_floats().find_map(|float| {
             let covered = float.place.loc.y < self.handle_of(float.place).y;
@@ -620,40 +631,51 @@ impl App {
         if self.floats.drag.is_some() || self.lock.is_locked() {
             return;
         }
-        let ours = |focus: Option<&WlSurface>| {
-            focus.is_some_and(|focus| focus.id().same_client_as(&surface.id()))
-        };
-        if self.touch.has_grab(serial) {
-            let Some(start) = self.touch.grab_start_data() else {
-                return;
-            };
-            let finger = self
-                .recognizer
-                .fingers()
-                .find(|(slot, _)| *slot == start.slot);
-            let Some((slot, pos)) = finger else {
-                return;
-            };
-            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
-                return;
-            }
-            // From here on, the finger is no longer the app's.
-            self.take_app_touches();
-            let holder = Holder::Finger(slot);
-            self.start_float_drag(holder, window, start.location - place.loc);
-            self.drag_float(holder, pos.into());
-        } else if self.pointer.has_grab(serial) {
-            let Some(start) = self.pointer.grab_start_data() else {
-                return;
-            };
-            if !ours(start.focus.as_ref().map(|(surface, _)| surface)) {
-                return;
-            }
-            let at = start.location - self.origin();
-            self.start_float_drag(Holder::Mouse, window, at - place.loc);
-            let now = self.pointer.current_location() - self.origin();
-            self.drag_float(Holder::Mouse, now);
+        if let Some(drag) = self.take_app_drag(surface, serial) {
+            self.start_float_drag(drag.holder, window, drag.start - place.loc);
+            self.drag_float(drag.holder, drag.pos);
         }
+    }
+
+    /// Take the finger or mouse button with this serial away from the app that it is on, for
+    /// dragging.
+    pub fn take_app_drag(&mut self, surface: &WlSurface, serial: Serial) -> Option<AppDrag> {
+        // Firefox sends the serial of what it heard last, which need not be the touch. That
+        // is fine for the window that the touch is on.
+        let is_on_it = |focus: &WlSurface| {
+            let mut root = focus.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            root == *surface
+        };
+        let ours = |focus: Option<&WlSurface>, is_its_serial: bool| {
+            focus.is_some_and(|focus| {
+                is_on_it(focus) || is_its_serial && focus.id().same_client_as(&surface.id())
+            })
+        };
+        if let Some(start) = self.touch.grab_start_data() {
+            let focus = start.focus.as_ref().map(|(surface, _)| surface);
+            if ours(focus, self.touch.has_grab(serial)) {
+                let mut fingers = self.recognizer.fingers();
+                let (slot, pos) = fingers.find(|(slot, _)| *slot == start.slot)?;
+                drop(fingers);
+                // From here on, the finger is no longer the app's.
+                self.take_app_touches();
+                return Some(AppDrag {
+                    holder: Holder::Finger(slot),
+                    start: start.location,
+                    pos: pos.into(),
+                });
+            }
+        }
+        let start = self.pointer.grab_start_data()?;
+        let focus = start.focus.as_ref().map(|(surface, _)| surface);
+        ours(focus, self.pointer.has_grab(serial)).then(|| AppDrag {
+            holder: Holder::Mouse,
+            start: start.location - self.origin(),
+            pos: self.pointer.current_location() - self.origin(),
+        })
     }
 
     /// Returns false if this is not what holds a floating window.

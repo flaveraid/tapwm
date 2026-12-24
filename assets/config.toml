@@ -202,6 +202,7 @@ curve = "ease-in-out"
 #              "close-window"
 #              "split"         put the window next to its neighbour, or back on its own
 #              "float"         let the window float over the others, or stop that
+#              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there

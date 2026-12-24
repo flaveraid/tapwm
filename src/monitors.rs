@@ -37,6 +37,7 @@ use crate::{
     lock::LockScreen,
     overview::Overview,
     panels::Panels,
+    pip::Pips,
     render::Separator,
     rotation::Rotation,
     state::App,
@@ -121,6 +122,7 @@ pub struct Monitor {
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
+    pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
     pub separator: Separator,
@@ -182,6 +184,7 @@ impl App {
             usable,
             strip,
             floats,
+            pips,
             overview,
             panels,
             separator,
@@ -197,6 +200,7 @@ impl App {
         swap(&mut self.usable, usable);
         swap(&mut self.strip, strip);
         swap(&mut self.floats, floats);
+        swap(&mut self.pips, pips);
         swap(&mut self.overview, overview);
         swap(&mut self.panels, panels);
         swap(&mut self.separator, separator);
@@ -216,6 +220,7 @@ impl App {
             usable: Rectangle::from_size((1, 1).into()),
             strip: Strip::new(1, self.config.separator_width),
             floats: Floats::default(),
+            pips: Pips::default(),
             overview: Overview::new(),
             panels: Panels::default(),
             separator: Separator::new(&self.colors),
@@ -337,6 +342,9 @@ impl App {
             .find(|w| w.wl_surface().as_deref() == Some(&root));
         if let Some(window) = window {
             return self.monitor_of(window);
+        }
+        if let Some(monitor) = self.monitor_of_pip(&root) {
+            return Some(monitor);
         }
         let on_layer = |output: &Output| {
             let map = layer_map_for_output(output);
@@ -564,6 +572,7 @@ impl App {
             }
         });
         self.switch_to(self.in_use);
+        self.move_pips(None, id, self.tablet);
 
         let index = self.parked.iter().position(|monitor| monitor.id == id)?;
         let monitor = self.parked.remove(index);
@@ -862,6 +871,13 @@ impl App {
             self.report("There is no other monitor");
             return;
         };
+        if let Some(pip) = self.focused_pip().cloned() {
+            self.move_pips(Some(&pip), self.here, next);
+            self.use_monitor(next);
+            self.focus_touched_pip(&pip);
+            self.report_move(next);
+            return;
+        }
         let Some(window) = self.focused_window().cloned() else {
             return;
         };

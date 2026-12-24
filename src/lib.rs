@@ -25,6 +25,8 @@ pub mod monitors;
 mod output_settings;
 pub mod overview;
 mod panels;
+pub mod pip;
+pub mod pip_shell;
 pub mod render;
 pub mod rotation;
 mod sandbox;
