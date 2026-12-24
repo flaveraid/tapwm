@@ -232,7 +232,8 @@ impl App {
         let socket = ListeningSocketSource::new_auto().map_err(|err| {
             format!(
                 "{err}. It has to be a directory only you can access, which systemd-logind \
-                 and elogind create at login. Without them, see the README."
+                 and elogind create at login. Without them, see \
+                 docs/without-systemd.md."
             )
         })?;
         let socket_name = socket.socket_name().to_os_string();

@@ -1,0 +1,76 @@
+# Programs to use with tapwm
+
+tapwm handles the screen, input, gestures and window placement. Everything else is up
+to other programs: the launcher, panel, wallpaper, notifications, lock screen and so on.
+You can pick a program for each, or use a [desktop shell](desktop-shells.md) that has them all.
+
+## One program for each
+
+These are examples. Others that use the same protocols should work too.
+
+| For | Program |
+|---|---|
+| Wallpaper | `swaybg`. Without one, the background is dark gray |
+| Notifications | `mako` |
+| Lock screen | `swaylock`, see [Lock screen](lock-screen.md) |
+| Turning off the screen when idle | `swayidle` with `wlopm` |
+| Screenshots | `grim` |
+| Clipboard history | `cliphist` with `wl-paste --watch` |
+| Night light | `wlsunset` |
+| Display scale and rotation | `wlr-randr` |
+
+For example, put this in the [settings file](settings.md) for a wallpaper, notifications, and
+a screen that goes off after five minutes:
+
+```toml
+startup = [
+    "swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg",
+    "mako",
+    "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
+]
+```
+
+## X11 apps
+
+Apps that only know X11, such as many games and older programs, need `xwayland-satellite`
+0.7 or newer. On Fedora:
+
+```sh
+sudo dnf install xwayland-satellite
+```
+
+There is nothing to set up. tapwm starts it when the first such app opens, and gives
+everything that it starts the right `DISPLAY`. Set `x11-command = ""` to turn this off.
+
+## File pickers, dark mode and screen sharing
+
+Apps ask xdg-desktop-portal for these. Install it with two of its helpers. On Fedora:
+
+```sh
+sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
+```
+
+On Alpine and Void the packages have the same names. There is nothing to enable. When
+tapwm starts on a console, it tells D-Bus which screen to use, and systemd, if there is
+one, that a graphical session has started. The portal waits for both. Without systemd,
+start tapwm with `dbus-run-session`, see [Without systemd](without-systemd.md).
+
+Portals older than 1.22 also need a file that says which helper does what. Copy it from the
+folder with the tapwm source:
+
+```sh
+mkdir -p ~/.config/xdg-desktop-portal
+cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
+```
+
+Screen sharing also needs PipeWire, and has not been tried with a real app yet.
+
+## Good to know
+
+- A touch, key or click turns the screen on again and does nothing else.
+- Of the display settings, only the scale and the rotation can be changed, and they are
+  back to normal after a restart. `scale` in the settings file keeps the scale, but takes
+  whole numbers only.
+- Night light needs the real screen. It does not work when tapwm runs in a window.
+- Not every app can use everything here, see [What apps may do](app-permissions.md). While
+  the screen is locked, pictures only show the lock screen.

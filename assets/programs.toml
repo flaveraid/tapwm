@@ -1,6 +1,6 @@
 # Limits which programs outside a sandbox may do more than ordinary apps. tapwm reads this
 # from /etc/tapwm/programs.toml when it starts. Without that file, they all may do everything.
-# See "Limits for other programs" in the README before you use it.
+# See docs/limits.md in the source of tapwm before you use it.
 #
 # path   the program itself, not a script. Only the administrator may be able to change it.
 # may    what it gets:

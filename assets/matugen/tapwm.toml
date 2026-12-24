@@ -1,5 +1,5 @@
-# Template for matugen, and for desktop shells that take its templates. See "Colors from the
-# wallpaper" in tapwm's README. The result goes to ~/.config/tapwm/colors.toml.
+# Template for matugen, and for desktop shells that take its templates. See docs/colors.md in
+# the source of tapwm. The result goes to ~/.config/tapwm/colors.toml.
 [colors]
 background = "{{colors.surface_container_lowest.default.hex}}"
 line = "{{colors.inverse_primary.default.hex}}"

@@ -1,0 +1,28 @@
+# Settings
+
+Settings are in `~/.config/tapwm/config.toml`:
+
+- gestures, and regions of the screen with gestures of their own
+- whether the screen turns along with the tablet
+- touchpad options, such as natural scrolling, tapping and speeds
+- the width of the line between two windows
+- apps whose windows always [float](floating-windows.md)
+- [animations](animations.md)
+- the [colors](colors.md) of the line between windows and the like
+- the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
+- commands to run when the keyboard is attached or detached
+
+## Make your own
+
+From the folder with the tapwm source, start from the defaults, which explain every setting:
+
+```sh
+mkdir -p ~/.config/tapwm
+./target/release/tapwm --print-config > ~/.config/tapwm/config.toml
+```
+
+## Changes and mistakes
+
+tapwm picks up changes when you save the file, except for `scale`, `startup`,
+`ignore-keyboards` and `x11-command`, which need a restart. It skips entries with mistakes, and
+`tapwm --check-config` explains what is wrong with them.

@@ -77,7 +77,7 @@ pub fn watch() -> Result<ExitCode, Box<dyn Error>> {
     let directory = std::env::var_os("XDG_RUNTIME_DIR").filter(|directory| !directory.is_empty());
     let directory = directory.ok_or(
         "XDG_RUNTIME_DIR is not set. systemd-logind and elogind set it at login. Without them, \
-         see the README.",
+         see docs/without-systemd.md.",
     )?;
     let name = format!("tapwm-{}.unlocked", getpid().as_raw_nonzero());
     let note = Path::new(&directory).join(name);

@@ -1,0 +1,60 @@
+# Gestures and shortcuts
+
+## On the touchscreen
+
+| Gesture | Action |
+|---|---|
+| Three-finger swipe left or right | Move between windows |
+| Three-finger swipe down | Close the window |
+| Three-finger swipe up | Put the window next to its neighbour, or back on its own |
+| Drag the line between two windows, or its handle | Resize them |
+| Swipe in from the left edge | Show all windows at once, or go back |
+| Four-finger tap | Open a terminal (`foot`) |
+| Four-finger swipe up | Open the launcher (`fuzzel`) |
+| Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
+| Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
+| Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
+| Tap outside the launcher | Close the launcher |
+| Any other one or two finger touch | Goes to the app |
+
+These are the defaults. You can change the gestures in the [settings](settings.md).
+
+## On a keyboard
+
+| Shortcut | Action |
+|---|---|
+| Super+Left, Super+Right | Move between windows |
+| Super+Tab | Show all windows at once, or go back |
+| Super+Return | Open a terminal |
+| Super+D | Open the launcher |
+| Super+S | Put two windows side by side, or undo it |
+| Super+F | Let the window float, or put it on the strip |
+| Super+K | Show or hide the on-screen keyboard |
+| Super+R | Turn the screen by a quarter, and keep it that way |
+| Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
+| Super+Q | Close the window |
+| Super+L | Lock the screen |
+| Super+Shift+E | Quit |
+| Ctrl+Alt+F1 to F12 | Switch virtual terminal |
+
+The Super shortcuts also work on the on-screen keyboard: tap Super, then the other key. When
+tapwm runs in a window, use Alt in place of Super.
+
+`tapwm --help` lists the command-line options.
+
+## On a touchpad
+
+Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
+touchscreen, so with a touchpad use Super+Tab for the overview. A four-finger tap on a
+touchpad has to last about a fifth of a second.
+
+## An empty screen
+
+Move on past the last window for an empty screen. The next window opens there, and it goes away
+when you move back.
+
+## The overview
+
+In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
+beside the windows, or another swipe from the left edge, goes back. The left and right
+arrow keys choose a window, and Return or Escape goes to it.
