@@ -53,7 +53,9 @@ simulated fingers. It needs no screen.
 while it runs. Run it in a terminal on the tablet, unplugged. It takes about four minutes and
 tells you what to do. The battery figure is for the whole tablet, screen included, so it only
 says something about tapwm next to a run in another desktop with the same brightness and
-windows. The script has not been tried on a real tablet yet.
+windows. After logging in, wait some minutes first, as desktops often look for updates then.
+The script only sees your own programs, not those of the system. It has been used on one
+tablet, a Surface Pro 7+.
 
 ## Unsafe code
 
