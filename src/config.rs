@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::{
     animation::{Animations, RawAnimations},
     colors::{Colors, RawColors},
+    labels::Style,
 };
 
 /// The built-in settings, which double as the documentation for the file.
@@ -287,6 +288,8 @@ pub struct Config {
     pub gestures: Gestures,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
+    /// What to show below the windows in the overview.
+    pub overview: Style,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,6 +318,7 @@ struct File {
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
     colors: Option<RawColors>,
+    overview: Option<Style>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -378,6 +382,7 @@ impl Default for Config {
             colors: Colors::default(),
             gestures: Gestures::default(),
             floating_apps: Vec::new(),
+            overview: Style::default(),
         };
         let problems = config.apply(DEFAULT);
         debug_assert_eq!(problems, Vec::<String>::new());
@@ -480,6 +485,10 @@ impl Config {
         if let Some(mut touchpad) = file.touchpad {
             touchpad.check(&mut problems);
             self.touchpad = touchpad;
+        }
+        if let Some(mut overview) = file.overview {
+            overview.check(&mut problems);
+            self.overview = overview;
         }
         if let Some(animations) = file.animations {
             self.animations.apply(animations, &mut problems);

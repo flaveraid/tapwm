@@ -7,6 +7,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows, and of the one that marks the active window
 - apps whose windows always [float](floating-windows.md)
+- the icons and names below windows in [the overview](controls.md#the-overview)
 - [animations](animations.md)
 - the [colors](colors.md) of the line between windows and the like
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm

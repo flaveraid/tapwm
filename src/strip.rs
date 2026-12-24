@@ -271,6 +271,24 @@ impl<T: PartialEq + Clone> Strip<T> {
         }
     }
 
+    /// Move a page to position `to`. The same window keeps focus.
+    /// Nothing slides, as this is for when the strip does not show.
+    pub fn move_page(&mut self, from: usize, to: usize) {
+        if from >= self.pages.len() {
+            return;
+        }
+        let page = self.pages.remove(from);
+        let to = to.min(self.pages.len());
+        self.pages.insert(to, page);
+        self.focus = match self.focus {
+            focus if focus == from => to,
+            focus if from < focus && focus <= to => focus - 1,
+            focus if to <= focus && focus < from => focus + 1,
+            focus => focus,
+        };
+        self.jump();
+    }
+
     /// Be where the animation is going.
     pub fn jump(&mut self) {
         self.motion = Motion::Idle;
@@ -873,6 +891,33 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.items().collect::<Vec<_>>(), [&0, &9, &1, &2]);
         assert_eq!(on_screen(&s), [(9, 0.0)]);
+    }
+
+    #[test]
+    fn moving_a_page_keeps_focus_on_the_same_window() {
+        for focus in 0..4 {
+            for from in 0..4 {
+                for to in 0..5 {
+                    let mut s = strip(4);
+                    s.focus(&focus, T0);
+                    s.move_page(from, to);
+                    let mut wanted: Vec<u32> = (0..4).collect();
+                    let moved = wanted.remove(from);
+                    wanted.insert(to.min(3), moved);
+                    assert!(s.items().eq(&wanted));
+                    assert_eq!(s.focused(), Some(&focus));
+                    assert_eq!(on_screen(&s), [(focus, 0.0)]);
+                }
+            }
+        }
+        // Windows side by side stay together, and the empty screen stays last.
+        let mut s = strip(3);
+        s.toggle_split(T0);
+        s.move_page(1, 0);
+        assert!(s.items().eq(&[1, 2, 0]));
+        s.move_focus(5, T0);
+        s.move_page(1, 0);
+        assert_eq!((s.focused(), s.focused_page()), (None, 2));
     }
 
     #[test]

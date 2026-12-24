@@ -31,6 +31,7 @@ use crate::{
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
     floating::Floating,
+    labels,
     layers::{ABOVE, BELOW},
     panels::Look,
     state::App,
@@ -526,6 +527,20 @@ where
         if focused == Some(window) {
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
+        }
+        if let Some(label) = app.labels.get(window) {
+            let x = place.loc.x + (place.size.w - f64::from(label.size.w)) / 2.0;
+            let corner = Point::<f64, Logical>::from((x, place.loc.y + place.size.h + labels::GAP));
+            let label = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+                &label.buffer,
+                Some(shade),
+                None,
+                None,
+                ElementKind::Unspecified,
+            );
+            elements.extend(label.ok().map(Drawable::Pointer));
         }
         let full = app.window_width(window).unwrap_or(place.size.w);
         let mut pose = Pose::NORMAL;

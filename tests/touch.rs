@@ -2688,6 +2688,101 @@ fn overview_closes_windows_and_makes_way_for_new_ones() {
     rig.until("the window", |rig| rig.all(BLUE));
 }
 
+/// The middle of what shows of a window in the overview.
+fn middle_of(rig: &mut Rig, color: u32) -> (f64, f64) {
+    let [left, right, top, bottom] = place_of(rig, color);
+    (f64::from(left + right) / 2.0, f64::from(top + bottom) / 2.0)
+}
+
+/// Move a finger in small steps.
+fn drag(rig: &mut Rig, from: (f64, f64), to: (f64, f64)) {
+    for step in 1..=20 {
+        let part = f64::from(step) / 20.0;
+        let between = |a: f64, b: f64| a + (b - a) * part;
+        rig.motion(0, between(from.0, to.0), between(from.1, to.1));
+    }
+}
+
+#[test]
+fn windows_can_be_rearranged_in_the_overview() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    let order = |rig: &mut Rig| {
+        let mut order = windows_on(rig, HEIGHT / 4, &colors);
+        order.extend(windows_on(rig, HEIGHT * 3 / 4, &colors));
+        order
+    };
+    open_overview(&mut rig);
+    assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
+
+    // Sideways picks it up at once, and the others make room while it is held.
+    let (from, to) = (middle_of(&mut rig, RED), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, to);
+    rig.settle();
+    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    assert!(rig.app.overview.is_open());
+
+    // Upwards needs a moment first, because a swipe up closes a window.
+    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(450) {
+        rig.step();
+    }
+    drag(&mut rig, from, to);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(blue.events(), Vec::<String>::new());
+
+    // A gesture with more fingers puts it back.
+    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, to);
+    rig.down(1, 300.0, 200.0);
+    rig.down(2, 350.0, 200.0);
+    for finger in 0..3 {
+        rig.up(finger);
+    }
+    rig.settle();
+    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+
+    // The strip has the new order, and focus is still on the window that had it.
+    rig.app.leave_overview();
+    rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
+    rig.app.move_focus(2);
+    rig.until("the red window", |rig| rig.all(RED) && red.focused());
+}
+
+#[test]
+fn names_show_below_windows_in_the_overview() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    open_overview(&mut rig);
+    // Some of the letters below the window are white.
+    let has_name = |rig: &mut Rig| {
+        let [_, _, _, bottom] = place_of(rig, RED);
+        let below = ((bottom + 1) * WIDTH) as usize;
+        rig.pixels()[below..].contains(&0xffffff)
+    };
+    rig.until("the name", has_name);
+    let place = place_of(&mut rig, RED);
+
+    rig.app.config.overview.names = tapwm::labels::Names::None;
+    rig.app.config.overview.icons = false;
+    rig.app.needs_redraw = true;
+    rig.until("no name", |rig| !has_name(rig));
+    rig.settle();
+    assert!(place_of(&mut rig, RED)[3] > place[3]);
+}
+
 #[test]
 fn panels_show_one_workspace_for_each_screenful() {
     let mut rig = Rig::new(1);
