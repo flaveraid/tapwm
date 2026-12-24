@@ -3,7 +3,10 @@
 
 use std::{
     net::Shutdown,
-    os::{fd::AsFd, unix::net::UnixStream},
+    os::{
+        fd::AsFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,7 +17,17 @@ use std::{
 };
 
 use smithay::{
-    backend::input::TouchSlot, output::Scale, reexports::calloop::EventLoop,
+    backend::input::{KeyState, TouchSlot},
+    input::{
+        keyboard::{
+            GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode,
+            ModifiersState,
+        },
+        SeatHandler,
+    },
+    output::Scale,
+    reexports::calloop::EventLoop,
+    utils::{Serial, SERIAL_COUNTER},
     wayland::seat::WaylandFocus,
 };
 use tapwm::{
@@ -40,6 +53,10 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
     ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
     ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
+};
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
@@ -218,7 +235,11 @@ impl Client {
     }
 
     fn start_as(app: &App, color: u32, kind: Kind) -> Self {
-        let stream = UnixStream::connect(runtime_dir().join(&app.socket_name)).unwrap();
+        Self::connect(&runtime_dir().join(&app.socket_name), color, kind)
+    }
+
+    fn connect(socket: &Path, color: u32, kind: Kind) -> Self {
+        let stream = UnixStream::connect(socket).unwrap();
         let log = Arc::new(Mutex::new(Log::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -3048,4 +3069,234 @@ fn dialogs_open_and_close_gently() {
     });
     assert!(steps.is_sorted_by(|a, b| a >= b));
     assert!(steps.iter().any(|part| (30..70).contains(part)));
+}
+
+/// What a program is offered: the number, name and version of each protocol.
+#[derive(Default)]
+struct Offers(Vec<(u32, String, u32)>);
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Offers {
+    fn event(
+        offers: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            offers.0.push((name, interface, version));
+        }
+    }
+}
+
+delegate_noop!(Offers: WpSecurityContextManagerV1);
+delegate_noop!(Offers: WpSecurityContextV1);
+delegate_noop!(Offers: ZwlrScreencopyManagerV1);
+
+/// Connect a program that looks at what it is offered and then does something.
+fn with_offers<T: Send + 'static>(
+    rig: &mut Rig,
+    socket: PathBuf,
+    then: impl FnOnce(&wl_registry::WlRegistry, &QueueHandle<Offers>, Offers) -> T + Send + 'static,
+) -> (T, bool) {
+    let program = std::thread::spawn(move || {
+        let connection = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let mut queue = connection.new_event_queue();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let mut offers = Offers::default();
+        queue.roundtrip(&mut offers).unwrap();
+        let result = then(&registry, &queue.handle(), offers);
+        (result, queue.roundtrip(&mut Offers::default()).is_ok())
+    });
+    rig.until("a program to end", |_| program.is_finished());
+    program.join().unwrap()
+}
+
+/// Have programs that connect to the returned socket count as sandboxed, as Flatpak does,
+/// until the other end of the pipe closes.
+fn sandbox(rig: &mut Rig, dir: &Path) -> (PathBuf, std::io::PipeReader) {
+    let socket = dir.join("sandbox");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (keep, close) = std::io::pipe().unwrap();
+    let own = runtime_dir().join(&rig.app.socket_name);
+    let (_, fine) = with_offers(rig, own, move |registry, qh, offers| {
+        let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
+        let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
+        let context = manager.create_listener(listener.as_fd(), close.as_fd(), qh, ());
+        context.set_sandbox_engine("org.flatpak".into());
+        context.set_app_id("org.example.App".into());
+        context.commit();
+    });
+    assert!(fine);
+    (socket, keep)
+}
+
+#[test]
+fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let own = runtime_dir().join(&rig.app.socket_name);
+    let (all, _) = with_offers(&mut rig, own, |_, _, offers| offers.0);
+    let (socket, _keep) = sandbox(&mut rig, dir.path());
+    let (few, _) = with_offers(&mut rig, socket.clone(), |_, _, offers| offers.0);
+
+    let mut hidden: Vec<_> = all.iter().filter(|o| !few.contains(o)).collect();
+    hidden.sort_by_key(|offer| &offer.1);
+    let names: Vec<_> = hidden.iter().map(|offer| offer.1.as_str()).collect();
+    // A new protocol has to be put on one of these lists.
+    assert_eq!(
+        names,
+        [
+            "ext_data_control_manager_v1",
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_foreign_toplevel_list_v1",
+            "ext_image_copy_capture_manager_v1",
+            "ext_output_image_capture_source_manager_v1",
+            "ext_session_lock_manager_v1",
+            "ext_workspace_manager_v1",
+            "wp_security_context_manager_v1",
+            "zwlr_data_control_manager_v1",
+            "zwlr_foreign_toplevel_manager_v1",
+            "zwlr_gamma_control_manager_v1",
+            "zwlr_layer_shell_v1",
+            "zwlr_output_manager_v1",
+            "zwlr_output_power_manager_v1",
+            "zwlr_screencopy_manager_v1",
+            "zwp_input_method_manager_v2",
+            "zwp_virtual_keyboard_manager_v1",
+        ]
+    );
+    let mut names: Vec<_> = few.iter().map(|offer| offer.1.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "ext_idle_notifier_v1",
+            "wl_compositor",
+            "wl_data_device_manager",
+            "wl_output",
+            "wl_seat",
+            "wl_shm",
+            "wl_subcompositor",
+            "wp_cursor_shape_manager_v1",
+            "wp_fractional_scale_manager_v1",
+            "wp_viewporter",
+            "xdg_activation_v1",
+            "xdg_wm_base",
+            "xdg_wm_dialog_v1",
+            "zwp_idle_inhibit_manager_v1",
+            "zwp_primary_selection_device_manager_v1",
+            "zwp_text_input_manager_v3",
+            "zxdg_decoration_manager_v1",
+            "zxdg_exporter_v1",
+            "zxdg_exporter_v2",
+            "zxdg_importer_v1",
+            "zxdg_importer_v2",
+            "zxdg_output_manager_v1",
+        ]
+    );
+
+    // Guessing the number of one does not help.
+    let screenshots = hidden
+        .iter()
+        .find(|o| o.1.contains("screencopy"))
+        .unwrap()
+        .0;
+    let (_, fine) = with_offers(&mut rig, socket, move |registry, qh, _| {
+        let _: ZwlrScreencopyManagerV1 = registry.bind(screenshots, 1, qh, ());
+    });
+    assert!(!fine);
+}
+
+#[test]
+fn sandboxed_apps_open_windows_as_usual() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let (socket, keep) = sandbox(&mut rig, dir.path());
+    let _red = Client::connect(&socket, RED, Kind::Window);
+    rig.until("the window", |rig| rig.all(RED));
+
+    // The sandbox ends. What is connected stays.
+    drop(keep);
+    rig.settle();
+    assert!(UnixStream::connect(&socket).is_err());
+    assert!(rig.all(RED));
+}
+
+#[test]
+fn a_broken_socket_for_a_sandbox_is_survived() {
+    let mut rig = Rig::new(1);
+    let own = runtime_dir().join(&rig.app.socket_name);
+    let (_, _) = with_offers(&mut rig, own, |registry, qh, offers| {
+        let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
+        let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
+        // Nothing can be accepted from a socket that is connected.
+        let (socket, _other) = UnixStream::pair().unwrap();
+        let (_keep, close) = std::io::pipe().unwrap();
+        let context = manager.create_listener(socket.as_fd(), close.as_fd(), qh, ());
+        context.commit();
+    });
+    let _red = rig.open(RED);
+}
+
+/// Takes all keys for itself, as an input method can.
+struct KeyThief(Arc<Mutex<usize>>);
+
+impl KeyboardGrab<App> for KeyThief {
+    fn input(
+        &mut self,
+        _: &mut App,
+        _: &mut KeyboardInnerHandle<'_, App>,
+        _: Keycode,
+        _: KeyState,
+        _: Option<ModifiersState>,
+        _: Serial,
+        _: u32,
+    ) {
+        *self.0.lock().unwrap() += 1;
+    }
+
+    fn set_focus(
+        &mut self,
+        app: &mut App,
+        keyboard: &mut KeyboardInnerHandle<'_, App>,
+        focus: Option<<App as SeatHandler>::KeyboardFocus>,
+        serial: Serial,
+    ) {
+        keyboard.set_focus(app, focus, serial);
+    }
+
+    fn start_data(&self) -> &KeyboardGrabStartData<App> {
+        &KeyboardGrabStartData { focus: None }
+    }
+
+    fn unset(&mut self, _: &mut App) {}
+}
+
+#[test]
+fn nothing_gets_between_the_keyboard_and_the_lock_screen() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let stolen = Arc::new(Mutex::new(0));
+    let press = |rig: &mut Rig| {
+        let keyboard = rig.app.keyboard.clone();
+        let thief = KeyThief(stolen.clone());
+        keyboard.set_grab(&mut rig.app, thief, SERIAL_COUNTER.next_serial());
+        // No other events are handled before the key, so nothing has tidied up yet.
+        rig.app.key(Keycode::new(38), KeyState::Pressed, 0);
+        rig.app.key(Keycode::new(38), KeyState::Released, 0);
+    };
+    press(&mut rig);
+    assert_eq!(*stolen.lock().unwrap(), 2);
+
+    let locker = lock(&mut rig);
+    press(&mut rig);
+    rig.until("the keys", |_| locker.log.lock().unwrap().keys.len() == 2);
+    assert_eq!(*stolen.lock().unwrap(), 2);
 }

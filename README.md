@@ -419,8 +419,8 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
   back to normal after a restart. `scale` in the settings file keeps the scale, but takes
   whole numbers only.
 - Night light needs the real screen. It does not work when tapwm runs in a window.
-- Any program can take screenshots and read the clipboard, as on most compositors of
-  this kind. While the screen is locked, pictures only show the lock screen.
+- Not every app can use everything here, see [What apps may do](#what-apps-may-do). While
+  the screen is locked, pictures only show the lock screen.
 
 ### Protocols
 
@@ -440,6 +440,7 @@ Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 | Display settings | wlr-output-management |
 | Screenshots and recording | wlr-screencopy, ext-image-copy-capture |
 | Clipboard history | wlr-data-control, ext-data-control |
+| Recognizing sandboxed apps | security-context |
 
 ## Keyboards
 
@@ -508,8 +509,8 @@ passwords. Try it once before you rely on it. If it does not accept your passwor
 Ctrl+Alt+F4, log in there and run `pkill -n -x tapwm`, which closes your apps.
 
 The screen also locks before the tablet sleeps. tapwm hides everything itself, before the
-lock program has even started, and holds up sleep until that is done. So the windows never
-show on waking, whatever the lock program or shell does. This needs systemd-logind or
+lock program has even started, and holds up sleep until that is done. So the windows should
+not show on waking, whatever the lock program or shell does. This needs systemd-logind or
 elogind, which tell tapwm that the tablet is about to sleep.
 
 Closing the cover locks the screen and turns it off at once, also with only seatd.
@@ -535,7 +536,69 @@ If something crashes while the screen is locked:
   Only if neither is installed does the screen unlock, because nothing else could do it.
 - tapwm: your login on that console ends, so whoever holds the tablet gets a login prompt
   and not your shell. For this, `tapwm` runs as two processes, and the first one watches
-  the second. It does not apply when tapwm runs in a window.
+  the second. If it cannot tell whether the screen was locked, it ends the login too. It
+  does not apply when tapwm runs in a window.
+
+## What apps may do
+
+Panels, lock screens, clipboard managers and on-screen keyboards need more access than
+ordinary apps should have. tapwm tries to keep that access from apps that run in a sandbox,
+and only from those. This is a small part of keeping a computer safe, and most of the work
+is done by Flatpak and the portals.
+
+tapwm is a young prototype. No security expert has reviewed it, and this part has only been
+tried with a small test app in Flatpak, not with everyday apps. Please do not rely on it for
+anything important, and report what you find.
+
+| | Sandboxed app (Flatpak) | Any other program |
+|---|---|---|
+| Show windows, and get touches and keys meant for them | Yes | Yes |
+| Copy, and paste into its own window while you use it | Yes | Yes |
+| Read or change the clipboard in the background | No | Yes |
+| Take screenshots or record the screen | Through a portal | Yes |
+| Type or press shortcuts for you | No | Yes |
+| Act as an input method, which sees what you type | No | Yes |
+| List, switch and close the windows of other apps | No | Yes |
+| Draw over everything, like a panel | No | Yes |
+| Lock the screen, and unlock it again | No | Yes |
+| Turn off the screen, or change its scale, rotation or colors | No | Yes |
+
+The features with a "No" are not offered to a sandboxed app, and asking anyway ends its
+connection. For screenshots, screen sharing and files it asks
+[a portal](#file-pickers-dark-mode-and-screen-sharing), which decides whether to ask you.
+
+**How tapwm tells them apart.** Flatpak itself marks the connection of each app it starts
+(the security-context protocol), and the app should not be able to remove it. This needs Flatpak
+1.15.6 or newer, built with support for it, which is up to your distribution: at the end of
+2026, the package in Void had it and the one in Alpine did not. To check yours, open a
+Flatpak app and look for its name in the log:
+
+```sh
+grep -a "starts in a sandbox" ~/.local/state/tapwm/tapwm.log
+```
+
+If nothing is there, tapwm treats Flatpak apps like any other program. The log is only
+written when tapwm starts from the login screen.
+
+**What this does not protect against**, as far as we know:
+
+- Programs that you install normally. They can read and change your files, and so could
+  replace your lock screen or tapwm itself. Blocking them here would not stop a harmful
+  one. A Flatpak is the safer choice for what you do not fully trust, but no guarantee.
+- X11 apps from each other. They all share one X server, where each can see what you type
+  into the others and what they show. That includes a Flatpak app with permission to use
+  X11. It cannot see Wayland windows this way.
+- Permissions that you give a Flatpak app. With access to your home folder, for example,
+  it can change your settings. `flatpak info --show-permissions APP` lists them.
+- Mistakes in tapwm, Flatpak, the portals or the system below them.
+
+**While the screen is locked**, tapwm sends keys to the lock screen only, past any input
+method. If tapwm crashes then, it is meant to [end your login](#lock-screen).
+
+**Other users of the same computer** should not be able to connect to tapwm, as long
+as only you can open `XDG_RUNTIME_DIR`, which is how logind and elogind set it up. X11 apps
+are turned off if `/tmp/.X11-unix` belongs to another user or if others may change what is
+in it, because they could then pose as the X server. The log says so when that happens.
 
 ## Seeing what happens
 
@@ -577,6 +640,7 @@ To consider:
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
+| `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/lock.rs` | Locking the screen |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |

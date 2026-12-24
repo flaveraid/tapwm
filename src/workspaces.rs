@@ -18,7 +18,7 @@ use smithay::reexports::{
 };
 use tracing::debug;
 
-use crate::state::App;
+use crate::{sandbox::is_trusted, state::App};
 
 /// A panel that listens.
 #[derive(Debug)]
@@ -164,6 +164,9 @@ impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for App {
         let Workspaces { count, active, .. } = app.workspaces;
         listener.update(display, count, active, None);
         app.workspaces.listeners.push(listener);
+    }
+    fn can_view(client: Client, _data: &()) -> bool {
+        is_trusted(&client)
     }
 }
 

@@ -69,6 +69,7 @@ use tracing::warn;
 use crate::{
     closing::{KeepTexture, Pictures},
     render::{self, PointerIn},
+    sandbox::is_trusted,
     state::App,
 };
 
@@ -399,6 +400,10 @@ macro_rules! plain_global {
                 data_init: &mut DataInit<'_, Self>,
             ) {
                 data_init.init(resource, ());
+            }
+
+            fn can_view(client: Client, _data: &()) -> bool {
+                is_trusted(&client)
             }
         }
     )*};

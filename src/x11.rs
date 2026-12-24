@@ -9,7 +9,7 @@ use std::{
     os::{
         fd::OwnedFd,
         unix::{
-            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
             net::UnixListener,
             process::CommandExt,
         },
@@ -26,7 +26,7 @@ use smithay::reexports::{
         timer::{TimeoutAction, Timer},
         Interest, Mode, PostAction, RegistrationToken,
     },
-    rustix::process::{getpid, test_kill_process, Pid},
+    rustix::process::{geteuid, getpid, test_kill_process, Pid},
 };
 use tracing::{debug, info, warn};
 
@@ -78,7 +78,7 @@ impl Display {
         let sockets = root.join(".X11-unix");
         match DirBuilder::new().mode(0o1777).create(&sockets) {
             Ok(()) => fs::set_permissions(&sockets, Permissions::from_mode(0o1777))?,
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => check_owner(&sockets)?,
             Err(err) => return Err(err),
         }
         for number in DISPLAYS {
@@ -106,6 +106,21 @@ impl Display {
         }
         Err(io::Error::other("all X11 displays are taken"))
     }
+}
+
+/// Whoever owns the directory, or may rename what is in it, could put a socket of their own in
+/// place of ours and watch everything that X11 apps do.
+fn check_owner(sockets: &Path) -> io::Result<()> {
+    let about = fs::symlink_metadata(sockets)?;
+    let ours = [0, geteuid().as_raw()].contains(&about.uid());
+    let (shared, sticky) = (about.mode() & 0o022 != 0, about.mode() & 0o1000 != 0);
+    if about.is_dir() && ours && (!shared || sticky) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{} is not safe to use, because other users can change what is in it",
+        sockets.display()
+    )))
 }
 
 #[derive(Debug)]
@@ -294,6 +309,23 @@ mod tests {
         assert!(!root.path().join(".X0-lock").exists());
         assert!(!root.path().join(".X11-unix/X0").exists());
         assert_eq!(Display::claim(root.path()).unwrap().number, 0);
+    }
+
+    #[test]
+    fn a_directory_that_others_can_change_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let sockets = root.path().join(".X11-unix");
+        fs::create_dir(&sockets).unwrap();
+        let allow = |mode| fs::set_permissions(&sockets, Permissions::from_mode(mode)).unwrap();
+        allow(0o777);
+        assert!(Display::claim(root.path()).is_err());
+        allow(0o1777);
+        assert!(Display::claim(root.path()).is_ok());
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::remove_dir_all(&sockets).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &sockets).unwrap();
+        assert!(Display::claim(root.path()).is_err());
     }
 
     #[test]

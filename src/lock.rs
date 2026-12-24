@@ -43,7 +43,10 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use crate::{config::Config, layers::ABOVE, lock_surface::LockSurfaces, state::App, watcher};
+use crate::{
+    config::Config, layers::ABOVE, lock_surface::LockSurfaces, sandbox::is_trusted, state::App,
+    watcher,
+};
 
 /// Keep showing the windows for up to this long while the lock program draws, to
 /// not flash an empty screen. Input is cut off from the start.
@@ -99,7 +102,7 @@ pub struct Lock {
 impl Lock {
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
-            manager: SessionLockManagerState::new::<App, _>(display, |_| true),
+            manager: SessionLockManagerState::new::<App, _>(display, is_trusted),
             locked: false,
             covered: false,
             drawn: false,
