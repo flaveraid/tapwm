@@ -4738,6 +4738,47 @@ fn panels_and_dialogs_open_on_the_right_monitor() {
     assert_eq!(red.size(), (WIDTH, HEIGHT));
 }
 
+#[test]
+fn picture_in_picture_can_be_on_a_monitor() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let monitor = rig.plug("A");
+    let pip = open_pip(&mut rig, GREEN);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    let corner = |rig: &mut Rig| rig.pixels_of(monitor)[(270 * MONITOR.0 + 870) as usize];
+    assert_eq!(corner(&mut rig), BACKGROUND);
+
+    // The same key as for windows moves it once it has the keyboard.
+    rig.tap((450.0, 330.0));
+    rig.until("focus", |_| pip.focused());
+    rig.command(Command::MoveToMonitor);
+    rig.until("it to move", |rig| corner(rig) == GREEN && rig.all(RED));
+    rig.settle();
+    assert!(pip.focused());
+
+    // It has the same corners there.
+    rig.command(Command::PictureInPicture);
+    rig.until("the next corner", |rig| {
+        rig.pixels_of(monitor)[(270 * MONITOR.0 + 30) as usize] == GREEN
+    });
+    rig.settle();
+
+    // Without the monitor, it is on the tablet again.
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.until("it to come back", |rig| {
+        rig.settle();
+        place_of(rig, GREEN) == BOTTOM_RIGHT
+    });
+    // One that opens goes to the screen in use.
+    drop(pip);
+    let monitor = rig.plug("A");
+    rig.command(Command::NextMonitor);
+    let _blue = Client::start_as(&rig.app, BLUE, Kind::Pip);
+    rig.until("the new one", |rig| {
+        rig.pixels_of(monitor)[(270 * MONITOR.0 + 870) as usize] == BLUE
+    });
+}
+
 /// Which part of a monitor has this colour, as for `place_of`.
 fn place_on(rig: &mut Rig, monitor: MonitorId, color: u32) -> [i32; 4] {
     let pixels = rig.pixels_of(monitor);

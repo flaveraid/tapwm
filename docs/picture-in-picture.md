@@ -20,8 +20,8 @@ A second video goes to another corner. If you drag one to a corner that is taken
 places. The video makes room for panels and the on-screen keyboard.
 
 With an [external monitor](monitors.md), a video opens on the screen in use and stays there.
-Touch or click it and press Super+Shift+M to send it to the next screen. When you unplug the
-monitor, it goes to the tablet and stays there.
+Touch or click it and press Super+Shift+M to send it to the next screen. That cannot be done by
+touch alone yet. When you unplug the monitor, it goes to the tablet and stays there.
 
 ## Which apps it works with
 
