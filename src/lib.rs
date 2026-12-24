@@ -14,6 +14,7 @@ mod idle;
 pub mod input;
 mod keyboards;
 mod layers;
+pub mod limits;
 mod lock;
 mod lock_surface;
 mod output_settings;

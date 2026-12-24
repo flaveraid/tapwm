@@ -68,8 +68,8 @@ use tracing::warn;
 
 use crate::{
     closing::{KeepTexture, Pictures},
+    limits::{may, Feature},
     render::{self, PointerIn},
-    sandbox::is_trusted,
     state::App,
 };
 
@@ -403,7 +403,7 @@ macro_rules! plain_global {
             }
 
             fn can_view(client: Client, _data: &()) -> bool {
-                is_trusted(&client)
+                may(&client, Feature::Screenshots)
             }
         }
     )*};

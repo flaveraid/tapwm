@@ -101,8 +101,13 @@ use smithay::{
 };
 
 use crate::{
-    input::Holder, rotation::Rotation, sandbox::is_trusted, sleep::Sleep,
-    virtual_keyboard::VirtualKeys, x11::X11,
+    input::Holder,
+    limits::{may, Access, Feature, Limits},
+    rotation::Rotation,
+    sandbox::is_trusted,
+    sleep::Sleep,
+    virtual_keyboard::VirtualKeys,
+    x11::X11,
 };
 
 /// Windows that are off screen are told to draw this often, so that apps which
@@ -122,6 +127,8 @@ pub struct App {
     /// Command-line settings, which win over the settings file.
     pub options: Options,
     pub config: Config,
+    /// Which programs may do more than others.
+    pub limits: Limits,
     config_file: Option<ConfigFile>,
     color_file: Option<ConfigFile>,
     /// What the color file says.
@@ -231,7 +238,8 @@ impl App {
         let socket_name = socket.socket_name().to_os_string();
         info!(socket = ?socket_name, "listening");
         loop_handle.insert_source(socket, |stream, _, app| {
-            app.add_client(stream, Arc::new(ClientState::default()));
+            let access = app.limits.access(&stream);
+            app.add_client(stream, Arc::new(ClientState::new(access)));
         })?;
         loop_handle.insert_source(
             Generic::new(display, Interest::READ, PollMode::Level),
@@ -268,6 +276,7 @@ impl App {
             touchpad: Recognizer::new(config.gestures.clone()),
             hold_timer: None,
             config,
+            limits: Limits::default(),
             config_file: None,
             color_file: None,
             color_text: String::new(),
@@ -286,7 +295,9 @@ impl App {
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
             sleep: Sleep::default(),
-            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, is_trusted),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, |client| {
+                may(client, Feature::Panels)
+            }),
             loop_handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
@@ -310,8 +321,12 @@ impl App {
             shm_state: ShmState::new::<App>(&dh, Vec::new()),
             dmabuf_state: DmabufState::new(),
             _data_control_states: (
-                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
-                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
+                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |client| {
+                    may(client, Feature::Clipboard)
+                }),
+                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |client| {
+                    may(client, Feature::Clipboard)
+                }),
             ),
             activation_state: XdgActivationState::new::<App>(&dh),
             foreign: Foreign::default(),
@@ -324,8 +339,12 @@ impl App {
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
             _text_input_state: TextInputManagerState::new::<App>(&dh),
-            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, is_trusted),
-            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, is_trusted),
+            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, |client| {
+                may(client, Feature::InputMethod)
+            }),
+            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, |client| {
+                may(client, Feature::Typing)
+            }),
             _security_context_state: SecurityContextState::new::<App, _>(&dh, is_trusted),
             seat_state,
             seat,
@@ -1051,14 +1070,13 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// For the log.
     program: OnceLock<String>,
-    /// It gets none of what is not meant for ordinary apps, see `sandbox.rs`.
-    pub sandboxed: bool,
+    pub access: Access,
 }
 
 impl ClientState {
-    pub fn sandboxed() -> Self {
+    pub fn new(access: Access) -> Self {
         Self {
-            sandboxed: true,
+            access,
             ..Self::default()
         }
     }

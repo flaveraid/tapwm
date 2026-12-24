@@ -1,0 +1,70 @@
+# Limits which programs outside a sandbox may do more than ordinary apps. tapwm reads this
+# from /etc/tapwm/programs.toml when it starts. Without that file, they all may do everything.
+# See "Limits for other programs" in the README before you use it.
+#
+# path   the program itself, not a script. Only the administrator may be able to change it.
+# may    what it gets:
+#        "panels"        draw over windows, or behind them, as panels and wallpapers do
+#        "windows"       list, switch and close windows and workspaces
+#        "screenshots"   take pictures of the screen, and record it
+#        "clipboard"     read and change the clipboard at any time
+#        "typing"        press keys
+#        "input-method"  see what you type, and change it
+#        "lock"          lock the screen, and unlock it
+#        "display"       turn the screen off, and change its scale, rotation and colors
+#
+# A program only gets this if tapwm or another program in the list has started it. For one
+# that something else starts, such as a portal, add started-by-anyone = true. Then any app
+# can start it too and have it do these things.
+#
+# swaylock and tapboard are always in the list, unless you list them with something else.
+
+# Dux (Dank Material Shell). Which of these it really needs has not been worked out, so this
+# is generous.
+[[program]]
+path = "/usr/bin/dms"
+may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
+
+[[program]]
+path = "/usr/bin/quickshell"
+may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
+
+# Noctalia
+[[program]]
+path = "/usr/bin/noctalia"
+may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
+
+# Separate programs
+[[program]]
+path = "/usr/bin/fuzzel"
+may = ["panels"]
+
+[[program]]
+path = "/usr/bin/swaybg"
+may = ["panels"]
+
+[[program]]
+path = "/usr/bin/mako"
+may = ["panels"]
+
+[[program]]
+path = "/usr/bin/grim"
+may = ["screenshots"]
+
+[[program]]
+path = "/usr/bin/wl-paste"
+may = ["clipboard"]
+
+[[program]]
+path = "/usr/bin/wlopm"
+may = ["display"]
+
+[[program]]
+path = "/usr/bin/wlsunset"
+may = ["display"]
+
+# Screenshots and screen sharing for apps that ask the portal
+[[program]]
+path = "/usr/libexec/xdg-desktop-portal-wlr"
+may = ["panels", "screenshots"]
+started-by-anyone = true

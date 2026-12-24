@@ -13,6 +13,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+nix = { version = "0.32", default-features = false, features = ["socket"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 tracing = "0.1"

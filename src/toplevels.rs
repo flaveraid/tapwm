@@ -25,7 +25,10 @@ use smithay::{
 };
 use tracing::debug;
 
-use crate::{sandbox::is_trusted, state::App};
+use crate::{
+    limits::{may, Feature},
+    state::App,
+};
 
 const VERSION: u32 = 3;
 
@@ -58,7 +61,9 @@ impl Toplevels {
     pub fn new(display: &DisplayHandle) -> Self {
         display.create_global::<App, ZwlrForeignToplevelManagerV1, _>(VERSION, ());
         Self {
-            list: ForeignToplevelListState::new_with_filter::<App>(display, is_trusted),
+            list: ForeignToplevelListState::new_with_filter::<App>(display, |client| {
+                may(client, Feature::Windows)
+            }),
             managers: Vec::new(),
             entries: Vec::new(),
         }
@@ -221,7 +226,7 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
         app.toplevels.managers.push(manager);
     }
     fn can_view(client: Client, _data: &()) -> bool {
-        is_trusted(&client)
+        may(&client, Feature::Windows)
     }
 }
 

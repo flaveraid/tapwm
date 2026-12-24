@@ -34,6 +34,8 @@ use tapwm::{
     backend::{self, Backend},
     config::{Command, Config},
     input::Shortcut,
+    limits::{Access, Feature, Limits},
+    state::ClientState as Connected,
     App, Options,
 };
 use wayland_client::{
@@ -3102,11 +3104,11 @@ delegate_noop!(Offers: ZwlrScreencopyManagerV1);
 /// Connect a program that looks at what it is offered and then does something.
 fn with_offers<T: Send + 'static>(
     rig: &mut Rig,
-    socket: PathBuf,
+    stream: UnixStream,
     then: impl FnOnce(&wl_registry::WlRegistry, &QueueHandle<Offers>, Offers) -> T + Send + 'static,
 ) -> (T, bool) {
     let program = std::thread::spawn(move || {
-        let connection = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let connection = Connection::from_socket(stream).unwrap();
         let mut queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
         let mut offers = Offers::default();
@@ -3125,14 +3127,18 @@ fn sandbox(rig: &mut Rig, dir: &Path) -> (PathBuf, std::io::PipeReader) {
     let listener = UnixListener::bind(&socket).unwrap();
     let (keep, close) = std::io::pipe().unwrap();
     let own = runtime_dir().join(&rig.app.socket_name);
-    let (_, fine) = with_offers(rig, own, move |registry, qh, offers| {
-        let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
-        let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
-        let context = manager.create_listener(listener.as_fd(), close.as_fd(), qh, ());
-        context.set_sandbox_engine("org.flatpak".into());
-        context.set_app_id("org.example.App".into());
-        context.commit();
-    });
+    let (_, fine) = with_offers(
+        rig,
+        UnixStream::connect(&own).unwrap(),
+        move |registry, qh, offers| {
+            let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
+            let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
+            let context = manager.create_listener(listener.as_fd(), close.as_fd(), qh, ());
+            context.set_sandbox_engine("org.flatpak".into());
+            context.set_app_id("org.example.App".into());
+            context.commit();
+        },
+    );
     assert!(fine);
     (socket, keep)
 }
@@ -3142,9 +3148,17 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);
     let own = runtime_dir().join(&rig.app.socket_name);
-    let (all, _) = with_offers(&mut rig, own, |_, _, offers| offers.0);
+    let (all, _) = with_offers(
+        &mut rig,
+        UnixStream::connect(&own).unwrap(),
+        |_, _, offers| offers.0,
+    );
     let (socket, _keep) = sandbox(&mut rig, dir.path());
-    let (few, _) = with_offers(&mut rig, socket.clone(), |_, _, offers| offers.0);
+    let (few, _) = with_offers(
+        &mut rig,
+        UnixStream::connect(&socket).unwrap(),
+        |_, _, offers| offers.0,
+    );
 
     let mut hidden: Vec<_> = all.iter().filter(|o| !few.contains(o)).collect();
     hidden.sort_by_key(|offer| &offer.1);
@@ -3208,9 +3222,13 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
         .find(|o| o.1.contains("screencopy"))
         .unwrap()
         .0;
-    let (_, fine) = with_offers(&mut rig, socket, move |registry, qh, _| {
-        let _: ZwlrScreencopyManagerV1 = registry.bind(screenshots, 1, qh, ());
-    });
+    let (_, fine) = with_offers(
+        &mut rig,
+        UnixStream::connect(&socket).unwrap(),
+        move |registry, qh, _| {
+            let _: ZwlrScreencopyManagerV1 = registry.bind(screenshots, 1, qh, ());
+        },
+    );
     assert!(!fine);
 }
 
@@ -3233,15 +3251,19 @@ fn sandboxed_apps_open_windows_as_usual() {
 fn a_broken_socket_for_a_sandbox_is_survived() {
     let mut rig = Rig::new(1);
     let own = runtime_dir().join(&rig.app.socket_name);
-    let (_, _) = with_offers(&mut rig, own, |registry, qh, offers| {
-        let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
-        let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
-        // Nothing can be accepted from a socket that is connected.
-        let (socket, _other) = UnixStream::pair().unwrap();
-        let (_keep, close) = std::io::pipe().unwrap();
-        let context = manager.create_listener(socket.as_fd(), close.as_fd(), qh, ());
-        context.commit();
-    });
+    let (_, _) = with_offers(
+        &mut rig,
+        UnixStream::connect(&own).unwrap(),
+        |registry, qh, offers| {
+            let (name, ..) = offers.0.iter().find(|o| o.1.contains("security")).unwrap();
+            let manager: WpSecurityContextManagerV1 = registry.bind(*name, 1, qh, ());
+            // Nothing can be accepted from a socket that is connected.
+            let (socket, _other) = UnixStream::pair().unwrap();
+            let (_keep, close) = std::io::pipe().unwrap();
+            let context = manager.create_listener(socket.as_fd(), close.as_fd(), qh, ());
+            context.commit();
+        },
+    );
     let _red = rig.open(RED);
 }
 
@@ -3299,4 +3321,84 @@ fn nothing_gets_between_the_keyboard_and_the_lock_screen() {
     press(&mut rig);
     rig.until("the keys", |_| locker.log.lock().unwrap().keys.len() == 2);
     assert_eq!(*stolen.lock().unwrap(), 2);
+}
+
+#[test]
+fn programs_get_only_the_features_in_the_list() {
+    let mut rig = Rig::new(1);
+    let own = runtime_dir().join(&rig.app.socket_name);
+    let names = |rig: &mut Rig, stream| {
+        let (offers, _) = with_offers(rig, stream, |_, _, offers| offers.0);
+        offers.into_iter().map(|offer| offer.1).collect::<Vec<_>>()
+    };
+    let connect = || UnixStream::connect(&own).unwrap();
+    let all = names(&mut rig, connect());
+    // The list does not mention the program that runs these tests.
+    rig.app.limits = Limits::parse("").0;
+    let few = names(&mut rig, connect());
+    assert!(few.contains(&"wp_security_context_manager_v1".into()));
+
+    let mut left: Vec<_> = all.iter().filter(|name| !few.contains(name)).collect();
+    let layers = "zwlr_layer_shell_v1";
+    for (feature, expected) in [
+        (Feature::Panels, &[layers][..]),
+        (
+            Feature::Windows,
+            &[
+                "ext_foreign_toplevel_list_v1",
+                "ext_workspace_manager_v1",
+                "zwlr_foreign_toplevel_manager_v1",
+            ],
+        ),
+        (
+            Feature::Screenshots,
+            &[
+                "ext_foreign_toplevel_image_capture_source_manager_v1",
+                "ext_image_copy_capture_manager_v1",
+                "ext_output_image_capture_source_manager_v1",
+                "zwlr_screencopy_manager_v1",
+            ],
+        ),
+        (
+            Feature::Clipboard,
+            &[
+                "ext_data_control_manager_v1",
+                "zwlr_data_control_manager_v1",
+            ],
+        ),
+        (Feature::Typing, &["zwp_virtual_keyboard_manager_v1"]),
+        (Feature::InputMethod, &["zwp_input_method_manager_v2"]),
+        (Feature::Lock, &["ext_session_lock_manager_v1"]),
+        (
+            Feature::Display,
+            &[
+                "zwlr_gamma_control_manager_v1",
+                "zwlr_output_manager_v1",
+                "zwlr_output_power_manager_v1",
+            ],
+        ),
+    ] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let state = Connected::new(Access::Only(vec![feature]));
+        rig.app.add_client(theirs, Arc::new(state));
+        let mut more = names(&mut rig, ours);
+        more.retain(|name| !few.contains(name));
+        more.sort_unstable();
+        assert_eq!(more, expected);
+        left.retain(|name| !more.contains(name));
+    }
+    assert!(left.is_empty(), "{left:?} belong to no feature");
+}
+
+#[test]
+fn without_a_program_that_may_lock_the_screen_unlocks_again() {
+    let mut rig = Rig::new(1);
+    let list = "[[program]]\npath = \"/usr/bin/swaylock\"\nmay = []\n\
+                [[program]]\npath = \"/usr/local/bin/swaylock\"\nmay = []\n";
+    rig.app.limits = Limits::parse(list).0;
+    rig.app.config.lock_command = "true".into();
+    rig.app.lock.fallback = "true".into();
+    rig.app.lock_now();
+    assert!(rig.app.lock.is_locked());
+    rig.until("unlocking", |rig| !rig.app.lock.is_locked());
 }
