@@ -1,0 +1,71 @@
+# Development
+
+## Code
+
+| File | What it does |
+|---|---|
+| `src/gesture.rs` | Recognizes gestures and decides which touches the app gets |
+| `src/config.rs` | The settings file |
+| `src/colors.rs` | The colors, and the file that matugen writes |
+| `src/layers.rs` | Launchers, panels and other parts of a shell |
+| `src/strip.rs` | Window positions, scrolling and animation |
+| `src/floating.rs` | Which windows float, and where they go |
+| `src/foreign.rs` | Lets dialogs belong to windows of other programs |
+| `src/overview.rs` | Where windows go when all are shown at once |
+| `src/animation.rs` | Settings for animations, and their curves |
+| `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
+| `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
+| `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
+| `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
+| `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
+| `src/limits.rs` | The list of programs that may do more than ordinary apps |
+| `src/lock.rs` | Locking the screen |
+| `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
+| `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
+| `src/rotation.rs` | Turns the screen along with the tablet |
+| `src/watcher.rs` | Ends the login if tapwm dies while locked |
+| `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
+| `src/x11.rs` | Starts the program that lets X11 apps run |
+| `src/idle.rs` | Tells other programs when the tablet is not in use |
+| `src/toplevels.rs` | The window list for panels |
+| `src/workspaces.rs` | Workspace indicators for panels |
+| `src/screen.rs` | Turning the screen off, and night light |
+| `src/output_settings.rs` | Display settings |
+| `src/capture.rs` | Screenshots and screen recording |
+| `tapboard/` | The on-screen keyboard, a program of its own |
+| `src/state.rs` | Compositor state and the main loop's bookkeeping |
+| `src/handlers.rs` | Wayland protocols |
+| `src/input.rs` | Touch, pointer and keyboard routing |
+| `src/render.rs` | What to draw |
+| `src/backend/` | Real screen, desktop window, and in-memory for tests |
+
+## Tests
+
+`cargo test` runs the whole compositor in memory with real Wayland clients and
+simulated fingers. It needs no screen.
+
+## Unsafe code
+
+Unsafe code is denied by default. There are four exceptions, each marked with the reason
+it is sound. Three are calls that Smithay and calloop require, and one copies
+screenshots into memory shared with the program that asked for them.
+
+## Protocols
+
+| For | Protocol |
+|---|---|
+| Panels, launchers, wallpaper, on-screen keyboards | wlr-layer-shell |
+| Typing from on-screen keyboards | virtual-keyboard |
+| Input methods and their suggestions | input-method v2, text-input v3 |
+| Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |
+| Workspace indicators | ext-workspace |
+| Bringing a window to the front | xdg-activation |
+| Dialogs | xdg-dialog, and xdg-foreign v1 and v2 for those of other programs |
+| Lock screen | ext-session-lock |
+| Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
+| Turning the screen off | wlr-output-power-management |
+| Night light | wlr-gamma-control |
+| Display settings | wlr-output-management |
+| Screenshots and recording | wlr-screencopy, ext-image-copy-capture |
+| Clipboard history | wlr-data-control, ext-data-control |
+| Recognizing sandboxed apps | security-context |

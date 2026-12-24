@@ -1,0 +1,62 @@
+# Install and run
+
+Run the commands on this page from the folder with the tapwm source.
+
+## Build
+
+Install Rust 1.87 or newer and the development libraries. On Fedora:
+
+```sh
+sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
+    libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
+    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel swaylock
+```
+
+`systemd-devel` is only there for `libudev`. tapwm does not need systemd; see
+[Without systemd](without-systemd.md) for Alpine and Void.
+
+```sh
+cargo build --release
+```
+
+This builds `target/release/tapwm` and `target/release/tapboard`, the on-screen keyboard.
+
+## Try it on your desktop
+
+Run it from a terminal and it opens as a window:
+
+```sh
+./target/release/tapwm -e foot -e foot
+```
+
+If the desktop has a touchscreen, touches inside the window should work, provided the
+desktop does not claim three-finger swipes itself. Otherwise use the shortcuts.
+
+## Run it on the tablet
+
+By default no touch gesture quits tapwm, so attach the keyboard again for that.
+
+1. Press Ctrl+Alt+F3 for a text console and log in.
+2. Run `./target/release/tapwm -e foot -e foot`.
+3. Press Super+Shift+E to quit.
+
+Before you try the lock screen, see [Lock screen](lock-screen.md).
+
+This needs one of systemd-logind, elogind or seatd running. The Surface touchscreen
+also needs the [linux-surface](https://github.com/linux-surface/linux-surface)
+kernel.
+
+If something goes wrong, see [how to get a log](troubleshooting.md#get-a-log).
+
+## Starting from the login screen
+
+This puts tapwm in the list of sessions on the login screen. Run it again after each new
+build:
+
+```sh
+sudo install -Dm755 target/release/tapwm target/release/tapboard assets/tapwm-session -t /usr/local/bin
+sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
+```
+
+This has been tried with GDM and SDDM. The [log](troubleshooting.md#get-a-log) goes to a file
+of its own then.

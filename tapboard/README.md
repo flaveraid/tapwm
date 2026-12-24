@@ -60,7 +60,7 @@ input_path = "~/.config/matugen/templates/tapboard.toml"
 output_path = "~/.config/tapboard/colors.toml"
 ```
 
-[tapwm's README](../README.md#colors-from-the-wallpaper) has the steps for desktop shells.
+[tapwm's page on colors](../docs/colors.md) has the steps for desktop shells.
 
 ## Not there yet
 
