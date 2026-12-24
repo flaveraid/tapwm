@@ -46,7 +46,14 @@ impl App {
     /// Run after every batch of events.
     pub fn update_idle(&mut self) {
         self.idle.inhibitors.retain(IsAlive::alive);
-        let inhibited = !self.lock.is_locked()
+        let mut inhibited = false;
+        self.on_each(|app| inhibited |= app.shows_inhibitor());
+        self.idle.notifier.set_is_inhibited(inhibited);
+    }
+
+    /// Whether this screen shows something that keeps the tablet awake.
+    fn shows_inhibitor(&self) -> bool {
+        !self.lock.is_locked()
             && self.idle.inhibitors.iter().any(|surface| {
                 let mut root = surface.clone();
                 while let Some(parent) = get_parent(&root) {
@@ -59,8 +66,7 @@ impl App {
                     .chain(floating)
                     .any(|window| window.wl_surface().as_deref() == Some(&root))
                     || pips.any(|pip| *pip.surface == root)
-            });
-        self.idle.notifier.set_is_inhibited(inhibited);
+            })
     }
 }
 

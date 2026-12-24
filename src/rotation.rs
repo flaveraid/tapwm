@@ -184,15 +184,17 @@ impl App {
     /// The panel sits in the tablet with another side up.
     pub fn set_panel_rotation(&mut self, side_up: &str) {
         if let Some(panel) = from_side_up(side_up) {
-            self.rotation.panel = panel;
-            self.set_rotation(panel);
+            self.on(self.tablet, |app| {
+                app.rotation.panel = panel;
+                app.set_rotation(panel);
+            });
         }
     }
 
     /// The sensor says that this side of the tablet is up now.
     pub fn tablet_turned(&mut self, side_up: &str) {
         if let Some(turn) = from_side_up(side_up) {
-            self.rotation.sensor = Some(turn);
+            self.on(self.tablet, |app| app.rotation.sensor = Some(turn));
             self.follow_tablet();
         }
     }
@@ -200,6 +202,10 @@ impl App {
     /// Turn the screen to match the tablet. With a keyboard attached, the tablet
     /// stands on its long side, whatever a sensor makes of the bumps on the way.
     pub fn follow_tablet(&mut self) {
+        self.on(self.tablet, Self::follow_sensor);
+    }
+
+    fn follow_sensor(&mut self) {
         let Some(sensor) = self.rotation.sensor else {
             return;
         };
@@ -228,11 +234,13 @@ impl App {
     }
 
     pub fn toggle_rotation_lock(&mut self) {
-        self.rotation.held = !self.rotation.held;
-        self.report(if self.rotation.held {
-            "Rotation locked"
-        } else {
-            "Rotation unlocked"
+        self.on(self.tablet, |app| {
+            app.rotation.held = !app.rotation.held;
+            app.report(if app.rotation.held {
+                "Rotation locked"
+            } else {
+                "Rotation unlocked"
+            });
         });
         self.follow_tablet();
     }
@@ -252,7 +260,9 @@ impl App {
         output.change_current_state(None, Some(transform), None, None);
         self.rotation.current = transform;
         // What the fingers were doing makes no sense any more.
-        self.touch_cancelled();
+        if self.here == self.tablet {
+            self.touch_cancelled();
+        }
         self.output_resized();
         self.report(&format!(
             "Screen turned to {}°",
@@ -269,7 +279,7 @@ impl App {
         let size = self.output.as_ref()?.current_mode()?.size;
         // Taken out so that it can borrow the rest.
         let mut backend = self.backend.take()?;
-        let source = Source::Screen(Rectangle::from_size(size));
+        let source = Source::Screen(self.here, Rectangle::from_size(size));
         let pixels = backend.capture(self, &source, false);
         self.backend = Some(backend);
         let mut pixels = pixels

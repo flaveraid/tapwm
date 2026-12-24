@@ -35,6 +35,9 @@ These are the defaults. You can change the gestures in the [settings](settings.m
 | Super+K | Show or hide the on-screen keyboard |
 | Super+R | Turn the screen by a quarter, and keep it that way |
 | Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
+| Super+M | Go to the next [monitor](monitors.md) |
+| Super+Shift+M | Move the window to the next monitor |
+| Super+P | Let monitors show the same as the tablet, or have their own windows |
 | Super+Q | Close the window |
 | Super+L | Lock the screen |
 | Super+Shift+E | Quit |
@@ -65,6 +68,8 @@ arrow keys choose a window, and Return or Escape goes to it.
 To rearrange windows, drag one sideways or down to its new place, and the others make room. To
 drag it up, hold it for a moment first, until it gets a little larger. Two windows side by side
 move together, and dialogs come along with their window. All of this works with the mouse too.
+
+An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.
 
 Below each window are the icon of its app and its title. In the table `[overview]` of the
 [settings](settings.md) you can turn either off, show the name of the app instead of the title,

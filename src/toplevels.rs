@@ -27,6 +27,7 @@ use tracing::debug;
 
 use crate::{
     limits::{may, Feature},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -38,6 +39,7 @@ struct Details {
     title: String,
     app_id: String,
     active: bool,
+    monitor: Option<MonitorId>,
 }
 
 #[derive(Debug)]
@@ -77,8 +79,11 @@ impl Toplevels {
         Some(entry.window.clone())
     }
 
-    pub fn output_bound(&self, output: &WlOutput) {
-        for handle in self.entries.iter().flat_map(|entry| &entry.handles) {
+    /// A program has just found out about a monitor.
+    pub fn output_bound(&self, output: &WlOutput, monitor: MonitorId) {
+        let entries = self.entries.iter();
+        let there = entries.filter(|entry| entry.details.monitor == Some(monitor));
+        for handle in there.flat_map(|entry| &entry.handles) {
             if handle.id().same_client_as(&output.id()) {
                 handle.output_enter(output);
                 handle.done();
@@ -117,6 +122,19 @@ impl Entry {
     }
 }
 
+/// The window moved to another monitor.
+fn change_output(handle: &ZwlrForeignToplevelHandleV1, old: Option<&Output>, new: Option<&Output>) {
+    let Some(client) = handle.client() else {
+        return;
+    };
+    for output in old.iter().flat_map(|o| o.client_outputs(&client)) {
+        handle.output_leave(&output);
+    }
+    for output in new.iter().flat_map(|o| o.client_outputs(&client)) {
+        handle.output_enter(&output);
+    }
+}
+
 /// Send what changed since `old`, or everything.
 fn send(handle: &ZwlrForeignToplevelHandleV1, old: Option<&Details>, new: &Details) {
     if old.map(|old| &old.title) != Some(&new.title) {
@@ -136,9 +154,10 @@ fn send(handle: &ZwlrForeignToplevelHandleV1, old: Option<&Details>, new: &Detai
     handle.done();
 }
 
-fn details(window: &Window, active: bool) -> Details {
+fn details(window: &Window, active: bool, monitor: Option<MonitorId>) -> Details {
     let mut details = Details {
         active,
+        monitor,
         ..Details::default()
     };
     if let Some(toplevel) = window.toplevel() {
@@ -168,11 +187,20 @@ impl App {
             open
         });
         for window in &windows {
-            let details = details(window, focused.as_ref() == Some(window));
+            let monitor = self.monitor_of(window);
+            let details = details(window, focused.as_ref() == Some(window), monitor);
+            let known = self.toplevels.entries.iter().find(|e| e.window == *window);
+            let before = known.map(|entry| entry.details.monitor);
+            let output = |id: Option<MonitorId>| self.output_of(id?).cloned();
+            let outputs =
+                (before != Some(monitor)).then(|| (before.and_then(output), output(monitor)));
             let entries = &mut self.toplevels.entries;
             if let Some(entry) = entries.iter_mut().find(|entry| entry.window == *window) {
                 if entry.details != details {
                     for handle in &entry.handles {
+                        if let Some((old, new)) = &outputs {
+                            change_output(handle, old.as_ref(), new.as_ref());
+                        }
                         send(handle, Some(&entry.details), &details);
                     }
                     if entry.details.title != details.title {
@@ -195,7 +223,8 @@ impl App {
                 listed,
             };
             for manager in &self.toplevels.managers {
-                entry.announce(&self.display, manager, self.output.as_ref());
+                let output = outputs.as_ref().and_then(|(_, new)| new.as_ref());
+                entry.announce(&self.display, manager, output);
             }
             entries.push(entry);
         }
@@ -220,8 +249,10 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let manager = data_init.init(resource, ());
-        for entry in &mut app.toplevels.entries {
-            entry.announce(display, &manager, app.output.as_ref());
+        let monitors = app.toplevels.entries.iter().map(|e| e.details.monitor);
+        let outputs: Vec<_> = monitors.map(|id| app.output_of(id?).cloned()).collect();
+        for (entry, output) in app.toplevels.entries.iter_mut().zip(outputs) {
+            entry.announce(display, &manager, output.as_ref());
         }
         app.toplevels.managers.push(manager);
     }

@@ -94,6 +94,12 @@ pointer-speed = 0.0          # from -1.0 (slowest) to 1.0 (fastest)
 scroll-speed = 1.0           # 2.0 is twice as far, 0.5 half as far
 swipe-speed = 1.0            # the same for three and four finger swipes
 
+# External monitors
+[monitors]
+mode = "extend"              # each has windows of its own; "mirror" shows the same as the tablet
+position = "right"           # the side of the tablet they are on, or "left", "above" or "below"
+# scale = 1.5                # normally chosen to suit each monitor
+
 # What to show below each window in the overview.
 [overview]
 icons = true                 # the icon of the app
@@ -198,6 +204,9 @@ curve = "ease-in-out"
 #              "float"         let the window float over the others, or stop that
 #              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back
+#              "next-monitor"  go to the next monitor
+#              "move-to-monitor"   move the window there
+#              "mirror"        let monitors show the same as the tablet, or stop that
 #              "rotate"        turn the screen by a quarter, and keep it that way
 #              "rotation-lock" keep the screen as it is, or let it turn with the tablet
 #              "terminal"

@@ -2,12 +2,19 @@
 //!
 //! Like the strip, this is plain arithmetic that does not know about Wayland. It works
 //! out where each window goes and how it gets there. Time is always passed in.
+//!
+//! With several screens, it shows on one of them. The windows of the others are in a part of
+//! their own at the side, so that windows can be dragged there and back.
 
 use std::time::Duration;
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
-use crate::{animation::Timing, input::Holder};
+use crate::{
+    animation::Timing,
+    input::Holder,
+    monitors::{MonitorId, Side},
+};
 
 type Rect = Rectangle<f64, Logical>;
 
@@ -27,6 +34,56 @@ const LIFT_ZOOM: f64 = 0.06;
 const MARGIN: f64 = 0.03;
 /// Largest size of a screenful, for when there are few.
 const MAX_ZOOM: f64 = 0.6;
+/// How much of the screen goes to the other screens on one side.
+const ZONE: f64 = 0.24;
+/// Room around these parts, in logical pixels.
+const ZONE_MARGIN: f64 = 12.0;
+
+/// The windows of one screen, and where they show.
+#[derive(Debug, Clone)]
+pub struct Group<T> {
+    pub monitor: MonitorId,
+    /// The windows of each screenful, with their places in it.
+    pub pages: Vec<Vec<(T, Rect)>>,
+    /// The size of a screenful.
+    pub size: Size<f64, Logical>,
+    /// The part of the screen with the overview that they get.
+    pub area: Rect,
+    /// Room above them for a name.
+    pub header: f64,
+}
+
+/// A position among the screenfuls of a screen.
+type Position = (MonitorId, usize);
+
+/// The part for each of the other screens, given the side that it is on, and what is left.
+pub fn divide(area: Rect, sides: &[Side]) -> (Rect, Vec<Rect>) {
+    let has = |side| sides.contains(&side);
+    let (across, down) = (area.size.w * ZONE, area.size.h * ZONE);
+    let start = |side, room| if has(side) { room } else { 0.0 };
+    let (left, top) = (start(Side::Left, across), start(Side::Above, down));
+    let (right, bottom) = (start(Side::Right, across), start(Side::Below, down));
+    let rest = Rectangle::new(
+        area.loc + Point::from((left, top)),
+        (area.size.w - left - right, area.size.h - top - bottom).into(),
+    );
+    let zones = sides.iter().enumerate().map(|(index, side)| {
+        // Several on one side share it.
+        let before = sides[..index].iter().filter(|s| *s == side).count() as f64;
+        let share = 1.0 / sides.iter().filter(|s| *s == side).count() as f64;
+        let (x, y) = (area.size.w * share * before, area.size.h * share * before);
+        let (corner, size) = match side {
+            Side::Left => ((0.0, y), (across, area.size.h * share)),
+            Side::Right => ((area.size.w - across, y), (across, area.size.h * share)),
+            Side::Above => ((x, 0.0), (area.size.w * share, down)),
+            Side::Below => ((x, area.size.h - down), (area.size.w * share, down)),
+        };
+        let margin = Point::from((ZONE_MARGIN, ZONE_MARGIN));
+        let size = Size::from(size) - margin.upscale(2.0).to_size();
+        Rectangle::new(area.loc + Point::from(corner) + margin, size)
+    });
+    (rest, zones.collect())
+}
 
 /// A window on its way to its place, or there.
 #[derive(Debug, Clone)]
@@ -39,7 +96,19 @@ struct Cell<T> {
     /// It was swiped away at this time.
     dismissed: Option<Duration>,
     /// The screenful it is on, counting those as they show.
-    page: usize,
+    page: Position,
+    /// How wide it is outside the overview.
+    full: f64,
+}
+
+/// A window as it shows now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shown<'a, T> {
+    pub item: &'a T,
+    pub place: Rect,
+    /// How large it is, where 1 is its normal size.
+    pub zoom: f64,
+    pub alpha: f64,
 }
 
 impl<T> Cell<T> {
@@ -94,8 +163,9 @@ struct Lifted<T> {
     since: Duration,
     /// How far it was dragged from there.
     by: Point<f64, Logical>,
-    /// Where it goes among the screenfuls.
-    to: usize,
+    /// Where it was, and where it goes.
+    from: Position,
+    to: Position,
 }
 
 impl<T: PartialEq + Clone> Press<T> {
@@ -112,6 +182,7 @@ impl<T: PartialEq + Clone> Press<T> {
             cells: cells.iter().filter(|c| c.page == page).cloned().collect(),
             since: now,
             by: Point::default(),
+            from: page,
             to: page,
         });
     }
@@ -141,9 +212,11 @@ pub enum Outcome<T> {
     Nothing,
     /// Go to this window, or back to where it was opened.
     Leave(Option<T>),
+    /// Go to this screen, where nothing in particular was tapped.
+    Visit(MonitorId),
     Close(T),
-    /// Make the screenful with this window the one at this position.
-    Move(T, usize),
+    /// Make the screenful with this window the one at this position on this screen.
+    Move(T, MonitorId, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -162,8 +235,9 @@ enum Phase {
 pub struct Overview<T> {
     phase: Phase,
     cells: Vec<Cell<T>>,
-    /// The places for screenfuls.
-    places: Vec<Rect>,
+    /// The part of each screen and its places for screenfuls, with the one that shows the
+    /// overview first.
+    places: Vec<(MonitorId, Rect, Vec<Rect>)>,
     press: Option<Press<T>>,
     /// Room below each screenful, for the names of the windows.
     pub footer: f64,
@@ -237,15 +311,12 @@ impl<T: PartialEq + Clone> Overview<T> {
                     to: from,
                     start: now,
                     dismissed: None,
-                    page: 0,
+                    page: (0, 0),
+                    full: slot.size.w,
                 }
             })
             .collect();
-        self.phase = if self.cells.is_empty() {
-            Phase::Closed
-        } else {
-            Phase::Open { since: now }
-        };
+        self.phase = Phase::Open { since: now };
         self.press = None;
     }
 
@@ -256,7 +327,33 @@ impl<T: PartialEq + Clone> Overview<T> {
         }
         self.phase = Phase::Leaving { since: now };
         self.press = None;
-        self.follow(windows, now);
+        let mut windows: Vec<_> = windows
+            .map(|(item, place)| (item, place, place.size.w))
+            .collect();
+        // Those of other screens fade where they are.
+        for cell in &self.cells {
+            if self.is_guest(cell) && !windows.iter().any(|(item, ..)| *item == cell.item) {
+                windows.push((cell.item.clone(), cell.to, cell.full));
+            }
+        }
+        self.follow(windows.into_iter(), now);
+    }
+
+    /// Whether it is on another screen than the one with the overview.
+    fn is_guest(&self, cell: &Cell<T>) -> bool {
+        let own = self.places.first();
+        own.is_some_and(|(monitor, ..)| *monitor != cell.page.0)
+    }
+
+    /// The part for each of the other screens, and whether something is about to go there.
+    pub fn zones(&self) -> impl Iterator<Item = (MonitorId, Rect, bool)> + '_ {
+        let to = self.lifting().map(|lifted| lifted.to.0);
+        let zones = self.places.iter().skip(1);
+        zones.map(move |(monitor, area, _)| (*monitor, *area, to == Some(*monitor)))
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = &T> {
+        self.cells.iter().map(|cell| &cell.item)
     }
 
     /// Stop showing it at once.
@@ -269,12 +366,13 @@ impl<T: PartialEq + Clone> Overview<T> {
         };
     }
 
-    /// While it is open, bring it up to date with the strip. `pages` has the windows of
-    /// each screenful, with their places in it.
-    pub fn arrange(&mut self, pages: &[Vec<(T, Rect)>], area: Rect, now: Duration) {
+    /// While it is open, bring it up to date with the strips. The first group is the screen
+    /// that shows the overview.
+    pub fn arrange(&mut self, groups: &[Group<T>], now: Duration) {
         self.now = now;
+        let windows = || groups.iter().flat_map(|g| g.pages.iter().flatten());
         if let Phase::Leaving { since } = self.phase {
-            let same = pages.iter().flatten().count() == self.cells.len();
+            let same = windows().count() == self.cells.len();
             if !same || self.timing.is_over(since, now) {
                 self.end();
             }
@@ -282,7 +380,7 @@ impl<T: PartialEq + Clone> Overview<T> {
         if !self.is_open() {
             return;
         }
-        if pages.is_empty() {
+        if windows().next().is_none() {
             self.end();
             return;
         }
@@ -291,8 +389,7 @@ impl<T: PartialEq + Clone> Overview<T> {
                 cell.dismissed = None;
             }
         }
-        self.places = grid(pages.len(), area, self.footer);
-        let mut order: Vec<_> = pages.iter().collect();
+        let mut orders: Vec<Vec<_>> = groups.iter().map(|g| g.pages.iter().collect()).collect();
         if let Some(Press {
             item: Some(item),
             lifted: Some(lifted),
@@ -300,30 +397,37 @@ impl<T: PartialEq + Clone> Overview<T> {
         }) = &self.press
         {
             // The others make room already.
-            let from = pages
-                .iter()
-                .position(|page| page.iter().any(|(i, _)| i == item));
-            if let Some(from) = from {
-                let page = order.remove(from);
-                order.insert(lifted.to.min(order.len()), page);
+            let from = orders.iter().enumerate().find_map(|(group, order)| {
+                let has = |page: &&Vec<(T, Rect)>| page.iter().any(|(i, _)| i == item);
+                Some((group, order.iter().position(has)?))
+            });
+            let to = groups.iter().position(|g| g.monitor == lifted.to.0);
+            if let (Some((from, index)), Some(to)) = (from, to) {
+                let page = orders[from].remove(index);
+                let end = orders[to].len();
+                orders[to].insert(lifted.to.1.min(end), page);
             }
         }
-        let numbers: Vec<_> = order
-            .iter()
-            .enumerate()
-            .flat_map(|(number, page)| page.iter().map(move |_| number))
-            .collect();
-        let places = std::mem::take(&mut self.places);
-        let windows = order.iter().zip(&places).flat_map(|(page, place)| {
-            let zoom = place.size.w / area.size.w;
-            page.iter().map(move |(item, slot)| {
-                let place =
-                    Rectangle::new(place.loc + slot.loc.upscale(zoom), slot.size.upscale(zoom));
-                (item.clone(), place)
-            })
-        });
-        self.follow(windows, now);
-        self.places = places;
+        self.places.clear();
+        let mut windows = Vec::new();
+        let mut numbers = Vec::new();
+        for (group, order) in groups.iter().zip(&orders) {
+            let mut area = group.area;
+            area.loc.y += group.header;
+            area.size.h -= group.header;
+            let places = grid(order.len(), area, group.size, self.footer);
+            for (number, (page, place)) in order.iter().zip(&places).enumerate() {
+                let zoom = place.size.w / group.size.w;
+                for (item, slot) in *page {
+                    let corner = place.loc + slot.loc.upscale(zoom);
+                    let place = Rectangle::new(corner, slot.size.upscale(zoom));
+                    windows.push((item.clone(), place, slot.size.w));
+                    numbers.push((group.monitor, number));
+                }
+            }
+            self.places.push((group.monitor, group.area, places));
+        }
+        self.follow(windows.into_iter(), now);
         for (cell, number) in self.cells.iter_mut().zip(numbers) {
             cell.page = number;
         }
@@ -336,9 +440,10 @@ impl<T: PartialEq + Clone> Overview<T> {
         }
     }
 
-    fn follow(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
+    /// Send windows to these places. The last number is how wide each is normally.
+    fn follow(&mut self, windows: impl Iterator<Item = (T, Rect, f64)>, now: Duration) {
         let mut before = std::mem::take(&mut self.cells);
-        for (item, to) in windows {
+        for (item, to, full) in windows {
             let known = before.iter().position(|cell| cell.item == item);
             let mut cell = match known {
                 Some(index) => before.swap_remove(index),
@@ -348,9 +453,11 @@ impl<T: PartialEq + Clone> Overview<T> {
                     to,
                     start: now,
                     dismissed: None,
-                    page: 0,
+                    page: (0, 0),
+                    full,
                 },
             };
+            cell.full = full;
             if cell.dismissed.is_none() {
                 cell.send_to(to, self.timing, now);
             }
@@ -359,7 +466,8 @@ impl<T: PartialEq + Clone> Overview<T> {
     }
 
     /// Every window and where it is now, topmost first.
-    pub fn placed(&self, now: Duration) -> Vec<(&T, Rect)> {
+    pub fn placed(&self, now: Duration) -> Vec<Shown<'_, T>> {
+        let shade = self.shade(now);
         let mut placed: Vec<_> = self
             .cells
             .iter()
@@ -367,13 +475,19 @@ impl<T: PartialEq + Clone> Overview<T> {
                 let held = self.press.as_ref();
                 let held = held.and_then(|press| press.place(cell, self.timing, now));
                 let place = held.unwrap_or_else(|| cell.at(self.timing, now));
-                (held.is_none(), &cell.item, place)
+                let shown = Shown {
+                    item: &cell.item,
+                    place,
+                    zoom: place.size.w / cell.full.max(1.0),
+                    // These have nowhere to come from.
+                    alpha: if self.is_guest(cell) { shade } else { 1.0 },
+                };
+                (held.is_none(), shown)
             })
             .collect();
         // Those that are moved go over the others.
-        placed.sort_by_key(|(resting, ..)| *resting);
-        let placed = placed.into_iter();
-        placed.map(|(_, item, place)| (item, place)).collect()
+        placed.sort_by_key(|(resting, _)| *resting);
+        placed.into_iter().map(|(_, shown)| shown).collect()
     }
 
     /// How wide a window is once it has got to its place.
@@ -385,8 +499,8 @@ impl<T: PartialEq + Clone> Overview<T> {
     fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
         self.placed(now)
             .into_iter()
-            .find(|(_, place)| place.contains(point))
-            .map(|(item, _)| item.clone())
+            .find(|shown| shown.place.contains(point))
+            .map(|shown| shown.item.clone())
     }
 
     /// A finger or mouse button went down.
@@ -433,8 +547,18 @@ impl<T: PartialEq + Clone> Overview<T> {
         }
         if let Some(lifted) = &mut press.lifted {
             lifted.by = moved;
-            if let Some(over) = self.places.iter().position(|p| p.contains(point)) {
-                lifted.to = over;
+            let mut areas = self.places.iter();
+            if let Some((monitor, _, places)) = areas.find(|(_, area, _)| area.contains(point)) {
+                if let Some(over) = places.iter().position(|p| p.contains(point)) {
+                    lifted.to = (*monitor, over);
+                } else if lifted.to.0 != *monitor {
+                    // At the end, unless it is back where it came from.
+                    lifted.to = if lifted.from.0 == *monitor {
+                        lifted.from
+                    } else {
+                        (*monitor, places.len())
+                    };
+                }
             }
         } else if press.moved {
             // There is nothing to do below, so it resists.
@@ -447,13 +571,18 @@ impl<T: PartialEq + Clone> Overview<T> {
     pub fn release(&mut self, holder: Holder, now: Duration) -> Option<Outcome<T>> {
         let press = self.press.take_if(|press| press.holder == holder)?;
         if !press.moved {
-            return Some(Outcome::Leave(press.item));
+            let mut zones = self.zones();
+            let zone = zones.find(|(_, area, _)| area.contains(press.began));
+            return Some(match (press.item, zone) {
+                (None, Some((monitor, ..))) => Outcome::Visit(monitor),
+                (item, _) => Outcome::Leave(item),
+            });
         }
         let height = self.let_go(&press, now);
         match press.item {
             Some(item) if press.lifted.is_some() => {
-                let to = press.lifted.map_or(0, |lifted| lifted.to);
-                Some(Outcome::Move(item, to))
+                let (monitor, index) = press.lifted.map_or((0, 0), |lifted| lifted.to);
+                Some(Outcome::Move(item, monitor, index))
             }
             Some(item) if press.pulled > height * CLOSE_FRACTION => {
                 self.dismiss(&item, now);
@@ -505,24 +634,27 @@ impl<T: PartialEq + Clone> Default for Overview<T> {
     }
 }
 
-/// Rows of places with the shape of `area`, as large as fits, for `count` screenfuls. Each has
-/// at least `footer` of room below it.
-fn grid(count: usize, area: Rect, footer: f64) -> Vec<Rect> {
+/// Rows of places with the shape of a `screen`, as large as fits, for `count` screenfuls. Each
+/// has at least `footer` of room below it.
+fn grid(count: usize, area: Rect, screen: Size<f64, Logical>, footer: f64) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
     let Size { w, h, .. } = area.size;
     let margin = w * MARGIN;
     let below = margin.max(footer);
     let fit = |columns: usize| {
         let rows = count.div_ceil(columns);
         let (columns, rows) = (columns as f64, rows as f64);
-        let across = (w - margin * (columns + 1.0)) / columns / w;
-        let down = (h - margin - below * rows) / rows / h;
+        let across = (w - margin * (columns + 1.0)) / columns / screen.w;
+        let down = (h - margin - below * rows) / rows / screen.h;
         across.min(down).clamp(0.01, MAX_ZOOM)
     };
     let columns = (1..=count)
         // With equal sizes, prefer a wide row.
         .max_by(|a, b| fit(*a).total_cmp(&fit(*b)))
         .unwrap_or(1);
-    let size = area.size.upscale(fit(columns));
+    let size = screen.upscale(fit(columns));
     let rows = count.div_ceil(columns);
     let total = |n: usize, one: f64, gap: f64| n as f64 * one + (n - 1) as f64 * gap;
     // Rows look centred if what is below the last one counts, but only the part beyond the
@@ -560,6 +692,17 @@ mod tests {
         rect(0.0, 40.0, 1000.0, 600.0)
     }
 
+    /// As the only screen.
+    fn alone(pages: &[Vec<(u32, Rect)>]) -> [Group<u32>; 1] {
+        [Group {
+            monitor: 0,
+            pages: pages.to_vec(),
+            size: area().size,
+            area: area(),
+            header: 0.0,
+        }]
+    }
+
     /// Three screenfuls, where the second one has two windows.
     fn pages() -> Vec<Vec<(u32, Rect)>> {
         let whole = rect(0.0, 0.0, 1000.0, 600.0);
@@ -579,13 +722,13 @@ mod tests {
         let mut overview = Overview::new();
         overview.timing.duration = MOVE_TIME;
         overview.open(strip(), T0);
-        overview.arrange(&pages(), area(), T0);
+        overview.arrange(&alone(&pages()), T0);
         overview
     }
 
     fn place(overview: &Overview<u32>, item: u32, now: Duration) -> Rect {
         let placed = overview.placed(now);
-        placed.iter().find(|(i, _)| **i == item).unwrap().1
+        placed.iter().find(|s| *s.item == item).unwrap().place
     }
 
     fn centre(place: Rect) -> Point<f64, Logical> {
@@ -595,7 +738,7 @@ mod tests {
     #[test]
     fn grid_fits_the_screen_without_overlap() {
         for count in 1..30 {
-            let places = grid(count, area(), 0.0);
+            let places = grid(count, area(), area().size, 0.0);
             assert_eq!(places.len(), count);
             for (index, place) in places.iter().enumerate() {
                 assert!(area().contains_rect(*place), "{count}: {place:?}");
@@ -606,11 +749,11 @@ mod tests {
             }
         }
         // A last row that is not full is centred.
-        let places = grid(3, area(), 0.0);
+        let places = grid(3, area(), area().size, 0.0);
         assert_eq!(centre(places[2]).x, 500.0);
         // There is room for names below each row.
         for count in 1..30 {
-            let places = grid(count, area(), 60.0);
+            let places = grid(count, area(), area().size, 60.0);
             for (index, place) in places.iter().enumerate() {
                 let mut whole = *place;
                 whole.size.h += 60.0;
@@ -625,7 +768,7 @@ mod tests {
         let mut overview = open();
         assert_eq!(place(&overview, 0, T0), rect(0.0, 40.0, 1000.0, 600.0));
         assert!(overview.is_moving());
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         assert!(!overview.is_moving());
         let (left, right) = (place(&overview, 1, LATER), place(&overview, 2, LATER));
         assert_eq!(left.loc.y, right.loc.y);
@@ -634,7 +777,7 @@ mod tests {
         overview.leave(strip(), LATER);
         assert!(!overview.is_open() && overview.is_showing());
         assert_eq!(place(&overview, 1, LATER), left);
-        overview.arrange(&pages(), area(), LATER + MOVE_TIME);
+        overview.arrange(&alone(&pages()), LATER + MOVE_TIME);
         assert!(!overview.is_showing());
     }
 
@@ -664,21 +807,21 @@ mod tests {
         // It goes on from there, out of sight.
         assert_eq!(place(&overview, 3, LATER).loc.y, before.loc.y - 100.0);
         let gone = LATER + MOVE_TIME;
-        overview.arrange(&pages(), area(), gone);
+        overview.arrange(&alone(&pages()), gone);
         assert!(place(&overview, 3, gone).loc.y < -before.size.h);
 
         // The app did not close.
         let back = LATER + CLOSE_TIME;
-        overview.arrange(&pages(), area(), back);
+        overview.arrange(&alone(&pages()), back);
         assert_eq!(place(&overview, 3, back + MOVE_TIME), before);
 
         let mut pages = pages();
         let first = place(&overview, 0, back);
         pages.pop();
-        overview.arrange(&pages, area(), back);
+        overview.arrange(&alone(&pages), back);
         assert_eq!(place(&overview, 0, back), first);
         assert_ne!(place(&overview, 0, back + MOVE_TIME), first);
-        overview.arrange(&[], area(), back);
+        overview.arrange(&alone(&[]), back);
         assert!(!overview.is_showing());
     }
 
@@ -700,13 +843,16 @@ mod tests {
     #[test]
     fn dragging_a_window_moves_its_screenful() {
         let mut overview = open();
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         let home = |item| place(&open(), item, LATER);
         let at = centre(home(2));
         overview.press(MOUSE, at, LATER);
         overview.drag(MOUSE, at - Point::from((20.0, 0.0)), LATER);
         // Both windows of the screenful come along, over the others.
-        let held: Vec<_> = overview.placed(LATER)[..2].iter().map(|p| *p.0).collect();
+        let held: Vec<_> = overview.placed(LATER)[..2]
+            .iter()
+            .map(|s| *s.item)
+            .collect();
         assert_eq!(held, [1, 2]);
         let x = place(&overview, 1, LATER).loc.x;
         assert!((x - (home(1).loc.x - 20.0)).abs() < 1e-6);
@@ -714,35 +860,38 @@ mod tests {
 
         // The others make room before it is let go.
         overview.drag(MOUSE, centre(home(0)), LATER);
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         let settled = LATER + MOVE_TIME;
-        overview.arrange(&pages(), area(), settled);
+        overview.arrange(&alone(&pages()), settled);
         assert!(!overview.is_moving());
         let second = place(&overview, 0, settled);
         assert!(second.loc.x > home(0).loc.x + home(0).size.w);
         assert!(place(&overview, 1, settled).size.w > home(1).size.w);
         // In between nothing changes.
         overview.drag(MOUSE, (1.0, 41.0).into(), settled);
-        assert_eq!(overview.release(MOUSE, settled), Some(Outcome::Move(2, 0)));
+        assert_eq!(
+            overview.release(MOUSE, settled),
+            Some(Outcome::Move(2, 0, 0))
+        );
 
         // It goes on from the finger, and the others are in place already.
         let new = ordered([1, 0, 2]);
-        overview.arrange(&new, area(), settled);
+        overview.arrange(&alone(&new), settled);
         assert_eq!(place(&overview, 0, settled), second);
         assert!(place(&overview, 1, settled).loc.x < 0.0);
         let end = settled + MOVE_TIME;
-        overview.arrange(&new, area(), end);
+        overview.arrange(&alone(&new), end);
         assert_eq!(place(&overview, 1, end).loc, home(0).loc);
     }
 
     #[test]
     fn holding_a_window_lets_it_move_up() {
         let mut overview = open();
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         let (top, bottom) = (place(&overview, 0, LATER), place(&overview, 3, LATER));
         overview.press(MOUSE, centre(bottom), LATER);
         overview.hold(MOUSE, LATER + HOLD_TIME / 2);
-        assert_eq!(overview.placed(LATER)[0], (&3, bottom));
+        assert_eq!(overview.placed(LATER)[0].place, bottom);
         assert!(!overview.is_moving());
 
         let held = LATER + HOLD_TIME;
@@ -750,27 +899,27 @@ mod tests {
         assert!(overview.is_moving());
         assert!(place(&overview, 3, held + MOVE_TIME).size.w > bottom.size.w);
         overview.drag(MOUSE, centre(top), held);
-        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 0)));
+        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 0, 0)));
 
         // Held and let go without moving, it stays, and is not picked.
         let mut overview = open();
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         overview.press(MOUSE, centre(bottom), LATER);
         overview.hold(MOUSE, held);
-        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 2)));
+        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 0, 2)));
     }
 
     #[test]
     fn a_window_that_was_picked_up_goes_back_if_something_else_happens() {
         let mut overview = open();
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         let home = place(&overview, 0, LATER);
         overview.press(MOUSE, centre(home), LATER);
         overview.drag(MOUSE, centre(place(&overview, 3, LATER)), LATER);
-        overview.arrange(&pages(), area(), LATER);
+        overview.arrange(&alone(&pages()), LATER);
         overview.cancel(MOUSE, LATER);
-        overview.arrange(&pages(), area(), LATER);
-        overview.arrange(&pages(), area(), LATER + MOVE_TIME);
+        overview.arrange(&alone(&pages()), LATER);
+        overview.arrange(&alone(&pages()), LATER + MOVE_TIME);
         assert_eq!(place(&overview, 0, LATER + MOVE_TIME), home);
 
         // The window closes while it is held.
@@ -780,7 +929,96 @@ mod tests {
             centre(home) + Point::from((50.0, 0.0)),
             LATER + MOVE_TIME,
         );
-        overview.arrange(&pages()[1..], area(), LATER + MOVE_TIME);
+        overview.arrange(&alone(&pages()[1..]), LATER + MOVE_TIME);
         assert_eq!(overview.release(MOUSE, LATER + MOVE_TIME), None);
+    }
+
+    /// The same with another screen on the right, which has windows 10 and up.
+    fn beside(own: &[Vec<(u32, Rect)>], other: u32) -> [Group<u32>; 2] {
+        let (left, zones) = divide(area(), &[Side::Right]);
+        let size = Size::from((2000.0, 1000.0));
+        let page = |n| vec![(10 + n, Rectangle::from_size(size))];
+        [
+            Group {
+                area: left,
+                ..alone(own)[0].clone()
+            },
+            Group {
+                monitor: 1,
+                pages: (0..other).map(page).collect(),
+                size,
+                area: zones[0],
+                header: 20.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn other_screens_get_a_part_at_their_side() {
+        for sides in [
+            vec![Side::Right],
+            vec![Side::Left, Side::Right],
+            vec![Side::Above, Side::Above, Side::Below],
+        ] {
+            let (rest, zones) = divide(area(), &sides);
+            assert_eq!(zones.len(), sides.len());
+            for (index, zone) in zones.iter().enumerate() {
+                assert!(area().contains_rect(*zone) && !zone.overlaps(rest));
+                assert!(zones[..index].iter().all(|other| !other.overlaps(*zone)));
+            }
+        }
+        let mut overview = open();
+        let groups = beside(&pages(), 2);
+        overview.arrange(&groups, LATER);
+        let end = LATER + MOVE_TIME;
+        overview.arrange(&groups, end);
+        for (item, group) in [(0, 0), (3, 0), (10, 1), (11, 1)] {
+            assert!(groups[group]
+                .area
+                .contains_rect(place(&overview, item, end)));
+        }
+        let shown = overview.placed(end);
+        let other = shown.iter().find(|s| *s.item == 10).unwrap();
+        assert!((other.zoom - other.place.size.w / 2000.0).abs() < 1e-9);
+
+        // Those of the other screen fade when it closes, and do not hold that up.
+        overview.leave(strip(), end);
+        overview.arrange(&groups, end + MOVE_TIME / 2);
+        let shown = overview.placed(end + MOVE_TIME / 2);
+        assert!(shown.iter().find(|s| *s.item == 10).unwrap().alpha < 1.0);
+        overview.arrange(&groups, end + MOVE_TIME);
+        assert!(!overview.is_showing());
+    }
+
+    #[test]
+    fn windows_can_be_dragged_to_another_screen_and_back() {
+        let mut overview = open();
+        let groups = beside(&pages(), 0);
+        overview.arrange(&groups, LATER);
+        let now = LATER + MOVE_TIME;
+        let zone = groups[1].area;
+        let start = centre(place(&overview, 0, now));
+        overview.press(MOUSE, start, now);
+        overview.drag(MOUSE, centre(zone), now);
+        assert_eq!(overview.zones().collect::<Vec<_>>(), [(1, zone, true)]);
+        // Back again, it goes where it was.
+        overview.arrange(&groups, now);
+        overview.drag(MOUSE, (1.0, 41.0).into(), now);
+        assert_eq!(overview.zones().collect::<Vec<_>>(), [(1, zone, false)]);
+        overview.drag(MOUSE, centre(zone), now);
+        let moved = Some(Outcome::Move(0, 1, 0));
+        assert_eq!(overview.release(MOUSE, now), moved);
+
+        // The only window on this screen went over, so there is just the part at the side.
+        let groups = beside(&[], 1);
+        overview.arrange(&groups, now);
+        let later = now + MOVE_TIME;
+        overview.arrange(&groups, later);
+        assert!(overview.is_open());
+        let over = place(&overview, 10, later);
+        overview.press(MOUSE, centre(over), later);
+        overview.drag(MOUSE, (300.0, 300.0).into(), later);
+        let back = Some(Outcome::Move(10, 0, 0));
+        assert_eq!(overview.release(MOUSE, later), back);
     }
 }

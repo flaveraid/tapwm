@@ -26,6 +26,6 @@ to the text cursor, where you can also tap them. Add it to the startup list. It 
 you type on a physical keyboard and on the on-screen one, but nothing while the screen is
 locked. In apps without such text fields, the keys go straight to the app.
 
-So far this has only been tried with pinyin, in a terminal and simple GTK text fields, and
-not on a tablet yet. If you [limit what programs may do](limits.md), `fcitx5` has to be in the
-list, and the startup list has to say `fcitx5` without `-d`.
+So far this has only been tried with pinyin, on a Surface and in tests with a terminal and
+simple GTK text fields. If you [limit what programs may do](limits.md), `fcitx5` has to be in
+the list, and the startup list has to say `fcitx5` without `-d`.

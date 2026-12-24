@@ -1,5 +1,5 @@
 //! Picture-in-picture: small windows, mostly with a video, that stay in a corner of the
-//! screen and on top of all others while those come and go.
+//! screen and on top of all others while those come and go. Each screen has its own.
 //!
 //! Apps say that a window is one with a protocol of its own, see `pip_shell`.
 
@@ -25,6 +25,7 @@ use crate::{
     floating::is_on_handle,
     input::Holder,
     layers::{has_content, ABOVE},
+    monitors::MonitorId,
     pip_shell::protocol::xx_pip_v1::XxPipV1,
     state::App,
 };
@@ -160,7 +161,7 @@ fn fit(size: Size<i32, Logical>, most: Size<i32, Logical>) -> Size<i32, Logical>
 }
 
 #[derive(Debug)]
-struct Pip {
+pub struct Pip {
     role: XxPipV1,
     xdg: XdgSurface,
     surface: WlSurface,
@@ -290,6 +291,21 @@ impl Pips {
         self.closing.iter().any(|c| c.surface == *surface)
     }
 
+    /// Note that an app has seen the size with this serial. Returns false if it was never
+    /// sent.
+    fn acknowledged(&mut self, surface: &WlSurface, serial: Serial) -> bool {
+        let Some(pip) = self.get_mut(surface) else {
+            return true;
+        };
+        let Some(index) = pip.sent.iter().position(|(sent, _)| *sent == serial) else {
+            // It was hidden or closed in the meantime.
+            return pip.closed || pip.opened.is_none();
+        };
+        pip.seen = Some(pip.sent[index].1);
+        pip.sent.drain(..=index);
+        true
+    }
+
     /// The first corner without one, starting at the usual one.
     fn free_corner(&self) -> Corner {
         let taken = |corner| {
@@ -304,13 +320,76 @@ impl Pips {
 }
 
 impl App {
+    /// Those of every screen.
+    fn all_pips(&self) -> impl Iterator<Item = (MonitorId, &Pip)> {
+        let parked = self
+            .parked
+            .iter()
+            .map(|monitor| (monitor.id, &monitor.pips));
+        let screens = std::iter::once((self.here, &self.pips)).chain(parked);
+        screens.flat_map(|(id, pips)| pips.pips.iter().map(move |pip| (id, pip)))
+    }
+
     pub fn is_pip(&self, surface: &WlSurface) -> bool {
-        self.pips.get(surface).is_some()
+        self.monitor_of_pip(surface).is_some()
+    }
+
+    pub fn monitor_of_pip(&self, surface: &WlSurface) -> Option<MonitorId> {
+        let mut pips = self.all_pips();
+        pips.find(|(_, pip)| pip.surface == *surface)
+            .map(|(id, _)| id)
     }
 
     pub fn pip_surface(&self, role: &XxPipV1) -> Option<&WlSurface> {
-        let mut pips = self.pips.pips.iter();
-        pips.find(|pip| pip.role == *role).map(|pip| &pip.surface)
+        let mut pips = self.all_pips();
+        pips.find(|(_, pip)| pip.role == *role)
+            .map(|(_, pip)| &pip.surface)
+    }
+
+    /// Do something on the screen that has this one. Returns `None` if there is none.
+    fn where_pip_is<O>(
+        &mut self,
+        surface: &WlSurface,
+        what: impl FnOnce(&mut Self) -> O,
+    ) -> Option<O> {
+        self.on(self.monitor_of_pip(surface)?, what)
+    }
+
+    /// Take one off this screen, for another one.
+    pub fn take_pip(&mut self, surface: &WlSurface) -> Option<Pip> {
+        let index = self.pips.pips.iter().position(|p| p.surface == *surface)?;
+        self.pips.drag.take_if(|drag| drag.surface == *surface);
+        self.pips.focused.take_if(|(focused, _)| focused == surface);
+        let pip = self.pips.pips.remove(index);
+        if let (Some(output), true) = (&self.output, surface.alive()) {
+            with_surfaces_surface_tree(surface, |surface, _| output.leave(surface));
+        }
+        self.needs_redraw = true;
+        Some(pip)
+    }
+
+    /// Take all of them off this screen.
+    pub fn take_pips(&mut self) -> Vec<Pip> {
+        let surfaces = self.pips.pips.iter().map(|pip| pip.surface.clone());
+        let surfaces: Vec<_> = surfaces.collect();
+        surfaces.iter().filter_map(|s| self.take_pip(s)).collect()
+    }
+
+    /// Put some from another screen on this one, in corners that are free if possible.
+    pub fn put_pips(&mut self, pips: Vec<Pip>) {
+        for mut pip in pips {
+            pip.corner = self.pips.free_corner();
+            pip.away = Point::default();
+            if let (Some(output), true) = (&self.output, pip.surface.alive()) {
+                with_surfaces_surface_tree(&pip.surface, |surface, states| {
+                    output.enter(surface);
+                    self.send_scale(states);
+                });
+            }
+            self.pips.pips.push(pip);
+        }
+        self.pips.area = self.usable;
+        self.needs_redraw = true;
     }
 
     pub fn new_pip(&mut self, role: XxPipV1, xdg: XdgSurface, surface: WlSurface) {
@@ -336,36 +415,39 @@ impl App {
     }
 
     pub fn name_pip(&mut self, role: &XxPipV1, app_id: String) {
-        let mut pips = self.pips.pips.iter_mut();
-        if let Some(pip) = pips.find(|pip| pip.role == *role) {
-            pip.app_id = app_id;
-        }
+        let Some(surface) = self.pip_surface(role).cloned() else {
+            return;
+        };
+        self.where_pip_is(&surface, |app| {
+            if let Some(pip) = app.pips.get_mut(&surface) {
+                pip.app_id = app_id;
+            }
+        });
     }
 
     /// The app took it away.
     pub fn remove_pip(&mut self, role: &XxPipV1) {
         if let Some(surface) = self.pip_surface(role).cloned() {
-            self.hide_pip(&surface);
-            self.pips.pips.retain(|pip| pip.role != *role);
+            self.where_pip_is(&surface, |app| {
+                app.hide_pip(&surface);
+                app.pips.pips.retain(|pip| pip.role != *role);
+            });
         }
     }
 
     /// Returns false if this was never sent.
     pub fn pip_acknowledged(&mut self, surface: &WlSurface, serial: Serial) -> bool {
-        let Some(pip) = self.pips.get_mut(surface) else {
-            return true;
-        };
-        let Some(index) = pip.sent.iter().position(|(sent, _)| *sent == serial) else {
-            // It was hidden or closed in the meantime.
-            return pip.closed || pip.opened.is_none();
-        };
-        pip.seen = Some(pip.sent[index].1);
-        pip.sent.drain(..=index);
-        true
+        let known = self.where_pip_is(surface, |app| app.pips.acknowledged(surface, serial));
+        known.unwrap_or(true)
     }
 
     /// Something was drawn. Returns false if it is not part of a picture-in-picture window.
     pub fn commit_pip(&mut self, root: &WlSurface) -> bool {
+        let is_one = self.where_pip_is(root, |app| app.commit_pip_here(root));
+        is_one == Some(true)
+    }
+
+    fn commit_pip_here(&mut self, root: &WlSurface) -> bool {
         let bounds = room(self.usable.size);
         let (corner, now) = (self.pips.free_corner(), self.now());
         let Some(pip) = self.pips.get_mut(root) else {
@@ -594,17 +676,19 @@ impl App {
         let Some(surface) = self.pip_surface(role).cloned() else {
             return;
         };
-        let Some(place) = self.place_of_pip(&surface) else {
-            return;
-        };
-        if self.pips.drag.is_some() || self.lock.is_locked() {
-            return;
-        }
-        if let Some(drag) = self.take_app_drag(&surface, serial) {
-            let holding = holding(drag.start, place);
-            self.start_pip_drag(drag.holder, surface, holding, drag.start);
-            self.drag_pip(drag.holder, drag.pos);
-        }
+        self.where_pip_is(&surface, |app| {
+            let Some(place) = app.place_of_pip(&surface) else {
+                return;
+            };
+            if app.pips.drag.is_some() || app.lock.is_locked() {
+                return;
+            }
+            if let Some(drag) = app.take_app_drag(&surface, serial) {
+                let holding = holding(drag.start, place);
+                app.start_pip_drag(drag.holder, surface.clone(), holding, drag.start);
+                app.drag_pip(drag.holder, drag.pos);
+            }
+        });
     }
 
     /// Returns false if this is not what holds one.
@@ -693,7 +777,7 @@ impl App {
     /// Note what was touched. A picture-in-picture window has the keyboard from then on,
     /// until something else is touched or comes to the front.
     pub fn focus_touched_pip(&mut self, root: &WlSurface) {
-        if !self.is_pip(root) {
+        if self.pips.get(root).is_none() {
             self.pips.focused = None;
             return;
         }

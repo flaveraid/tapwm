@@ -39,7 +39,7 @@ const MIN_SHARE: f64 = 0.2;
 
 /// One screenful: a single window, or two side by side.
 #[derive(Debug)]
-struct Page<T> {
+pub struct Page<T> {
     windows: Vec<T>,
     /// Which of the windows has focus.
     active: usize,
@@ -48,7 +48,7 @@ struct Page<T> {
 }
 
 impl<T> Page<T> {
-    fn single(item: T) -> Self {
+    pub fn single(item: T) -> Self {
         Self {
             windows: vec![item],
             active: 0,
@@ -58,6 +58,10 @@ impl<T> Page<T> {
 
     fn is_split(&self) -> bool {
         self.windows.len() == 2
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = &T> {
+        self.windows.iter()
     }
 }
 
@@ -287,6 +291,58 @@ impl<T: PartialEq + Clone> Strip<T> {
             focus => focus,
         };
         self.jump();
+    }
+
+    /// Whether another window is on the same page.
+    pub fn shares_page(&self, item: &T) -> bool {
+        self.find(item)
+            .is_some_and(|(index, _)| self.pages[index].is_split())
+    }
+
+    /// The position for a new page.
+    pub fn next_page(&self) -> usize {
+        self.pages.len().min(self.focus + 1)
+    }
+
+    /// Take a page away to put it on another strip. The others close ranks.
+    pub fn take_page(&mut self, index: usize, now: Duration) -> Option<Page<T>> {
+        if index >= self.pages.len() {
+            return None;
+        }
+        self.stop_moving();
+        let page = self.pages.remove(index);
+        if index < self.focus {
+            self.pages_shifted(-1);
+        } else if index == self.focus {
+            // The one on the left comes in, or the one on the right if there is none.
+            if index > 0 {
+                self.focus -= 1;
+            } else if !self.is_dragging() {
+                self.view -= self.stride();
+            }
+            self.follow_focus(now);
+        }
+        Some(page)
+    }
+
+    /// Put a page at a position and go to it.
+    pub fn put_page(&mut self, page: Page<T>, index: usize, now: Duration) {
+        self.stop_moving();
+        let opening = page.windows.iter().map(|item| (item.clone(), now));
+        self.opening.extend(opening);
+        let index = index.min(self.pages.len());
+        let was_empty = self.pages.is_empty();
+        self.pages.insert(index, page);
+        if index <= self.focus && !was_empty {
+            self.pages_shifted(1);
+        }
+        self.focus = index;
+        self.follow_focus(now);
+    }
+
+    /// Put a page after all others.
+    pub fn append(&mut self, page: Page<T>) {
+        self.pages.push(page);
     }
 
     /// Be where the animation is going.

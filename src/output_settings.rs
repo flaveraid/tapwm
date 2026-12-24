@@ -1,10 +1,9 @@
-//! Lets programs see the screen's size, change its scale and turn it (the
+//! Lets programs see the size of each screen, change its scale and turn it (the
 //! wlr-output-management protocol).
 
 use std::sync::{Arc, Mutex};
 
 use smithay::{
-    output::Scale,
     reexports::{
         wayland_protocols_wlr::output_management::v1::server::{
             zwlr_output_configuration_head_v1::{
@@ -20,12 +19,13 @@ use smithay::{
             Resource, WEnum,
         },
     },
-    utils::{Physical, Size, Transform},
+    utils::{Logical, Physical, Point, Size, Transform},
 };
 use tracing::debug;
 
 use crate::{
     limits::{may, Feature},
+    monitors::{exact, MonitorId},
     state::App,
 };
 
@@ -38,11 +38,19 @@ struct Details {
     refresh: i32,
     scale: f64,
     transform: Transform,
+    corner: Point<i32, Logical>,
 }
 
 #[derive(Debug)]
 struct Listener {
     manager: ZwlrOutputManagerV1,
+    heads: Vec<Head>,
+}
+
+/// A screen as a program knows it.
+#[derive(Debug)]
+struct Head {
+    monitor: MonitorId,
     head: ZwlrOutputHeadV1,
     mode: ZwlrOutputModeV1,
 }
@@ -50,8 +58,8 @@ struct Listener {
 #[derive(Debug, Default)]
 pub struct OutputSettings {
     listeners: Vec<Listener>,
-    /// The screen as last announced.
-    announced: Option<Details>,
+    /// The screens as last announced.
+    announced: Vec<(MonitorId, Details)>,
     /// Goes up with every change, so that settings made for an older state can be
     /// refused.
     serial: u32,
@@ -66,10 +74,26 @@ impl OutputSettings {
 /// What a program wants to change.
 #[derive(Debug, Default)]
 struct Wanted {
-    scale: Option<f64>,
-    transform: Option<Transform>,
+    screens: Vec<(MonitorId, WantedScreen)>,
     /// It asked for something that tapwm cannot do.
     impossible: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct WantedScreen {
+    scale: Option<f64>,
+    transform: Option<Transform>,
+}
+
+impl Wanted {
+    fn screen(&mut self, monitor: MonitorId) -> &mut WantedScreen {
+        let known = self.screens.iter().position(|(id, _)| *id == monitor);
+        let index = known.unwrap_or_else(|| {
+            self.screens.push((monitor, WantedScreen::default()));
+            self.screens.len() - 1
+        });
+        &mut self.screens[index].1
+    }
 }
 
 #[derive(Debug)]
@@ -87,26 +111,54 @@ impl App {
             refresh: mode.refresh,
             scale: output.current_scale().fractional_scale(),
             transform: self.rotation.current(),
+            corner: output.current_location(),
         })
     }
 
     /// Run after every batch of events.
     pub fn update_output_settings(&mut self) {
-        let details = self.output_details();
-        if details == self.output_settings.announced {
+        let mut screens = Vec::new();
+        self.on_each(|app| screens.extend(app.output_details().map(|now| (app.here, now))));
+        if screens == self.output_settings.announced {
             return;
         }
-        self.output_settings.announced = details;
+        self.output_settings.announced = screens;
         self.output_settings.serial += 1;
-        let Some(details) = details else { return };
-        for listener in &self.output_settings.listeners {
-            send(listener, details);
-            listener.manager.done(self.output_settings.serial);
+        let mut listeners = std::mem::take(&mut self.output_settings.listeners);
+        for listener in &mut listeners {
+            self.announce_outputs(listener);
         }
+        self.output_settings.listeners = listeners;
+    }
+
+    /// Bring a program up to date with the screens.
+    fn announce_outputs(&self, listener: &mut Listener) {
+        let screens = &self.output_settings.announced;
+        listener.heads.retain(|head| {
+            let there = screens.iter().any(|(id, _)| *id == head.monitor);
+            if !there {
+                head.mode.finished();
+                head.head.finished();
+            }
+            there
+        });
+        for (monitor, details) in screens {
+            let known = listener.heads.iter().position(|h| h.monitor == *monitor);
+            let index = known.or_else(|| {
+                let head = self.announce_output(&listener.manager, *monitor)?;
+                listener.heads.push(head);
+                Some(listener.heads.len() - 1)
+            });
+            if let Some(index) = index {
+                send(&listener.heads[index], *details);
+            }
+        }
+        listener.manager.done(self.output_settings.serial);
     }
 
     /// Programs send all settings, also those that they leave as they are.
-    fn apply_output_settings(&mut self, scale: Option<f64>, transform: Option<Transform>) {
+    fn apply_output_settings(&mut self, wanted: WantedScreen) {
+        let WantedScreen { scale, transform } = wanted;
         let now = self.output_details();
         if let Some(scale) = scale.filter(|scale| now.is_some_and(|now| now.scale != *scale)) {
             self.set_scale(scale);
@@ -118,19 +170,13 @@ impl App {
 
     pub fn set_scale(&mut self, scale: f64) {
         let Some(output) = &self.output else { return };
-        let scale = if scale.fract() == 0.0 {
-            Scale::Integer(scale as i32)
-        } else {
-            Scale::Fractional(scale)
-        };
-        output.change_current_state(None, None, Some(scale), None);
+        output.change_current_state(None, None, Some(exact(scale)), None);
         self.output_resized();
         self.scale_changed();
     }
 
-    fn announce_output(&self, manager: &ZwlrOutputManagerV1) -> Option<Listener> {
-        let output = self.output.as_ref()?;
-        let details = self.output_details()?;
+    fn announce_output(&self, manager: &ZwlrOutputManagerV1, monitor: MonitorId) -> Option<Head> {
+        let output = self.output_of(monitor)?;
         let client = manager.client()?;
         let version = manager.version();
         let head = client
@@ -153,27 +199,24 @@ impl App {
         head.mode(&mode);
         mode.preferred();
         head.enabled(1);
-        head.position(0, 0);
         if version >= head::EVT_ADAPTIVE_SYNC_SINCE {
             head.adaptive_sync(head::AdaptiveSyncState::Disabled);
         }
-        let listener = Listener {
-            manager: manager.clone(),
+        Some(Head {
+            monitor,
             head,
             mode,
-        };
-        send(&listener, details);
-        manager.done(self.output_settings.serial);
-        Some(listener)
+        })
     }
 }
 
-fn send(listener: &Listener, details: Details) {
-    listener.mode.size(details.size.w, details.size.h);
-    listener.mode.refresh(details.refresh);
-    listener.head.current_mode(&listener.mode);
-    listener.head.scale(details.scale);
-    listener.head.transform(details.transform.into());
+fn send(to: &Head, details: Details) {
+    to.mode.size(details.size.w, details.size.h);
+    to.mode.refresh(details.refresh);
+    to.head.current_mode(&to.mode);
+    to.head.position(details.corner.x, details.corner.y);
+    to.head.scale(details.scale);
+    to.head.transform(details.transform.into());
 }
 
 impl GlobalDispatch<ZwlrOutputManagerV1, ()> for App {
@@ -187,8 +230,12 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for App {
     ) {
         let manager = data_init.init(resource, ());
         app.update_output_settings();
-        let listener = app.announce_output(&manager);
-        app.output_settings.listeners.extend(listener);
+        let mut listener = Listener {
+            manager,
+            heads: Vec::new(),
+        };
+        app.announce_outputs(&mut listener);
+        app.output_settings.listeners.push(listener);
     }
     fn can_view(client: Client, _data: &()) -> bool {
         may(&client, Feature::Display)
@@ -272,23 +319,32 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
             return;
         };
         match request {
-            configuration::Request::EnableHead { id, .. } => {
+            configuration::Request::EnableHead { id, head } => {
                 drop(wanted);
-                data_init.init(id, data.wanted.clone());
+                let mut listeners = app.output_settings.listeners.iter();
+                let monitor = listeners.find_map(|listener| {
+                    let known = listener.heads.iter().find(|known| known.head == head)?;
+                    Some(known.monitor)
+                });
+                data_init.init(id, (monitor, data.wanted.clone()));
             }
-            // Without its only screen, a tablet could not be used to undo that.
+            // Without its own screen, a tablet could not be used to undo that. Monitors are
+            // not turned off one by one yet.
             configuration::Request::DisableHead { .. } => wanted.impossible = true,
             configuration::Request::Test | configuration::Request::Apply => {
-                let (scale, transform) = (wanted.scale, wanted.transform);
+                let screens = wanted.screens.clone();
+                let mut scales = screens.iter().filter_map(|(_, screen)| screen.scale);
                 if data.serial != app.output_settings.serial {
                     resource.cancelled();
-                } else if wanted.impossible || scale.is_some_and(|s| !SCALES.contains(&s)) {
+                } else if wanted.impossible || scales.any(|s| !SCALES.contains(&s)) {
                     debug!(?wanted, "refused display settings");
                     resource.failed();
                 } else {
                     drop(wanted);
                     if let configuration::Request::Apply = request {
-                        app.apply_output_settings(scale, transform);
+                        for (monitor, wanted) in screens {
+                            app.on(monitor, |app| app.apply_output_settings(wanted));
+                        }
                     }
                     resource.succeeded();
                 }
@@ -298,33 +354,44 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for App {
     }
 }
 
-impl Dispatch<ZwlrOutputConfigurationHeadV1, Arc<Mutex<Wanted>>> for App {
+/// The screen, if it is still there, and what is wanted of all of them.
+type ConfigurationHead = (Option<MonitorId>, Arc<Mutex<Wanted>>);
+
+impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigurationHead> for App {
     fn request(
         app: &mut Self,
         _client: &Client,
         _resource: &ZwlrOutputConfigurationHeadV1,
         request: configuration_head::Request,
-        data: &Arc<Mutex<Wanted>>,
+        (monitor, wanted): &ConfigurationHead,
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        let Ok(mut wanted) = data.lock() else { return };
+        let (Some(monitor), Ok(mut wanted)) = (*monitor, wanted.lock()) else {
+            // The configuration is out of date, so it will be refused.
+            return;
+        };
         match request {
-            configuration_head::Request::SetScale { scale } => wanted.scale = Some(scale),
+            configuration_head::Request::SetScale { scale } => {
+                wanted.screen(monitor).scale = Some(scale);
+            }
             configuration_head::Request::SetTransform { transform } => {
                 let transform = transform.into_result().ok().map(Transform::from);
-                // Mirroring is not for tablets.
-                wanted.impossible |= !transform.is_some_and(|t| {
-                    !t.flipped() && (t == app.rotation.current() || app.can_rotate())
+                let possible = app.on(monitor, |app| {
+                    // The picture cannot be flipped.
+                    transform.is_some_and(|t| {
+                        !t.flipped() && (t == app.rotation.current() || app.can_rotate())
+                    })
                 });
-                wanted.transform = transform;
+                wanted.impossible |= possible != Some(true);
+                wanted.screen(monitor).transform = transform;
             }
             configuration_head::Request::SetCustomMode {
                 width,
                 height,
                 refresh,
             } => {
-                let now = app.output_details();
+                let now = app.on(monitor, |app| app.output_details()).flatten();
                 wanted.impossible |= !now.is_some_and(|now| {
                     now.size == Size::from((width, height))
                         && (refresh == 0 || refresh == now.refresh)
@@ -333,7 +400,7 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, Arc<Mutex<Wanted>>> for App {
             configuration_head::Request::SetAdaptiveSync { state } => {
                 wanted.impossible |= state != WEnum::Value(head::AdaptiveSyncState::Disabled);
             }
-            // There is one mode, and one screen that can only be in one place.
+            // Each has one mode, and its place comes from the settings of tapwm.
             _ => {}
         }
     }

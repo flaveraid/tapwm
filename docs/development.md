@@ -28,6 +28,7 @@
 | `src/lock.rs` | Locking the screen |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
+| `src/monitors.rs` | The screens: swapping between them, plugging in, mirroring, and moving windows |
 | `src/rotation.rs` | Turns the screen along with the tablet |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
@@ -45,10 +46,29 @@
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 
+### Several screens
+
+Most of the code deals with one screen at a time. What belongs to that one is directly in `App`,
+and the others wait in `App::parked`. `App::on(monitor, ...)` swaps the two to do something on
+another screen. Between events, it is always the turn of the screen in use.
+
+Places are measured from the corner of each screen. Only the mouse pointer has one place for all
+of them, measured from the corner of the tablet's screen.
+
 ## Tests
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
-simulated fingers. It needs no screen.
+simulated fingers and monitors. It needs no screen.
+
+## Measuring on a tablet
+
+`python3 tools/measure.py` measures the graphics memory, GPU, CPU and battery use of tapwm
+while it runs. Run it in a terminal on the tablet, unplugged. It takes about four minutes and
+tells you what to do. The battery figure is for the whole tablet, screen included, so it only
+says something about tapwm next to a run in another desktop with the same brightness and
+windows. After logging in, wait some minutes first, as desktops often look for updates then.
+The script only sees your own programs, not those of the system. It has been used on one
+tablet, a Surface Pro 7+.
 
 ## Unsafe code
 

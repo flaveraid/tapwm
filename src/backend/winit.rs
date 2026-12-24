@@ -22,7 +22,7 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     render::{self, PointerIn},
     state::{virtual_output, App},
@@ -31,6 +31,7 @@ use crate::{
 pub struct Winit {
     pub graphics: WinitGraphicsBackend<GlesRenderer>,
     pictures: Pictures<GlesTexture>,
+    pub canvases: Canvases<GlesTexture>,
     damage: OutputDamageTracker,
     /// The whole window has to be repainted, for example after a resize.
     repaint: bool,
@@ -63,6 +64,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Winit(Box::new(Winit {
         graphics,
         pictures: Pictures::default(),
+        canvases: Canvases::default(),
         damage,
         repaint: true,
     })));
@@ -93,6 +95,14 @@ fn advertise_dmabuf(
         .ok_or("the host has no GPU device")?;
     let formats = graphics.renderer().dmabuf_formats();
     let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats).build()?;
+    app.capture.offer_graphics_card(
+        node.dev_id(),
+        graphics
+            .renderer()
+            .egl_context()
+            .dmabuf_render_formats()
+            .iter(),
+    );
     app.dmabuf_state
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
     Ok(())
@@ -116,6 +126,11 @@ impl Winit {
     ) -> Result<Vec<u8>, Box<dyn Error>> {
         let renderer = self.graphics.renderer();
         capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let renderer = self.graphics.renderer();
+        capture::record(app, renderer, &mut self.pictures, &mut self.canvases, shot)
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
@@ -147,7 +162,7 @@ impl Winit {
                 warn!(%err, "could not show the frame");
             }
         }
-        app.wait_one_frame();
+        app.wait_one_frame(app.here);
         Ok(true)
     }
 }

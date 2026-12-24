@@ -1,6 +1,6 @@
 //! Turns the current state into a list of things to draw.
 
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex};
 
 use smithay::{
     backend::{
@@ -11,7 +11,7 @@ use smithay::{
                 solid::{SolidColorBuffer, SolidColorRenderElement},
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
-                utils::{CropRenderElement, RescaleRenderElement},
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
                 AsRenderElements, Id, Kind as ElementKind,
             },
             utils::CommitCounter,
@@ -30,8 +30,10 @@ use crate::{
     animation::{Kind, Pose},
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
-    labels,
+    labels::{self, Named},
     layers::{ABOVE, BELOW},
+    monitors::MonitorId,
+    overview::Group,
     panels::Look,
     state::App,
 };
@@ -49,6 +51,44 @@ render_elements! {
         RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     >,
     Handle = SolidColorRenderElement,
+}
+
+/// Anything that a monitor shows which mirrors the tablet.
+pub type Mirrored<R> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<Drawable<R>>>>;
+
+/// Fit what is on this screen into the middle of one of size `to`.
+pub fn mirror<R>(app: &App, elements: Vec<Drawable<R>>, to: Size<i32, Physical>) -> Vec<Mirrored<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some((output, mode)) = app
+        .output
+        .as_ref()
+        .and_then(|output| Some((output, output.current_mode()?)))
+    else {
+        return Vec::new();
+    };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    // The tablet may be turned.
+    let from = output.current_transform().transform_size(mode.size);
+    let place = fit(from, to);
+    let zoom = f64::from(place.size.w) / f64::from(from.w.max(1));
+    let fitted = elements.into_iter().filter_map(|element| {
+        let element = RescaleRenderElement::from_element(element, Point::default(), zoom);
+        let element = RelocateRenderElement::from_element(element, place.loc, Relocate::Relative);
+        CropRenderElement::from_element(element, scale, place)
+    });
+    fitted.collect()
+}
+
+/// The largest place in the middle of `to` with the shape of `from`.
+fn fit(from: Size<i32, Physical>, to: Size<i32, Physical>) -> Rectangle<i32, Physical> {
+    let ratio = |to: i32, from: i32| f64::from(to) / f64::from(from.max(1));
+    let zoom = ratio(to.w, from.w).min(ratio(to.h, from.h));
+    let size = from.to_f64().upscale(zoom).to_i32_round();
+    let corner = (to - size).downscale(2).to_point();
+    Rectangle::new(corner, size)
 }
 
 /// What to do with the mouse pointer.
@@ -106,7 +146,7 @@ where
             let origin = origin.to_f64().to_physical_precise_round(scale);
             elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
         }
-        if let Some(surface) = app.lock.surface() {
+        if let Some(surface) = app.lock_screen.surface() {
             elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
                 renderer,
                 surface,
@@ -382,13 +422,30 @@ const FRAME: f64 = 3.0;
 pub struct OverviewParts {
     shade: Id,
     frame: [Id; 4],
+    /// The backgrounds of other screens, and the frames around them.
+    zones: HashMap<MonitorId, (Id, [Id; 4])>,
+}
+
+fn new_ids() -> [Id; 4] {
+    std::array::from_fn(|_| Id::new())
+}
+
+impl OverviewParts {
+    /// Have what is needed to draw these.
+    pub fn prepare(&mut self, groups: &[Group<Window>]) {
+        for group in groups.iter().skip(1) {
+            let new = || (Id::new(), new_ids());
+            self.zones.entry(group.monitor).or_insert_with(new);
+        }
+    }
 }
 
 impl Default for OverviewParts {
     fn default() -> Self {
         Self {
             shade: Id::new(),
-            frame: std::array::from_fn(|_| Id::new()),
+            frame: new_ids(),
+            zones: HashMap::new(),
         }
     }
 }
@@ -574,33 +631,74 @@ where
     let now = app.now();
     let shade = app.overview.shade(now) as f32;
     let focused = app.focused_window();
-    for (window, place) in app.overview.placed(now) {
+    for shown in app.overview.placed(now) {
+        let (window, place) = (shown.item, shown.place);
         if focused == Some(window) {
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
         }
-        if let Some(label) = app.labels.get(window) {
-            let x = place.loc.x + (place.size.w - f64::from(label.size.w)) / 2.0;
-            let corner = Point::<f64, Logical>::from((x, place.loc.y + place.size.h + labels::GAP));
-            let label = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
-                &label.buffer,
-                Some(shade),
-                None,
-                None,
-                ElementKind::Unspecified,
-            );
-            elements.extend(label.ok().map(Drawable::Pointer));
-        }
-        let full = app.window_width(window).unwrap_or(place.size.w);
+        let below = place.loc.y + place.size.h + labels::GAP;
+        let named = Named::Window(window.clone());
+        name(
+            app,
+            renderer,
+            &named,
+            (place, below),
+            shade,
+            scale,
+            elements,
+        );
         let mut pose = Pose::NORMAL;
-        pose.zoom = place.size.w / full.max(1.0);
+        pose.zoom = shown.zoom;
+        pose.alpha = shown.alpha as f32;
         small_window(renderer, window, place, pose, scale, elements);
+    }
+    for (monitor, place, wanted) in app.overview.zones() {
+        let top = place.loc.y + labels::GAP;
+        let named = Named::Monitor(monitor);
+        name(app, renderer, &named, (place, top), shade, scale, elements);
+        let Some((background, ids)) = app.overview_parts.zones.get(&monitor) else {
+            continue;
+        };
+        let (width, light) = if wanted { (FRAME, 0.25) } else { (1.0, 0.1) };
+        let color = app.colors.frame * (if wanted { shade } else { shade * 0.4 });
+        elements.extend(frame(place, width, color, ids, scale));
+        let color = app.colors.frame * (light * shade);
+        elements.push(area(place, background, color, scale).into());
     }
     let screen = Rectangle::from_size(app.output_size().to_f64());
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
     elements.push(area(screen, &app.overview_parts.shade, color, scale).into());
+}
+
+/// The name of a window or monitor, in the middle of the first place and from `top` down.
+fn name<R>(
+    app: &App,
+    renderer: &mut R,
+    named: &Named,
+    (place, top): (Rectangle<f64, Logical>, f64),
+    alpha: f32,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some(label) = app.labels.get(named) else {
+        return;
+    };
+    let x = place.loc.x + (place.size.w - f64::from(label.size.w)) / 2.0;
+    let corner = Point::<f64, Logical>::from((x, top));
+    let label = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        &label.buffer,
+        Some(alpha),
+        None,
+        None,
+        ElementKind::Unspecified,
+    );
+    elements.extend(label.ok().map(Drawable::Pointer));
 }
 
 /// Menus of a window with its corner at `corner`. They may reach outside it.
@@ -736,10 +834,11 @@ where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    if !app.cursor.visible || pointer_in == PointerIn::Nothing {
+    let elsewhere = app.pointer_on != app.here;
+    if !app.cursor.visible || elsewhere || pointer_in == PointerIn::Nothing {
         return Vec::new();
     }
-    let position = app.pointer.current_location();
+    let position = app.pointer.current_location() - app.origin();
     match &app.cursor_status {
         CursorImageStatus::Surface(surface) if surface.alive() => {
             let hotspot = with_states(surface, |states| {
@@ -833,5 +932,21 @@ impl Cursor {
 impl Default for Cursor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mirror_shows_everything_in_the_right_shape() {
+        let place = |to: (i32, i32)| {
+            let place = fit((2736, 1824).into(), to.into());
+            (place.loc.x, place.loc.y, place.size.w, place.size.h)
+        };
+        assert_eq!(place((1920, 1080)), (150, 0, 1620, 1080));
+        assert_eq!(place((1000, 1000)), (0, 166, 1000, 667));
+        assert_eq!(place((5472, 3648)), (0, 0, 5472, 3648));
     }
 }

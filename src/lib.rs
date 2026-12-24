@@ -21,6 +21,7 @@ pub mod limits;
 mod lock;
 mod lock_surface;
 pub mod memory;
+pub mod monitors;
 mod output_settings;
 pub mod overview;
 mod panels;
