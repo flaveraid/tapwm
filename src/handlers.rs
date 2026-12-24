@@ -7,9 +7,9 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_input_method_manager,
-    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
-    delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager,
+    delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, space::SpaceElement, utils::bbox_from_surface_tree,
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
@@ -571,7 +571,6 @@ delegate_data_device!(App);
 delegate_primary_selection!(App);
 delegate_output!(App);
 delegate_viewporter!(App);
-delegate_input_method_manager!(App);
 delegate_text_input_manager!(App);
 
 #[cfg(test)]

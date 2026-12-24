@@ -22,5 +22,10 @@ the cover is open, type a letter to close it.
 ## Chinese, Japanese and other input methods
 
 `fcitx5` works with apps that support Wayland text fields, and shows its suggestions next
-to the text cursor. Add it to the startup list. It gets what you type on a physical
-keyboard only: the keys of the on-screen keyboard go straight to the app.
+to the text cursor, where you can also tap them. Add it to the startup list. It gets what
+you type on a physical keyboard and on the on-screen one, but nothing while the screen is
+locked. In apps without such text fields, the keys go straight to the app.
+
+So far this has only been tried with pinyin, in a terminal and simple GTK text fields, and
+not on a tablet yet. If you [limit what programs may do](limits.md), `fcitx5` has to be in the
+list, and the startup list has to say `fcitx5` without `-d`.
