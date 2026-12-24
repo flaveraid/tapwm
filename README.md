@@ -47,6 +47,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 - [Floating windows](docs/floating-windows.md): which windows float, and how to change it
 - [Keyboards](docs/keyboards.md): detaching, the on-screen keyboard and input methods
 - [Turning the screen](docs/rotation.md)
+- [External monitors](docs/monitors.md): windows of their own, or the same as the tablet
 - [Lock screen](docs/lock-screen.md): read this before you rely on it
 
 **Making it yours**
@@ -72,7 +73,6 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 In no particular order:
 
 - Typing with an input method on the on-screen keyboard
-- External monitors
 - Blurring what is behind see-through panels
 
 To consider:
