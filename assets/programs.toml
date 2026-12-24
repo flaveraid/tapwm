@@ -25,10 +25,6 @@
 path = "/usr/bin/dms"
 may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
 
-[[program]]
-path = "/usr/bin/quickshell"
-may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
-
 # Noctalia
 [[program]]
 path = "/usr/bin/noctalia"
