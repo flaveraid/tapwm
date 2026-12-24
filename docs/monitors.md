@@ -3,8 +3,8 @@
 Plug in a monitor, and it gets a strip of windows of its own. Or let it show the same as the
 tablet.
 
-This is new. Moving windows to a monitor and back has been tried with a real one on a Surface.
-The rest has only been tried in tests and in a virtual machine with two screens.
+This is new. Moving windows to a monitor and back, mirroring, and unplugging have been tried with
+one real monitor on a Surface. The rest has only been tried in tests and in a virtual machine.
 
 ## Its own windows
 
