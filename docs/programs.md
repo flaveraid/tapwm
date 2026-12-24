@@ -47,7 +47,7 @@ everything that it starts the right `DISPLAY`. Set `x11-command = ""` to turn th
 Apps ask xdg-desktop-portal for these. Install it with two of its helpers. On Fedora:
 
 ```sh
-sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
+sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr bemenu
 ```
 
 On Alpine and Void the packages have the same names. There is nothing to enable. When
@@ -63,7 +63,16 @@ mkdir -p ~/.config/xdg-desktop-portal
 cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
 ```
 
-Screen sharing also needs PipeWire, and has not been tried with a real app yet.
+### Sharing the screen
+
+This also needs PipeWire, and a program with which you choose the screen to share. The portal
+starts the first of these that it finds: `slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, and in
+newer versions `fuzzel`. It skips `slurp` when the app could share single windows too, as
+Firefox can, so have one of the others. Sharing a screen from Firefox was tried on one tablet,
+with `bemenu`.
+
+If the app says right away that sharing is not allowed, and nothing asked you to choose, that
+program is probably missing. If you use [limits](limits.md), it can also be missing from the list.
 
 ### What recording costs
 
