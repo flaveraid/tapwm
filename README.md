@@ -542,15 +542,15 @@ If something crashes while the screen is locked:
 ## What apps may do
 
 Panels, lock screens, clipboard managers and on-screen keyboards need more access than
-ordinary apps should have. tapwm tries to keep that access from apps that run in a sandbox,
-and only from those. This is a small part of keeping a computer safe, and most of the work
-is done by Flatpak and the portals.
+ordinary apps should have. tapwm tries to keep that access from apps that run in a sandbox.
+This is a small part of keeping a computer safe, and most of the work is done by Flatpak and
+the portals.
 
 tapwm is a young prototype. No security expert has reviewed it, and this part has only been
-tried with a small test app in Flatpak, not with everyday apps. Please do not rely on it for
-anything important, and report what you find.
+tried with a small test app and on one tablet. Please do not rely on it for anything
+important, and report what you find.
 
-| | Sandboxed app (Flatpak) | Any other program |
+| | Sandboxed app (Flatpak) | Any other program, without [limits](#limits-for-other-programs) |
 |---|---|---|
 | Show windows, and get touches and keys meant for them | Yes | Yes |
 | Copy, and paste into its own window while you use it | Yes | Yes |
@@ -583,14 +583,63 @@ written when tapwm starts from the login screen.
 **What this does not protect against**, as far as we know:
 
 - Programs that you install normally. They can read and change your files, and so could
-  replace your lock screen or tapwm itself. Blocking them here would not stop a harmful
-  one. A Flatpak is the safer choice for what you do not fully trust, but no guarantee.
+  replace your lock screen or tapwm itself. The [limits](#limits-for-other-programs) below
+  make some things harder for them, but would not stop a determined one. A Flatpak is the safer choice for what you do not fully trust, but no guarantee.
 - X11 apps from each other. They all share one X server, where each can see what you type
   into the others and what they show. That includes a Flatpak app with permission to use
   X11. It cannot see Wayland windows this way.
 - Permissions that you give a Flatpak app. With access to your home folder, for example,
   it can change your settings. `flatpak info --show-permissions APP` lists them.
 - Mistakes in tapwm, Flatpak, the portals or the system below them.
+
+### Limits for other programs
+
+By default, every program outside a sandbox may do everything in the table. You can limit that
+to a list of programs, which only the administrator can change. This is new and
+experimental. It has been tried briefly on one tablet with Dux, and not with Noctalia.
+
+```sh
+sudo install -Dm644 assets/programs.toml -t /etc/tapwm
+sudoedit /etc/tapwm/programs.toml
+tapwm --check-config
+```
+
+Then log out and in again. The file explains itself: it says which programs may take
+screenshots, read the clipboard and so on. All others get what a sandboxed app gets. To turn
+the limits off, remove the file.
+
+When a program connects, tapwm asks the kernel which process that is, and which file it runs.
+It has to be the file in the list. Also, tapwm itself or another program in the list has to have
+started it, so that an app cannot just run `grim`. This needs Linux 6.5 or newer, but not
+systemd. On an older kernel, the file has no effect.
+
+Expect some things to stop working:
+
+- `grim`, `wl-paste` and the like do nothing useful in a terminal. They still work from a
+  gesture, as tapwm starts those.
+- What a shell starts and then lets go of, as it does with apps, is not allowed more, even if
+  it is in the list. A shell that was not started by tapwm, but by systemd for example, is not
+  either.
+- After an update, a program that is still running may lose its access until you start it again.
+
+The log says what tapwm decided about each program, and why:
+
+```sh
+grep -a "Limits:" ~/.local/state/tapwm/tapwm.log
+```
+
+If no program that is installed may lock the screen, it does not lock.
+
+**This is not a wall.** It stops programs that simply help themselves, not one that was
+written to get around it. Such a program could still:
+
+- change the settings of tapwm, or those of a shell in the list, which are in your home folder
+- ask a program in the list for a favor. For example, Dux has commands for the clipboard
+  history, and portals decide for themselves whether to ask you before a screenshot
+- take over a running program with a debugger, unless your system prevents that. It does if
+  `sysctl kernel.yama.ptrace_scope` says 1 or more.
+
+### Locking and other users
 
 **While the screen is locked**, tapwm sends keys to the lock screen only, past any input
 method. If tapwm crashes then, it is meant to [end your login](#lock-screen).
@@ -641,6 +690,7 @@ To consider:
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
+| `src/limits.rs` | The list of programs that may do more than ordinary apps |
 | `src/lock.rs` | Locking the screen |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |

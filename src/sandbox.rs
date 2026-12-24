@@ -6,8 +6,8 @@
 //! which is how tapwm tells them apart, and it does not offer them any of that. They can
 //! still ask for a screenshot and the like through portals.
 //!
-//! Programs outside a sandbox get everything. They could read and change the user's files
-//! anyway, tapwm's settings included.
+//! Programs outside a sandbox get everything, unless there is a list of those that may, see
+//! `limits.rs`. They could read and change the user's files anyway, tapwm's settings included.
 
 use std::{io, sync::Arc};
 
@@ -23,13 +23,16 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::state::{App, ClientState};
+use crate::{
+    limits::Access,
+    state::{App, ClientState},
+};
 
-/// Whether a program may use what is not meant for ordinary apps.
+/// Whether a program is outside a sandbox, and so may make one.
 pub fn is_trusted(client: &Client) -> bool {
     client
         .get_data::<ClientState>()
-        .is_some_and(|state| !state.sandboxed)
+        .is_some_and(|state| state.access != Access::Sandboxed)
 }
 
 impl SecurityContextHandler for App {
@@ -40,7 +43,7 @@ impl SecurityContextHandler for App {
         let source = self
             .loop_handle
             .insert_source(Listener(source), |stream, (), app| {
-                app.add_client(stream, Arc::new(ClientState::sandboxed()));
+                app.add_client(stream, Arc::new(ClientState::new(Access::Sandboxed)));
             });
         if let Err(err) = source {
             warn!(%err, "an app in a sandbox cannot connect");

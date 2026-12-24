@@ -44,7 +44,11 @@ use smithay::{
 use tracing::{debug, warn};
 
 use crate::{
-    config::Config, layers::ABOVE, lock_surface::LockSurfaces, sandbox::is_trusted, state::App,
+    config::Config,
+    layers::ABOVE,
+    limits::{may, Feature},
+    lock_surface::LockSurfaces,
+    state::App,
     watcher,
 };
 
@@ -102,7 +106,9 @@ pub struct Lock {
 impl Lock {
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
-            manager: SessionLockManagerState::new::<App, _>(display, is_trusted),
+            manager: SessionLockManagerState::new::<App, _>(display, |client| {
+                may(client, Feature::Lock)
+            }),
             locked: false,
             covered: false,
             drawn: false,
@@ -227,10 +233,11 @@ impl App {
             Some(Err(_)) | None => {}
         }
         self.lock.program = None;
-        if self.lock.locked && !self.lock.works && self.lock.missing >= 2 {
+        let none = self.lock.missing >= 2 || !self.limits.allow_a_lock_program();
+        if self.lock.locked && !self.lock.works && none {
             // Nobody could ever unlock it, and it was never protected before.
             self.unlock_screen();
-            self.report("No lock program is installed, so the screen does not lock");
+            self.report("No lock program is installed and allowed, so the screen does not lock");
             return;
         }
         if self.lock.locked || (self.lock.attempts == 1 && !self.lock.fallback.is_empty()) {

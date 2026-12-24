@@ -8,6 +8,7 @@ use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend, colors,
     config::{self, Config},
+    limits::{self, Limits},
     rotation, session, sleep, watcher, x11, App, Options,
 };
 use tracing_subscriber::EnvFilter;
@@ -150,6 +151,15 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         app.watch_config(path);
     }
 
+    let (limits, problems) = Limits::load(Path::new(limits::LIST));
+    for problem in problems {
+        tracing::warn!(
+            path = limits::LIST,
+            "problem in the list of programs: {problem}"
+        );
+    }
+    app.limits = limits;
+
     if tty {
         backend::tty::init(&mut app)?;
         x11::listen(&mut app, Path::new("/tmp"));
@@ -185,6 +195,10 @@ fn check_config(path: Option<PathBuf>) -> ExitCode {
     let path = colors::path(&path);
     if let Ok(text) = std::fs::read_to_string(&path) {
         fine &= report(&path, &config.colors.with_file(&text).1);
+    }
+    let (limits, problems) = Limits::load(Path::new(limits::LIST));
+    if limits.are_on() || !problems.is_empty() {
+        fine &= report(Path::new(limits::LIST), &problems);
     }
     if fine {
         ExitCode::SUCCESS

@@ -24,7 +24,10 @@ use smithay::{
 };
 use tracing::debug;
 
-use crate::{sandbox::is_trusted, state::App};
+use crate::{
+    limits::{may, Feature},
+    state::App,
+};
 
 const VERSION: u32 = 4;
 const SCALES: std::ops::RangeInclusive<f64> = 0.5..=8.0;
@@ -188,7 +191,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, ()> for App {
         app.output_settings.listeners.extend(listener);
     }
     fn can_view(client: Client, _data: &()) -> bool {
-        is_trusted(&client)
+        may(&client, Feature::Display)
     }
 }
 
