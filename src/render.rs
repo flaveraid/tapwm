@@ -30,6 +30,8 @@ use crate::{
     animation::{Kind, Pose},
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
+    floating::Floating,
+    labels,
     layers::{ABOVE, BELOW},
     panels::Look,
     state::App,
@@ -147,6 +149,13 @@ where
         for x in app.strip.gaps() {
             let corner = app.usable.loc.to_f64() + Point::from((x, 0.0));
             elements.push(solid(&app.separator.line, corner, scale).into());
+        }
+    }
+    if app.config.active_line_width > 0 {
+        for placed in app.marked_windows() {
+            let mut top = app.slot(&placed);
+            top.size.h = app.config.active_line_width.into();
+            elements.push(area(top, &app.active_line, app.colors.handle, scale).into());
         }
     }
     let style = app.config.animations.style(Kind::WindowOpen);
@@ -432,6 +441,30 @@ where
     })
 }
 
+/// What to drag a floating window by, with an outline as for the separator.
+fn float_handle(
+    app: &App,
+    float: &Floating,
+    place: Rectangle<f64, Logical>,
+    alpha: f32,
+    scale: Scale<f64>,
+) -> [SolidColorRenderElement; 2] {
+    let ((height, width), color) = if app.is_float_held(float.window) {
+        (HANDLE_HELD, app.colors.handle_held)
+    } else {
+        (HANDLE, app.colors.handle)
+    };
+    let size = Size::<i32, Logical>::from((width, height)).to_f64();
+    let rim = Point::from((1.0, 1.0));
+    let corner = app.handle_of(place) - size.downscale(2.0).to_point();
+    let outline = Rectangle::new(corner - rim, size + Size::from((2.0, 2.0)));
+    let [inner, outer] = float.handle;
+    [
+        area(Rectangle::new(corner, size), inner, color * alpha, scale),
+        area(outline, outer, app.colors.line * alpha, scale),
+    ]
+}
+
 /// Dialogs and other windows that float over the strip, with their menus.
 fn floats<R>(
     app: &App,
@@ -454,6 +487,8 @@ fn floats<R>(
         let pose = Pose::new(style, float.shown, below_screen(app));
         let place = pose.apply(float.place);
         let geometry = window.geometry();
+        let handle = float_handle(app, &float, place, pose.alpha, scale);
+        elements.extend(handle.map(Drawable::from));
         // Apps that draw a shadow stand out without this.
         if geometry == window.bbox() {
             let color = app.colors.line * pose.alpha;
@@ -492,6 +527,20 @@ where
         if focused == Some(window) {
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
+        }
+        if let Some(label) = app.labels.get(window) {
+            let x = place.loc.x + (place.size.w - f64::from(label.size.w)) / 2.0;
+            let corner = Point::<f64, Logical>::from((x, place.loc.y + place.size.h + labels::GAP));
+            let label = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+                &label.buffer,
+                Some(shade),
+                None,
+                None,
+                ElementKind::Unspecified,
+            );
+            elements.extend(label.ok().map(Drawable::Pointer));
         }
         let full = app.window_width(window).unwrap_or(place.size.w);
         let mut pose = Pose::NORMAL;

@@ -179,6 +179,8 @@ enum Dialog {
     Modal,
     /// 200 by 100 pixels, with nothing but the name of its app.
     Named,
+    /// The same as `Fixed`, but it asks to be moved when a finger moves on it.
+    TitleBar,
     /// 500 by 390 pixels. It belongs to the window of another program.
     Portal,
 }
@@ -209,6 +211,9 @@ struct ClientState {
     kind: Kind,
     dialogs: Option<XdgWmDialogV1>,
     exporter: Option<ZxdgExporterV2>,
+    toplevel: Option<xdg_toplevel::XdgToplevel>,
+    /// Of the last finger that landed.
+    touch_serial: u32,
     importer: Option<ZxdgImporterV1>,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
@@ -322,6 +327,8 @@ fn run_client(
         kind,
         dialogs: None,
         exporter: None,
+        toplevel: None,
+        touch_serial: 0,
         importer: None,
         surface: None,
         layer: None,
@@ -345,7 +352,7 @@ fn run_client(
         toplevel.set_title(format!("{color:06x}"));
         toplevel.set_app_id("org.example.App".into());
         match kind {
-            Kind::Dialog(Dialog::Fixed) => {
+            Kind::Dialog(Dialog::Fixed | Dialog::TitleBar) => {
                 toplevel.set_min_size(200, 100);
                 toplevel.set_max_size(200, 100);
             }
@@ -361,6 +368,7 @@ fn run_client(
             }
             _ => {}
         }
+        state.toplevel = Some(toplevel);
     } else {
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
@@ -635,6 +643,14 @@ impl Dispatch<wl_touch::WlTouch, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.touch_serial = serial;
+        }
+        let title_bar = matches!(state.kind, Kind::Dialog(Dialog::TitleBar));
+        if let (true, wl_touch::Event::Motion { .. }) = (title_bar, &event) {
+            let (seat, toplevel) = (state.seat.as_ref(), state.toplevel.as_ref());
+            toplevel.unwrap()._move(seat.unwrap(), state.touch_serial);
+        }
         let entry = match event {
             wl_touch::Event::Down { id, x, y, .. } => format!("down {id} {x} {y}"),
             wl_touch::Event::Up { id, .. } => format!("up {id}"),
@@ -1713,6 +1729,51 @@ fn touching_a_shared_window_gives_it_focus() {
 }
 
 #[test]
+fn a_line_marks_the_active_one_of_two_windows() {
+    const LINE: u32 = 0x401112;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let settings = format!("[colors]\nhandle = '#{LINE:06x}'");
+    std::fs::write(&path, &settings).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.settle();
+    assert!(!rig.pixels().contains(&LINE), "one window needs no mark");
+
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| {
+        red.size().0 == 299 && green.size().0 == 299
+    });
+    rig.settle();
+    let marked = |rig: &mut Rig| {
+        let (first, second) = (rig.row_at(0), rig.row_at(1));
+        assert_eq!(first, second);
+        assert!(!rig.row_at(2).contains(&LINE));
+        let place = |x: &usize| first[*x] == LINE;
+        (0..first.len()).filter(place).collect::<Vec<_>>()
+    };
+    assert!(green.focused());
+    assert_eq!(marked(&mut rig), Vec::from_iter(301..600));
+    rig.down(0, 100.0, 50.0);
+    rig.up(0);
+    rig.until("focus to move", |_| red.focused());
+    rig.settle();
+    assert_eq!(marked(&mut rig), Vec::from_iter(0..299));
+
+    // A dialog in front has the keyboard instead.
+    let dialog = open_dialog(&mut rig, BLUE, Dialog::Fixed);
+    rig.settle();
+    assert_eq!(marked(&mut rig), Vec::<usize>::new());
+    drop(dialog);
+    rig.until("the mark to come back", |rig| rig.row_at(0)[100] == LINE);
+
+    std::fs::write(&path, format!("active-line-width = 0\n{settings}")).unwrap();
+    rig.until("no line", |rig| !rig.row_at(0).contains(&LINE));
+}
+
+#[test]
 fn separator_drag_ends_when_more_fingers_land() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -2627,6 +2688,101 @@ fn overview_closes_windows_and_makes_way_for_new_ones() {
     rig.until("the window", |rig| rig.all(BLUE));
 }
 
+/// The middle of what shows of a window in the overview.
+fn middle_of(rig: &mut Rig, color: u32) -> (f64, f64) {
+    let [left, right, top, bottom] = place_of(rig, color);
+    (f64::from(left + right) / 2.0, f64::from(top + bottom) / 2.0)
+}
+
+/// Move a finger in small steps.
+fn drag(rig: &mut Rig, from: (f64, f64), to: (f64, f64)) {
+    for step in 1..=20 {
+        let part = f64::from(step) / 20.0;
+        let between = |a: f64, b: f64| a + (b - a) * part;
+        rig.motion(0, between(from.0, to.0), between(from.1, to.1));
+    }
+}
+
+#[test]
+fn windows_can_be_rearranged_in_the_overview() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    let order = |rig: &mut Rig| {
+        let mut order = windows_on(rig, HEIGHT / 4, &colors);
+        order.extend(windows_on(rig, HEIGHT * 3 / 4, &colors));
+        order
+    };
+    open_overview(&mut rig);
+    assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
+
+    // Sideways picks it up at once, and the others make room while it is held.
+    let (from, to) = (middle_of(&mut rig, RED), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, to);
+    rig.settle();
+    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    assert!(rig.app.overview.is_open());
+
+    // Upwards needs a moment first, because a swipe up closes a window.
+    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(450) {
+        rig.step();
+    }
+    drag(&mut rig, from, to);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(blue.events(), Vec::<String>::new());
+
+    // A gesture with more fingers puts it back.
+    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, to);
+    rig.down(1, 300.0, 200.0);
+    rig.down(2, 350.0, 200.0);
+    for finger in 0..3 {
+        rig.up(finger);
+    }
+    rig.settle();
+    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+
+    // The strip has the new order, and focus is still on the window that had it.
+    rig.app.leave_overview();
+    rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
+    rig.app.move_focus(2);
+    rig.until("the red window", |rig| rig.all(RED) && red.focused());
+}
+
+#[test]
+fn names_show_below_windows_in_the_overview() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    open_overview(&mut rig);
+    // Some of the letters below the window are white.
+    let has_name = |rig: &mut Rig| {
+        let [_, _, _, bottom] = place_of(rig, RED);
+        let below = ((bottom + 1) * WIDTH) as usize;
+        rig.pixels()[below..].contains(&0xffffff)
+    };
+    rig.until("the name", has_name);
+    let place = place_of(&mut rig, RED);
+
+    rig.app.config.overview.names = tapwm::labels::Names::None;
+    rig.app.config.overview.icons = false;
+    rig.app.needs_redraw = true;
+    rig.until("no name", |rig| !has_name(rig));
+    rig.settle();
+    assert!(place_of(&mut rig, RED)[3] > place[3]);
+}
+
 #[test]
 fn panels_show_one_workspace_for_each_screenful() {
     let mut rig = Rig::new(1);
@@ -2962,7 +3118,7 @@ fn a_dialog_can_belong_to_a_window_of_another_program() {
 
     // It takes us to its window.
     let dialog = open_dialog(&mut rig, GREEN, Dialog::Portal);
-    assert_eq!(place_of(&mut rig, GREEN), [50, 549, 5, 394]);
+    assert_eq!(place_of(&mut rig, GREEN), [50, 549, 10, 399]);
     assert_eq!(rig.color_at(10, 200), RED);
 
     // It makes room for a panel, or an on-screen keyboard, and grows back.
@@ -2972,7 +3128,7 @@ fn a_dialog_can_belong_to_a_window_of_another_program() {
     });
     drop(panel);
     rig.until("more room", |rig| {
-        dialog.size() == (500, 390) && place_of(rig, GREEN) == [50, 549, 5, 394]
+        dialog.size() == (500, 390) && place_of(rig, GREEN) == [50, 549, 10, 399]
     });
 
     // Without its window, it is over the next one.
@@ -3401,4 +3557,91 @@ fn without_a_program_that_may_lock_the_screen_unlocks_again() {
     rig.app.lock_now();
     assert!(rig.app.lock.is_locked());
     rig.until("unlocking", |rig| !rig.app.lock.is_locked());
+}
+
+fn dialog_at(rig: &mut Rig, wanted: [i32; 4]) {
+    rig.until("the dialog to be there", |rig| {
+        place_of(rig, GREEN) == wanted
+    });
+}
+
+#[test]
+fn floating_windows_can_be_dragged_by_their_handle() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
+    rig.down(0, 100.0, 200.0);
+    rig.up(0);
+    rig.until("the window below", |_| red.focused());
+
+    // Just above the dialog, which gets the keyboard but not the touch.
+    rig.down(0, 310.0, 141.0);
+    rig.motion(0, 340.0, 161.0);
+    dialog_at(&mut rig, [230, 429, 170, 269]);
+    rig.until("the dialog", |_| dialog.focused());
+    // It stops at the edges and leaves room for its handle.
+    rig.motion(0, 600.0, 0.0);
+    dialog_at(&mut rig, [400, 599, 16, 115]);
+    rig.motion(0, 300.0, 391.0);
+    rig.up(0);
+    dialog_at(&mut rig, [190, 389, 300, 399]);
+    rig.motion(0, 100.0, 100.0);
+    rig.settle();
+    dialog_at(&mut rig, [190, 389, 300, 399]);
+    rig.settle();
+    assert_eq!(dialog.events(), Vec::<String>::new());
+    assert_eq!(red.events(), ["down 0 100 200", "up 0"]);
+
+    // It moves out of the way of an on-screen keyboard, and back.
+    start_tapboard(&mut rig);
+    rig.until("room for the keyboard", |rig| {
+        let bottom = place_of(rig, GREEN)[3];
+        rig.app.usable.size.h < HEIGHT && bottom == rig.app.usable.size.h - 1
+    });
+
+    // Three fingers take over.
+    let y = f64::from(place_of(&mut rig, GREEN)[2]) - 9.0;
+    rig.down(0, 290.0, y);
+    rig.motion(0, 300.0, y);
+    rig.down(1, 350.0, y);
+    rig.down(2, 400.0, y);
+    rig.settle();
+    let before = place_of(&mut rig, GREEN);
+    assert_eq!(before[0], 200);
+    rig.lift();
+    rig.settle();
+    dialog_at(&mut rig, before);
+}
+
+#[test]
+fn apps_can_have_their_dialogs_dragged_by_the_title_bar() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let dialog = open_dialog(&mut rig, GREEN, Dialog::TitleBar);
+    rig.down(0, 250.0, 160.0);
+    rig.motion(0, 255.0, 160.0);
+    rig.until("the app to let go", |_| {
+        dialog.events().contains(&"cancel".to_string())
+    });
+    // It catches up with the finger.
+    dialog_at(&mut rig, [205, 404, 150, 249]);
+    rig.motion(0, 200.0, 210.0);
+    dialog_at(&mut rig, [150, 349, 200, 299]);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(dialog.events().last().unwrap(), "cancel");
+
+    // A request without a touch does nothing, and the next touch is the app's again.
+    dialog.run(|client, _| {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel._move(client.seat.as_ref().unwrap(), client.touch_serial);
+    });
+    rig.settle();
+    rig.down(0, 160.0, 210.0);
+    rig.up(0);
+    rig.settle();
+    assert!(dialog
+        .events()
+        .ends_with(&["down 0 10 10".into(), "up 0".into()]));
+    dialog_at(&mut rig, [150, 349, 200, 299]);
 }

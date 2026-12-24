@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::{
     animation::{Animations, RawAnimations},
     colors::{Colors, RawColors},
+    labels::Style,
 };
 
 /// The built-in settings, which double as the documentation for the file.
@@ -279,12 +280,16 @@ pub struct Config {
     pub scale: Option<i32>,
     /// Width of the line between two windows. May be 0.
     pub separator_width: i32,
+    /// Height of the line on top of the active one of two windows, in logical pixels.
+    pub active_line_width: i32,
     pub touchpad: Touchpad,
     pub animations: Animations,
     pub colors: Colors,
     pub gestures: Gestures,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
+    /// What to show below the windows in the overview.
+    pub overview: Style,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,10 +313,12 @@ struct File {
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
+    active_line_width: Option<i32>,
     edge_size: Option<f64>,
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
     colors: Option<RawColors>,
+    overview: Option<Style>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -369,11 +376,13 @@ impl Default for Config {
             keyboard_detached: String::new(),
             scale: None,
             separator_width: 0,
+            active_line_width: 0,
             touchpad: Touchpad::default(),
             animations: Animations::default(),
             colors: Colors::default(),
             gestures: Gestures::default(),
             floating_apps: Vec::new(),
+            overview: Style::default(),
         };
         let problems = config.apply(DEFAULT);
         debug_assert_eq!(problems, Vec::<String>::new());
@@ -444,14 +453,26 @@ impl Config {
             }
             scale => self.scale = scale,
         }
-        match file.separator_width {
-            Some(width) if !(0..=100).contains(&width) => {
-                problems.push(format!(
-                    "separator-width must be from 0 to 100, not {width}"
-                ));
+        let widths = [
+            (
+                "separator-width",
+                &mut self.separator_width,
+                file.separator_width,
+            ),
+            (
+                "active-line-width",
+                &mut self.active_line_width,
+                file.active_line_width,
+            ),
+        ];
+        for (name, setting, width) in widths {
+            match width {
+                Some(width) if !(0..=100).contains(&width) => {
+                    problems.push(format!("{name} must be from 0 to 100, not {width}"));
+                }
+                Some(width) => *setting = width,
+                None => {}
             }
-            Some(width) => self.separator_width = width,
-            None => {}
         }
         match file.edge_size {
             Some(size) if !(1.0..=200.0).contains(&size) => {
@@ -464,6 +485,10 @@ impl Config {
         if let Some(mut touchpad) = file.touchpad {
             touchpad.check(&mut problems);
             self.touchpad = touchpad;
+        }
+        if let Some(mut overview) = file.overview {
+            overview.check(&mut problems);
+            self.overview = overview;
         }
         if let Some(animations) = file.animations {
             self.animations.apply(animations, &mut problems);
@@ -698,6 +723,7 @@ mod tests {
             ),
             ("wallpaper = 'a.jpg'", "swaybg"),
             ("separator-width = -1", "from 0 to 100"),
+            ("active-line-width = 101", "from 0 to 100"),
             ("scale = 0", "from 1 to 8"),
             ("edge-size = 0", "from 1 to 200"),
             ("[touchpad]\npointer-speed = 2", "from -1 to 1"),

@@ -20,6 +20,8 @@ cargo build --release
 ```
 
 This builds `target/release/tapwm` and `target/release/tapboard`, the on-screen keyboard.
+It can take several minutes, and needs 2 to 3 GB of free memory near the end, because it optimizes
+each program as a whole. `cargo build` is quicker, for trying out changes to the code.
 
 ## Try it on your desktop
 

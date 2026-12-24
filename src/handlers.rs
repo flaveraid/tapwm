@@ -296,7 +296,16 @@ impl XdgShellHandler for App {
         set_state(&surface, xdg_toplevel::State::Maximized, !floats);
     }
 
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        self.move_requested(surface.wl_surface(), serial);
+    }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.needs_redraw |= self.overview.is_open();
+    }
+
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.needs_redraw |= self.overview.is_open();
         self.reconsider_float(surface.wl_surface());
     }
 
