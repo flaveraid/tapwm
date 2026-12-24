@@ -83,9 +83,14 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1::ExtDataControlSourceV1,
 };
 use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_keyboard_grab_v2::{self, ZwpInputMethodKeyboardGrabV2},
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     zwp_input_method_v2::{self, ZwpInputMethodV2},
     zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -123,6 +128,9 @@ const BACKGROUND: u32 = 0x1e1e1e;
 
 // ---- A minimal Wayland client ----
 
+/// As Linux counts keys.
+const ENTER: u32 = 28;
+
 type Task = Box<dyn FnOnce(&mut ClientState, &QueueHandle<ClientState>) + Send>;
 
 #[derive(Default)]
@@ -150,7 +158,8 @@ enum Kind {
     Writer,
     /// A window that chooses its own size.
     Dialog(Dialog),
-    /// Shows 100 by 30 pixels of suggestions for a text field.
+    /// Shows 100 by 30 pixels of suggestions for a text field, and takes its keys. It has
+    /// no use for Enter, so it types that itself.
     InputMethod,
     /// A panel that shows workspaces.
     Indicators,
@@ -187,6 +196,17 @@ enum Dialog {
 
 /// Lets `Dialog::Portal` belong to the window that was exported last.
 static EXPORTED: Mutex<String> = Mutex::new(String::new());
+
+impl Log {
+    fn note_key(&mut self, key: u32, pressed: bool) {
+        let entry = format!(
+            "{} {}{key}",
+            self.modifiers,
+            if pressed { '+' } else { '-' }
+        );
+        self.keys.push(entry);
+    }
+}
 
 struct Client {
     log: Arc<Mutex<Log>>,
@@ -232,6 +252,9 @@ struct Shell {
     picture: Option<std::fs::File>,
     workspaces: Option<ExtWorkspaceManagerV1>,
     text: Option<ZwpTextInputV3>,
+    input_method: Option<ZwpInputMethodV2>,
+    grab: Option<ZwpInputMethodKeyboardGrabV2>,
+    keyboard: Option<ZwpVirtualKeyboardV1>,
     /// Name of each workspace and whether it is active.
     indicators: Vec<(ExtWorkspaceHandleV1, String, bool)>,
 }
@@ -457,7 +480,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "zwp_input_method_manager_v2" if matches!(state.kind, Kind::InputMethod) => {
                 let manager: ZwpInputMethodManagerV2 = registry.bind(name, 1, qh, ());
-                manager.get_input_method(state.seat.as_ref().unwrap(), qh, ());
+                let seat = state.seat.as_ref().unwrap();
+                state.shell.input_method = Some(manager.get_input_method(seat, qh, ()));
+            }
+            "zwp_virtual_keyboard_manager_v1" if matches!(state.kind, Kind::InputMethod) => {
+                let manager: ZwpVirtualKeyboardManagerV1 = registry.bind(name, 1, qh, ());
+                let seat = state.seat.as_ref().unwrap();
+                state.shell.keyboard = Some(manager.create_virtual_keyboard(seat, qh, ()));
             }
             _ if !matches!(state.kind, Kind::Shell) => {}
             "zwlr_output_power_manager_v1" => {
@@ -681,8 +710,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
             } => {
                 let mut log = state.log.lock().unwrap();
                 let pressed = way == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let entry = format!("{} {}{key}", log.modifiers, if pressed { '+' } else { '-' });
-                log.keys.push(entry);
+                log.note_key(key, pressed);
             }
             wl_keyboard::Event::Leave { .. } => state.log.lock().unwrap().focused = false,
             _ => {}
@@ -770,11 +798,60 @@ impl Dispatch<ZwpInputMethodV2, ()> for ClientState {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let zwp_input_method_v2::Event::Deactivate = event {
+            if let Some(grab) = state.shell.grab.take() {
+                grab.release();
+            }
+        }
         if let zwp_input_method_v2::Event::Activate = event {
+            state.shell.grab = Some(input_method.grab_keyboard(qh, ()));
             let surface = state.compositor.as_ref().unwrap().create_surface(qh, ());
             input_method.get_input_popup_surface(&surface, qh, ());
             state.surface = Some(surface);
             state.draw(qh);
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_input_method_keyboard_grab_v2::Event;
+        let keyboard = state.shell.keyboard.as_ref().unwrap();
+        match event {
+            Event::Keymap { format, fd, size } => {
+                state.note("keymap".into());
+                keyboard.keymap(format.into(), fd.as_fd(), size);
+            }
+            Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                state.log.lock().unwrap().modifiers = mods_depressed;
+                keyboard.modifiers(mods_depressed, mods_latched, mods_locked, group);
+            }
+            Event::Key {
+                time,
+                key,
+                state: way,
+                ..
+            } => {
+                let pressed = way == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                state.log.lock().unwrap().note_key(key, pressed);
+                if key == ENTER {
+                    keyboard.key(time, key, pressed.into());
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -991,6 +1068,8 @@ delegate_noop!(ClientState: ZwlrLayerShellV1);
 delegate_noop!(ClientState: ZwpTextInputManagerV3);
 delegate_noop!(ClientState: ZwpInputMethodManagerV2);
 delegate_noop!(ClientState: ignore ZwpInputPopupSurfaceV2);
+delegate_noop!(ClientState: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(ClientState: ZwpVirtualKeyboardV1);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
@@ -2563,12 +2642,19 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     tap(&mut rig, "hide");
     rig.until("the keyboard to go", |rig| rig.all(RED));
 
+    let nosy = Client::start_as(&rig.app, GREEN, Kind::InputMethod);
     let locker = lock(&mut rig);
     rig.app.toggle_on_screen_keyboard();
     // The password field may be at the bottom, so it has to move up.
     rig.until("the keyboard", |rig| {
         rig.color_at(300, 398) == 0x161616 && locker.size() == (WIDTH, HEIGHT - 200)
     });
+    // An input method that asks for the keys does not get the password.
+    nosy.run(|state, qh| {
+        let input_method = state.shell.input_method.as_ref().unwrap();
+        state.shell.grab = Some(input_method.grab_keyboard(qh, ()));
+    });
+    rig.until("the request", |_| nosy.events().contains(&"keymap".into()));
     for name in ["super", "enter", "a"] {
         tap(&mut rig, name);
     }
@@ -2576,7 +2662,7 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     rig.until("the typing", |_| codes(&locker) >= 4);
     rig.settle();
     assert!(!made.exists(), "a shortcut worked");
-    assert_eq!(codes(&red), 0);
+    assert_eq!((codes(&red), codes(&nosy)), (0, 0));
     rig.app.toggle_on_screen_keyboard();
     rig.until("the keyboard to go", |rig| rig.all(BLUE));
     assert_eq!(locker.size(), (WIDTH, HEIGHT));
@@ -2833,6 +2919,13 @@ fn suggestions_show_next_to_the_text_cursor() {
     rig.until("the suggestions", |rig| shown(rig).is_some());
     assert_eq!(shown(&mut rig), Some(((50, 80), (149, 109))));
 
+    // They can be tapped, and the text field keeps the focus.
+    rig.down(0, 60.0, 90.0);
+    rig.up(0);
+    let tapped = ["down 0 10 10".to_string(), "up 0".into()];
+    rig.until("the tap", |_| suggestions.events().ends_with(&tapped));
+    assert!(writer.focused());
+
     // No room below or to the right.
     writer.run(|state, _| write_at(state.shell.text.as_ref().unwrap(), 580, 375));
     rig.until("the suggestions to move", |rig| {
@@ -2846,6 +2939,99 @@ fn suggestions_show_next_to_the_text_cursor() {
     rig.until("the suggestions to return", |rig| shown(rig).is_some());
     suggestions.kill();
     rig.until("the suggestions to go", |rig| rig.all(RED));
+}
+
+fn keys(client: &Client) -> Vec<String> {
+    client.log.lock().unwrap().keys.clone()
+}
+
+#[test]
+fn input_methods_get_what_is_typed_on_tapboard() {
+    let mut rig = Rig::new(1);
+    let mut method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
+    rig.settle();
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("the text field", |rig| rig.pixels().contains(&BLUE));
+    let config = start_tapboard(&mut rig);
+    let place = |name| key(&config, name);
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = place(name);
+        rig.down(0, x, y);
+        rig.up(0);
+    };
+
+    for name in ["shift", "a", "b", "enter"] {
+        tap(&mut rig, name);
+    }
+    rig.until("the typing", |_| keys(&method).len() == 6);
+    let typed = keys(&method);
+    assert_eq!(typed[0], "1 +30");
+    assert_eq!(typed[2..], ["0 +48", "0 -48", "0 +28", "0 -28"]);
+    // What the input method passes on does not come back to it.
+    rig.until("Enter", |_| keys(&writer).len() == 2);
+    rig.settle();
+    assert_eq!(keys(&writer), ["0 +28", "0 -28"]);
+    assert_eq!(keys(&method).len(), 6);
+
+    // Each keyboard has a keymap of its own.
+    let keymaps = |client: &Client| client.events().iter().filter(|e| *e == "keymap").count();
+    assert_eq!(keymaps(&method), 2);
+    for state in [KeyState::Pressed, KeyState::Released] {
+        rig.app.key(Keycode::new(38), state, 0);
+    }
+    rig.until("the physical key", |_| keys(&method).len() == 8);
+    assert_eq!(keymaps(&method), 3);
+    tap(&mut rig, "a");
+    rig.until("the tap", |_| keys(&method).len() == 10);
+    assert_eq!(keymaps(&method), 4);
+
+    // Without a text field, the keys go to the app.
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("focus", |_| green.focused());
+    rig.settle();
+    tap(&mut rig, "a");
+    rig.until("the typing", |_| keys(&green) == ["0 +30", "0 -30"]);
+    assert_eq!(keys(&method).len(), 10);
+    drop(green);
+    rig.until("the text field", |rig| rig.pixels().contains(&BLUE));
+
+    // No key stays pressed when the input method goes away.
+    let (x, y) = place("b");
+    rig.down(0, x, y);
+    rig.until("the press", |_| keys(&method).len() == 11);
+    method.kill();
+    rig.settle();
+    rig.up(0);
+    rig.until("the release", |_| {
+        keys(&writer).ends_with(&["0 -48".into()])
+    });
+    tap(&mut rig, "a");
+    rig.until("the typing", |_| keys(&writer).ends_with(&["0 -30".into()]));
+}
+
+#[test]
+fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
+    let mut rig = Rig::new(1);
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("the window", |rig| rig.all(RED));
+    let config = start_tapboard(&mut rig);
+    let (x, y) = key(&config, "a");
+    rig.down(0, x, y);
+    rig.until("the press", |_| keys(&writer) == ["0 +30"]);
+    let method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
+    rig.settle();
+    writer.run(|state, _| {
+        let text = state.shell.text.as_ref().unwrap();
+        text.disable();
+        text.commit();
+        text.enable();
+        write_at(text, 50, 60);
+    });
+    rig.until("the text field", |rig| rig.pixels().contains(&BLUE));
+    rig.up(0);
+    rig.until("the release", |_| keys(&writer) == ["0 +30", "0 -30"]);
+    rig.settle();
+    assert_eq!(keys(&method), Vec::<String>::new());
 }
 
 /// How much of each colour there is in a pixel, from 0 to 100.

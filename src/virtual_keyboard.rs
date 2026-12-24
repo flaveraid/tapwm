@@ -1,7 +1,8 @@
 //! Lets on-screen keyboards type (the virtual-keyboard protocol).
 //!
-//! Smithay passes the keys to the app. This tidies up the keymap on its way there
-//! and picks out the shortcuts, which Smithay only does for physical keyboards.
+//! Smithay passes the keys to the app. This tidies up the keymap on its way there,
+//! and picks out the shortcuts and what is for an input method, which Smithay only does
+//! for physical keyboards.
 
 use std::{
     fmt,
@@ -32,17 +33,23 @@ use tracing::warn;
 use crate::{
     backend::Backend,
     input::{shortcut, Shortcut},
+    input_method::{send_key, send_modifiers, Modifiers},
     state::App,
 };
 
 /// Far more than any real keymap, which is about 60 kB.
 const MAX_KEYMAP: u32 = 4 << 20;
 
-/// What an on-screen keyboard is doing, as far as shortcuts are concerned.
+/// What an on-screen keyboard is doing.
 pub struct VirtualKeys {
     state: xkb::State,
     /// Keys whose press was a shortcut, so the app must not see the release.
     suppressed: Vec<u32>,
+    /// Keys whose press went to the input method, so the release has to as well.
+    with_input_method: Vec<u32>,
+    modifiers: Modifiers,
+    /// The input method got modifiers that Smithay does not know about.
+    app_is_behind: bool,
 }
 
 impl fmt::Debug for VirtualKeys {
@@ -65,6 +72,9 @@ impl VirtualKeys {
         Some(Self {
             state: xkb::State::new(&keymap),
             suppressed: Vec::new(),
+            with_input_method: Vec::new(),
+            modifiers: Modifiers::default(),
+            app_is_behind: false,
         })
     }
 
@@ -118,6 +128,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                         warn!("an on-screen keyboard has a keymap that does not work");
                     }
                     app.typing_clients.insert(client.id(), keys);
+                    app.forget_keymap_of(&client.id());
                     Request::Keymap { format, fd, size }
                 }
                 Err(err) => {
@@ -131,13 +142,22 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                 mods_locked,
                 group,
             } => {
+                let input_method = app.input_method_for(client);
                 if let Some(Some(keys)) = app.typing_clients.get_mut(&client.id()) {
                     keys.state
                         .update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                    keys.modifiers = (mods_depressed, mods_latched, mods_locked, group);
+                    keys.app_is_behind = input_method.is_some();
+                    if let Some(input_method) = input_method {
+                        let (keymap, modifiers) = (keys.state.get_keymap(), keys.modifiers);
+                        app.use_keymap_of(client, &keymap, modifiers);
+                        send_modifiers(&input_method, modifiers);
+                        return;
+                    }
                 }
                 request
             }
-            Request::Key { key, state, .. } => {
+            Request::Key { time, key, state } => {
                 let locked = app.lock.is_locked();
                 let nested = matches!(app.backend, Some(Backend::Winit(_)));
                 let keys = app.typing_clients.get_mut(&client.id());
@@ -147,6 +167,14 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                 if let Some(shortcut) = shortcut {
                     app.run_shortcut(shortcut);
                     return;
+                }
+                if app.type_with_input_method(client, time, key, state == 1) {
+                    return;
+                }
+                if let Some(request) = app.missed_modifiers(client) {
+                    <VirtualKeyboardManagerState as Dispatch<_, UserData, App>>::request(
+                        app, client, resource, request, data, display, data_init,
+                    );
                 }
                 request
             }
@@ -164,9 +192,53 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
         data: &UserData,
     ) {
         app.typing_clients.remove(&client);
+        app.forget_keymap_of(&client);
         <VirtualKeyboardManagerState as Dispatch<ZwpVirtualKeyboardV1, UserData, App>>::destroyed(
             app, client, resource, data,
         );
+    }
+}
+
+impl App {
+    /// Give a key to the input method, if there is one that wants it.
+    fn type_with_input_method(
+        &mut self,
+        client: &Client,
+        time: u32,
+        key: u32,
+        pressed: bool,
+    ) -> bool {
+        let input_method = self.input_method_for(client);
+        let Some(Some(keys)) = self.typing_clients.get_mut(&client.id()) else {
+            return false;
+        };
+        let held = keys.with_input_method.iter().position(|k| *k == key);
+        if let Some(index) = held {
+            keys.with_input_method.swap_remove(index);
+        }
+        // An app that saw the press has to see the release, or it repeats the key.
+        let Some(input_method) = input_method.filter(|_| pressed || held.is_some()) else {
+            return false;
+        };
+        if pressed {
+            keys.with_input_method.push(key);
+        }
+        let (keymap, modifiers) = (keys.state.get_keymap(), keys.modifiers);
+        self.use_keymap_of(client, &keymap, modifiers);
+        send_key(&input_method, time, key, pressed);
+        true
+    }
+
+    /// Modifiers that changed while the input method had the keys, if any.
+    fn missed_modifiers(&mut self, client: &Client) -> Option<Request> {
+        let keys = self.typing_clients.get_mut(&client.id())?.as_mut()?;
+        let (mods_depressed, mods_latched, mods_locked, group) = keys.modifiers;
+        std::mem::take(&mut keys.app_is_behind).then_some(Request::Modifiers {
+            mods_depressed,
+            mods_latched,
+            mods_locked,
+            group,
+        })
     }
 }
 
@@ -186,11 +258,17 @@ fn terminated_copy(fd: OwnedFd, size: u32) -> io::Result<(OwnedFd, u32, String)>
         text.pop();
     }
     let keymap = String::from_utf8_lossy(&text).into_owned();
-    text.push(0);
-    let mut copy = File::from(memfd_create("keymap", MemfdFlags::CLOEXEC)?);
-    copy.write_all(&text)?;
-    copy.rewind()?;
-    Ok((copy.into(), text.len() as u32, keymap))
+    let (copy, size) = keymap_file(&keymap)?;
+    Ok((copy, size, keymap))
+}
+
+/// A file with a keymap and one zero byte, and its size.
+pub fn keymap_file(keymap: &str) -> io::Result<(OwnedFd, u32)> {
+    let mut file = File::from(memfd_create("keymap", MemfdFlags::CLOEXEC)?);
+    file.write_all(keymap.as_bytes())?;
+    file.write_all(&[0])?;
+    file.rewind()?;
+    Ok((file.into(), keymap.len() as u32 + 1))
 }
 
 #[cfg(test)]
