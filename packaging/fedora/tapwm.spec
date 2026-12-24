@@ -22,6 +22,8 @@ Source1:        %{name}-%{version}-vendor.tar.zst
 ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo-rpm-macros >= 25
+# The tests paint names, which needs a font
+BuildRequires:  default-fonts-core-sans
 BuildRequires:  gcc
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
@@ -54,6 +56,8 @@ Recommends:     swaylock
 Recommends:     xwayland-satellite
 # Turning the screen along with the tablet
 Recommends:     iio-sensor-proxy
+# The names in the overview
+Recommends:     default-fonts-core-sans
 # File pickers, dark mode and screen sharing
 Recommends:     xdg-desktop-portal-gtk
 Recommends:     xdg-desktop-portal-wlr
