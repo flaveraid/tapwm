@@ -25,8 +25,13 @@ jobs:
       options: --cap-add SYS_NICE
     timeout-minutes: 60
     steps:
+      # As little as possible, so that the build fails if the package does not name something
+      # that it needs. Copr starts from a system with next to nothing too.
       - name: Install the tools
-        run: dnf -y install git-core make rpm-build rpmlint 'dnf5-command(builddep)'
+        run: |
+          echo install_weak_deps=False >>/etc/dnf/dnf.conf
+          dnf -y install git-core make rpm-build 'dnf5-command(builddep)'
+          if rpm -qa | grep -i -- '-fonts'; then echo "::warning::There are fonts already"; fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -39,6 +44,7 @@ jobs:
       - name: Check the packages
         run: |
           rm -f out/*/*-debug*.rpm
+          dnf -y install rpmlint
           rpmlint packaging/fedora/tapwm.spec out/*/*.rpm || true
           for package in out/*/*.rpm; do rpm -qp --requires --recommends --list "$package"; done
       - uses: actions/upload-artifact@v4
@@ -47,5 +53,5 @@ jobs:
           path: out/
       - name: Install and start
         run: |
-          dnf -y install out/*/*.rpm sway procps-ng dejavu-sans-mono-fonts
+          dnf -y install out/*/*.rpm foot sway procps-ng dejavu-sans-mono-fonts
           packaging/fedora/smoke-test.sh
