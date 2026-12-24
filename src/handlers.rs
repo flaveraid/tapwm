@@ -9,7 +9,7 @@ use smithay::{
     },
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_input_method_manager,
     delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
-    delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_text_input_manager, delegate_viewporter, delegate_xdg_decoration,
     desktop::{
         find_popup_root_surface, space::SpaceElement, utils::bbox_from_surface_tree,
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
@@ -149,7 +149,7 @@ impl CompositorHandler for App {
             return;
         }
 
-        if self.commit_layer(&root) {
+        if self.commit_pip(&root) || self.commit_layer(&root) {
             return;
         }
 
@@ -537,7 +537,6 @@ delegate_cursor_shape!(App);
 delegate_xdg_activation!(App);
 delegate_shm!(App);
 delegate_dmabuf!(App);
-delegate_xdg_shell!(App);
 delegate_xdg_decoration!(App);
 delegate_xdg_dialog!(App);
 delegate_seat!(App);

@@ -112,6 +112,28 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+/// Generated from the same description as the side of the compositor.
+mod pip {
+    #![allow(missing_docs, non_camel_case_types, non_upper_case_globals)]
+    #![allow(unused, unsafe_code, clippy::all)]
+
+    use wayland_client::{self, protocol::*};
+    use wayland_protocols::xdg::shell::client::*;
+
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        use wayland_protocols::xdg::shell::client::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/xx-pip-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("protocols/xx-pip-v1.xml");
+}
+use pip::{
+    xx_pip_shell_v1::XxPipShellV1,
+    xx_pip_v1::{self, ResizeEdge, XxPipV1},
+};
+
 const WIDTH: i32 = 600;
 const HEIGHT: i32 = 400;
 
@@ -150,6 +172,8 @@ enum Kind {
     Writer,
     /// A window that chooses its own size.
     Dialog(Dialog),
+    /// A picture-in-picture window, 200 by 100 pixels unless it is told otherwise.
+    Pip,
     /// Shows 100 by 30 pixels of suggestions for a text field.
     InputMethod,
     /// A panel that shows workspaces.
@@ -212,6 +236,8 @@ struct ClientState {
     dialogs: Option<XdgWmDialogV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
+    pip_shell: Option<XxPipShellV1>,
+    pip: Option<XxPipV1>,
     /// Of the last finger that landed.
     touch_serial: u32,
     importer: Option<ZxdgImporterV1>,
@@ -328,6 +354,8 @@ fn run_client(
         dialogs: None,
         exporter: None,
         toplevel: None,
+        pip_shell: None,
+        pip: None,
         touch_serial: 0,
         importer: None,
         surface: None,
@@ -343,6 +371,15 @@ fn run_client(
         let output = state.output.as_ref().unwrap();
         state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
         state.lock = Some(lock);
+    } else if let Kind::Pip = kind {
+        let wm_base = state.wm_base.as_ref().unwrap();
+        // Another one, so that there is something to mix it up with.
+        let other = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        wm_base.get_xdg_surface(&other, &qh, ());
+        let pip = state.pip_shell.as_ref().unwrap().get_pip(&xdg, &qh, ());
+        pip.set_app_id("org.example.Video".into());
+        state.pip = Some(pip);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
     } else if let Kind::Window | Kind::Writer | Kind::Dialog(_) = kind {
@@ -434,6 +471,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
+            "xx_pip_shell_v1" => state.pip_shell = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
@@ -611,6 +649,33 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
             }
             xdg_toplevel::Event::Close => log.events.push("close".into()),
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<XxPipV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        pip: &XxPipV1,
+        event: xx_pip_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xx_pip_v1::Event::ConfigureSize { width, height } => {
+                state.log.lock().unwrap().size = match (width, height) {
+                    (0, 0) => (200, 100),
+                    size => size,
+                };
+            }
+            xx_pip_v1::Event::ConfigureBounds { width, height } => {
+                state.note(format!("at most {width}x{height}"));
+            }
+            xx_pip_v1::Event::Closed => {
+                state.note("closed".into());
+                pip.destroy();
+            }
         }
     }
 }
@@ -1009,6 +1074,7 @@ impl Dispatch<ZxdgExportedV2, ()> for ClientState {
     }
 }
 
+delegate_noop!(ClientState: XxPipShellV1);
 delegate_noop!(ClientState: XdgWmDialogV1);
 delegate_noop!(ClientState: XdgDialogV1);
 delegate_noop!(ClientState: ZxdgExporterV2);
@@ -3360,6 +3426,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "xdg_activation_v1",
             "xdg_wm_base",
             "xdg_wm_dialog_v1",
+            "xx_pip_shell_v1",
             "zwp_idle_inhibit_manager_v1",
             "zwp_primary_selection_device_manager_v1",
             "zwp_text_input_manager_v3",
@@ -3644,4 +3711,219 @@ fn apps_can_have_their_dialogs_dragged_by_the_title_bar() {
         .events()
         .ends_with(&["down 0 10 10".into(), "up 0".into()]));
     dialog_at(&mut rig, [150, 349, 200, 299]);
+}
+
+fn open_pip(rig: &mut Rig, color: u32) -> Client {
+    let pip = Client::start_as(&rig.app, color, Kind::Pip);
+    rig.until("the picture-in-picture window", |rig| {
+        place_of(rig, color)[0] >= 0 && !rig.app.is_moving()
+    });
+    pip
+}
+
+fn pip_at(rig: &mut Rig, wanted: [i32; 4]) {
+    let start = Instant::now();
+    while place_of(rig, GREEN) != wanted {
+        let place = place_of(rig, GREEN);
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "{place:?} instead of {wanted:?}"
+        );
+        rig.step();
+    }
+}
+
+/// Where one of 200 by 100 pixels goes: the columns, and the rows.
+const TOP_LEFT: [i32; 4] = [16, 215, 16, 115];
+const TOP_RIGHT: [i32; 4] = [384, 583, 16, 115];
+const BOTTOM_RIGHT: [i32; 4] = [384, 583, 284, 383];
+const BOTTOM_LEFT: [i32; 4] = [16, 215, 284, 383];
+
+#[test]
+fn picture_in_picture_stays_in_its_corner_while_windows_come_and_go() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let mut pip = open_pip(&mut rig, GREEN);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    assert_eq!(pip.events(), ["at most 568x368"]);
+    // It does not take the keyboard from what you are doing.
+    assert!(red.focused() && !pip.focused());
+    let taskbar = Client::start_as(&rig.app, 0, Kind::Taskbar);
+    rig.until("the list", |_| !taskbar.windows().is_empty());
+    assert_eq!(taskbar.windows().len(), 1);
+
+    // Unlike a dialog, it does not move along.
+    let blue = rig.open(BLUE);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    rig.three_finger_drag(300.0);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    rig.lift();
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus", |_| red.focused() && !blue.focused());
+    pip_at(&mut rig, BOTTOM_RIGHT);
+
+    // It makes way for the overview, and for the lock screen.
+    open_overview(&mut rig);
+    assert_eq!(place_of(&mut rig, GREEN)[0], -1);
+    rig.command(Command::Overview);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
+    rig.until("the lock", |_| locker.events() == ["locked"]);
+    assert!(rig.all(BLUE));
+    unlock(&locker);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+
+    // When its app is gone, so is the video.
+    pip.kill();
+    rig.until("it to go away", |rig| place_of(rig, GREEN)[0] == -1);
+    assert_eq!(rig.colors(), [RED]);
+}
+
+#[test]
+fn picture_in_picture_can_be_dragged_to_another_corner() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let pip = open_pip(&mut rig, GREEN);
+
+    // By its handle, which its app does not notice.
+    rig.down(0, 480.0, 275.0);
+    rig.motion(0, 380.0, 200.0);
+    pip_at(&mut rig, [284, 483, 209, 308]);
+    rig.motion(0, 700.0, 275.0);
+    pip_at(&mut rig, [400, 599, 284, 383]);
+    rig.motion(0, 200.0, 100.0);
+    rig.up(0);
+    pip_at(&mut rig, TOP_LEFT);
+    assert_eq!(pip.events().len(), 1);
+
+    // By the video itself, when its app asks for that.
+    rig.down(0, 100.0, 50.0);
+    rig.motion(0, 110.0, 50.0);
+    rig.until("the touch", |_| pip.events().len() == 3);
+    let drag = |client: &mut ClientState, _: &QueueHandle<ClientState>| {
+        let pip = client.pip.as_ref().unwrap();
+        // Firefox may give a later one than that of the touch.
+        pip._move(client.seat.as_ref().unwrap(), client.touch_serial + 1);
+    };
+    pip.run(drag);
+    pip_at(&mut rig, [26, 225, 16, 115]);
+    rig.motion(0, 500.0, 60.0);
+    rig.up(0);
+    pip_at(&mut rig, TOP_RIGHT);
+    rig.settle();
+    assert_eq!(pip.events().last().unwrap(), "cancel");
+    // Without a finger on it, that does nothing.
+    pip.run(drag);
+    rig.settle();
+    pip_at(&mut rig, TOP_RIGHT);
+
+    // With the keyboard, clockwise.
+    for corner in [BOTTOM_RIGHT, BOTTOM_LEFT, TOP_LEFT] {
+        rig.command(Command::PictureInPicture);
+        pip_at(&mut rig, corner);
+    }
+
+    // The next one goes to a free corner, and they change places.
+    let _blue = open_pip(&mut rig, BLUE);
+    assert_eq!(place_of(&mut rig, BLUE), TOP_RIGHT);
+    rig.command(Command::PictureInPicture);
+    pip_at(&mut rig, TOP_RIGHT);
+    rig.until("the other corner", |rig| place_of(rig, BLUE) == TOP_LEFT);
+    rig.down(0, 116.0, 8.0);
+    rig.motion(0, 480.0, 60.0);
+    rig.up(0);
+    rig.until("the way back", |rig| place_of(rig, BLUE) == TOP_RIGHT);
+    pip_at(&mut rig, TOP_LEFT);
+    assert_eq!(red.events(), Vec::<String>::new());
+}
+
+#[test]
+fn picture_in_picture_can_be_resized_and_always_fits() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let pip = open_pip(&mut rig, GREEN);
+    rig.down(0, 386.0, 286.0);
+    rig.until("the touch", |_| pip.events().len() == 2);
+    pip.run(|client, _| {
+        let (seat, serial) = (client.seat.as_ref().unwrap(), client.touch_serial);
+        let pip = client.pip.as_ref().unwrap();
+        pip.resize(seat, serial, ResizeEdge::TopLeft);
+    });
+    rig.until("the app to let go", |_| {
+        pip.events().contains(&"cancel".to_string())
+    });
+    rig.motion(0, 336.0, 286.0);
+    pip_at(&mut rig, [334, 583, 259, 383]);
+    rig.motion(0, 86.0, 136.0);
+    rig.up(0);
+    pip_at(&mut rig, [84, 583, 134, 383]);
+
+    // It shrinks when there is less room, and grows back.
+    rig.app.resize_output((300, 400).into());
+    rig.until("a smaller one", |_| pip.size() == (268, 134));
+    rig.app.resize_output((WIDTH, HEIGHT).into());
+    pip_at(&mut rig, [84, 583, 134, 383]);
+}
+
+#[test]
+fn picture_in_picture_takes_the_keyboard_when_touched_and_can_be_closed() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let pip = open_pip(&mut rig, GREEN);
+    rig.down(0, 484.0, 334.0);
+    rig.up(0);
+    rig.until("the keyboard", |_| pip.focused() && !red.focused());
+    rig.until("the touch", |_| {
+        pip.events()[1..] == ["down 0 100 50", "up 0"]
+    });
+    rig.down(0, 100.0, 100.0);
+    rig.up(0);
+    rig.until("the window", |_| red.focused() && !pip.focused());
+
+    // A new window gets the keyboard as usual.
+    rig.down(0, 484.0, 334.0);
+    rig.up(0);
+    rig.until("the keyboard", |_| pip.focused());
+    let blue = rig.open(BLUE);
+    rig.until("the new window", |_| blue.focused() && !pip.focused());
+
+    rig.down(0, 484.0, 334.0);
+    rig.up(0);
+    rig.until("the keyboard", |_| pip.focused());
+    rig.command(Command::CloseWindow);
+    rig.until("it to close", |rig| place_of(rig, GREEN)[0] == -1);
+    rig.until("the news", |_| {
+        pip.events().last().is_some_and(|event| event == "closed")
+    });
+    rig.until("the window", |_| blue.focused());
+    assert!(!blue.events().contains(&"close".to_string()));
+
+    // The next one works as usual.
+    let _green = open_pip(&mut rig, GREEN);
+    pip_at(&mut rig, BOTTOM_RIGHT);
+}
+
+#[test]
+fn picture_in_picture_can_hide_and_come_back() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.animate("[animations.window-close]\nstyle = \"fade\"\nduration = 300\ncurve = \"linear\"");
+    let pip = open_pip(&mut rig, GREEN);
+    pip.run(|client, _| {
+        let surface = client.surface.as_ref().unwrap();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    });
+    // It fades, so there is a mix of its color and that of the window.
+    rig.until("it to fade", |rig| {
+        let [red, green, _] = mix(rig.color_at(484, 334));
+        green > 20 && red > 20
+    });
+    rig.until("it to go away", |rig| {
+        rig.color_at(484, 334) == RED && !rig.app.is_moving()
+    });
+    // This asks for a size once more.
+    pip.run(|client, _| client.surface.as_ref().unwrap().commit());
+    pip_at(&mut rig, BOTTOM_RIGHT);
+    assert!(!pip.events().contains(&"disconnected".to_string()));
 }

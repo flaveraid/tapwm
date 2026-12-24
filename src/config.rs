@@ -54,6 +54,7 @@ impl Command {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::Float => "float",
+            Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
@@ -87,6 +88,8 @@ pub enum Command {
     Split,
     /// Let a window float over the others, or put it on the strip.
     Float,
+    /// Send a picture-in-picture window to the next corner.
+    PictureInPicture,
     /// Show all windows at once, or go back.
     Overview,
     /// Turn the screen by a quarter.
@@ -349,6 +352,7 @@ enum ActionName {
     Launcher,
     Split,
     Float,
+    PictureInPicture,
     Overview,
     Rotate,
     RotationLock,
@@ -571,6 +575,7 @@ impl RawGesture {
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
                 ActionName::Float => Some(Command::Float),
+                ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
                 ActionName::Rotate => Some(Command::Rotate),
                 ActionName::RotationLock => Some(Command::RotationLock),
