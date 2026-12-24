@@ -58,6 +58,14 @@ of them, measured from the corner of the tablet's screen.
 `cargo test` runs the whole compositor in memory with real Wayland clients and
 simulated fingers and monitors. It needs no screen.
 
+## Measuring on a tablet
+
+`python3 tools/measure.py` measures the graphics memory, GPU, CPU and battery use of tapwm
+while it runs. Run it in a terminal on the tablet, unplugged. It takes about four minutes and
+tells you what to do. The battery figure is for the whole tablet, screen included, so it only
+says something about tapwm next to a run in another desktop with the same brightness and
+windows. The script has not been tried on a real tablet yet.
+
 ## Unsafe code
 
 Unsafe code is denied by default. There are five exceptions, each marked with the reason
