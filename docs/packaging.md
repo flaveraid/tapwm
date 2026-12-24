@@ -60,8 +60,13 @@ Where the other pages say `assets/`, use `/usr/share/tapwm/`.
 ## Versions
 
 A commit with a release tag, such as `v0.3.0`, becomes version `0.3.0`. Any other gets the time
-and the commit added, such as `0.2.0^20261224143009.gec2c0bf`. dnf sees that as newer than 0.2.0
-and older than the next release.
+and the commit added, so that dnf puts them in the right order:
+
+| Version | What it is |
+|---|---|
+| `0.3.0~20261224120000.g1234567` | a build before 0.3.0 was released |
+| `0.3.0` | the release |
+| `0.3.0^20261224193437.gc9c40dc` | a build after that, before `Cargo.toml` says 0.4.0 |
 
 ## Copr
 
