@@ -81,6 +81,8 @@ use crate::{
     output_settings::OutputSettings,
     overview::{self, Group, Overview},
     panels::Panels,
+    pip::Pips,
+    pip_shell::{self, XdgSurfaces},
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
@@ -88,7 +90,7 @@ use crate::{
     workspaces::Workspaces,
 };
 use smithay::{
-    desktop::utils::with_surfaces_surface_tree,
+    desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
     wayland::{
         compositor::SurfaceData,
         cursor_shape::CursorShapeManagerState,
@@ -159,6 +161,7 @@ pub struct App {
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
+    pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
     pub separator: Separator,
@@ -211,6 +214,7 @@ pub struct App {
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub xdg_surfaces: XdgSurfaces,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
@@ -298,6 +302,7 @@ impl App {
         OutputSettings::create_global(&dh);
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
+        pip_shell::create_global(&dh);
 
         let config = Config::default();
         let colors = config.colors;
@@ -354,6 +359,7 @@ impl App {
             frame_pending: false,
             strip: Strip::new(1, separator_width),
             floats: Floats::default(),
+            pips: Pips::default(),
             overview: Overview::new(),
             rotation: Rotation::default(),
             x11: X11::default(),
@@ -365,6 +371,7 @@ impl App {
             popup_grab: None,
             compositor_state: CompositorState::new::<App>(&dh),
             xdg_shell_state: XdgShellState::new::<App>(&dh),
+            xdg_surfaces: XdgSurfaces::default(),
             shm_state: ShmState::new::<App>(&dh, Vec::new()),
             dmabuf_state: DmabufState::new(),
             _data_control_states: (
@@ -547,7 +554,8 @@ impl App {
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.with_surfaces(|_, states| self.send_scale(states));
         }
-        if let Some(surface) = self.lock_screen.surface() {
+        let pips = self.visible_pips().map(|pip| pip.surface);
+        for surface in self.lock_screen.surface().into_iter().chain(pips) {
             with_surfaces_surface_tree(surface, |_, states| self.send_scale(states));
         }
     }
@@ -618,6 +626,7 @@ impl App {
                 .find_map(|placed| window(placed, kind))
         };
         self.layer_surface_under(&ABOVE, point)
+            .or_else(|| self.pip_surface_under(point))
             .or_else(|| self.float_surface_under(point))
             .or_else(menu)
             .or_else(body)
@@ -868,8 +877,11 @@ impl App {
             .or_else(|| self.focused_layer.clone())
             .map(|layer| layer.wl_surface().clone())
             .or_else(|| {
-                let focused = focused.filter(|_| !self.overview.is_open());
-                focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()))
+                if self.overview.is_open() {
+                    return None;
+                }
+                let window = || focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
+                self.focused_pip().cloned().or_else(window)
             });
         if let Some(grab) = &self.popup_grab {
             let root = grab
@@ -905,6 +917,7 @@ impl App {
             }
             app.update_usable_area();
             app.update_windows();
+            app.update_pips();
         });
         self.update_focus();
         self.update_toplevels();
@@ -929,6 +942,7 @@ impl App {
     pub fn is_moving(&self) -> bool {
         self.strip.is_moving()
             || self.floats_are_moving()
+            || self.pips_are_moving()
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
             || self.rotation.is_fading()
@@ -946,6 +960,7 @@ impl App {
         }
         self.strip.tick(now);
         self.tick_floats(now);
+        self.tick_pips(now);
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {
             return;
@@ -1014,18 +1029,20 @@ impl App {
             let window = float.window;
             window.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
+        for pip in self.visible_pips() {
+            let menus = PopupManager::popups_for_surface(pip.surface);
+            let menus: Vec<_> = menus.map(|(popup, _)| popup.wl_surface().clone()).collect();
+            for surface in menus.iter().chain([pip.surface]) {
+                let on_screen = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
+                send_frames_surface_tree(surface, output, now, None, on_screen);
+            }
+        }
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         let has_pointer = self.pointer_on == self.here;
         if let (CursorImageStatus::Surface(surface), true) = (&self.cursor_status, has_pointer) {
-            smithay::desktop::utils::send_frames_surface_tree(
-                surface,
-                output,
-                now,
-                None,
-                |_, _| Some(output.clone()),
-            );
+            send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
     }
 
@@ -1034,6 +1051,10 @@ impl App {
         let now = self.now();
         for window in self.windows_here() {
             window.send_frame(output, now, Some(HIDDEN_FRAME_INTERVAL / 2), |_, _| None);
+        }
+        for pip in self.visible_pips() {
+            let throttle = Some(HIDDEN_FRAME_INTERVAL / 2);
+            send_frames_surface_tree(pip.surface, output, now, throttle, |_, _| None);
         }
     }
 

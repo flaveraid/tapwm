@@ -21,7 +21,8 @@ There are three ways to move a window to another screen:
   the screen.
 
 Two windows side by side move together in the overview, while Super+Shift+M takes only the one in
-use. Dialogs come along with their window.
+use. Dialogs come along with their window. A [picture-in-picture](picture-in-picture.md) video
+that you touched last goes instead of a window with Super+Shift+M. It is not in the overview.
 
 When you unplug a monitor, its windows go to the end of the tablet's strip. They return when you
 plug it in again, for as long as tapwm runs. Monitors are told apart by the name that they

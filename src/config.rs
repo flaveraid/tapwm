@@ -55,6 +55,7 @@ impl Command {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::Float => "float",
+            Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
@@ -91,6 +92,8 @@ pub enum Command {
     Split,
     /// Let a window float over the others, or put it on the strip.
     Float,
+    /// Send a picture-in-picture window to the next corner.
+    PictureInPicture,
     /// Show all windows at once, or go back.
     Overview,
     /// Use the other screen.
@@ -361,6 +364,7 @@ enum ActionName {
     Launcher,
     Split,
     Float,
+    PictureInPicture,
     Overview,
     NextMonitor,
     MoveToMonitor,
@@ -591,6 +595,7 @@ impl RawGesture {
                 ActionName::Launcher => Some(Command::Launcher),
                 ActionName::Split => Some(Command::Split),
                 ActionName::Float => Some(Command::Float),
+                ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
                 ActionName::NextMonitor => Some(Command::NextMonitor),
                 ActionName::MoveToMonitor => Some(Command::MoveToMonitor),

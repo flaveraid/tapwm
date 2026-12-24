@@ -366,7 +366,7 @@ impl App {
             .ok()
             .and_then(|root| {
                 let float = self.window_for(&root).and_then(|w| self.float_place(w));
-                if let Some(place) = float {
+                if let Some(place) = float.or_else(|| self.place_of_pip(&root)) {
                     return Some(place.loc.to_i32_round());
                 }
                 let window = self
