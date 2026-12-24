@@ -73,6 +73,7 @@ use crate::{
     gesture::Recognizer,
     idle::Idle,
     keyboards::Keyboards,
+    labels::Labels,
     layers::{ABOVE, BELOW},
     lock::Lock,
     output_settings::OutputSettings,
@@ -154,6 +155,7 @@ pub struct App {
     pub floats: Floats,
     pub overview: Overview<Window>,
     pub overview_parts: OverviewParts,
+    pub labels: Labels,
     pub panels: Panels,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
@@ -313,6 +315,7 @@ impl App {
             rotation: Rotation::default(),
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
+            labels: Labels::default(),
             panels: Panels::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
@@ -705,7 +708,16 @@ impl App {
                 floats.chain(windows).collect()
             })
             .collect();
+        self.overview.footer = self.config.overview.room();
         self.overview.arrange(&pages, self.usable.to_f64(), now);
+    }
+
+    /// The screenful that a window is on, whether or not it floats.
+    pub fn page_with(&self, window: &Window) -> Option<usize> {
+        let mut pages = 0..self.strip.page_count();
+        self.strip.page_of(window).or_else(|| {
+            pages.find(|page| self.floats_on_page(*page).any(|(float, _)| float == window))
+        })
     }
 
     pub fn move_focus(&mut self, step: isize) {
@@ -847,6 +859,7 @@ impl App {
         };
         self.needs_redraw = false;
         self.arrange_overview(now);
+        self.update_labels();
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);
@@ -1010,6 +1023,11 @@ fn title(window: &Window) -> String {
     described(window, |data| {
         data.title.clone().or_else(|| data.app_id.clone())
     })
+}
+
+/// The title of a window, which may be empty.
+pub fn window_title(window: &Window) -> String {
+    described(window, |data| data.title.clone())
 }
 
 /// The name by which an app is known to the system.

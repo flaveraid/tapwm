@@ -58,3 +58,12 @@ when you move back.
 In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
 beside the windows, or another swipe from the left edge, goes back. The left and right
 arrow keys choose a window, and Return or Escape goes to it.
+
+To rearrange windows, drag one sideways or down to its new place, and the others make room. To
+drag it up, hold it for a moment first, until it gets a little larger. Two windows side by side
+move together, and dialogs come along with their window. All of this works with the mouse too.
+
+Below each window are the icon of its app and its title. In the table `[overview]` of the
+[settings](settings.md) you can turn either off, show the name of the app instead of the title,
+and change their size and the icon theme. Some apps do not say which icon is theirs, and get a
+general one or none.

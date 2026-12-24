@@ -89,6 +89,14 @@ pointer-speed = 0.0          # from -1.0 (slowest) to 1.0 (fastest)
 scroll-speed = 1.0           # 2.0 is twice as far, 0.5 half as far
 swipe-speed = 1.0            # the same for three and four finger swipes
 
+# What to show below each window in the overview.
+[overview]
+icons = true                 # the icon of the app
+names = "title"              # the title of the window, "app" for the name of the app, or "none"
+icon-size = 24               # in logical pixels
+text-size = 14
+icon-theme = ""              # such as "Papirus"; with "" the one that GTK apps are set to
+
 # Colors
 #
 # What tapwm draws itself. To have them follow the wallpaper, a program such as matugen can

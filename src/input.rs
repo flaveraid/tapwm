@@ -31,7 +31,7 @@ use crate::{
     config::Command,
     gesture::{Action, HOLD_TIME},
     layers::ABOVE,
-    overview::Outcome,
+    overview::{self, Outcome},
     state::App,
 };
 
@@ -447,13 +447,21 @@ impl App {
         if !self.dismiss_launcher_outside(None) {
             let now = self.now();
             self.overview.press(holder, pos, now);
+            let timer = Timer::from_duration(overview::HOLD_TIME);
+            let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
+                app.needs_redraw |= app.overview.hold(holder, app.now());
+                TimeoutAction::Drop
+            });
+            if let Err(err) = timer {
+                warn!(%err, "could not time a press");
+            }
         }
         true
     }
 
     /// Returns false if this is not what holds the overview.
     fn drag_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        let held = self.overview.drag(holder, pos);
+        let held = self.overview.drag(holder, pos, self.now());
         self.needs_redraw |= held;
         held
     }
@@ -469,6 +477,12 @@ impl App {
             Outcome::Leave(Some(window)) => self.go_to(&window),
             Outcome::Leave(None) => self.leave_overview(),
             Outcome::Close(window) => self.close_window(&window),
+            Outcome::Move(window, to) => {
+                self.report("Window moved");
+                if let Some(from) = self.page_with(&window) {
+                    self.strip.move_page(from, to);
+                }
+            }
         }
         true
     }

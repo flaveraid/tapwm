@@ -12,6 +12,8 @@
 | `src/floating.rs` | Which windows float, and where they go |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | Where windows go when all are shown at once |
+| `src/labels.rs` | Paints the icons and names in the overview, in a thread of its own |
+| `src/icons.rs` | Finds the names and icons of apps |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
