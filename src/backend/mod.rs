@@ -4,7 +4,10 @@ use std::error::Error;
 
 use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
-use crate::{capture::Source, state::App};
+use crate::{
+    capture::{Shot, Source, Taken},
+    state::App,
+};
 
 pub mod headless;
 pub mod tty;
@@ -40,6 +43,24 @@ impl Backend {
             Backend::Winit(b) => b.capture(app, source, pointer),
             Backend::Tty(b) => b.capture(app, source, pointer),
             Backend::Headless(b) => b.capture(app, source, pointer),
+        }
+    }
+
+    /// Take the next picture of a recording, or none if nothing changed.
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        match self {
+            Backend::Winit(b) => b.record(app, shot),
+            Backend::Tty(b) => b.record(app, shot),
+            Backend::Headless(b) => b.record(app, shot),
+        }
+    }
+
+    /// Forget all other recordings.
+    pub fn keep_recordings(&mut self, keep: impl Fn(u64) -> bool) {
+        match self {
+            Backend::Winit(b) => b.canvases.retain(|id, _| keep(*id)),
+            Backend::Tty(b) => b.canvases.retain(|id, _| keep(*id)),
+            Backend::Headless(b) => b.canvases.retain(|id, _| keep(*id)),
         }
     }
 

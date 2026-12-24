@@ -65,6 +65,15 @@ cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
 
 Screen sharing also needs PipeWire, and has not been tried with a real app yet.
 
+### What recording costs
+
+tapwm only gives a recording a new picture when something on the screen changed. Programs can
+have it drawn straight into memory of the graphics card, which leaves the least to do for the
+processor. Whether they do is up to them. For those that want it in main memory, tapwm draws
+only what changed again, and copies only that if the program uses the newer of the two
+protocols, ext-image-copy-capture. This was measured in a virtual machine without a real
+graphics card, not on a tablet yet.
+
 ## Good to know
 
 - A touch, key or click turns the screen on again and does nothing else.

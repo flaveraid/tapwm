@@ -19,7 +19,7 @@ use smithay::{
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     render::{self, PointerIn},
     state::{virtual_output, App},
@@ -28,6 +28,7 @@ use crate::{
 pub struct Headless {
     renderer: PixmanRenderer,
     pictures: Pictures<PixmanTexture>,
+    pub canvases: Canvases<Image<'static, 'static>>,
     image: Image<'static, 'static>,
     damage: OutputDamageTracker,
     size: (i32, i32),
@@ -45,6 +46,7 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
     app.backend = Some(Backend::Headless(Box::new(Headless {
         renderer,
         pictures: Pictures::default(),
+        canvases: Canvases::default(),
         image,
         damage: OutputDamageTracker::from_output(output),
         size,
@@ -67,6 +69,11 @@ impl Headless {
             source,
             pointer,
         )
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let renderer = &mut self.renderer;
+        capture::record(app, renderer, &mut self.pictures, &mut self.canvases, shot)
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {

@@ -47,7 +47,7 @@ use tracing::{info, warn};
 
 use super::Backend;
 use crate::{
-    capture::{self, Source},
+    capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
     config::{RightClick, Touchpad},
     render::{self, Drawable, PointerIn},
@@ -64,6 +64,7 @@ pub struct Tty {
     pub session: LibSeatSession,
     pub renderer: GlesRenderer,
     pictures: Pictures<GlesTexture>,
+    pub canvases: Canvases<GlesTexture>,
     // Dropped before the manager so the screen is released in order.
     screen: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
@@ -126,6 +127,10 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     let formats = renderer.dmabuf_formats();
     let feedback =
         DmabufFeedbackBuilder::new(render_node.unwrap_or(node).dev_id(), formats).build()?;
+    app.capture.offer_graphics_card(
+        render_node.unwrap_or(node).dev_id(),
+        renderer.egl_context().dmabuf_render_formats().iter(),
+    );
     app.dmabuf_state
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
 
@@ -190,6 +195,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         session,
         renderer,
         pictures: Pictures::default(),
+        canvases: Canvases::default(),
         screen,
         manager,
         libinput,
@@ -577,6 +583,11 @@ impl Tty {
     ) -> Result<Vec<u8>, Box<dyn Error>> {
         let renderer = &mut self.renderer;
         capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
+    }
+
+    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let renderer = &mut self.renderer;
+        capture::record(app, renderer, &mut self.pictures, &mut self.canvases, shot)
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
