@@ -19,7 +19,13 @@ This packs the last commit, without changes that you have not committed. It take
 
 If you installed tapwm by hand before, [remove that](install.md#starting-from-the-login-screen)
 first. Otherwise the old copy in `/usr/local/bin` is used instead of the package. Your settings
-stay. Then:
+stay.
+
+If you use the [limits](limits.md) and `/etc/tapwm/programs.toml` names tapboard, change its path
+there to `/usr/bin/tapboard`. With the old path the on-screen keyboard does not come up, not even
+on the lock screen. If the list does not name tapboard, there is nothing to change.
+
+Then:
 
 ```sh
 sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm
