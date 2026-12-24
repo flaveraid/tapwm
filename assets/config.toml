@@ -196,6 +196,7 @@ curve = "ease-in-out"
 #              "close-window"
 #              "split"         put the window next to its neighbour, or back on its own
 #              "float"         let the window float over the others, or stop that
+#              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back
 #              "rotate"        turn the screen by a quarter, and keep it that way
 #              "rotation-lock" keep the screen as it is, or let it turn with the tablet

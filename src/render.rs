@@ -30,7 +30,6 @@ use crate::{
     animation::{Kind, Pose},
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
-    floating::Floating,
     labels,
     layers::{ABOVE, BELOW},
     panels::Look,
@@ -125,6 +124,7 @@ where
             leaving_panels(app, renderer, pictures, scale, layer, &mut elements);
         }
     }
+    pips(app, renderer, pictures, scale, &mut elements);
     if app.overview.is_showing() {
         overview(app, renderer, scale, &mut elements);
         layers(app, renderer, scale, &BELOW, &mut elements);
@@ -134,7 +134,9 @@ where
     floats(app, renderer, pictures, scale, &mut elements);
     for placed in app.strip.drawn() {
         let corner = app.slot(&placed).loc;
-        menus(renderer, scale, placed.item, corner, &mut elements);
+        if let Some(surface) = placed.item.wl_surface() {
+            menus(renderer, scale, &surface, corner, &mut elements);
+        }
     }
     // A closed window slides out above the one that takes its place, but one that
     // shared the page stays below, so that its neighbour can grow over it.
@@ -444,12 +446,13 @@ where
 /// What to drag a floating window by, with an outline as for the separator.
 fn float_handle(
     app: &App,
-    float: &Floating,
+    ids: &[Id; 2],
+    is_held: bool,
     place: Rectangle<f64, Logical>,
     alpha: f32,
     scale: Scale<f64>,
 ) -> [SolidColorRenderElement; 2] {
-    let ((height, width), color) = if app.is_float_held(float.window) {
+    let ((height, width), color) = if is_held {
         (HANDLE_HELD, app.colors.handle_held)
     } else {
         (HANDLE, app.colors.handle)
@@ -458,7 +461,7 @@ fn float_handle(
     let rim = Point::from((1.0, 1.0));
     let corner = app.handle_of(place) - size.downscale(2.0).to_point();
     let outline = Rectangle::new(corner - rim, size + Size::from((2.0, 2.0)));
-    let [inner, outer] = float.handle;
+    let [inner, outer] = ids;
     [
         area(Rectangle::new(corner, size), inner, color * alpha, scale),
         area(outline, outer, app.colors.line * alpha, scale),
@@ -479,15 +482,16 @@ fn floats<R>(
     let animations = &app.config.animations;
     for float in app.visible_floats() {
         let window = float.window;
-        menus(renderer, scale, window, float.place.loc, elements);
         let Some(surface) = window.wl_surface() else {
             continue;
         };
+        menus(renderer, scale, &surface, float.place.loc, elements);
         let style = animations.style(Kind::WindowOpen);
         let pose = Pose::new(style, float.shown, below_screen(app));
         let place = pose.apply(float.place);
         let geometry = window.geometry();
-        let handle = float_handle(app, &float, place, pose.alpha, scale);
+        let is_held = app.is_float_held(window);
+        let handle = float_handle(app, float.handle, is_held, place, pose.alpha, scale);
         elements.extend(handle.map(Drawable::from));
         // Apps that draw a shadow stand out without this.
         if geometry == window.bbox() {
@@ -510,6 +514,53 @@ fn floats<R>(
     for (window, place, left) in app.closing_floats() {
         let pose = Pose::new(style, left, below_screen(app));
         let subject = Subject::Window(window.clone());
+        picture(renderer, pictures, scale, &subject, place, pose, elements);
+    }
+}
+
+/// Picture-in-picture windows, with their menus. They make way for the overview.
+fn pips<R>(
+    app: &App,
+    renderer: &mut R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let there = 1.0 - app.overview.shade(app.now()) as f32;
+    if there <= 0.0 {
+        return;
+    }
+    let animations = &app.config.animations;
+    let style = animations.style(Kind::WindowOpen);
+    for pip in app.visible_pips() {
+        menus(renderer, scale, pip.surface, pip.place.loc, elements);
+        let mut pose = Pose::new(style, pip.shown, below_screen(app));
+        pose.alpha *= there;
+        let place = pose.apply(pip.place);
+        let handle = float_handle(app, pip.handle, pip.is_held, place, pose.alpha, scale);
+        elements.extend(handle.map(Drawable::from));
+        if pip.is_plain {
+            let color = app.colors.line * pose.alpha;
+            elements.extend(frame(place, 1.0, color, pip.outline, scale));
+        }
+        let corner = place.loc.to_physical_precise_round(scale);
+        let origin = (place.loc - pip.inset.to_f64()).to_physical_precise_round(scale);
+        let parts = surfaces(renderer, pip.surface, origin, scale, pose.alpha);
+        elements.extend(parts.map(|part| {
+            if pose.zoom == 1.0 {
+                return Drawable::Surface(part);
+            }
+            Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
+        }));
+    }
+    let style = animations.style(Kind::WindowClose);
+    for (surface, place, left) in app.closing_pips() {
+        let mut pose = Pose::new(style, left, below_screen(app));
+        pose.alpha *= there;
+        let subject = Subject::Pip(surface.clone());
         picture(renderer, pictures, scale, &subject, place, pose, elements);
     }
 }
@@ -556,17 +607,14 @@ where
 fn menus<R>(
     renderer: &mut R,
     scale: Scale<f64>,
-    window: &Window,
+    surface: &WlSurface,
     corner: Point<f64, Logical>,
     elements: &mut Vec<Drawable<R>>,
 ) where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    let Some(surface) = window.wl_surface() else {
-        return;
-    };
-    for (popup, offset) in PopupManager::popups_for_surface(&surface) {
+    for (popup, offset) in PopupManager::popups_for_surface(surface) {
         let origin = corner + (offset - popup.geometry().loc).to_f64();
         elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
             renderer,

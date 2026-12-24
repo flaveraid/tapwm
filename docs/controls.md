@@ -9,6 +9,7 @@
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the line between two windows, or its handle | Resize them |
 | Drag the handle above a [floating window](floating-windows.md) | Move it |
+| Drag the handle above a [picture-in-picture video](picture-in-picture.md) | Move it to another corner |
 | Swipe in from the left edge | Show all windows at once, or go back |
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
@@ -30,6 +31,7 @@ These are the defaults. You can change the gestures in the [settings](settings.m
 | Super+D | Open the launcher |
 | Super+S | Put two windows side by side, or undo it |
 | Super+F | Let the window float, or put it on the strip |
+| Super+V | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |
 | Super+K | Show or hide the on-screen keyboard |
 | Super+R | Turn the screen by a quarter, and keep it that way |
 | Super+Shift+R | Keep the screen as it is, or let it turn with the tablet again |
