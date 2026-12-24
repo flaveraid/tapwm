@@ -33,8 +33,7 @@ To use it on a tablet, see [Install and run](docs/install.md#run-it-on-the-table
 |---|---|
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe up | Put two windows side by side, or undo it |
-| Three-finger swipe down | Close the window |
-| Swipe in from the left edge | Show all windows at once |
+| Three-finger swipe down, four-finger pinch, or swipe in from the left edge | Show all windows at once; swipe one up there to close it |
 | Swipe up from the bottom edge | Open the launcher |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 

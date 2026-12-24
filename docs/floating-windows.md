@@ -14,8 +14,8 @@ All others go on the strip. tapwm does not look at titles, and has no list of ap
 
 A floating window stays with the window that it opened over: it moves along when you swipe,
 and is there again when you come back. It keeps clear of the on-screen keyboard, and
-shrinks if there is not enough room and its app allows that. Three fingers down close it, like
-any other window.
+shrinks if there is not enough room and its app allows that. Super+Q closes it, or
+swipe it up in the [overview](controls.md#the-overview).
 
 Drag the handle above a floating window to move it, with a finger or the mouse. If the window
 has a title bar of its own, you can drag that as well. It cannot leave the screen, and the next

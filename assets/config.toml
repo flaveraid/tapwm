@@ -193,6 +193,7 @@ curve = "ease-in-out"
 #
 #   fingers  1 to 4
 #   swipe    "left", "right", "up" or "down"; or write tap = true instead
+#   pinch    "in" or "out" instead of a swipe, with two fingers or more
 #   edge     "left", "right", "top" or "bottom": the swipe has to start there
 #   region   the name of a region from the end of this file, instead of an edge
 #   action   what to do, one of:
@@ -203,7 +204,8 @@ curve = "ease-in-out"
 #              "split"         put the window next to its neighbour, or back on its own
 #              "float"         let the window float over the others, or stop that
 #              "picture-in-picture"   send the video to the next corner
-#              "overview"      show all windows at once, or go back
+#              "overview"      show all windows at once, or go back; with a pinch, in
+#                              opens it and out goes back, and windows follow your fingers
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there
 #              "mirror"        let monitors show the same as the tablet, or stop that
@@ -220,7 +222,7 @@ curve = "ease-in-out"
 # Apps need one and two finger touches for themselves, so those gestures must have
 # an edge or a region.
 #
-# Three and four finger swipes work on a touchpad as well. Edges and regions are parts
+# Three and four finger swipes and pinches work on a touchpad as well. Edges and regions are parts
 # of the screen, so gestures that need one do not. On a touchpad, a three-finger tap is
 # a middle click, and a four-finger tap has to last a moment to be noticed.
 #
@@ -240,7 +242,7 @@ action = "scroll"
 [[gesture]]
 fingers = 3
 swipe = "down"
-action = "close-window"
+action = "overview"
 
 [[gesture]]
 fingers = 3
@@ -256,6 +258,27 @@ action = "terminal"
 fingers = 4
 swipe = "up"
 action = "launcher"
+
+[[gesture]]
+fingers = 4
+pinch = "in"
+action = "overview"
+
+[[gesture]]
+fingers = 4
+pinch = "out"
+action = "overview"
+
+# With one screen, these two do nothing.
+[[gesture]]
+fingers = 4
+swipe = "left"
+action = "move-to-monitor"
+
+[[gesture]]
+fingers = 4
+swipe = "right"
+action = "move-to-monitor"
 
 [[gesture]]
 fingers = 1

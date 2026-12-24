@@ -10,18 +10,18 @@ overview or the lock screen shows.
   nearest corner when you let go. If its app allows it, as Firefox does, you can drag the video
   itself. Super+V sends it to the next corner. You can give a gesture the action
   `picture-in-picture` to do the same.
-- **Resize:** drag its corners or sides, if its app allows it. This is meant for a mouse, as they
-  are thin. tapwm has no gesture for it yet.
+- **Resize:** pinch it with two fingers, and it stays in its corner. One of them may land a little
+  beside it. With a mouse, drag its corners or sides, if its app allows it.
 - **Close:** use the button that its app shows on it. After you touch the video, it has the
-  keyboard, and Super+Q or three fingers down closes it instead of the window. Touch the window
+  keyboard, and Super+Q closes it instead of the window. Touch the window
   to go back.
 
 A second video goes to another corner. If you drag one to a corner that is taken, the two change
 places. The video makes room for panels and the on-screen keyboard.
 
 With an [external monitor](monitors.md), a video opens on the screen in use and stays there.
-Touch or click it and press Super+Shift+M to send it to the next screen. That cannot be done by
-touch alone yet. When you unplug the monitor, it goes to the tablet and stays there.
+Touch or click it, then swipe left or right with four fingers or press Super+Shift+M to send it to
+the next screen. When you unplug the monitor, it goes to the tablet and stays there.
 
 ## Which apps it works with
 

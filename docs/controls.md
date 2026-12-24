@@ -5,21 +5,33 @@
 | Gesture | Action |
 |---|---|
 | Three-finger swipe left or right | Move between windows |
-| Three-finger swipe down | Close the window |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
 | Drag the line between two windows, or its handle | Resize them |
 | Drag the handle above a [floating window](floating-windows.md) | Move it |
 | Drag the handle above a [picture-in-picture video](picture-in-picture.md) | Move it to another corner |
-| Swipe in from the left edge | Show all windows at once, or go back |
+| Three-finger swipe down, or swipe in from the left edge | Show all windows at once, or go back |
+| Four-finger pinch | Show all windows at once; spread four fingers to go back |
 | Four-finger tap | Open a terminal (`foot`) |
+| Four-finger swipe left or right | Move the window to the next [monitor](monitors.md), if there is one |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
 | Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 | Tap outside the launcher | Close the launcher |
+| Two-finger pinch on a [picture-in-picture video](picture-in-picture.md) | Make it larger or smaller |
 | Any other one or two finger touch | Goes to the app |
 
-These are the defaults. You can change the gestures in the [settings](settings.md).
+To close a window, swipe it up in [the overview](#the-overview), or press Super+Q.
+
+These are the defaults. You can change the gestures in the [settings](settings.md). For example,
+this makes three fingers down close the window, as it did up to version 0.3.0:
+
+```toml
+[[gesture]]
+fingers = 3
+swipe = "down"
+action = "close-window"
+```
 
 ## On a keyboard
 
@@ -50,9 +62,9 @@ tapwm runs in a window, use Alt in place of Super.
 
 ## On a touchpad
 
-Three and four finger swipes work the same on a touchpad. Swipes from an edge need the
-touchscreen, so with a touchpad use Super+Tab for the overview. A four-finger tap on a
-touchpad has to last about a fifth of a second.
+Three and four finger swipes and pinches work the same on a touchpad, except that pinching does
+not resize a video. Swipes from an edge need the
+touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
 
 ## An empty screen
 
@@ -61,8 +73,11 @@ when you move back.
 
 ## The overview
 
+The windows follow your fingers when you pinch. Let go early and all goes back to how it was. If
+you spread your fingers over a window, you go to that one.
+
 In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
-beside the windows, or another swipe from the left edge, goes back. The left and right
+beside the windows, or the swipe that opened it, goes back. The left and right
 arrow keys choose a window, and Return or Escape goes to it.
 
 To rearrange windows, drag one sideways or down to its new place, and the others make room. To

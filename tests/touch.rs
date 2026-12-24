@@ -1457,6 +1457,27 @@ impl Rig {
         self.lift();
     }
 
+    /// Swipe with this many fingers from near the middle of the screen.
+    fn swipe(&mut self, fingers: u32, (dx, dy): (f64, f64)) {
+        let place = |i: u32, part: f64| {
+            let x = 225.0 + 50.0 * f64::from(i) + dx * part;
+            (x, 200.0 - dy / 2.0 + dy * part)
+        };
+        for i in 0..fingers {
+            let (x, y) = place(i, 0.0);
+            self.down(i, x, y);
+        }
+        for step in 1..=10 {
+            for i in 0..fingers {
+                let (x, y) = place(i, f64::from(step) / 10.0);
+                self.motion(i, x, y);
+            }
+        }
+        for i in 0..fingers {
+            self.up(i);
+        }
+    }
+
     fn lift(&mut self) {
         for i in 0..3 {
             self.up(i);
@@ -1750,27 +1771,120 @@ fn tap_at_an_edge_still_reaches_the_app() {
 }
 
 #[test]
-fn three_finger_swipe_down_closes_the_window() {
+fn three_finger_swipe_down_opens_the_overview_and_goes_back() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
     let green = rig.open(GREEN);
-    for i in 0..3 {
-        rig.down(i, 250.0 + 50.0 * f64::from(i), 100.0);
+    rig.swipe(3, (0.0, 200.0));
+    assert!(rig.app.overview.is_open());
+    rig.until("the overview", |rig| !rig.app.overview.is_moving());
+    // Swiping up a window there closes it. The same swipe does not.
+    rig.swipe(3, (0.0, 200.0));
+    assert!(!rig.app.overview.is_open());
+    rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
+    for client in [&red, &green] {
+        assert!(!client.events().contains(&"close".into()));
     }
-    for step in 1..=10 {
-        for i in 0..3 {
-            rig.motion(
-                i,
-                250.0 + 50.0 * f64::from(i),
-                100.0 + 20.0 * f64::from(step),
-            );
+}
+
+#[test]
+fn four_finger_pinches_open_the_overview_and_go_to_a_window() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    // Fingers this far from a place, as a hand would be.
+    let hand = |rig: &mut Rig, (x, y): (f64, f64), reach: f64, land: bool| {
+        for (i, (dx, dy)) in (0..).zip([(-0.7, 0.7), (-0.5, -0.8), (0.3, -0.9), (0.9, -0.2)]) {
+            let at = (x + dx * reach, y + dy * reach);
+            if land {
+                rig.down(i, at.0, at.1);
+            } else {
+                rig.motion(i, at.0, at.1);
+            }
         }
-    }
-    rig.lift();
-    rig.until("the close request", |_| {
-        green.events().contains(&"close".into())
+    };
+    let pinch = |rig: &mut Rig, at: (f64, f64), from: f64, to: f64| {
+        hand(rig, at, from, true);
+        for step in 1..=20 {
+            let reach = from + (to - from) * f64::from(step) / 20.0;
+            hand(rig, at, reach, false);
+        }
+    };
+    let lift = |rig: &mut Rig| (0..4).for_each(|i| rig.up(i));
+    let middle = (300.0, 200.0);
+
+    // Not far enough: the window gets smaller, and goes back.
+    pinch(&mut rig, middle, 160.0, 125.0);
+    rig.until("a smaller window", |rig| rig.color_at(2, 200) != GREEN);
+    assert_eq!(rig.color_at(300, 200), GREEN);
+    lift(&mut rig);
+    assert!(!rig.app.overview.is_open());
+    rig.until("the window", |rig| rig.all(GREEN) && green.focused());
+
+    pinch(&mut rig, middle, 160.0, 50.0);
+    lift(&mut rig);
+    assert!(rig.app.overview.is_open());
+    rig.until("the overview", |rig| !rig.app.overview.is_moving());
+    // Pinching in once more changes nothing.
+    pinch(&mut rig, middle, 160.0, 50.0);
+    lift(&mut rig);
+    assert!(rig.app.overview.is_open());
+
+    // Spreading goes to the window under the fingers.
+    let at = middle_of(&mut rig, RED);
+    pinch(&mut rig, at, 40.0, 130.0);
+    lift(&mut rig);
+    rig.until("the red window", |rig| {
+        rig.all(RED) && red.focused() && !rig.app.overview.is_showing()
     });
-    assert!(!red.events().contains(&"close".into()));
+    // Without the overview, it does nothing.
+    pinch(&mut rig, middle, 40.0, 150.0);
+    lift(&mut rig);
+    rig.settle();
+    assert!(rig.all(RED));
+
+    // The same on a touchpad.
+    for (zoom, open) in [(0.4, true), (2.5, false)] {
+        rig.app.touchpad_begin(4, true, rig.time);
+        rig.app.touchpad_pinch((1.0 + zoom) / 2.0, rig.time);
+        rig.app.touchpad_pinch(zoom, rig.time);
+        rig.app.touchpad_end(false, rig.time);
+        assert_eq!(rig.app.overview.is_open(), open);
+        rig.settle();
+    }
+    rig.until("the red window", |rig| rig.all(RED));
+    let events = [red.events(), green.events()].concat();
+    assert!(!events.contains(&"close".to_string()));
+}
+
+#[test]
+fn four_finger_swipes_move_the_window_to_the_monitor() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    // Nothing happens without one.
+    rig.swipe(4, (200.0, 0.0));
+    rig.settle();
+    assert_eq!(rig.colors(), [GREEN]);
+
+    let monitor = rig.plug("A");
+    rig.until("the monitor", |rig| rig.colors_of(monitor) == [BACKGROUND]);
+    rig.swipe(4, (200.0, 0.0));
+    rig.until("the window to move", |rig| {
+        rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED] && green.focused()
+    });
+    // On the touchscreen, it is always the window on the tablet that goes.
+    rig.swipe(4, (-200.0, 0.0));
+    rig.until("the other to move", |rig| {
+        rig.colors_of(monitor) == [RED] && rig.colors() == [BACKGROUND] && red.focused()
+    });
+    // On a touchpad, it is the one in use.
+    rig.app.touchpad_begin(4, true, rig.time);
+    rig.app.touchpad_motion((-100.0, 0.0).into(), rig.time);
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the window to come back", |rig| {
+        rig.colors() == [RED] && rig.colors_of(monitor) == [GREEN] && red.focused()
+    });
 }
 
 #[test]
@@ -5016,6 +5130,73 @@ fn picture_in_picture_can_be_resized_and_always_fits() {
     rig.until("a smaller one", |_| pip.size() == (268, 134));
     rig.app.resize_output((WIDTH, HEIGHT).into());
     pip_at(&mut rig, [84, 583, 134, 383]);
+}
+
+#[test]
+fn picture_in_picture_can_be_pinched() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let pip = open_pip(&mut rig, GREEN);
+    let has = |client: &Client, event: &str| client.events().iter().any(|e| e.starts_with(event));
+
+    // It grows from its corner. The app only hears of the first finger.
+    rig.down(0, 434.0, 334.0);
+    rig.until("the touch", |_| has(&pip, "down"));
+    rig.down(1, 534.0, 334.0);
+    rig.until("the app to let go", |_| has(&pip, "cancel"));
+    rig.motion(0, 409.0, 334.0);
+    rig.motion(1, 559.0, 334.0);
+    pip_at(&mut rig, [284, 583, 234, 383]);
+    // No smaller than this, which is 68 pixels high.
+    rig.motion(0, 480.0, 334.0);
+    rig.motion(1, 482.0, 334.0);
+    pip_at(&mut rig, [448, 583, 316, 383]);
+    rig.motion(0, 384.0, 334.0);
+    rig.motion(1, 584.0, 334.0);
+    let double = [184, 583, 184, 383];
+    pip_at(&mut rig, double);
+    rig.up(0);
+    // What is left of the pinch does nothing.
+    rig.motion(1, 300.0, 100.0);
+    rig.up(1);
+    rig.settle();
+    pip_at(&mut rig, double);
+    let downs = pip
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("down"))
+        .count();
+    assert_eq!(downs, 1);
+    rig.until("focus", |_| pip.focused());
+
+    // One finger may be beside it, and be the first.
+    assert!(!has(&red, "down"));
+    rig.down(0, 160.0, 284.0);
+    rig.down(1, 360.0, 284.0);
+    rig.motion(0, 260.0, 284.0);
+    pip_at(&mut rig, [384, 583, 284, 383]);
+    rig.up(1);
+    rig.up(0);
+    rig.until("the window to let go", |_| has(&red, "cancel"));
+
+    // At the edge of the screen, fingers are held back first.
+    rig.down(0, 440.0, 396.0);
+    rig.down(1, 520.0, 380.0);
+    rig.motion(0, 400.0, 396.0);
+    rig.motion(1, 560.0, 380.0);
+    rig.until("a larger one", |rig| place_of(rig, GREEN)[0] < 300);
+    rig.up(0);
+    rig.up(1);
+
+    // Fingers on the window itself are for its app.
+    let before = place_of(&mut rig, GREEN);
+    rig.down(0, 50.0, 50.0);
+    rig.down(1, 90.0, 50.0);
+    rig.motion(1, 150.0, 50.0);
+    rig.until("the touches", |_| has(&red, "motion 1"));
+    rig.up(0);
+    rig.up(1);
+    assert_eq!(place_of(&mut rig, GREEN), before);
 }
 
 #[test]
