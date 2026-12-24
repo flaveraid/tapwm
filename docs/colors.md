@@ -1,7 +1,8 @@
 # Colors from the wallpaper
 
-tapwm draws the line between windows with its handle, the frame in the overview and the
-background without a wallpaper. Their colors are in the table `[colors]` of the settings file.
+tapwm draws the line between windows with its handle, a line at the top of the active one of two
+windows, which has the color of the handle, the frame in the overview and the background without
+a wallpaper. Their colors are in the table `[colors]` of the settings file.
 
 They can also follow the wallpaper, and so can the on-screen keyboard. Their colors then come
 from `~/.config/tapwm/colors.toml` and `~/.config/tapboard/colors.toml`, which

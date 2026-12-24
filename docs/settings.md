@@ -5,7 +5,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - gestures, and regions of the screen with gestures of their own
 - whether the screen turns along with the tablet
 - touchpad options, such as natural scrolling, tapping and speeds
-- the width of the line between two windows
+- the width of the line between two windows, and of the one that marks the active window
 - apps whose windows always [float](floating-windows.md)
 - [animations](animations.md)
 - the [colors](colors.md) of the line between windows and the like

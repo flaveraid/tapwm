@@ -466,6 +466,17 @@ impl<T: PartialEq + Clone> Strip<T> {
             .filter(|x| *x > -HANDLE_ROOM && *x < self.width + HANDLE_ROOM)
     }
 
+    /// The window that has focus, or gets it once its page does, on each page on screen
+    /// where two share the room.
+    pub fn active_of_two(&self) -> impl Iterator<Item = Placed<'_, T>> {
+        self.drawn().filter(|placed| {
+            self.find(placed.item).is_some_and(|(page, side)| {
+                let page = &self.pages[page];
+                page.is_split() && page.active == side
+            })
+        })
+    }
+
     /// Centre of the separator that can be dragged right now.
     pub fn separator(&self) -> Option<f64> {
         if self.motion != Motion::Idle || self.rearranging.is_some() {

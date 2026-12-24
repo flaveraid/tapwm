@@ -75,6 +75,11 @@ floating-apps = []
 # you can still drag the handle in the middle.
 separator-width = 2
 
+# When two windows share the screen, a line at the top of one shows that it is the active
+# one, which gets what you type. This is how thick it is, in logical pixels. It has the color
+# of the handle between the windows. With 0 there is none.
+active-line-width = 2
+
 # How close to the edge an edge swipe has to start, in logical pixels.
 edge-size = 20
 
