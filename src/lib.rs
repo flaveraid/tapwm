@@ -21,6 +21,7 @@ pub mod overview;
 mod panels;
 pub mod render;
 pub mod rotation;
+mod sandbox;
 mod screen;
 pub mod session;
 pub mod sleep;

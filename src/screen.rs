@@ -24,7 +24,7 @@ use smithay::reexports::{
 };
 use tracing::{debug, warn};
 
-use crate::{backend::Backend, state::App};
+use crate::{backend::Backend, sandbox::is_trusted, state::App};
 
 #[derive(Debug, Default)]
 pub struct Screen {
@@ -100,6 +100,9 @@ impl GlobalDispatch<ZwlrOutputPowerManagerV1, ()> for App {
     ) {
         data_init.init(resource, ());
     }
+    fn can_view(client: Client, _data: &()) -> bool {
+        is_trusted(&client)
+    }
 }
 
 impl Dispatch<ZwlrOutputPowerManagerV1, ()> for App {
@@ -156,6 +159,9 @@ impl GlobalDispatch<ZwlrGammaControlManagerV1, ()> for App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         data_init.init(resource, ());
+    }
+    fn can_view(client: Client, _data: &()) -> bool {
+        is_trusted(&client)
     }
 }
 

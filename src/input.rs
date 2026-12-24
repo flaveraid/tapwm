@@ -698,7 +698,11 @@ impl App {
         }
     }
 
-    fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+    pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+        if self.lock.is_locked() {
+            // Something may have asked for the keys since the last batch of events.
+            self.focus_lock_screen();
+        }
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
         let keyboard = self.keyboard.clone();
         let shortcut = keyboard.input(

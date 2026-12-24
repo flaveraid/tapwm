@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::{
     error::Error,
     ffi::OsString,
+    os::unix::net::UnixStream,
     path::PathBuf,
     process::Command,
     sync::{Arc, OnceLock},
@@ -89,6 +90,7 @@ use smithay::{
         compositor::SurfaceData,
         cursor_shape::CursorShapeManagerState,
         fractional_scale::{with_fractional_scale, FractionalScaleManagerState},
+        security_context::SecurityContextState,
         selection::{
             ext_data_control::DataControlState as ExtDataControlState,
             wlr_data_control::DataControlState as WlrDataControlState,
@@ -99,7 +101,8 @@ use smithay::{
 };
 
 use crate::{
-    input::Holder, rotation::Rotation, sleep::Sleep, virtual_keyboard::VirtualKeys, x11::X11,
+    input::Holder, rotation::Rotation, sandbox::is_trusted, sleep::Sleep,
+    virtual_keyboard::VirtualKeys, x11::X11,
 };
 
 /// Windows that are off screen are told to draw this often, so that apps which
@@ -191,6 +194,7 @@ pub struct App {
     _text_input_state: TextInputManagerState,
     _input_method_state: InputMethodManagerState,
     _virtual_keyboard_state: VirtualKeyboardManagerState,
+    _security_context_state: SecurityContextState,
 
     pub seat: Seat<App>,
     pub keyboard: KeyboardHandle<App>,
@@ -227,15 +231,7 @@ impl App {
         let socket_name = socket.socket_name().to_os_string();
         info!(socket = ?socket_name, "listening");
         loop_handle.insert_source(socket, |stream, _, app| {
-            let state = Arc::new(ClientState::default());
-            match app.display.insert_client(stream, state.clone()) {
-                Ok(client) => {
-                    if let Ok(credentials) = client.get_credentials(&app.display) {
-                        let _ = state.program.set(program_name(credentials.pid));
-                    }
-                }
-                Err(err) => warn!(%err, "could not accept client"),
-            }
+            app.add_client(stream, Arc::new(ClientState::default()));
         })?;
         loop_handle.insert_source(
             Generic::new(display, Interest::READ, PollMode::Level),
@@ -290,7 +286,7 @@ impl App {
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
             sleep: Sleep::default(),
-            layer_shell_state: WlrLayerShellState::new::<App>(&dh),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, is_trusted),
             loop_handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
@@ -314,8 +310,8 @@ impl App {
             shm_state: ShmState::new::<App>(&dh, Vec::new()),
             dmabuf_state: DmabufState::new(),
             _data_control_states: (
-                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |_| true),
-                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |_| true),
+                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
+                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
             ),
             activation_state: XdgActivationState::new::<App>(&dh),
             foreign: Foreign::default(),
@@ -328,8 +324,9 @@ impl App {
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
             _text_input_state: TextInputManagerState::new::<App>(&dh),
-            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, |_| true),
-            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, |_| true),
+            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, is_trusted),
+            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, is_trusted),
+            _security_context_state: SecurityContextState::new::<App, _>(&dh, is_trusted),
             seat_state,
             seat,
             keyboard,
@@ -343,6 +340,18 @@ impl App {
         };
         app.set_timings();
         Ok(app)
+    }
+
+    /// A program has connected.
+    pub fn add_client(&mut self, stream: UnixStream, state: Arc<ClientState>) {
+        match self.display.insert_client(stream, state.clone()) {
+            Ok(client) => {
+                if let Ok(credentials) = client.get_credentials(&self.display) {
+                    let _ = state.program.set(program_name(credentials.pid));
+                }
+            }
+            Err(err) => warn!(%err, "could not accept client"),
+        }
     }
 
     /// Hand the settings for animations to what moves.
@@ -1042,6 +1051,17 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// For the log.
     program: OnceLock<String>,
+    /// It gets none of what is not meant for ordinary apps, see `sandbox.rs`.
+    pub sandboxed: bool,
+}
+
+impl ClientState {
+    pub fn sandboxed() -> Self {
+        Self {
+            sandboxed: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl ClientData for ClientState {
