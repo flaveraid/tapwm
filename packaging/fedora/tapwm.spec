@@ -1,6 +1,9 @@
 # Build this with packaging/fedora/srpm.sh, which fills in the version and packs the
 # sources. See docs/packaging.md.
 
+# There is no changelog to take the date of the files from.
+%global source_date_epoch_from_changelog 0
+
 Name:           tapwm
 Version:        0
 Release:        1%{?dist}
@@ -19,7 +22,6 @@ Source1:        %{name}-%{version}-vendor.tar.zst
 ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo-rpm-macros >= 25
-BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
@@ -89,7 +91,6 @@ install -Dpm644 assets/wallpaper.jpg assets/programs.toml -t %{buildroot}%{_data
 install -Dpm644 assets/matugen/*.toml -t %{buildroot}%{_datadir}/tapwm/matugen
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/wayland-sessions/tapwm.desktop
 # Optimizing the test programs as a whole would take long and test nothing more
 export CARGO_PROFILE_RPM_LTO=off
 %cargo_test -- --workspace

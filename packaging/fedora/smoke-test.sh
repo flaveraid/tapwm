@@ -10,6 +10,7 @@ cat >"$XDG_RUNTIME_DIR/sway" <<END
 exec sh -c 'tapwm --backend winit -e "tapboard" -e "foot touch $XDG_RUNTIME_DIR/worked" 2>$XDG_RUNTIME_DIR/log'
 END
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+export LIBGL_ALWAYS_SOFTWARE=1
 timeout 60 sway -c "$XDG_RUNTIME_DIR/sway" >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
 
 for _ in $(seq 40); do

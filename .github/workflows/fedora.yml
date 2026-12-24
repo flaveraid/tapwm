@@ -38,11 +38,11 @@ jobs:
           rm -f out/*/*-debug*.rpm
           rpmlint packaging/fedora/tapwm.spec out/*/*.rpm || true
           for package in out/*/*.rpm; do rpm -qp --requires --recommends --list "$package"; done
-      - name: Install and start
-        run: |
-          dnf -y install out/*/*.rpm sway
-          packaging/fedora/smoke-test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-packages
           path: out/
+      - name: Install and start
+        run: |
+          dnf -y install out/*/*.rpm sway procps-ng dejavu-sans-mono-fonts
+          packaging/fedora/smoke-test.sh
