@@ -30,8 +30,6 @@ still experimental. tapwm does not guess from the title of a window.
 
 | App | |
 |---|---|
-| Firefox | Works with 162, tried with a mouse on a computer. Older versions may need `widget.wayland.experimental.pip.enabled` in `about:config`. |
+| Firefox | Works with 162, and was tried on a Surface. Older versions may need `widget.wayland.experimental.pip.enabled` in `about:config`. |
 | Chromium | Not with 159: the video opens as a normal window. Its source code has support by now, so a later version should work, but that is not tried. |
 | Others, such as mpv | Not that we know of. The video is a normal window, which you can let [float](floating-windows.md) with Super+F, but it then stays with the window below it. |
-
-It has not been tried on a tablet yet.
