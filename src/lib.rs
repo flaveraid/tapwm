@@ -13,6 +13,7 @@ mod handlers;
 mod icons;
 mod idle;
 pub mod input;
+mod input_method;
 mod keyboards;
 pub mod labels;
 mod layers;

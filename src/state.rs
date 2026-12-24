@@ -72,6 +72,7 @@ use crate::{
     foreign::Foreign,
     gesture::Recognizer,
     idle::Idle,
+    input_method::InputMethod,
     keyboards::Keyboards,
     labels::Labels,
     layers::{ABOVE, BELOW},
@@ -171,6 +172,7 @@ pub struct App {
     pub keyboards: Keyboards,
     /// Programs that can type, which makes them on-screen keyboards.
     pub typing_clients: HashMap<ClientId, Option<VirtualKeys>>,
+    pub input_method: InputMethod,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     pub toplevels: Toplevels,
@@ -296,6 +298,7 @@ impl App {
             separator_drag: None,
             keyboards: Keyboards::default(),
             typing_clients: HashMap::new(),
+            input_method: InputMethod::default(),
             typing_fingers: Vec::new(),
             toplevels: Toplevels::new(&dh),
             workspaces: Workspaces::new(&dh),

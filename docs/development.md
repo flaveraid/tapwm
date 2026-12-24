@@ -22,6 +22,7 @@
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
+| `src/input_method.rs` | Gives input methods what is typed on them |
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
 | `src/lock.rs` | Locking the screen |

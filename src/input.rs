@@ -749,6 +749,7 @@ impl App {
             // Something may have asked for the keys since the last batch of events.
             self.focus_lock_screen();
         }
+        self.use_physical_keymap();
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
         let keyboard = self.keyboard.clone();
         let shortcut = keyboard.input(
