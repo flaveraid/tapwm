@@ -35,6 +35,8 @@ Expect at least this:
 - What a shell starts and then lets go of, as it does with apps, is not allowed more, even if
   it is in the list. A shell that was not started by tapwm, but by systemd for example, is not
   either.
+- Sharing the screen, if the program that asks which screen to share is not in the list. The
+  list has `slurp`, `bemenu` and `wmenu`. See [Sharing the screen](programs.md#sharing-the-screen).
 - After an update, a program that is still running may lose its access until you start it again.
 
 ## See what was decided
