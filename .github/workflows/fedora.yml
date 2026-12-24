@@ -19,7 +19,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    container: fedora:45
+    container:
+      image: fedora:45
+      # Fedora's sway does not start without this, and the last step uses it
+      options: --cap-add SYS_NICE
     timeout-minutes: 60
     steps:
       - name: Install the tools
