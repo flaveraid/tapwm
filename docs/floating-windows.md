@@ -1,6 +1,6 @@
 # Floating windows
 
-A window floats in the middle of the screen, at its own size, if its app says one of these
+A window floats, first in the middle of the screen and at its own size, if its app says one of these
 about it:
 
 - It belongs to another window, as most dialogs do, and file pickers that apps open through the
@@ -16,6 +16,10 @@ A floating window stays with the window that it opened over: it moves along when
 and is there again when you come back. It keeps clear of the on-screen keyboard, and
 shrinks if there is not enough room and its app allows that. Three fingers down close it, like
 any other window.
+
+Drag the handle above a floating window to move it, with a finger or the mouse. If the window
+has a title bar of its own, you can drag that as well. It cannot leave the screen, and the next
+window opens in the middle again.
 
 ## Change it yourself
 

@@ -136,10 +136,17 @@ impl App {
                 if !pressed && self.release_overview(Holder::Mouse) {
                     return;
                 }
-                if pressed && self.grab_separator(Holder::Mouse, at) {
+                if pressed
+                    && (self.grab_float(Holder::Mouse, at)
+                        || self.grab_separator(Holder::Mouse, at))
+                {
                     return;
                 }
                 if !pressed && self.release_separator(Holder::Mouse) {
+                    return;
+                }
+                if !pressed && self.release_float(Holder::Mouse) && !self.pointer.is_grabbed() {
+                    // Otherwise the app knows about the button, because it asked for this.
                     return;
                 }
                 self.refresh_pointer_focus();
@@ -264,12 +271,14 @@ impl App {
     }
 
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let under =
-            if self.drag_overview(Holder::Mouse, pos) || self.drag_separator(Holder::Mouse, pos) {
-                None
-            } else {
-                self.surface_under(pos)
-            };
+        let under = if self.drag_overview(Holder::Mouse, pos)
+            || self.drag_separator(Holder::Mouse, pos)
+            || self.drag_float(Holder::Mouse, pos)
+        {
+            None
+        } else {
+            self.surface_under(pos)
+        };
         let pointer = self.pointer.clone();
         pointer.motion(
             self,
@@ -410,7 +419,9 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.grab_separator(Holder::Finger(slot), pos) {
+        } else if self.grab_float(Holder::Finger(slot), pos)
+            || self.grab_separator(Holder::Finger(slot), pos)
+        {
             return;
         }
         self.focus_touched_window(under.as_ref().map(|(surface, _)| surface));
@@ -558,6 +569,7 @@ impl App {
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
         if self.release_overview(Holder::Finger(slot))
             || self.release_separator(Holder::Finger(slot))
+            || self.release_float(Holder::Finger(slot))
         {
             return;
         }
@@ -575,6 +587,7 @@ impl App {
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         if self.drag_overview(Holder::Finger(slot), pos)
             || self.drag_separator(Holder::Finger(slot), pos)
+            || self.drag_float(Holder::Finger(slot), pos)
         {
             return;
         }
@@ -599,6 +612,13 @@ impl App {
         touch.cancel(self);
     }
 
+    /// The same for all fingers that are down.
+    pub fn take_app_touches(&mut self) {
+        self.nudge_app_touches(None, self.now());
+        let touch = self.touch.clone();
+        touch.cancel(self);
+    }
+
     /// Repeat each finger's last position to the app.
     ///
     /// Smithay 0.7 skips `cancel` for fingers with no event since the last
@@ -613,6 +633,7 @@ impl App {
         for (slot, pos) in fingers {
             self.forward_motion(slot, pos.into(), time);
             self.release_separator(Holder::Finger(slot));
+            self.release_float(Holder::Finger(slot));
             self.overview.cancel(Holder::Finger(slot), self.now());
         }
     }
