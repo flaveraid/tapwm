@@ -1,9 +1,33 @@
 # Fedora package
 
 There are two packages, `tapwm` and `tapboard`, the on-screen keyboard. tapboard does not
-need tapwm. The packages are new, and are not part of Fedora.
+need tapwm. They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
+where anyone can offer packages, not from Fedora itself. There is one build so far, for Fedora 45
+on 64-bit Intel and AMD processors.
 
-## Make and install them
+## Install
+
+```sh
+sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
+sudo dnf install tapwm
+```
+
+dnf also installs tapboard and the programs in the default settings, such as `foot`, `fuzzel` and
+`swaylock`. Add `--setopt=install_weak_deps=False` if you use others, but keep `swaylock`, see
+[Lock screen](lock-screen.md), and add `tapboard` if you want it.
+
+Updates come along with those of the system. Log out and in again after one.
+
+## If you installed tapwm by hand before
+
+[Remove that](install.md#starting-from-the-login-screen) first. Otherwise the old copy in
+`/usr/local/bin` is used instead of the package. Your settings stay.
+
+If you use the [limits](limits.md) and `/etc/tapwm/programs.toml` names tapboard, change its path
+there to `/usr/bin/tapboard`. With the old path the on-screen keyboard does not come up, not even
+on the lock screen. If the list does not name tapboard, there is nothing to change.
+
+## Make the packages yourself
 
 From the folder with the tapwm source:
 
@@ -15,25 +39,11 @@ rpmbuild --rebuild --define "_rpmdir /tmp/tapwm" /tmp/tapwm/tapwm-*.src.rpm
 ```
 
 This packs the last commit, without changes that you have not committed. It takes longer than
-`cargo build --release`, because it also runs the tests.
-
-If you installed tapwm by hand before, [remove that](install.md#starting-from-the-login-screen)
-first. Otherwise the old copy in `/usr/local/bin` is used instead of the package. Your settings
-stay.
-
-If you use the [limits](limits.md) and `/etc/tapwm/programs.toml` names tapboard, change its path
-there to `/usr/bin/tapboard`. With the old path the on-screen keyboard does not come up, not even
-on the lock screen. If the list does not name tapboard, there is nothing to change.
-
-Then:
+`cargo build --release`, because it also runs the tests. Then:
 
 ```sh
 sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm
 ```
-
-dnf also installs the programs in the default settings, such as `foot`, `fuzzel` and `swaylock`.
-Add `--setopt=install_weak_deps=False` if you use others, but keep `swaylock`, see
-[Lock screen](lock-screen.md).
 
 ## What goes where
 
@@ -55,10 +65,9 @@ and older than the next release.
 
 ## Copr
 
-[Copr](https://copr.fedorainfracloud.org) can build the packages and offer them to others, with
-updates through dnf. In a Copr project, add a package with the source type SCM, this repository
-as the clone URL, `main` or a release tag as the committish, and `make srpm` as the way to build
-the source package. `.copr/Makefile` does the rest. The build itself needs no network.
+The Copr project builds `main` of this repository, or a release tag, with the source type SCM and
+`make srpm` as the way to build the source package. `.copr/Makefile` does the rest. The build
+itself needs no network. Its owner starts a build with `copr-cli build-package tapwm --name tapwm`.
 
 ## Tests
 

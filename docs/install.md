@@ -1,8 +1,8 @@
 # Install and run
 
-Run the commands on this page from the folder with the tapwm source. On Fedora, you can also
-[make a package](packaging.md) and install that. It brings what tapwm needs, and adds it to the
-login screen.
+On Fedora 45 you can [install a package](packaging.md#install). It brings what tapwm needs, and
+adds it to the login screen. The rest of this page is for building it yourself. Run the commands
+from the folder with the tapwm source.
 
 ## Build
 

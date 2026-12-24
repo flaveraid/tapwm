@@ -9,7 +9,15 @@ Dialogs and password prompts float over the window that they belong to.
 
 ## Try it
 
-[Install Rust and the libraries](docs/install.md#build), then build tapwm and open it as a
+On Fedora 45, install [the package](docs/packaging.md), then log out and choose tapwm on the login
+screen:
+
+```sh
+sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
+sudo dnf install tapwm
+```
+
+Elsewhere, [install Rust and the libraries](docs/install.md#build), then build tapwm and open it as a
 window on your desktop:
 
 ```sh
@@ -38,7 +46,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 **Getting started**
 
 - [Install and run](docs/install.md): build it, try it, and add it to the login screen
-- [Fedora package](docs/packaging.md): make one and install it
+- [Fedora package](docs/packaging.md): install it, or make one yourself
 - [Without systemd](docs/without-systemd.md): Alpine and Void
 - [When something goes wrong](docs/troubleshooting.md): logs, and seeing what tapwm notices
 
