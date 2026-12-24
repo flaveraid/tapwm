@@ -13,9 +13,12 @@ root=$PWD
 git() { command git -c safe.directory="$root" "$@"; }
 
 version=$(git show HEAD:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
-# Anything but a release counts as newer than the release, and older than the next one.
-if [ "$(git tag --points-at HEAD --list "v$version")" = "" ]; then
-    version="$version^$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd.g%h)"
+# Before the release of that version, "~" makes a build older than the release. After it, "^"
+# makes one newer than that, and still older than the next.
+git fetch --quiet --tags origin || echo "Going by the release tags that are here already" >&2
+if [ -z "$(git tag --points-at HEAD --list "v$version")" ]; then
+    if [ -z "$(git tag --list "v$version")" ]; then after="~"; else after="^"; fi
+    version="$version$after$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd.g%h)"
 fi
 
 work=$(mktemp -d)
