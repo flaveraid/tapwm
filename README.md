@@ -596,8 +596,7 @@ written when tapwm starts from the login screen.
 
 By default, every program outside a sandbox may do everything in the table. You can limit that
 to a list of programs, which only the administrator can change. This is new and
-experimental. It has been tried with small tests and in memory, not on a tablet, and not
-with Dux or Noctalia.
+experimental. It has been tried briefly on one tablet with Dux, and not with Noctalia.
 
 ```sh
 sudo install -Dm644 assets/programs.toml -t /etc/tapwm
