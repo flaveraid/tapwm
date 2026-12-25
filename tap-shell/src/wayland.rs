@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     error::Error,
     fs::File,
+    io::ErrorKind,
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -19,6 +20,7 @@ use rustix::{
     io::Errno,
 };
 use wayland_client::{
+    backend::WaylandError,
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -213,12 +215,14 @@ pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn E
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
         }
         let timeout = state.rest(now);
-        queue.flush()?;
+        let is_sent = is_done(queue.flush())?;
         let Some(reading) = queue.prepare_read() else {
             continue;
         };
         let connection = reading.connection_fd();
-        let mut waiting = vec![PollFd::new(&connection, PollFlags::IN)];
+        let mut news = PollFlags::IN;
+        news.set(PollFlags::OUT, !is_sent);
+        let mut waiting = vec![PollFd::new(&connection, news)];
         if let Some(changes) = files.as_ref().and_then(|files| files.changes.as_ref()) {
             waiting.push(PollFd::new(changes, PollFlags::IN));
         }
@@ -230,11 +234,22 @@ pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn E
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),
         }
-        let is_there = !waiting[0].revents().is_empty();
+        let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
         drop(waiting);
         if is_there {
-            reading.read()?;
+            // Part of a message may be all that is there. The rest comes later.
+            is_done(reading.read().map(drop))?;
         }
+    }
+}
+
+/// Whether something was sent or received. `false` means that this has to wait, which is no
+/// reason to give up.
+fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
+        Err(err) => Err(err),
     }
 }
 
