@@ -6175,8 +6175,9 @@ fn the_empty_screen_has_apps_to_start() {
     rig.wait(Duration::from_millis(200));
     rig.tap(SECOND_APP);
     rig.until_started(dir.path(), "Beta");
-    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap();
-    assert_eq!(recent(), "Beta\n");
+    // It is noted right after the start, which can be later than the app is done.
+    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+    rig.until("the note", |_| recent() == "Beta\n");
 
     // There is nothing else that wants the keys. G and Enter.
     rig.until("the keyboard", |rig| {
@@ -6186,7 +6187,7 @@ fn the_empty_screen_has_apps_to_start() {
     rig.press(34);
     rig.press(28);
     rig.until_started(dir.path(), "Gamma");
-    assert_eq!(recent(), "Gamma\nBeta\n");
+    rig.until("the note", |_| recent() == "Gamma\nBeta\n");
     // Without a keyboard, there is one on the screen for the field.
     assert!(!shown.exists());
     rig.tap(FIELD);
