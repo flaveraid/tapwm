@@ -289,7 +289,7 @@ impl App {
     }
 
     /// The layer surface that a surface, such as its menu, belongs to.
-    fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
+    pub fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
         let root = self.root_window_surface(surface)?;
         self.all_layers(&ABOVE)
             .into_iter()

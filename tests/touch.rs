@@ -5798,6 +5798,47 @@ fn the_mouse_gets_previews_in_desktop_mode() {
 }
 
 #[test]
+fn clicks_on_the_bar_count_without_leaving_it() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.wait(Duration::from_millis(600));
+    // With a preview that shows, and before it can. It goes away while the button is down,
+    // which makes the bar lower.
+    for wait in [700, 0] {
+        for color in [RED, GREEN, RED, GREEN] {
+            let x = if color == RED { 80.0 } else { 330.0 };
+            rig.mouse_to(x, ON_BAR);
+            rig.wait(Duration::from_millis(wait));
+            rig.mouse_button(ButtonState::Pressed);
+            rig.wait(Duration::from_millis(70));
+            rig.mouse_button(ButtonState::Released);
+            rig.until("the window", |rig| rig.color_at(590, 100) == color);
+            rig.until("it to rest", |rig| !rig.app.is_moving());
+        }
+    }
+
+    // The mouse can keep still, too, while the preview comes and goes under it.
+    rig.wait(Duration::from_millis(700));
+    for wait in [0, 60, 200, 700] {
+        // To the other window with the wheel, and back with a click.
+        let pointer = rig.app.pointer.clone();
+        let turn = AxisFrame::new(0)
+            .source(AxisSource::Wheel)
+            .value(Axis::Vertical, -15.0);
+        pointer.axis(&mut rig.app, turn);
+        pointer.frame(&mut rig.app);
+        rig.until("the other window", |rig| rig.color_at(590, 100) == RED);
+        rig.wait(Duration::from_millis(600 + wait));
+        rig.mouse_button(ButtonState::Pressed);
+        rig.wait(Duration::from_millis(70));
+        rig.mouse_button(ButtonState::Released);
+        rig.until("the window again", |rig| rig.color_at(590, 100) == GREEN);
+    }
+}
+
+#[test]
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);

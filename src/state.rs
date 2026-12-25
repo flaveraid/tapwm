@@ -184,6 +184,8 @@ pub struct App {
     pub tablet: MonitorId,
     /// The screen that the mouse pointer is on.
     pub pointer_on: MonitorId,
+    /// Where the surface under it began when it was last told about the pointer.
+    pub pointer_corner: Option<Point<f64, Logical>>,
     /// The one it was on when a button was pressed, until that is let go.
     pub pressed_on: Option<MonitorId>,
     /// The one that a swipe on a touchpad is for.
@@ -357,6 +359,7 @@ impl App {
             in_use: 0,
             tablet: 0,
             pointer_on: 0,
+            pointer_corner: None,
             pressed_on: None,
             touchpad_on: 0,
             mirroring: false,

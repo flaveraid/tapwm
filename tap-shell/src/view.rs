@@ -112,6 +112,9 @@ pub struct View {
     room: i32,
 
     mouse: Option<(f64, f64)>,
+    /// The height of the surface when a finger or a button went down on it. Until that is
+    /// let go, the compositor counts from where the surface began then.
+    held: Option<f64>,
     /// What the mouse rests on, and since when.
     pointed: Option<u32>,
     pointed_since: Duration,
@@ -177,6 +180,7 @@ impl View {
             recenter: None,
             room: 0,
             mouse: None,
+            held: None,
             pointed: None,
             pointed_since: Duration::ZERO,
             hover: None,
@@ -640,6 +644,9 @@ impl View {
         config: &Config,
     ) {
         self.ticked = self.ticked.max(now);
+        if part == Part::Bar {
+            self.held.get_or_insert(self.height);
+        }
         match part {
             Part::Bar if self.is_on_clock(pos, config) => {
                 self.on_clock = Some(id);
@@ -676,6 +683,7 @@ impl View {
         match part {
             Part::Bar if self.on_clock == Some(id) => {}
             Part::Bar => {
+                let pos = self.as_it_is_now(pos);
                 self.touched(config, |touch, scene| touch.motion(id, pos, at, now, scene));
             }
             Part::Cover => {
@@ -710,9 +718,18 @@ impl View {
             }
             _ => {}
         }
+        if part == Part::Bar && !self.touch.is_down() {
+            self.held = None;
+        }
+    }
+
+    /// A position on the bar, where that is since the surface may have changed its height.
+    fn as_it_is_now(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        (x, y + self.height - self.held.unwrap_or(self.height))
     }
 
     pub fn cancel(&mut self, config: &Config) {
+        self.held = None;
         self.on_clock = None;
         self.touched(config, |touch, scene| touch.cancel(scene));
         let acts = self.drag.cancel();
@@ -762,6 +779,7 @@ impl View {
     }
 
     pub fn mouse_moved(&mut self, pos: Option<(f64, f64)>, now: Duration, config: &Config) {
+        let pos = pos.map(|pos| self.as_it_is_now(pos));
         self.mouse = pos;
         let look = self.look(config);
         let pointed = pos.and_then(|pos| {
@@ -792,6 +810,9 @@ impl View {
         let Some(pos) = self.mouse else {
             return self.up(Part::Bar, MOUSE, at, now, config);
         };
+        if pressed {
+            self.held = Some(self.height);
+        }
         let look = self.look(config);
         let places = draw::hover_places(&look, self.hover_x.now);
         if let (true, Some(window)) = (pressed, self.hover) {
@@ -996,6 +1017,12 @@ impl View {
         }
         let height = self.wanted_height();
         if self.height != height || self.canvas.is_none() {
+            // It is at the bottom of the screen, so the mouse is elsewhere on it now.
+            let by = height - self.height;
+            if let Some(pos) = &mut self.mouse {
+                pos.1 += by;
+            }
+            self.touch.moved_down(by);
             self.height = height;
             self.canvas = Canvas::new(width, height, self.scale);
         }

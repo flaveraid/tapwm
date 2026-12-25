@@ -368,6 +368,7 @@ impl App {
         } else {
             self.surface_under_pointer(pos)
         };
+        self.pointer_corner = under.as_ref().map(|(_, corner)| *corner);
         let pointer = self.pointer.clone();
         pointer.motion(
             self,
@@ -383,16 +384,25 @@ impl App {
     }
 
     /// Point the mouse at whatever is under it now. Windows can move beneath a
-    /// pointer that stays still, most of all with swipes on a touchpad.
+    /// pointer that stays still, most of all with swipes on a touchpad. Panels can also
+    /// grow or shrink, and then have to hear where on them the pointer is.
     pub fn refresh_pointer_focus(&mut self) {
         let pos = self.pointer.current_location();
         let under = self.surface_under_pointer(pos);
         let surface = under.as_ref().map(|(surface, _)| surface);
         let pointer = self.pointer.clone();
         // While a button is held, the app it was pressed in keeps the pointer.
-        if pointer.is_grabbed() || pointer.current_focus().as_ref() == surface {
+        if pointer.is_grabbed() {
             return;
         }
+        let corner = under.as_ref().map(|(_, corner)| *corner);
+        if pointer.current_focus().as_ref() == surface {
+            let is_panel = surface.is_some_and(|surface| self.layer_of(surface).is_some());
+            if corner == self.pointer_corner || !is_panel {
+                return;
+            }
+        }
+        self.pointer_corner = corner;
         let event = MotionEvent {
             location: pos,
             serial: SERIAL_COUNTER.next_serial(),
