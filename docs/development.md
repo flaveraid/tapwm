@@ -34,6 +34,7 @@
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/x11.rs` | Starts the program that lets X11 apps run |
 | `src/idle.rs` | Tells other programs when the tablet is not in use |
+| `src/touches.rs` | The dots that show where fingers are |
 | `src/toplevels.rs` | The window list for panels |
 | `src/workspaces.rs` | Workspace indicators for panels |
 | `src/screen.rs` | Turning the screen off, and night light |

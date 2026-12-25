@@ -295,6 +295,8 @@ pub struct Config {
     pub separator_width: i32,
     /// Height of the line on top of the active one of two windows, in logical pixels.
     pub active_line_width: i32,
+    /// Draw a dot below every finger, for demos and recordings.
+    pub show_touches: bool,
     pub touchpad: Touchpad,
     pub animations: Animations,
     pub colors: Colors,
@@ -328,6 +330,7 @@ struct File {
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
     active_line_width: Option<i32>,
+    show_touches: Option<bool>,
     edge_size: Option<f64>,
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
@@ -396,6 +399,7 @@ impl Default for Config {
             scale: None,
             separator_width: 0,
             active_line_width: 0,
+            show_touches: false,
             touchpad: Touchpad::default(),
             animations: Animations::default(),
             colors: Colors::default(),
@@ -450,6 +454,9 @@ impl Config {
         }
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
+        }
+        if let Some(show) = file.show_touches {
+            self.show_touches = show;
         }
         if let Some(names) = file.ignore_keyboards {
             self.ignore_keyboards = names;

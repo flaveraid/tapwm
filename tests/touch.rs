@@ -5080,3 +5080,137 @@ fn picture_in_picture_can_hide_and_come_back() {
     pip_at(&mut rig, BOTTOM_RIGHT);
     assert!(!pip.events().contains(&"disconnected".to_string()));
 }
+
+/// Whether a dot is around this point. Its middle is see-through and its rim is not.
+fn dot_at(rig: &mut Rig, x: i32, y: i32, color: u32) -> bool {
+    let middle = rig.color_at(x, y);
+    let ring = rig.color_at(x + 19, y);
+    let outside = rig.color_at(x + 26, y);
+    middle != color && ring == 0xe5e5e5 && outside == color
+}
+
+#[test]
+fn touches_show_only_if_the_user_wants_it() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.down(0, 120.0, 80.0);
+    rig.settle();
+    assert!(rig.all(RED));
+    rig.up(0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    std::fs::write(&settings, "show-touches = true").unwrap();
+    rig.app.watch_config(settings.clone());
+    rig.down(0, 120.0, 80.0);
+    rig.down(1, 300.0, 200.0);
+    rig.until("two dots", |rig| {
+        dot_at(rig, 120, 80, RED) && dot_at(rig, 300, 200, RED)
+    });
+    // They follow, and leave nothing behind.
+    rig.motion(0, 200.0, 90.0);
+    rig.until("the dot to move", |rig| dot_at(rig, 200, 90, RED));
+    assert_eq!(rig.color_at(101, 80), RED);
+
+    // A dot fades, so that a quick tap can be seen, and the other one stays.
+    rig.up(0);
+    rig.until("the dot to fade", |rig| {
+        let ring = rig.color_at(219, 90);
+        ring != RED && ring != 0xe5e5e5
+    });
+    rig.settle();
+    assert_eq!(rig.color_at(200, 90), RED);
+    assert!(dot_at(&mut rig, 300, 200, RED));
+
+    // The app gets its touches as always.
+    let events = red.events();
+    assert!(events.contains(&"motion 0 200 90".into()), "{events:?}");
+
+    std::fs::write(&settings, "").unwrap();
+    rig.until("no dots", |rig| rig.all(RED));
+}
+
+#[test]
+fn touches_show_during_gestures_and_on_mirrors() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.app.config.show_touches = true;
+    let monitor = rig.plug("A");
+    rig.settle();
+    rig.down(0, 200.0, 200.0);
+    rig.settle();
+    assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
+    rig.command(Command::Mirror);
+    rig.until("the dot on the mirror", |rig| {
+        // It is a little larger there, so the colors are not quite the same.
+        let mut pixels = rig.pixels_of(monitor).into_iter();
+        pixels.any(|pixel| mix(pixel).iter().all(|part| *part > 85))
+    });
+    for finger in 1..3 {
+        rig.down(finger, 200.0 + 80.0 * f64::from(finger), 200.0);
+    }
+    rig.settle();
+    for x in [200, 280, 360] {
+        assert!(dot_at(&mut rig, x, 200, RED), "{x}");
+    }
+    rig.lift();
+    rig.settle();
+    assert!(rig.all(RED));
+}
+
+#[test]
+fn touches_do_not_show_what_is_typed() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.app.config.show_touches = true;
+    let config = start_tapboard(&mut rig);
+    let (x, y) = key(&config, "g");
+    // Letters have the color of the ring as well, so compare with how a key normally looks.
+    let press = |rig: &mut Rig, show| {
+        rig.app.config.show_touches = show;
+        rig.down(0, x, y);
+        rig.settle();
+        let pressed = rig.pixels();
+        // It must not appear once the finger slides off the keys either.
+        rig.motion(0, x, 80.0);
+        rig.settle();
+        let moved = rig.pixels();
+        rig.up(0);
+        rig.step();
+        let lifted = rig.pixels();
+        rig.settle();
+        [pressed, moved, lifted]
+    };
+    let normal = press(&mut rig, false);
+    assert!(press(&mut rig, true) == normal);
+
+    // And one that comes from elsewhere loses its dot there.
+    let before = rig.pixels();
+    rig.down(0, 300.0, 80.0);
+    rig.until("the dot", |rig| dot_at(rig, 300, 80, RED));
+    rig.motion(0, x, y);
+    rig.until("the dot to go", |rig| rig.pixels() == before);
+    rig.up(0);
+}
+
+#[test]
+fn touches_do_not_show_on_the_lock_screen() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.app.config.show_touches = true;
+    // One finger is still down when the screen locks.
+    rig.down(0, 120.0, 80.0);
+    rig.until("the dot", |rig| dot_at(rig, 120, 80, RED));
+    let locker = lock(&mut rig);
+    rig.motion(0, 140.0, 80.0);
+    rig.down(1, 300.0, 200.0);
+    rig.settle();
+    assert!(rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(RED));
+    rig.motion(1, 310.0, 200.0);
+    rig.up(0);
+    rig.up(1);
+    rig.settle();
+    assert!(rig.all(RED));
+}

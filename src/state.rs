@@ -87,6 +87,7 @@ use crate::{
     screen::Screen,
     strip::{Placed, Strip, Timings},
     toplevels::Toplevels,
+    touches::Touches,
     workspaces::Workspaces,
 };
 use smithay::{
@@ -202,6 +203,8 @@ pub struct App {
     pub input_method: InputMethod,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
+    /// The dots that show where fingers are.
+    pub touches: Touches,
     pub toplevels: Toplevels,
     pub workspaces: Workspaces,
     pub screen: Screen,
@@ -325,6 +328,7 @@ impl App {
             typing_clients: HashMap::new(),
             input_method: InputMethod::default(),
             typing_fingers: Vec::new(),
+            touches: Touches::default(),
             toplevels: Toplevels::new(&dh),
             workspaces: Workspaces::new(&dh),
             screen: Screen::default(),
@@ -533,6 +537,9 @@ impl App {
         self.recognizer.set_gestures(config.gestures.clone());
         self.touchpad.set_gestures(config.gestures.clone());
         let before = std::mem::replace(&mut self.config, config);
+        if !self.config.show_touches {
+            self.touches.clear();
+        }
         self.on_each(|app| {
             app.strip.set_gap(app.config.separator_width);
             app.set_timings();
@@ -946,6 +953,7 @@ impl App {
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
             || self.rotation.is_fading()
+            || (self.here == self.tablet && self.touches.is_fading())
     }
 
     fn draw_if_needed(&mut self) {
@@ -961,6 +969,9 @@ impl App {
         self.strip.tick(now);
         self.tick_floats(now);
         self.tick_pips(now);
+        if self.here == self.tablet {
+            self.touches.tick(now);
+        }
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {
             return;

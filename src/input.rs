@@ -316,7 +316,7 @@ impl App {
     }
 
     /// Whether there is an on-screen keyboard at this point.
-    fn is_on_keys(&self, pos: Point<f64, Logical>) -> bool {
+    pub fn is_on_keys(&self, pos: Point<f64, Logical>) -> bool {
         self.surface_under(pos)
             .is_some_and(|(surface, _)| self.is_on_screen_keyboard(&surface))
     }
@@ -405,6 +405,7 @@ impl App {
             return;
         }
         self.show_cursor(false);
+        self.show_touch(slot, pos);
         if self.starts_typing(pos) {
             self.typing_fingers.push((slot, pos));
             self.forward_down(slot, pos, time);
@@ -430,6 +431,7 @@ impl App {
     }
 
     fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.move_shown_touch(slot, pos);
         if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
             finger.1 = pos;
             self.forward_motion(slot, pos, time);
@@ -446,6 +448,7 @@ impl App {
     }
 
     fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
+        self.fade_shown_touch(slot);
         if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
             self.typing_fingers.swap_remove(index);
             self.forward_up(slot, time);
@@ -475,6 +478,8 @@ impl App {
 
     fn cancel_touches(&mut self) {
         let time = self.now();
+        self.touches.clear();
+        self.needs_redraw = true;
         self.nudge_app_touches(None, time);
         for (slot, pos) in std::mem::take(&mut self.typing_fingers) {
             self.forward_motion(slot, pos, time);

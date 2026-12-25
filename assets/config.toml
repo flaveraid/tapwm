@@ -80,6 +80,10 @@ separator-width = 2
 # of the handle between the windows. With 0 there is none.
 active-line-width = 2
 
+# Show a dot below every finger that touches the screen, for demos and recordings. There are
+# none on the on-screen keyboard or the lock screen, so that they do not give away what you type.
+show-touches = false
+
 # How close to the edge an edge swipe has to start, in logical pixels.
 edge-size = 20
 

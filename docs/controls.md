@@ -75,3 +75,20 @@ Below each window are the icon of its app and its title. In the table `[overview
 [settings](settings.md) you can turn either off, show the name of the app instead of the title,
 and change their size and the icon theme. Some apps do not say which icon is theirs, and get a
 general one or none.
+
+## Show touches
+
+For demos and recordings, tapwm can show a dot below every finger that touches the screen. This is
+off by default. To turn it on, put this in the [settings](settings.md), above the first line in
+square brackets. It takes effect when you save the file:
+
+```toml
+show-touches = true
+```
+
+The dots are also in screenshots, in recordings, and on monitors that mirror the tablet. They have
+the colors of the handle between two windows while you drag it.
+
+So that they do not give away what you type, there are none on on-screen keyboards or on the lock
+screen. tapwm cannot tell when an app shows keys of its own, such as a number pad for a PIN, so
+turn the dots off before you use one in a recording.
