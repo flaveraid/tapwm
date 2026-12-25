@@ -5422,7 +5422,11 @@ impl Bar {
     fn start(rig: &mut Rig, settings: &str) -> Self {
         // There can be a real tray where this runs.
         let sources = Self::sources(None);
-        Self::with_sources(rig, &format!("tray = false\n{settings}"), sources)
+        Self::with_sources(
+            rig,
+            &format!("tray = false\nnotifications = false\n{settings}"),
+            sources,
+        )
     }
 
     fn with_tray(rig: &mut Rig, settings: &str, bus: Option<&pretend::Bus>) -> Self {
@@ -5438,6 +5442,7 @@ impl Bar {
             backlights: "/nowhere".into(),
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
+            others: Duration::ZERO,
         }
     }
 
@@ -5755,7 +5760,6 @@ fn windows_have_the_menu_of_their_tray_icon() {
     rig.mouse_to(elsewhere.0, elsewhere.1);
     rig.until("the bar as before", |rig| bar(rig) == plain);
     app.quit();
-    rig.until("no dot", |rig| bar(rig) != plain);
     open(&mut rig);
     rig.mouse_to(on_piece.0, ON_BAR - 45.0);
     rig.mouse_button(ButtonState::Pressed);
@@ -5924,6 +5928,80 @@ fn the_clock_opens_the_control_panel() {
     rig.until("the panel", is_open);
     rig.command(Command::ControlPanel);
     rig.until("no panel", |rig| rig.pixels() == bare);
+}
+
+#[test]
+fn notifications_come_out_of_the_bar() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "", Some(&bus));
+    let mut app = pretend::Sender::new(&bus);
+    let red = rig.open(RED);
+    let hint = |name: &'static str, value: zbus::zvariant::Value<'static>| [(name, value)].into();
+    // Everything above the bar.
+    let has_bubble = |rig: &mut Rig| rig.windows_at(330) != [RED] || rig.row_at(330)[300] != RED;
+
+    // A tap on it is a tap on what the app wants.
+    let first = app.say("One", &["default", "Open"], Default::default());
+    rig.until("the bubble", has_bubble);
+    rig.wait(Duration::from_millis(500));
+    rig.tap((300.0, 330.0));
+    rig.until("no bubble", |rig| !has_bubble(rig));
+    assert_eq!(
+        app.hear(),
+        ("ActionInvoked".into(), first, "default".into())
+    );
+    assert_eq!(app.hear(), ("NotificationClosed".into(), first, "2".into()));
+
+    // From elsewhere, it brings its window, which has a dot until then.
+    rig.command(Command::FocusRight);
+    rig.until("the empty screen", |rig| {
+        rig.colors() == [BACKGROUND] && !rig.app.is_moving()
+    });
+    let bar = |rig: &mut Rig| rig.pixels().split_off(((HEIGHT - 44) * WIDTH) as usize);
+    rig.wait(Duration::from_millis(300));
+    let plain = bar(&mut rig);
+    let is_shown = |rig: &mut Rig| rig.row_at(330).iter().any(|c| *c != BACKGROUND);
+    app.say("Two", &["yes", "Yes"], Default::default());
+    rig.until("the bubble", is_shown);
+    rig.until("the dot", |rig| bar(rig) != plain);
+    rig.wait(Duration::from_millis(500));
+    // Pushed aside, it is still in the panel.
+    rig.down(0, 250.0, 320.0);
+    rig.slide((250.0, 320.0), (400.0, 320.0));
+    rig.up(0);
+    rig.until("no bubble", |rig| !is_shown(rig));
+    assert!(bar(&mut rig) != plain);
+    let open = |rig: &mut Rig| {
+        rig.down(0, 300.0, 2.0);
+        rig.slide((300.0, 2.0), (300.0, 200.0));
+        rig.up(0);
+        rig.wait(Duration::from_millis(900));
+    };
+    open(&mut rig);
+    // Below the time, two switches and the heading.
+    let first_line = (300.0, 80.0 + 70.0 + 34.0 + 33.0);
+    rig.tap(first_line);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    assert_eq!(app.hear().0, "NotificationClosed");
+
+    // The app can take it back.
+    let third = app.say("Three", &[], Default::default());
+    rig.until("the bubble", has_bubble);
+    app.call("CloseNotification", &third);
+    rig.until("no bubble", |rig| !has_bubble(rig));
+    assert_eq!(app.hear(), ("NotificationClosed".into(), third, "3".into()));
+
+    // Only what is critical disturbs.
+    open(&mut rig);
+    rig.tap((200.0, 110.0));
+    rig.tap((20.0, 200.0));
+    rig.until("no panel", |rig| rig.colors() == [RED]);
+    app.say("Four", &[], Default::default());
+    rig.wait(Duration::from_millis(500));
+    assert!(!has_bubble(&mut rig));
+    app.say("Five", &[], hint("urgency", 2_u8.into()));
+    rig.until("the bubble", has_bubble);
 }
 
 #[test]

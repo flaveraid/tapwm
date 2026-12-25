@@ -3,17 +3,14 @@
 //! Apps offer them over D-Bus, by the StatusNotifierItem protocol. They sign up on a list
 //! that only one program has at a time. If another shell has it, this uses that one, and
 //! takes over once it is gone.
-//!
-//! All of this runs in a thread of its own, because apps can take long to answer.
 
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     error::Error,
     future::Future,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd},
     rc::Rc,
-    sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,14 +22,14 @@ use futures_util::{
     stream::{self, FuturesUnordered, SelectAll},
     FutureExt, StreamExt,
 };
-use rustix::event::{eventfd, EventfdFlags};
 use zbus::{
-    connection::Builder,
     message::Message,
     names::BusName,
     zvariant::{DynamicType, ObjectPath, Value},
     Connection, MatchRule, MessageStream,
 };
+
+use crate::bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, BUS, BUS_PATH};
 
 pub use item::{Icon, Item, Picture, Status};
 pub use menu::{Entry, Mark};
@@ -44,13 +41,9 @@ mod menu;
 mod owner;
 mod watcher;
 
-const BUS: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
-/// An app that does not answer for this long is stuck.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// Menus do not wait longer than this for an app that wants to update them first.
 const MENU_PATIENCE: Duration = Duration::from_millis(500);
 /// Apps often change several things in a row. They are only read once then.
@@ -79,55 +72,27 @@ enum Command {
 /// The tray. It ends when this is dropped.
 pub struct Tray {
     commands: Sender<Command>,
-    updates: mpsc::Receiver<Update>,
-    news: OwnedFd,
-}
-
-/// Where the thread puts what is new.
-struct Outbox {
-    updates: mpsc::Sender<Update>,
-    news: OwnedFd,
-}
-
-impl Outbox {
-    fn send(&self, update: Update) {
-        if self.updates.send(update).is_ok() {
-            // This only fails when there is a lot of unread news.
-            let _ = rustix::io::write(&self.news, &1_u64.to_ne_bytes());
-        }
-    }
+    updates: Inbox<Update>,
 }
 
 impl Tray {
     /// Use the D-Bus of the session, or the one at `address`.
     pub fn start(address: Option<&str>) -> Result<Self, Box<dyn Error>> {
-        let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-        let (sender, updates) = mpsc::channel();
-        let outbox = Outbox {
-            updates: sender,
-            news: news.try_clone()?,
-        };
         let (commands, received) = async_channel::unbounded();
-        let address = address.map(str::to_string);
-        std::thread::Builder::new()
-            .name("tray".into())
-            .spawn(move || {
-                let tray = run(address.as_deref(), received, outbox);
-                if let Err(err) = async_io::block_on(tray) {
-                    eprintln!("tap-shell: there are no tray icons: {err}");
-                }
-            })?;
-        Ok(Self {
-            commands,
-            updates,
-            news,
-        })
+        let updates = bus::start("tray icons", address, move |connection, outbox| {
+            let host = Host {
+                connection,
+                outbox,
+                items: RefCell::default(),
+            };
+            Rc::new(host).run(received)
+        })?;
+        Ok(Self { commands, updates })
     }
 
     /// What happened since the last call.
     pub fn updates(&self) -> Vec<Update> {
-        let _ = rustix::io::read(&self.news, &mut [0; 8]);
-        self.updates.try_iter().collect()
+        self.updates.updates()
     }
 
     fn send(&self, command: Command) {
@@ -163,7 +128,7 @@ impl Tray {
 /// Readable when there are updates.
 impl AsFd for Tray {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.news.as_fd()
+        self.updates.as_fd()
     }
 }
 
@@ -221,65 +186,9 @@ async fn signals(
     MessageStream::for_match_rule(rule.build(), connection, None).await
 }
 
-/// Tells when another program gets a name on D-Bus, or nobody has it any more.
-async fn owner_changes(connection: &Connection, name: &str) -> zbus::Result<MessageStream> {
-    let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender(BUS)?
-        .path(BUS_PATH)?
-        .interface(BUS)?
-        .member("NameOwnerChanged")?
-        .arg(0, name)?;
-    MessageStream::for_match_rule(rule.build(), connection, None).await
-}
-
-/// The new owner, if there is one.
-fn new_owner(change: &zbus::Result<Message>) -> Option<String> {
-    let (_, _, new): (String, String, String) = change.as_ref().ok()?.body().deserialize().ok()?;
-    Some(new).filter(|new| !new.is_empty())
-}
-
-fn is_gone(change: &zbus::Result<Message>) -> bool {
-    new_owner(change).is_none()
-}
-
 async fn has_owner(connection: &Connection, name: &str) -> bool {
     let reply = call(connection, (BUS, BUS_PATH), BUS, "NameHasOwner", &name).await;
     reply.is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
-}
-
-async fn run(
-    address: Option<&str>,
-    commands: Receiver<Command>,
-    outbox: Outbox,
-) -> zbus::Result<()> {
-    let builder = match address {
-        Some(address) => Builder::address(address)?,
-        None => Builder::session()?,
-    };
-    // Everything runs in this thread, so there is no need for another.
-    let connection = builder
-        .internal_executor(false)
-        .method_timeout(PATIENCE)
-        .build();
-    let connection = connection.await?;
-    let executor = connection.clone();
-    let work = async {
-        loop {
-            executor.executor().tick().await;
-        }
-    };
-    let host = Host {
-        connection,
-        outbox,
-        items: RefCell::default(),
-    };
-    let host = Rc::new(host).run(commands);
-    pin_mut!(work, host);
-    match future::select(work, host).await {
-        Either::Left((never, _)) => never,
-        Either::Right((result, _)) => result,
-    }
 }
 
 /// The icons that there are, with a way to stop watching them.
@@ -287,7 +196,7 @@ type Known = BTreeMap<String, AbortHandle>;
 
 struct Host {
     connection: Connection,
-    outbox: Outbox,
+    outbox: Outbox<Update>,
     items: RefCell<BTreeMap<String, Item>>,
 }
 

@@ -68,9 +68,12 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
+| `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
+| `bubble.rs` | Shows a new notification |
+| `bus.rs` | What the tray and notifications have in common for D-Bus |
 | `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
 | `view.rs` | Puts these together for one screen |
-| `wayland.rs` | The connection to tapwm |
+| `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
 ### Several screens
 

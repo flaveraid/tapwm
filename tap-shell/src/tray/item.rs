@@ -60,6 +60,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// A click on it can only open its menu.
+    pub fn is_only_menu(&self) -> bool {
+        self.only_menu && self.has_menu
+    }
+
     pub(super) fn new(key: &str, owner: &Owner, properties: &Properties) -> Self {
         let text = |name: &str| text(properties, name);
         let id = text("Id");

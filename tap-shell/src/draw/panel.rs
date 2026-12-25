@@ -6,7 +6,7 @@ use super::{add_rounded, ink, mix, Canvas, Labels, Rows, Style, BETWEEN, HIGHLIG
 use crate::{
     config::Color,
     map::Rect,
-    panel::{Places, Plan, Thing},
+    panel::{Line, Places, Plan, Thing},
     tray::Status,
 };
 
@@ -17,6 +17,8 @@ const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
 const WIFI: &str = "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
 const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
 const TURN: &str = "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5";
+
+const BELL: &str = "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4M4 4l16 16";
 
 const SMALL: Style = (13, 500);
 /// How much less secondary text stands out.
@@ -43,11 +45,28 @@ impl Canvas {
             ..Rect::default()
         };
         let behind = behind(labels);
-        self.block(whole, [sizes.corner; 4], behind);
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, whole, [sizes.corner; 4]);
+        if let Some(lines) = plan.status.notes.as_ref().filter(|lines| !lines.is_empty()) {
+            self.block(places.list, [0.0; 4], behind);
+            self.list(labels, plan, places, lines, behind);
+            // A hole for the list, so that what sticks out of it does not show.
+            add_rounded(&mut path, places.list, [0.0; 4]);
+        }
+        self.fill(path.finish(), ink(behind, 1.0));
         self.header(labels, plan, places.header);
         if let Some(place) = places.running {
             let at = (place.x + 4.0, place.y + place.h / 2.0);
             self.write(labels, ("Running in the background", SMALL), at, DIM);
+        }
+        if let (Some(place), Some(notes)) = (places.notes, &plan.status.notes) {
+            let at = (place.x + 4.0, place.y + place.h / 2.0);
+            let text = if notes.is_empty() {
+                "Nothing waiting for you"
+            } else {
+                "Notifications"
+            };
+            self.write(labels, (text, SMALL), at, DIM);
         }
         let lit = plan.lit();
         let levels = &plan.status.levels;
@@ -92,6 +111,20 @@ impl Canvas {
                         self.fill(dot.finish(), ink(colors.active, 1.0));
                     }
                 }
+                Thing::Quiet => {
+                    let on = plan.status.is_quiet;
+                    self.switch(labels, *place, ("Do not disturb", BELL), on, is_lit);
+                }
+                Thing::Clear => {
+                    let light = if is_lit { 2.0 * HIGHLIGHT } else { 0.0 };
+                    self.block(*place, [place.h / 2.0; 4], mix(behind, colors.text, light));
+                    let label = labels.text("Clear all", SMALL, colors.text, self.scale);
+                    if let Some(label) = label {
+                        let at = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+                        self.put(&label.picture, at, None, 1.0);
+                    }
+                }
+                Thing::Note(_) => {}
                 Thing::Grip => {
                     let grip = Rect {
                         x: place.w / 2.0 - 18.0,
@@ -104,6 +137,37 @@ impl Canvas {
             }
         }
         all
+    }
+
+    fn list(
+        &mut self,
+        labels: &mut Labels,
+        plan: &Plan,
+        places: &Places,
+        lines: &[Line],
+        behind: Color,
+    ) {
+        let colors = labels.colors;
+        for (thing, place) in &places.things {
+            let Thing::Note(id) = thing else { continue };
+            let Some(line) = lines.iter().find(|line| line.note.id == *id) else {
+                continue;
+            };
+            let aside = plan.aside.filter(|(known, _)| known == id);
+            let way = aside.map_or(0.0, |(_, way)| way);
+            let place = Rect {
+                x: place.x + way,
+                ..*place
+            };
+            let light = if plan.lit() == Some(*thing) {
+                HIGHLIGHT
+            } else {
+                0.0
+            };
+            let shown = 1.0 - (way.abs() / place.w).min(1.0);
+            let color = mix(colors.piece, colors.text, light);
+            self.line(labels, line, place, (mix(behind, color, 0.8), shown));
+        }
     }
 
     fn block(&mut self, place: Rect, corners: [f64; 4], color: Color) {

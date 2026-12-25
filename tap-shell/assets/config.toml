@@ -28,6 +28,10 @@ hours = "auto"
 # tap-shell.
 tray = true
 
+# Show the notifications of apps, unless another program such as a desktop shell already does. This
+# takes a restart of tap-shell as well.
+notifications = true
+
 # matugen can replace these, see docs/colors.md in the source of tapwm.
 [colors]
 piece = "#393339"

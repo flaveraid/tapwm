@@ -26,7 +26,7 @@ To keep it, [install it](install.md#starting-from-the-login-screen) and add it t
 startup = ["dms run", "tap-shell"]
 ```
 
-It leaves the launcher, notifications and so on to [other programs](programs.md) or to the
+It leaves the launcher, the lock screen and so on to [other programs](programs.md) or to the
 [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. tap-shell only works in tapwm, and in the version of tapwm that it was built with.
 
@@ -90,10 +90,30 @@ It has the time, the date and the battery, and what your computer has of these:
 What is missing on your computer does not show. The panel does not choose a Wi-Fi network or pair
 devices. Use the settings app of your choice for that.
 
-Apps with a tray icon but no window are at the bottom, under "Running in the background". Tap one to
-open it, or hold it for its menu.
+Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
+open it, or hold it for its menu. At the end are the [notifications](#notifications).
 
 This has been tested with pretend hardware and services only, not with a real screen, sound or radio.
+
+## Notifications
+
+A new one grows out of the piece of the window that it is from, and stays for eight seconds. Tap it to go
+to that window, or push it aside. With a mouse, the right button does that. The piece keeps a dot
+until you go to the window. Notifications from apps without a window come out of the middle of the bar, or
+out of the clock.
+
+Those that you did not deal with are in [the panel](#the-panel). Tap one to go to its window, or push it
+aside to be done with it. "Do not disturb" keeps new ones there until you turn it off, or start
+tap-shell again. Only those that an app calls critical show anyway.
+
+Only one program can show notifications. If your desktop shell does, it keeps them, and the panel does not
+have a list. tap-shell gives others five seconds at the start to be first, and takes over when they end. So
+you have to turn them off in the other shell, if it lets you. `notifications = false` turns off those of
+tap-shell.
+
+What is missing: sounds, replying in the notification itself, and grouping. Buttons only show in the
+bubble, not in the panel. When tap-shell ends, the list is gone. It has been tried with small test
+programs, not yet with everyday apps.
 
 ## Tray icons
 
@@ -142,4 +162,4 @@ does not run at all. This has not been measured on a tablet.
 
 ## What is missing
 
-Notifications, and a launcher of its own.
+A launcher of its own.

@@ -21,7 +21,7 @@ use crate::{
     wayland::{Globals, State},
 };
 
-pub use plan::{Act, Places, Plan, Status, Thing};
+pub use plan::{Act, Line, Places, Plan, Status, Thing};
 
 mod plan;
 
@@ -260,8 +260,8 @@ impl Panel {
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
         self.ready = self.ready.filter(|time| now < *time);
-        let places = self.plan.places();
-        let size = (self.plan.width(), places.height);
+        let height = self.plan.places().height;
+        let size = (self.plan.width(), height);
         if self.ready.is_some() || !self.card.is_ready() {
             if !self.card.is_configured() {
                 self.ticked = now;
@@ -272,8 +272,11 @@ impl Panel {
         }
         let passed = now.saturating_sub(self.ticked);
         self.ticked = now;
+        if self.plan.coast(passed) {
+            self.card.needs_draw = true;
+        }
         if let Some(pulled) = self.pulled {
-            let length = EDGE + places.height;
+            let length = EDGE + height;
             self.out.jump((pulled / length).clamp(0.0, 1.0));
         } else {
             self.out.tick(passed, 1.0, 0.002);
@@ -288,7 +291,7 @@ impl Panel {
         let margins = if self.plan.is_corner {
             [0, EDGE as i32, (RESERVED + EDGE) as i32, 0]
         } else {
-            let hidden = (1.0 - self.out.now) * (EDGE + places.height);
+            let hidden = (1.0 - self.out.now) * (EDGE + height);
             [(EDGE - hidden).round() as i32, 0, 0, self.left as i32]
         };
         self.card.place(size, margins);
@@ -297,6 +300,7 @@ impl Panel {
             self.card.go_on();
         }
         let plan = &self.plan;
+        let places = plan.places();
         let paint = |canvas: &mut Canvas| canvas.panel(labels, plan, &places);
         self.card.draw(self.scale, globals, qh, paint)
     }

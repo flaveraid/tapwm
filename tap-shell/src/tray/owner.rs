@@ -25,7 +25,7 @@ pub struct Owner {
 }
 
 impl Owner {
-    pub(super) fn of(process: u32) -> Self {
+    pub(crate) fn of(process: u32) -> Self {
         let dir = Path::new("/proc").join(process.to_string());
         let program = fs::read_link(dir.join("exe")).ok();
         let program = program.and_then(|path| Some(path.file_name()?.to_str()?.to_string()));

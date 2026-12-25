@@ -60,6 +60,7 @@ pub struct Config {
     pub clock: bool,
     pub hours: Hours,
     pub tray: bool,
+    pub notifications: bool,
     pub colors: Colors,
 }
 
@@ -74,6 +75,7 @@ struct File {
     clock: Option<bool>,
     hours: Option<Hours>,
     tray: Option<bool>,
+    notifications: Option<bool>,
     colors: RawColors,
 }
 
@@ -106,6 +108,7 @@ impl Default for Config {
             clock: true,
             hours: Hours::Auto,
             tray: true,
+            notifications: true,
             colors: Colors {
                 piece: black,
                 text: black,
@@ -137,6 +140,7 @@ impl Config {
         self.clock = file.clock.unwrap_or(self.clock);
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
+        self.notifications = file.notifications.unwrap_or(self.notifications);
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;
         }

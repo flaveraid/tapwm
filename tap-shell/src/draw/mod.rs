@@ -19,7 +19,10 @@ use crate::{
     tray::{Icon, Item, Mark},
 };
 
+mod note;
 mod panel;
+
+pub use note::BubbleText;
 
 /// Sizes in logical pixels.
 const ICON: f64 = 16.0;
@@ -154,6 +157,8 @@ pub struct Labels {
     names: HashMap<LabelKey, Option<Label>>,
     /// Text that does not stay for long.
     texts: HashMap<(LabelKey, Style), Option<Label>>,
+    /// The part of it that fits into a room.
+    fitting: HashMap<(String, Style, i32), Option<String>>,
     symbols: HashMap<(&'static str, u32, Color), Option<Pixmap>>,
     /// Icons from the tray, by size.
     others: HashMap<(Icon, u32), Option<Pixmap>>,
@@ -219,6 +224,7 @@ impl Labels {
             app_names: HashMap::new(),
             names: HashMap::new(),
             texts: HashMap::new(),
+            fitting: HashMap::new(),
             symbols: HashMap::new(),
             others: HashMap::new(),
             cut: HashMap::new(),
@@ -235,6 +241,7 @@ impl Labels {
     pub fn rest(&mut self) {
         self.painter = None;
         self.texts.clear();
+        self.fitting.clear();
         self.symbols.clear();
         self.others.clear();
     }
@@ -250,25 +257,33 @@ impl Labels {
         label
     }
 
-    /// The same, but cut if it is wider than `room`.
+    /// The same, but cut if it is wider than `room`. Returns what is left as well.
     fn text_within(
         &mut self,
         text: &str,
-        style: Style,
+        (size, weight): Style,
         color: Color,
         (room, scale): (f64, u32),
-    ) -> Option<Label> {
-        let whole = self.text(text, style, color, scale)?;
-        if whole.width <= room {
-            return Some(whole);
+    ) -> Option<(String, Label)> {
+        let key = (text.to_string(), (size, weight), room as i32);
+        if !self.fitting.contains_key(&key) {
+            let font = Font {
+                size,
+                weight,
+                color,
+            };
+            let whole = self.painter().fit(text, font, f64::INFINITY);
+            let is_short = whole.is_some_and(|whole| whole.width <= room);
+            let fits = if is_short {
+                Some(text.to_string())
+            } else {
+                self.shorten(text, font, room)
+            };
+            self.fitting.insert(key.clone(), fits);
         }
-        let font = Font {
-            size: style.0,
-            weight: style.1,
-            color,
-        };
-        let short = self.shorten(text, font, room)?;
-        self.text(&short, style, color, scale)
+        let fits = self.fitting.get(&key).cloned().flatten()?;
+        let label = self.text(&fits, (size, weight), color, scale)?;
+        Some((fits, label))
     }
 
     /// One of the drawings in `symbols`.

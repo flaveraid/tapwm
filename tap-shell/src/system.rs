@@ -50,6 +50,8 @@ pub struct Sources {
     pub batteries: PathBuf,
     /// Controls the volume.
     pub mixer: PathBuf,
+    /// How long another program has to be the first that shows notifications.
+    pub others: Duration,
 }
 
 impl Default for Sources {
@@ -60,6 +62,7 @@ impl Default for Sources {
             backlights: "/sys/class/backlight".into(),
             batteries: "/sys/class/power_supply".into(),
             mixer: "wpctl".into(),
+            others: Duration::from_secs(5),
         }
     }
 }
@@ -389,6 +392,7 @@ mod tests {
             backlights: dir.path().join("lights"),
             batteries: "/nowhere".into(),
             mixer,
+            others: Duration::ZERO,
         })
         .unwrap();
         let until = |wanted: Levels| {

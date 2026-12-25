@@ -58,6 +58,8 @@ pub enum Part {
     MenuCover,
     Panel,
     PanelCover,
+    /// A new notification.
+    Bubble,
 }
 
 /// What the bar needs from the tray and the rest.
@@ -417,6 +419,35 @@ impl View {
         (self.width.unwrap_or(1.0), self.strip.height + RESERVED)
     }
 
+    /// It shows previews.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The middle and the width of the piece of a window.
+    pub fn piece_of(&self, window: u32, config: &Config) -> Option<(f64, f64)> {
+        let pieces = self.pieces(&self.look(config));
+        let is_it = |piece: &&Piece| {
+            let own = piece.window.map(|index| self.strip.windows[index].id);
+            own == Some(window)
+        };
+        let place = pieces.iter().find(is_it)?.place;
+        Some((place.x + place.w / 2.0, place.w))
+    }
+
+    /// The same for what has no window: the clock, or the middle.
+    pub fn elsewhere(&self, config: &Config) -> (f64, f64) {
+        let look = self.look(config);
+        let clock = map::clock(&look);
+        clock.map_or((look.width / 2.0, 120.0), |place| {
+            (place.x + place.w / 2.0, place.w)
+        })
+    }
+
+    pub fn go_to_window(&self, window: u32) {
+        self.bar.go_to_window(window);
+    }
+
     pub fn toggle_rotation_lock(&self) {
         self.bar.run(Request::RotationLock);
     }
@@ -571,7 +602,7 @@ impl View {
                 self.sheet_act(act);
             }
             Part::MenuCover => self.close_popup(),
-            Part::Panel | Part::PanelCover => {}
+            Part::Panel | Part::PanelCover | Part::Bubble => {}
         }
     }
 
@@ -600,7 +631,7 @@ impl View {
                     .and_then(|popup| popup.sheet.motion(id, pos.1));
                 self.sheet_act(act);
             }
-            Part::MenuCover | Part::Panel | Part::PanelCover => {}
+            Part::MenuCover | Part::Panel | Part::PanelCover | Part::Bubble => {}
         }
     }
 
@@ -619,7 +650,7 @@ impl View {
                 let act = self.popup.as_mut().and_then(|popup| popup.sheet.up(id));
                 self.sheet_act(act);
             }
-            Part::MenuCover | Part::Panel | Part::PanelCover => {}
+            Part::MenuCover | Part::Panel | Part::PanelCover | Part::Bubble => {}
         }
     }
 
