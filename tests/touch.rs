@@ -3342,8 +3342,9 @@ fn tap_lock_brings_a_keyboard_and_unlocks_with_the_password() {
     rig.until("the wallpaper", |rig| {
         rig.app.lock.is_covered() && is_wallpaper(rig.color_at(5, 200))
     });
+    // Not at the corners, which are round, so that the wallpaper shows there before.
     rig.until("the keyboard to go", |rig| {
-        is_wallpaper(rig.color_at(5, 398))
+        is_wallpaper(rig.color_at(300, 398))
     });
     rig.settle();
     assert!(rig.pixels().iter().all(|color| *color != RED));
