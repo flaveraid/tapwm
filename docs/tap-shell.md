@@ -30,8 +30,8 @@ It leaves the launcher, notifications and so on to [other programs](programs.md)
 [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. tap-shell only works in tapwm, and in the version of tapwm that it was built with.
 
-If you use [limits](limits.md), add it to `/etc/tapwm/programs.toml` with the path where you
-installed it:
+If you use [limits](limits.md), it does not run from a terminal, only from `startup`. Add it to
+`/etc/tapwm/programs.toml` with the path where you installed it, then log out and in again:
 
 ```toml
 [[program]]
