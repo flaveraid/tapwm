@@ -36,6 +36,7 @@ pub mod sleep;
 pub mod state;
 pub mod strip;
 mod toplevels;
+mod touches;
 pub mod virtual_keyboard;
 pub mod watcher;
 mod workspaces;

@@ -125,6 +125,7 @@ where
     }
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut elements = pointer(app, renderer, scale, pointer_in);
+    touches(app, renderer, scale, &mut elements);
     if let Some((picture, alpha)) = app.rotation.before() {
         let before = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -872,6 +873,32 @@ where
             .unwrap_or_default()
         }
         _ => Vec::new(),
+    }
+}
+
+/// Dots below the fingers.
+fn touches<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    // Locking takes them away, but make sure.
+    if app.here != app.tablet || app.lock.is_locked() {
+        return;
+    }
+    for dot in app.touches.shown(app.now()) {
+        let dot = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            dot.corner
+                .to_physical_precise_round::<_, i32>(scale)
+                .to_f64(),
+            dot.picture,
+            Some(dot.alpha as f32),
+            None,
+            None,
+            ElementKind::Unspecified,
+        );
+        elements.extend(dot.ok().map(Drawable::Pointer));
     }
 }
 
