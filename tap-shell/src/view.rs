@@ -1,32 +1,33 @@
 //! The bar of one screen: puts together the map, the fingers and the drawing.
 
-use std::{error::Error, fs::File, os::unix::fs::FileExt, time::Duration};
+use std::{error::Error, time::Duration};
 
 use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
     Proxy, QueueHandle,
 };
-use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+    zwlr_layer_surface_v1::{Anchor as Edge, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 use crate::{
+    buffers::Buffers,
     config::{Config, Mode},
-    draw::{self, Canvas, Hover, Labels, Rows},
+    draw::{self, Canvas, Hover, Labels},
     map::{self, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
+    popup::{Anchor, Cover, Popup},
     protocol::tapwm_bar_v1::{Command as Request, TapwmBarV1},
+    sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
+    tray::Entry,
     wayland::{Globals, State},
 };
 
 /// Heights of the surface: while the bar is larger, and with previews.
 const GROWN: f64 = 80.0;
 const TALL: f64 = 256.0;
-/// One on screen, one on its way there and one to draw in.
-const BUFFERS: usize = 3;
 /// The bar goes back to the middle after this, and slower than other movements.
 const RECENTER: Duration = Duration::from_millis(1200);
 const RECENTER_PACE: f64 = 0.5;
@@ -38,41 +39,34 @@ const HOVER_REST: Duration = Duration::from_millis(200);
 const HOVER_SWITCH: Duration = Duration::from_millis(90);
 /// One window for each turn of the wheel, and no more often than this.
 const WHEEL: Duration = Duration::from_millis(180);
+/// Space between a piece and its menu, and the least height of one.
+const MENU_GAP: f64 = 8.0;
+const MENU_LEAST: f64 = 100.0;
 /// What the mouse goes by among fingers.
 pub const MOUSE: i32 = -1;
-
-struct Buffer {
-    file: File,
-    buffer: WlBuffer,
-    size: (u32, u32),
-    /// The compositor may still be reading it.
-    busy: bool,
-    /// What changed since it was last written.
-    stale: Option<Rows>,
-}
-
-/// An invisible surface over the windows that are small, for fingers that move them.
-struct Cover {
-    surface: WlSurface,
-    layer: ZwlrLayerSurfaceV1,
-    viewport: WpViewport,
-    buffer: WlBuffer,
-}
-
-impl Cover {
-    fn destroy(&self) {
-        self.viewport.destroy();
-        self.layer.destroy();
-        self.surface.destroy();
-        self.buffer.destroy();
-    }
-}
 
 /// Which of the surfaces of a bar something is about.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Part {
     Bar,
+    /// Over the windows that are small, for fingers that move them.
     Cover,
+    Menu,
+    /// Everywhere else while there is a menu.
+    MenuCover,
+}
+
+/// What the bar needs from the tray.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// The menu of a window, to show at this place.
+    Menu(u32, Anchor),
+    /// Choose an entry of the icon with this key.
+    Choose(String, i32),
+    /// The entries below this one will show.
+    Prepare(String, i32),
+    /// The menu is closed.
+    Closed,
 }
 
 pub struct View {
@@ -111,8 +105,11 @@ pub struct View {
     hover_x: Spring,
     wheel: Duration,
 
+    pub popup: Option<Popup>,
+    pub asks: Vec<Ask>,
+
     canvas: Option<Canvas>,
-    buffers: Vec<Buffer>,
+    buffers: Buffers,
     previews: Vec<(u32, Rect)>,
     region: Vec<Rect>,
     needs_draw: bool,
@@ -131,7 +128,7 @@ impl View {
             qh,
             (id, Part::Bar),
         );
-        layer.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+        layer.set_anchor(Edge::Bottom | Edge::Left | Edge::Right);
         layer.set_size(0, RESERVED as u32);
         layer.set_exclusive_zone(RESERVED as i32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -164,8 +161,10 @@ impl View {
             hover: None,
             hover_x: Spring::default(),
             wheel: Duration::ZERO,
+            popup: None,
+            asks: Vec::new(),
             canvas: None,
-            buffers: Vec::new(),
+            buffers: Buffers::default(),
             previews: Vec::new(),
             region: Vec::new(),
             needs_draw: true,
@@ -179,9 +178,8 @@ impl View {
         self.bar.destroy();
         self.layer.destroy();
         self.surface.destroy();
-        for buffer in &self.buffers {
-            buffer.buffer.destroy();
-        }
+        self.close_popup();
+        self.buffers.destroy();
         if self.output.version() >= 3 {
             self.output.release();
         }
@@ -191,6 +189,9 @@ impl View {
     pub fn part(&self, surface: &WlSurface) -> Option<Part> {
         if self.surface == *surface {
             return Some(Part::Bar);
+        }
+        if let Some(part) = self.popup.as_ref().and_then(|popup| popup.part(surface)) {
+            return Some(part);
         }
         let cover = self.cover.as_ref()?;
         (cover.surface == *surface).then_some(Part::Cover)
@@ -222,12 +223,11 @@ impl View {
                 }
             }
             (Part::Cover, Some(cover)) => {
-                cover.layer.ack_configure(serial);
-                if width > 0 && height > 0 {
-                    cover.viewport.set_destination(width as i32, height as i32);
-                    cover.surface.attach(Some(&cover.buffer), 0, 0);
-                    cover.surface.damage_buffer(0, 0, 1, 1);
-                    cover.surface.commit();
+                cover.configured(serial, width, height);
+            }
+            (Part::Menu | Part::MenuCover, _) => {
+                if let Some(popup) = &mut self.popup {
+                    popup.configured(part, serial, width, height);
                 }
             }
             _ => {}
@@ -248,6 +248,10 @@ impl View {
         let is_there = |id: &u32| self.strip.windows.iter().any(|w| w.id == *id);
         self.hover = self.hover.filter(is_there);
         self.pointed = self.pointed.filter(is_there);
+        let is_gone = |popup: &Popup| !is_there(&popup.window);
+        if self.popup.as_ref().is_some_and(is_gone) {
+            self.close_popup();
+        }
         self.restyle();
     }
 
@@ -256,15 +260,124 @@ impl View {
         self.needs_draw = true;
     }
 
-    pub fn frame_done(&mut self) {
-        self.frame_pending = false;
+    pub fn frame_done(&mut self, part: Part) {
+        match (part, &mut self.popup) {
+            (Part::Bar, _) => self.frame_pending = false,
+            (Part::Menu, Some(popup)) => popup.frame_pending = false,
+            _ => {}
+        }
     }
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
-        for known in &mut self.buffers {
-            if known.buffer == *buffer {
-                known.busy = false;
+        self.buffers.released(buffer);
+        if let Some(popup) = &mut self.popup {
+            popup.buffers.released(buffer);
+        }
+    }
+
+    /// Say which windows have a menu in the tray, and which want to be looked at.
+    pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool)) {
+        for window in &mut self.strip.windows {
+            let marks = marks(window);
+            if (window.has_menu, window.attention) != marks {
+                (window.has_menu, window.attention) = marks;
+                self.needs_draw = true;
             }
+        }
+    }
+
+    // ---- The menu of a window ----
+
+    /// Where the menu of a window goes: above its piece, or above the name on its preview.
+    fn anchor(&self, window: u32, mouse: bool, config: &Config) -> Option<Anchor> {
+        let look = self.look(config);
+        let pieces = self.pieces(&look);
+        let is_it = |piece: &&Piece| {
+            let own = piece.window.map(|index| self.strip.windows[index].id);
+            own == Some(window)
+        };
+        let place = pieces.iter().find(is_it)?.place;
+        let bottom = if self.open {
+            place.y + place.h - map::FOOT
+        } else {
+            place.y - MENU_GAP
+        };
+        Some(Anchor {
+            x: match self.mouse {
+                Some((x, _)) if mouse => x,
+                _ => place.right(),
+            },
+            // The button is at that end of the preview.
+            is_end: !mouse,
+            above: look.height - RESERVED - bottom,
+            mouse,
+        })
+    }
+
+    fn ask_for_menu(&mut self, window: u32, mouse: bool, config: &Config) {
+        self.close_popup();
+        self.hover = None;
+        self.needs_draw = true;
+        let anchor = self.anchor(window, mouse, config);
+        let ask = anchor.map(|anchor| Ask::Menu(window, anchor));
+        self.asks.extend(ask);
+    }
+
+    /// `key` is for the tray icon that the entries are from.
+    pub fn open_popup(
+        &mut self,
+        (window, anchor): (u32, Anchor),
+        key: Option<String>,
+        entries: Vec<Entry>,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.close_popup();
+        if !self.strip.windows.iter().any(|w| w.id == window) {
+            return Ok(());
+        }
+        let room = self.strip.height - anchor.above - MENU_GAP;
+        let sheet = Sheet::new(entries, anchor.mouse, room.max(MENU_LEAST));
+        let screen = (&self.output, self.id, self.width.unwrap_or(1.0));
+        self.popup = Some(Popup::new(window, key, sheet, anchor, screen, globals, qh)?);
+        Ok(())
+    }
+
+    pub fn close_popup(&mut self) {
+        if let Some(popup) = self.popup.take() {
+            popup.destroy();
+            self.asks.push(Ask::Closed);
+        }
+    }
+
+    fn sheet_act(&mut self, act: Option<sheet::Act>) {
+        let (Some(act), Some(popup)) = (act, &mut self.popup) else {
+            return;
+        };
+        let (window, key) = (popup.window, popup.key.clone());
+        match act {
+            sheet::Act::Redraw => popup.needs_draw = true,
+            sheet::Act::Changed => popup.resized(),
+            sheet::Act::Prepare(entry) => {
+                popup.resized();
+                self.asks.extend(key.map(|key| Ask::Prepare(key, entry)));
+            }
+            sheet::Act::Choose(entry) => {
+                self.asks.extend(key.map(|key| Ask::Choose(key, entry)));
+                self.leave_popup();
+            }
+            sheet::Act::CloseWindow => {
+                self.bar.close_window(window);
+                self.leave_popup();
+            }
+        }
+    }
+
+    /// Something was chosen, so the previews are not needed any more either.
+    fn leave_popup(&mut self) {
+        self.close_popup();
+        if self.open {
+            self.close();
         }
     }
 
@@ -310,11 +423,11 @@ impl View {
         );
         self.touch = touch;
         for act in acts {
-            self.perform(act, &look);
+            self.perform(act, &look, config);
         }
     }
 
-    fn perform(&mut self, act: Act, look: &Look) {
+    fn perform(&mut self, act: Act, look: &Look, config: &Config) {
         match act {
             Act::Slide(position) => self.bar.slide(position),
             Act::Page(page) => self.bar.go_to_page(page as u32),
@@ -344,6 +457,7 @@ impl View {
                 Command::Launcher => Request::Launcher,
                 Command::Keyboard => Request::OnScreenKeyboard,
             }),
+            Act::Menu(window) => self.ask_for_menu(window, false, config),
         }
         self.needs_draw = true;
     }
@@ -392,6 +506,14 @@ impl View {
                 let acts = self.drag.down(id, pos, at);
                 self.dragged(acts, config);
             }
+            Part::Menu => {
+                let act = self
+                    .popup
+                    .as_mut()
+                    .and_then(|popup| popup.sheet.down(id, pos.1));
+                self.sheet_act(act);
+            }
+            Part::MenuCover => self.close_popup(),
         }
     }
 
@@ -412,6 +534,14 @@ impl View {
                 let acts = self.drag.motion(id, pos, at);
                 self.dragged(acts, config);
             }
+            Part::Menu => {
+                let act = self
+                    .popup
+                    .as_mut()
+                    .and_then(|popup| popup.sheet.motion(id, pos.1));
+                self.sheet_act(act);
+            }
+            Part::MenuCover => {}
         }
     }
 
@@ -423,6 +553,11 @@ impl View {
                 let acts = self.drag.up(id, at);
                 self.dragged(acts, config);
             }
+            Part::Menu => {
+                let act = self.popup.as_mut().and_then(|popup| popup.sheet.up(id));
+                self.sheet_act(act);
+            }
+            Part::MenuCover => {}
         }
     }
 
@@ -430,6 +565,8 @@ impl View {
         self.touched(config, |touch, scene| touch.cancel(scene));
         let acts = self.drag.cancel();
         self.dragged(acts, config);
+        let act = self.popup.as_mut().and_then(|popup| popup.sheet.cancel());
+        self.sheet_act(act);
     }
 
     /// A finger moved the windows themselves.
@@ -482,11 +619,6 @@ impl View {
         self.needs_draw = true;
     }
 
-    /// Whether the mouse is on the bar and not on the windows above it.
-    pub fn has_mouse(&self) -> bool {
-        self.mouse.is_some()
-    }
-
     fn is_on_hover(&self, look: &Look) -> bool {
         self.mouse.is_some_and(|pos| {
             let card = draw::hover_places(look, self.hover_x.now).card;
@@ -523,6 +655,35 @@ impl View {
         }
     }
 
+    /// The other button of the mouse opens the menu of a window.
+    pub fn second_button(&mut self, config: &Config) {
+        let Some(pos) = self.mouse else { return };
+        let look = self.look(config);
+        let on_hover = draw::hover_places(&look, self.hover_x.now)
+            .card
+            .contains(pos);
+        let pieces = self.pieces(&look);
+        let on_piece = || {
+            let piece = &pieces[map::piece_at(&pieces, pos)?];
+            Some(self.strip.windows[piece.window?].id)
+        };
+        let window = self.hover.filter(|_| on_hover).or_else(on_piece);
+        if let Some(window) = window {
+            self.ask_for_menu(window, true, config);
+        }
+    }
+
+    /// The mouse is on the menu, at this height, or has left it.
+    pub fn mouse_on_menu(&mut self, y: Option<f64>) {
+        let act = self.popup.as_mut().and_then(|popup| popup.sheet.point(y));
+        self.sheet_act(act);
+    }
+
+    pub fn wheel_on_menu(&mut self, way: f64) {
+        let act = self.popup.as_mut().and_then(|popup| popup.sheet.wheel(way));
+        self.sheet_act(act);
+    }
+
     pub fn wheel(&mut self, steps: f64, now: Duration) {
         if steps != 0.0 && now >= self.wheel {
             self.wheel = now + WHEEL;
@@ -550,6 +711,7 @@ impl View {
     fn hover_change(&self, config: &Config) -> Option<(Duration, Option<u32>)> {
         let look = self.look(config);
         let may = look.desktop && !self.open && !self.touch.is_down() && self.opened.now == 0.0;
+        let may = may && self.popup.is_none();
         let wanted = self.pointed.filter(|_| may);
         if wanted == self.hover || (wanted.is_none() && may && self.is_on_hover(&look)) {
             return None;
@@ -604,7 +766,8 @@ impl View {
 
     /// Whether the labels have nothing more to do for this bar for now.
     pub fn is_quiet(&self) -> bool {
-        !self.is_moving() && !self.open && !self.needs_draw && self.hover.is_none()
+        let has_card = self.hover.is_some() || self.popup.is_some();
+        !self.is_moving() && !self.open && !self.needs_draw && !has_card
     }
 
     fn tick(&mut self, now: Duration) {
@@ -644,6 +807,9 @@ impl View {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
+        if let Some(popup) = &mut self.popup {
+            popup.draw(labels, self.scale, self.id, globals, qh)?;
+        }
         let Some(width) = self.width else {
             return Ok(());
         };
@@ -667,7 +833,7 @@ impl View {
         let Some(size) = self.canvas.as_ref().map(Canvas::size) else {
             return Ok(());
         };
-        let Some(index) = self.free_buffer(size, globals, qh)? else {
+        let Some(index) = self.buffers.free(size, self.id, globals, qh)? else {
             // Try again when the compositor returns one.
             self.needs_draw = true;
             return Ok(());
@@ -696,17 +862,7 @@ impl View {
             return Ok(());
         };
         let changed = canvas.draw(labels, &scene);
-        for buffer in &mut self.buffers {
-            buffer.stale = Some(buffer.stale.map_or(changed, |stale| stale.and(changed)));
-        }
-        let buffer = &mut self.buffers[index];
-        if let Some(rows) = buffer.stale.take() {
-            let row = size.0 as usize * 4;
-            let (start, end) = (rows.start as usize * row, rows.end as usize * row);
-            let pixels = &canvas.pixels()[start..end];
-            buffer.file.write_all_at(pixels, start as u64)?;
-        }
-        buffer.busy = true;
+        let buffer = self.buffers.write(index, canvas, changed)?;
 
         self.send_previews(
             &pieces,
@@ -716,54 +872,17 @@ impl View {
         self.send_region(&look, hover.map(|_| places.card), globals, qh);
         self.layer.set_size(0, height as u32);
         self.surface.set_buffer_scale(self.scale as i32);
-        self.surface.attach(Some(&self.buffers[index].buffer), 0, 0);
+        self.surface.attach(Some(&buffer), 0, 0);
         let (start, end) = (changed.start as i32, changed.end as i32);
         self.surface
             .damage_buffer(0, start, size.0 as i32, end - start);
-        self.surface.frame(qh, self.id);
+        self.surface.frame(qh, (self.id, Part::Bar));
         self.surface.commit();
         self.frame_pending = true;
         if self.open && self.cover.is_none() {
             self.cover = Some(self.new_cover(globals, qh)?);
         }
         Ok(())
-    }
-
-    /// A buffer to draw in, if there is one.
-    fn free_buffer(
-        &mut self,
-        size: (u32, u32),
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<Option<usize>, Box<dyn Error>> {
-        // Those of an old size are no use once they are free.
-        self.buffers.retain(|buffer| {
-            let keep = buffer.busy || buffer.size == size;
-            if !keep {
-                buffer.buffer.destroy();
-            }
-            keep
-        });
-        let is_free = |b: &Buffer| !b.busy && b.size == size;
-        if let Some(index) = self.buffers.iter().position(is_free) {
-            return Ok(Some(index));
-        }
-        let same = self.buffers.iter().filter(|b| b.size == size).count();
-        if same >= BUFFERS {
-            return Ok(None);
-        }
-        let (file, buffer) = globals.new_buffer(size, qh, self.id)?;
-        self.buffers.push(Buffer {
-            file,
-            buffer,
-            size,
-            busy: false,
-            stale: Some(Rows {
-                start: 0,
-                end: size.1,
-            }),
-        });
-        Ok(Some(self.buffers.len() - 1))
     }
 
     /// Have tapwm put the pictures of windows in the holes.
@@ -830,26 +949,10 @@ impl View {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<Cover, Box<dyn Error>> {
-        let surface = globals.compositor.create_surface(qh, ());
-        let layer = globals.layer_shell.get_layer_surface(
-            &surface,
-            Some(&self.output),
-            Layer::Top,
-            "tap-shell-cover".into(),
-            qh,
-            (self.id, Part::Cover),
-        );
-        layer.set_anchor(Anchor::all());
         // Above the bar, which has the rest of that height.
-        layer.set_margin(0, 0, (TALL - RESERVED) as i32, 0);
-        surface.commit();
-        let (_, buffer) = globals.new_buffer((1, 1), qh, self.id)?;
-        Ok(Cover {
-            viewport: globals.viewporter.get_viewport(&surface, qh, ()),
-            surface,
-            layer,
-            buffer,
-        })
+        let below = (TALL - RESERVED) as i32;
+        let about = (Layer::Top, "tap-shell-cover", Part::Cover);
+        Cover::new(about, (&self.output, self.id), (0, below), globals, qh)
     }
 
     fn uncover(&mut self) {

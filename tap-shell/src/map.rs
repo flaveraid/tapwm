@@ -28,8 +28,14 @@ pub struct Window {
     pub id: u32,
     pub page: usize,
     pub width: i32,
+    /// Which one it is from.
+    pub process: Option<u32>,
     pub app_id: String,
     pub title: String,
+    /// Its app has a menu in the tray.
+    pub has_menu: bool,
+    /// Its app wants to be looked at.
+    pub attention: bool,
 }
 
 /// What tapwm says about the strip.
@@ -166,6 +172,18 @@ pub fn search(look: &Look) -> Rect {
         w,
         h: SEARCH,
     }
+}
+
+/// The button for the menu of a window, on its card.
+pub fn menu_button(card: Rect) -> Option<Rect> {
+    /// Narrower ones have no space for it.
+    const LEAST: f64 = 110.0;
+    (card.w >= LEAST).then_some(Rect {
+        x: card.right() - FOOT,
+        y: card.y + card.h - FOOT,
+        w: FOOT,
+        h: FOOT,
+    })
 }
 
 /// How the width is divided.

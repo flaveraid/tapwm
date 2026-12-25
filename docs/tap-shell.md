@@ -58,11 +58,35 @@ windows above them, or tap one. A tap beside the previews closes them.
 Windows get smaller to make room for the bar while you use it, so it never covers them. Apps do not
 notice this, only their picture shrinks.
 
+A window whose app has an icon in the tray gets a button with three dots on its preview. It opens the
+[menu of that app](#tray-icons).
+
 ## With a keyboard and mouse
 
 While a keyboard is attached, the bar shows names as well. If there are too many windows for that,
 only the active one has its name. Rest the mouse on a piece for a preview. Click that to go to the
 window, or its cross to close the window. The mouse wheel moves from window to window.
+The right button opens a menu to close the window, along with the [menu of its app](#tray-icons).
+
+## Tray icons
+
+Apps like chat programs put an icon in the tray, with a menu. In tap-shell, that menu is on the
+windows of the app instead, so that there is no second icon to look for. A dot on the piece of a window
+means that its app wants you to look at it.
+
+This has limits so far:
+
+- Apps that run without a window have no place yet. They will get one in the panel to pull down from the
+  top. Until then, use the tray of your [desktop shell](desktop-shells.md).
+- Few apps ask for the dot. Many only change the picture of their icon, which does not show.
+- An app says nothing about which windows go with its icon. tap-shell goes by the process and by names,
+  and that will not always work.
+- Old X11 apps that only know the tray of X11 do not show up.
+
+It can run at the same time as another shell with a tray. Both show the same apps then. It has been
+tried with small test apps made with GTK and Qt, not yet with everyday apps or next to a real shell.
+
+To turn it off, set `tray = false` in the settings and start tap-shell again.
 
 ## Settings
 
@@ -85,12 +109,12 @@ The colors can [follow the wallpaper](colors.md). Icons are painted in the same 
 
 ## What it uses
 
-In memory at the size of a Surface's screen, with three windows, the program used about 6 MB, 8 MB
-after some use, and 12 MB while previews showed. The pictures of the bar that it shares with tapwm
+In memory at the size of a Surface's screen, with three windows, the program used about 8 MB, 10 MB
+after some use, and 13 MB while previews showed. The tray is 2 MB of that. The pictures of the bar that it shares with tapwm
 come on top: 1 MB each, and 6 MB with previews, at most three at a time. While nothing happens, it
 does not run at all. This has not been measured on a tablet.
 
 ## What is missing
 
-A clock and battery, a tray for apps that run in the background, a panel to pull down from the top, notifications, and a
-launcher of its own.
+A clock and battery, a panel to pull down from the top, a place for apps that run without a window,
+notifications, and a launcher of its own.

@@ -19,6 +19,10 @@ icons = "themed"
 # Name of an icon theme. Empty for the one that GTK apps use.
 icon-theme = ""
 
+# Show the menus that apps have in the tray, on the windows of these apps. This takes a restart of
+# tap-shell.
+tray = true
+
 # matugen can replace these, see docs/colors.md in the source of tapwm.
 [colors]
 piece = "#393339"

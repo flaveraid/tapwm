@@ -17,6 +17,7 @@ use smithay::{
         DisplayHandle, GlobalDispatch, New, Resource,
     },
     utils::{Logical, Point, Rectangle, Size},
+    wayland::seat::WaylandFocus,
 };
 
 use crate::{
@@ -114,6 +115,7 @@ struct Listed {
     number: u32,
     page: u32,
     width: i32,
+    process: u32,
     app_id: String,
     title: String,
 }
@@ -275,11 +277,13 @@ impl App {
             return;
         }
         let pages = self.strip.pages();
+        let this = &*self;
         let windows = pages.iter().enumerate().flat_map(|(page, windows)| {
             windows.iter().map(move |placed| Listed {
                 number: number(placed.item),
                 page: page as u32,
                 width: placed.width,
+                process: this.process_of(placed.item),
                 app_id: app_id(placed.item),
                 title: window_title(placed.item),
             })
@@ -298,8 +302,14 @@ impl App {
         }
         for window in &told.windows {
             let (app_id, title) = (window.app_id.clone(), window.title.clone());
-            link.bar
-                .window(window.number, window.page, window.width, app_id, title);
+            link.bar.window(
+                window.number,
+                window.page,
+                window.width,
+                window.process,
+                app_id,
+                title,
+            );
         }
         link.bar.strip(
             told.pages,
@@ -315,6 +325,13 @@ impl App {
         self.needs_redraw = true;
         let there = |preview: &Preview| self.strip.page_of(&preview.window).is_some();
         self.bar.previews.retain(there);
+    }
+
+    /// Which process a window is from, or 0. This helps to find its tray icon.
+    fn process_of(&self, window: &Window) -> u32 {
+        let client = window.wl_surface().and_then(|surface| surface.client());
+        let process = client.and_then(|client| client.get_credentials(&self.display).ok());
+        process.map_or(0, |credentials| credentials.pid.max(0) as u32)
     }
 
     /// The bar is gone. Nothing stays the way it had it.

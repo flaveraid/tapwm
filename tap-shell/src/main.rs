@@ -46,7 +46,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Option<Pa
 fn run(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let path = path.or_else(config::default_path);
     let connection = Connection::connect_to_env()?;
-    tap_shell::run(&connection, path.as_deref())
+    tap_shell::run(&connection, path.as_deref(), None)
 }
 
 fn main() -> ExitCode {

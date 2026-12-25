@@ -62,6 +62,9 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
 | `draw.rs` | Paints the bar |
+| `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
+| `sheet.rs` | What is in the menu of a window, and what fingers do there |
+| `popup.rs` | Shows that menu |
 | `view.rs` | Puts these together for one screen |
 | `wayland.rs` | The connection to tapwm |
 
@@ -77,7 +80,8 @@ of them, measured from the corner of the tablet's screen.
 ## Tests
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
-simulated fingers and monitors. It needs no screen.
+simulated fingers and monitors. It needs no screen, but `dbus-daemon` for the tray icons of pretend
+apps.
 
 ## Measuring on a tablet
 

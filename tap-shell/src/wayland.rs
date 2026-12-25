@@ -51,15 +51,19 @@ use crate::{
     config::Config,
     draw::Labels,
     map::{Strip, Window},
+    popup::Anchor,
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
         tapwm_bar_v1::{self, TapwmBarV1},
     },
-    view::{Part, View, MOUSE},
+    tray::{Entry, Item, Status, Tray, Update},
+    view::{Ask, Part, View, MOUSE},
 };
 
 /// The fonts are forgotten after nothing happened for this long.
 const LABELS_REST: Duration = Duration::from_secs(5);
+/// How long a menu waits for what the app puts in it.
+const MENU_WAIT: Duration = Duration::from_millis(700);
 
 /// What tapwm offers.
 pub struct Globals {
@@ -100,12 +104,26 @@ pub struct State {
     /// Which bar each finger is on.
     fingers: HashMap<i32, (u32, Part)>,
     /// The bar that the mouse is on, or was on when a button was pressed.
-    mouse_on: Option<u32>,
+    mouse_on: Option<(u32, Part)>,
+    mouse_at: (f64, f64),
+    tray: Option<Tray>,
+    items: Vec<Item>,
+    waiting: Option<Waiting>,
     config: Config,
     labels: Labels,
     /// When the labels were last needed.
     busy: Duration,
     started: Instant,
+}
+
+/// A menu that opens as soon as its app has told what is in it.
+struct Waiting {
+    view: u32,
+    window: u32,
+    anchor: Anchor,
+    key: String,
+    /// Then it opens without that.
+    until: Duration,
 }
 
 /// The settings files, and what tells that they changed.
@@ -160,8 +178,13 @@ fn load(path: Option<&Path>) -> Config {
     config
 }
 
-/// Show the bar until tapwm goes away. The settings are in the file at `path`.
-pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn Error>> {
+/// Show the bar until tapwm goes away. The settings are in the file at `path`. Tray icons come
+/// from the D-Bus at the address `bus`, or from that of the session.
+pub fn run(
+    connection: &Connection,
+    path: Option<&Path>,
+    bus: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let files = path.map(Files::new);
     let config = load(path);
     let (list, mut queue) = registry_queue_init::<State>(connection)?;
@@ -192,11 +215,20 @@ pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn E
         views: Vec::new(),
         fingers: HashMap::new(),
         mouse_on: None,
+        mouse_at: (0.0, 0.0),
+        tray: None,
+        items: Vec::new(),
+        waiting: None,
         labels: Labels::new(&config),
         config,
         busy: Duration::ZERO,
         started: Instant::now(),
     };
+    if state.config.tray {
+        state.tray = Tray::start(bus)
+            .inspect_err(|err| eprintln!("tap-shell: there are no tray icons: {err}"))
+            .ok();
+    }
     let outputs = list.contents().clone_list();
     for global in outputs {
         if global.interface == WlOutput::interface().name {
@@ -210,6 +242,7 @@ pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn E
             state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
         let now = state.now();
+        state.update_tray(now, &qh)?;
         for view in &mut state.views {
             view.wait(now, &state.config);
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
@@ -225,6 +258,9 @@ pub fn run(connection: &Connection, path: Option<&Path>) -> Result<(), Box<dyn E
         let mut waiting = vec![PollFd::new(&connection, news)];
         if let Some(changes) = files.as_ref().and_then(|files| files.changes.as_ref()) {
             waiting.push(PollFd::new(changes, PollFlags::IN));
+        }
+        if let Some(tray) = &state.tray {
+            waiting.push(PollFd::new(tray, PollFlags::IN));
         }
         let timeout = timeout.map(|time| Timespec {
             tv_sec: time.as_secs() as i64,
@@ -253,6 +289,12 @@ fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
     }
 }
 
+/// The tray icons of the app that a window is from.
+fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &'a Item> {
+    let is_own = |item: &&Item| item.owner.has_window(&window.app_id, window.process);
+    items.iter().filter(is_own)
+}
+
 impl State {
     fn now(&self) -> Duration {
         self.started.elapsed()
@@ -269,7 +311,7 @@ impl State {
 
     fn remove_view(&mut self, id: u32) {
         self.fingers.retain(|_, (view, _)| *view != id);
-        self.mouse_on = self.mouse_on.filter(|view| *view != id);
+        self.mouse_on = self.mouse_on.filter(|(view, _)| *view != id);
         if let Some(index) = self.views.iter().position(|view| view.id == id) {
             self.views.remove(index).destroy();
         }
@@ -287,6 +329,121 @@ impl State {
         }
     }
 
+    /// Take what is new in the tray, and do what the bars want from it.
+    fn update_tray(&mut self, now: Duration, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
+        for update in self.tray.as_ref().map(Tray::updates).unwrap_or_default() {
+            match update {
+                Update::Items(items) => {
+                    self.items = items;
+                    self.mark_windows();
+                }
+                Update::Menu(key, entries) => self.menu_changed(&key, entries, qh)?,
+            }
+        }
+        let mut asks = Vec::new();
+        for view in &mut self.views {
+            asks.extend(view.asks.drain(..).map(|ask| (view.id, ask)));
+        }
+        for (view, ask) in asks {
+            if let Ask::Menu(window, anchor) = ask {
+                self.menu_wanted(view, (window, anchor), now, qh)?;
+                continue;
+            }
+            let is_open = self.waiting.is_some() || self.views.iter().any(|v| v.popup.is_some());
+            let Some(tray) = &self.tray else { continue };
+            match ask {
+                Ask::Choose(key, entry) => tray.choose(&key, entry),
+                Ask::Prepare(key, entry) => tray.prepare(&key, entry),
+                Ask::Closed if !is_open => tray.close_menu(),
+                _ => {}
+            }
+        }
+        if let Some(late) = self.waiting.take_if(|waiting| now >= waiting.until) {
+            let to = (late.window, late.anchor);
+            self.open_popup(late.view, to, Some(late.key), Vec::new(), qh)?;
+        }
+        Ok(())
+    }
+
+    /// Open the menu of a window, or ask its app for what is in it first.
+    fn menu_wanted(
+        &mut self,
+        id: u32,
+        to: (u32, Anchor),
+        now: Duration,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.waiting = None;
+        for view in &mut self.views {
+            view.close_popup();
+        }
+        let key = self.tray_icon_of(id, to.0);
+        let (Some(key), Some(tray)) = (key, &self.tray) else {
+            return self.open_popup(id, to, None, Vec::new(), qh);
+        };
+        tray.open_menu(&key);
+        self.waiting = Some(Waiting {
+            view: id,
+            window: to.0,
+            anchor: to.1,
+            key,
+            until: now + MENU_WAIT,
+        });
+        Ok(())
+    }
+
+    fn open_popup(
+        &mut self,
+        view: u32,
+        to: (u32, Anchor),
+        key: Option<String>,
+        entries: Vec<Entry>,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        let view = self.views.iter_mut().find(|known| known.id == view);
+        view.map_or(Ok(()), |view| {
+            view.open_popup(to, key, entries, &self.globals, qh)
+        })
+    }
+
+    /// An app has told what is in its menu, or that there is nothing any more.
+    fn menu_changed(
+        &mut self,
+        key: &str,
+        entries: Option<Vec<Entry>>,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        let entries = entries.unwrap_or_default();
+        if let Some(waiting) = self.waiting.take_if(|waiting| waiting.key == key) {
+            let to = (waiting.window, waiting.anchor);
+            return self.open_popup(waiting.view, to, Some(waiting.key), entries, qh);
+        }
+        let mut popups = self.views.iter_mut().filter_map(|view| view.popup.as_mut());
+        if let Some(popup) = popups.find(|popup| popup.key.as_deref() == Some(key)) {
+            popup.sheet.set_entries(entries);
+            popup.resized();
+        }
+        Ok(())
+    }
+
+    /// The tray icon with a menu that belongs to a window.
+    fn tray_icon_of(&self, view: u32, window: u32) -> Option<String> {
+        let view = self.views.iter().find(|known| known.id == view)?;
+        let window = view.strip.windows.iter().find(|w| w.id == window)?;
+        let mut own = items_of(&self.items, window).filter(|item| item.has_menu);
+        own.next().map(|item| item.key.clone())
+    }
+
+    fn mark_windows(&mut self) {
+        for view in &mut self.views {
+            view.mark_windows(|window| {
+                let own = || items_of(&self.items, window);
+                let wants = |item: &Item| item.status == Status::NeedsAttention;
+                (own().any(|item| item.has_menu), own().any(wants))
+            });
+        }
+    }
+
     /// How long nothing will happen by itself, or `None` for as long as it takes.
     fn rest(&mut self, now: Duration) -> Option<Duration> {
         let mut deadlines: Vec<_> = self
@@ -297,6 +454,7 @@ impl State {
         if self.views.iter().any(|view| !view.is_quiet()) {
             self.busy = now;
         }
+        deadlines.extend(self.waiting.as_ref().map(|waiting| waiting.until));
         if self.labels.is_awake() {
             let rest = self.busy + LABELS_REST;
             if now >= rest {
@@ -315,6 +473,19 @@ impl State {
         self.views
             .iter()
             .find_map(|view| Some((view.id, view.part(surface)?)))
+    }
+
+    /// The mouse is here on the surface that it is on, or leaves that.
+    fn mouse_moved(&mut self, pos: Option<(f64, f64)>, now: Duration, config: &Config) {
+        self.mouse_at = pos.unwrap_or(self.mouse_at);
+        let Some((view, part)) = self.mouse_on else {
+            return;
+        };
+        match (part, self.view(view)) {
+            (Part::Bar, Some(view)) => view.mouse_moved(pos, now, config),
+            (Part::Menu, Some(view)) => view.mouse_on_menu(pos.map(|pos| pos.1)),
+            _ => {}
+        }
     }
 
     fn cancel_touches(&mut self) {
@@ -384,6 +555,7 @@ impl Dispatch<WlPointer, ()> for State {
     ) {
         /// From linux/input-event-codes.h.
         const LEFT_BUTTON: u32 = 0x110;
+        const RIGHT_BUTTON: u32 = 0x111;
         let now = state.now();
         let config = state.config.clone();
         match event {
@@ -393,19 +565,12 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_y,
                 ..
             } => {
-                // On the cover, the mouse does nothing but close the previews.
-                let found = state.find(&surface);
-                state.mouse_on = found.map(|(view, _)| view);
-                if let Some((view, Part::Bar)) = found {
-                    if let Some(view) = state.view(view) {
-                        view.mouse_moved(Some((surface_x, surface_y)), now, &config);
-                    }
-                }
+                state.mouse_on = state.find(&surface);
+                state.mouse_moved(Some((surface_x, surface_y)), now, &config);
             }
             wl_pointer::Event::Leave { .. } => {
-                if let Some(view) = state.mouse_on.take().and_then(|id| state.view(id)) {
-                    view.mouse_moved(None, now, &config);
-                }
+                state.mouse_moved(None, now, &config);
+                state.mouse_on = None;
             }
             wl_pointer::Event::Motion {
                 time,
@@ -413,27 +578,46 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_y,
             } => {
                 let pos = (surface_x, surface_y);
-                if let Some(view) = state.mouse_on.and_then(|id| state.view(id)) {
-                    if view.has_mouse() {
-                        view.mouse_moved(Some(pos), now, &config);
-                        view.motion(Part::Bar, MOUSE, pos, time.into(), now, &config);
-                    }
+                state.mouse_moved(Some(pos), now, &config);
+                // On the covers, the mouse does not move anything.
+                let Some((view, part @ (Part::Bar | Part::Menu))) = state.mouse_on else {
+                    return;
+                };
+                if let Some(view) = state.view(view) {
+                    view.motion(part, MOUSE, pos, time.into(), now, &config);
                 }
             }
             wl_pointer::Event::Button {
                 time,
-                button: LEFT_BUTTON,
-                state: button,
+                button,
+                state: is_down,
                 ..
             } => {
-                let pressed = button == WEnum::Value(wl_pointer::ButtonState::Pressed);
-                if let Some(view) = state.mouse_on.and_then(|id| state.view(id)) {
-                    view.mouse_button(pressed, time.into(), now, &config);
+                let pressed = is_down == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                let (pos, at) = (state.mouse_at, time.into());
+                let Some((view, part)) = state.mouse_on else {
+                    return;
+                };
+                let Some(view) = state.view(view) else { return };
+                match (part, button) {
+                    (Part::Bar, LEFT_BUTTON) => view.mouse_button(pressed, at, now, &config),
+                    (Part::Bar, RIGHT_BUTTON) if pressed => view.second_button(&config),
+                    (Part::Menu, LEFT_BUTTON) if pressed => {
+                        view.down(part, MOUSE, pos, at, now, &config);
+                    }
+                    (Part::Menu, LEFT_BUTTON) => view.up(part, MOUSE, at, now, &config),
+                    (Part::MenuCover, _) if pressed => view.close_popup(),
+                    _ => {}
                 }
             }
             wl_pointer::Event::Axis { value, .. } => {
-                if let Some(view) = state.mouse_on.and_then(|id| state.view(id)) {
-                    view.wheel(value, now);
+                let Some((view, part)) = state.mouse_on else {
+                    return;
+                };
+                match (part, state.view(view)) {
+                    (Part::Bar, Some(view)) => view.wheel(value, now),
+                    (Part::Menu, Some(view)) => view.wheel_on_menu(value),
+                    _ => {}
                 }
             }
             _ => {}
@@ -489,14 +673,17 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 window,
                 page,
                 width,
+                process,
                 app_id,
                 title,
             } => view.window_listed(Window {
                 id: window,
                 page: page as usize,
                 width,
+                process: Some(process).filter(|process| *process != 0),
                 app_id,
                 title,
+                ..Window::default()
             }),
             tapwm_bar_v1::Event::Strip {
                 pages,
@@ -515,6 +702,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     keyboard: keyboard != 0,
                     ..Strip::default()
                 });
+                state.mark_windows();
                 state
                     .labels
                     .keep(state.views.iter().map(|view| &view.strip));
@@ -543,7 +731,11 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
                     view.configured(*part, serial, width, height);
                 }
             }
-            zwlr_layer_surface_v1::Event::Closed if *part == Part::Bar => state.remove_view(*id),
+            zwlr_layer_surface_v1::Event::Closed => match (part, state.view(*id)) {
+                (Part::Bar, _) => state.remove_view(*id),
+                (Part::Menu | Part::MenuCover, Some(view)) => view.close_popup(),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -582,17 +774,17 @@ impl Dispatch<WlBuffer, u32> for State {
 }
 
 /// The screen is ready for the next frame.
-impl Dispatch<WlCallback, u32> for State {
+impl Dispatch<WlCallback, (u32, Part)> for State {
     fn event(
         state: &mut Self,
         _: &WlCallback,
         event: wl_callback::Event,
-        id: &u32,
+        (id, part): &(u32, Part),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let (wl_callback::Event::Done { .. }, Some(view)) = (event, state.view(*id)) {
-            view.frame_done();
+            view.frame_done(*part);
         }
     }
 }

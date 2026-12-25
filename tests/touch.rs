@@ -130,6 +130,9 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+#[path = "../tap-shell/tests/pretend/mod.rs"]
+mod pretend;
+
 /// Generated from the same description as the side of the compositor.
 mod pip {
     #![allow(missing_docs, non_camel_case_types, non_upper_case_globals)]
@@ -4461,7 +4464,11 @@ impl Rig {
     }
 
     fn mouse_button(&mut self, state: ButtonState) {
-        self.app.pointer_button(0x110, state, 0);
+        self.button(0x110, state);
+    }
+
+    fn button(&mut self, button: u32, state: ButtonState) {
+        self.app.pointer_button(button, state, 0);
         self.step();
     }
 
@@ -5413,6 +5420,12 @@ struct Bar {
 
 impl Bar {
     fn start(rig: &mut Rig, settings: &str) -> Self {
+        // There can be a real tray where this runs.
+        Self::with_tray(rig, &format!("tray = false\n{settings}"), None)
+    }
+
+    fn with_tray(rig: &mut Rig, settings: &str, bus: Option<&pretend::Bus>) -> Self {
+        let bus = bus.map(|bus| bus.address.clone());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, settings).unwrap();
@@ -5421,7 +5434,7 @@ impl Bar {
         let thread = std::thread::spawn(move || {
             let connection = Connection::from_socket(own).unwrap();
             // It ends when the connection does.
-            let _ = tap_shell::run(&connection, Some(&path));
+            let _ = tap_shell::run(&connection, Some(&path), bus.as_deref());
         });
         rig.until("room for the bar", |rig| {
             rig.app.usable.size.h == rig.app.output_size().h - 44
@@ -5673,6 +5686,103 @@ fn the_mouse_gets_previews_in_desktop_mode() {
         red.events().contains(&"close".to_string())
     });
     assert!(green.focused());
+}
+
+#[test]
+fn windows_have_the_menu_of_their_tray_icon() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "mode = 'desktop'", Some(&bus));
+    let app = pretend::App::start(&bus);
+    let red = rig.open(RED);
+    let bare = rig.pixels();
+    app.sign_up();
+    // Its dot. The app wants to be looked at, and has the same process as the window.
+    rig.until("the dot", |rig| rig.pixels() != bare);
+
+    let on_piece = (300.0, ON_BAR);
+    let elsewhere = (300.0, 100.0);
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    let bar = |rig: &mut Rig| rig.pixels().split_off(((HEIGHT - 44) * WIDTH) as usize);
+    let plain = bar(&mut rig);
+    let has_menu = |rig: &mut Rig| {
+        // There is only the window and the mouse otherwise.
+        let row = rig.row_at(330);
+        row.iter().filter(|color| **color != RED).count() > 100
+    };
+    let open = |rig: &mut Rig| {
+        rig.mouse_to(on_piece.0, on_piece.1);
+        rig.button(0x111, ButtonState::Pressed);
+        rig.button(0x111, ButtonState::Released);
+        rig.until("the menu", has_menu);
+    };
+    open(&mut rig);
+    // Somewhere else, it goes away and nothing else happens.
+    rig.mouse_to(20.0, 100.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("no menu", |rig| !has_menu(rig));
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    rig.until("the bar as before", |rig| bar(rig) == plain);
+
+    // From the bottom: a gap, "Close window", a line and "Quit".
+    let quit = ON_BAR - 90.0;
+    open(&mut rig);
+    rig.mouse_to(on_piece.0, quit);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("no menu", |rig| !has_menu(rig));
+    assert!(red.focused());
+
+    // Without the app there is still something to do.
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    rig.until("the bar as before", |rig| bar(rig) == plain);
+    app.quit();
+    rig.until("no dot", |rig| bar(rig) != plain);
+    open(&mut rig);
+    rig.mouse_to(on_piece.0, ON_BAR - 45.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("it to close", |_| {
+        red.events().contains(&"close".to_string())
+    });
+}
+
+#[test]
+fn previews_have_a_button_for_the_menu() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "", Some(&bus));
+    let app = pretend::App::start(&bus);
+    let red = rig.open(RED);
+    let bare = rig.pixels();
+    app.sign_up();
+    rig.until("the dot", |rig| rig.pixels() != bare);
+    rig.open_previews();
+    // The button is below the picture, on the right.
+    let row = rig.row_at(PREVIEWS);
+    let right = row.iter().rposition(|color| *color == RED).unwrap() as f64;
+    let picture = |rig: &mut Rig| {
+        let row = rig.row_at(PREVIEWS);
+        row.iter().filter(|color| **color == RED).count()
+    };
+    let whole = picture(&mut rig);
+    rig.tap((right - 12.0, 373.0));
+    // It covers part of the picture. The previews stay for now.
+    rig.until("the menu", |rig| (1..whole).contains(&picture(rig)));
+    rig.wait(Duration::from_millis(300));
+    rig.tap((20.0, 100.0));
+    rig.until("no menu", |rig| picture(rig) == whole);
+    assert!(rig.app.shrunk().is_some());
+
+    rig.tap((right - 12.0, 373.0));
+    rig.until("the menu", |rig| (1..whole).contains(&picture(rig)));
+    // The rows are taller for fingers.
+    rig.tap((190.0, 356.0 - 8.0 - 46.0 - 9.0 - 23.0));
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("large windows", |rig| rig.app.shrunk().is_none());
+    assert!(!red.events().contains(&"close".to_string()));
 }
 
 #[test]

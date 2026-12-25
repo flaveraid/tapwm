@@ -1,0 +1,187 @@
+//! A D-Bus with an app that has a tray icon, all pretend. The tests of tapwm use it too.
+
+// Not all tests need everything.
+#![allow(dead_code)]
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use zbus::{
+    block_on, interface,
+    object_server::SignalEmitter,
+    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
+    Connection,
+};
+
+pub const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+pub const ICON: &str = "/org/example/icon";
+pub const MENU: &str = "/org/example/menu";
+
+pub struct Bus {
+    daemon: Child,
+    pub address: String,
+}
+
+impl Bus {
+    pub fn new() -> Self {
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the tests need dbus-daemon");
+        let mut address = String::new();
+        let output = daemon.stdout.take().unwrap();
+        BufReader::new(output).read_line(&mut address).unwrap();
+        let address = address.trim().to_string();
+        Self { daemon, address }
+    }
+
+    pub fn connect(&self) -> Connection {
+        let address = self.address.as_str();
+        block_on(zbus::connection::Builder::address(address).unwrap().build()).unwrap()
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// The icon of an app.
+pub struct Icon {
+    title: Arc<Mutex<String>>,
+    log: Log,
+}
+
+#[interface(name = "org.kde.StatusNotifierItem")]
+impl Icon {
+    fn activate(&self, _x: i32, _y: i32) {
+        self.log.lock().unwrap().push("activate".into());
+    }
+
+    #[zbus(property)]
+    fn id(&self) -> &str {
+        "example"
+    }
+
+    #[zbus(property)]
+    fn title(&self) -> String {
+        self.title.lock().unwrap().clone()
+    }
+
+    #[zbus(property)]
+    fn status(&self) -> &str {
+        "NeedsAttention"
+    }
+
+    #[zbus(property)]
+    fn menu(&self) -> OwnedObjectPath {
+        ObjectPath::try_from(MENU).unwrap().into()
+    }
+
+    #[zbus(signal)]
+    pub async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+pub struct Menu {
+    label: Arc<Mutex<String>>,
+    log: Log,
+}
+
+type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
+#[interface(name = "com.canonical.dbusmenu")]
+impl Menu {
+    fn get_layout(&self, _parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Layout) {
+        let label = self.label.lock().unwrap().clone();
+        let fields: HashMap<&str, Value> = [("label", label.into())].into();
+        let below: Vec<Value> = vec![];
+        let entry = OwnedValue::try_from(Value::from((7, fields, below))).unwrap();
+        (1, (0, HashMap::new(), vec![entry]))
+    }
+
+    fn event(&self, id: i32, kind: &str, _data: Value<'_>, _time: u32) {
+        self.log.lock().unwrap().push(format!("{kind} {id}"));
+    }
+
+    #[zbus(signal)]
+    pub async fn layout_updated(
+        emitter: &SignalEmitter<'_>,
+        revision: u32,
+        parent: i32,
+    ) -> zbus::Result<()>;
+}
+
+pub struct App {
+    pub connection: Connection,
+    pub title: Arc<Mutex<String>>,
+    pub label: Arc<Mutex<String>>,
+    log: Log,
+}
+
+impl App {
+    pub fn start(bus: &Bus) -> Self {
+        let app = Self {
+            connection: bus.connect(),
+            title: Arc::new(Mutex::new("Example".into())),
+            label: Arc::new(Mutex::new("_Quit".into())),
+            log: Log::default(),
+        };
+        let icon = Icon {
+            title: app.title.clone(),
+            log: app.log.clone(),
+        };
+        let menu = Menu {
+            label: app.label.clone(),
+            log: app.log.clone(),
+        };
+        block_on(async {
+            let server = app.connection.object_server();
+            server.at(ICON, icon).await.unwrap();
+            server.at(MENU, menu).await.unwrap();
+        });
+        app
+    }
+
+    pub fn sign_up(&self) {
+        let method = "RegisterStatusNotifierItem";
+        let to = (Some(WATCHER), WATCHER_PATH, Some(WATCHER));
+        let call = self.connection.call_method(to.0, to.1, to.2, method, &ICON);
+        block_on(call).unwrap();
+    }
+
+    pub fn key(&self) -> String {
+        format!("{}{ICON}", self.connection.unique_name().unwrap())
+    }
+
+    pub fn quit(self) {
+        block_on(self.connection.close()).unwrap();
+    }
+
+    pub fn events(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+/// Run until something is there, or fail after a few seconds.
+pub fn until<T>(what: &str, mut done: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(result) = done() {
+            return result;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

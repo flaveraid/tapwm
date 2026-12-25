@@ -14,6 +14,8 @@ use tapdraw::{
 use crate::{
     config::{Color, Colors, Config, Icons},
     map::{self, Look, Piece, Rect, Strip, Window, FOOT, RIM},
+    sheet::{Action, Row, Sheet, LINE, PADDING},
+    tray::Mark,
 };
 
 /// Sizes in logical pixels.
@@ -37,6 +39,13 @@ const HOVER: (f64, f64) = (256.0, 160.0);
 const HOVER_GAP: f64 = 8.0;
 /// How much lighter a piece gets under the mouse.
 const HIGHLIGHT: f64 = 0.1;
+
+/// Menus: how wide they can be, and what a row needs beside its name.
+const SHEET: (f64, f64) = (190.0, 330.0);
+const SHEET_ENDS: f64 = 18.0;
+const SHEET_MARK: f64 = 26.0;
+/// How much of an entry shows that cannot be chosen.
+const FAINT: f64 = 0.45;
 
 /// The preview of a window under the mouse.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -324,6 +333,39 @@ impl Labels {
         widths.collect()
     }
 
+    /// A name that is cut if it is longer than `room`.
+    fn within(&mut self, name: &str, room: f64) -> Option<String> {
+        let key = (name.to_string(), room as i32);
+        if let Some(known) = self.cut.get(&key) {
+            return known.clone();
+        }
+        let font = Font {
+            size: TEXT,
+            weight: WEIGHT,
+            color: [0; 3],
+        };
+        let whole = self.painter().fit(name, font, f64::INFINITY);
+        let fitting = match whole {
+            Some(whole) if whole.width > room => self.shorten(name, font, room),
+            whole => whole.map(|_| name.to_string()),
+        };
+        self.cut.insert(key, fitting.clone());
+        fitting
+    }
+
+    /// The width that a menu needs.
+    pub fn sheet_width(&mut self, sheet: &Sheet, scale: u32) -> f64 {
+        let color = self.colors.text;
+        let most = SHEET.1 - beside(&sheet.rows);
+        let widths = sheet.rows.iter().map(|row| {
+            let name = self.within(&tidy(&row.label), most);
+            let label = name.and_then(|name| self.name(&name, color, scale));
+            label.map_or(0.0, |label| label.width)
+        });
+        let widest = widths.fold(0.0, f64::max);
+        (widest + beside(&sheet.rows)).ceil().max(SHEET.0)
+    }
+
     fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Pixmap> {
         let size = (size * f64::from(scale)).round() as u32;
         let key = (app_id.to_string(), size, active);
@@ -344,6 +386,24 @@ impl Labels {
         self.pictures.insert(key, icon.clone());
         icon
     }
+}
+
+/// What the rows of a menu need besides their names.
+fn beside(rows: &[Row]) -> f64 {
+    let left = if has_marks(rows) { SHEET_MARK } else { 0.0 };
+    let has_more = |row: &Row| matches!(row.action, Some(Action::Into(_)));
+    let right = if rows.iter().any(has_more) {
+        SHEET_MARK
+    } else {
+        0.0
+    };
+    2.0 * SHEET_ENDS + left + right
+}
+
+/// Those that have one, and the way back, which has an arrow there.
+fn has_marks(rows: &[Row]) -> bool {
+    let is_marked = |row: &Row| row.mark != Mark::None || row.action == Some(Action::Back);
+    rows.iter().any(is_marked)
 }
 
 fn cut(letters: &[char], count: usize) -> String {
@@ -567,7 +627,9 @@ impl Canvas {
         };
         let is_open = look.open > 0.5;
         let (name, shown) = if is_open {
-            let room = width - 2.0 * ENDS - ICON_FOOT - BETWEEN;
+            let button = map::menu_button(place).filter(|_| window.has_menu);
+            let ends = 2.0 * ENDS + button.map_or(0.0, |button| button.w - ENDS);
+            let room = width - ends - ICON_FOOT - BETWEEN;
             let settled = ((piece.glow - 0.5).abs() * 2.0).min(1.0);
             let shown = (look.open - 0.5) * 2.0 * settled;
             (labels.title(window, room.floor()), shown)
@@ -588,7 +650,33 @@ impl Canvas {
             glow: piece.glow,
             icon,
         };
-        self.icon_and_name(labels, &window.app_id, place, &content);
+        let button = map::menu_button(place).filter(|_| window.has_menu && is_open);
+        let inner = Rect {
+            w: place.w - button.map_or(0.0, |button| button.w - ENDS),
+            ..place
+        };
+        self.icon_and_name(labels, &window.app_id, inner, &content);
+        let text = mix(colors.text, colors.active_text, piece.glow);
+        if let Some(button) = button {
+            let mut dots = PathBuilder::new();
+            for step in [-5.0, 0.0, 5.0] {
+                let (x, y) = (button.x + button.w / 2.0, middle + step);
+                dots.push_circle(x as f32, y as f32, 1.7);
+            }
+            self.fill(dots.finish(), ink(text, (look.open - 0.5) * 2.0));
+        }
+        if window.attention {
+            let radius = 4.0;
+            let inset = corner * 0.3 + radius;
+            let (x, y) = (place.right() - inset, place.y + inset);
+            let mut dot = PathBuilder::new();
+            dot.push_circle(x as f32, y as f32, (radius + 1.5) as f32);
+            self.fill(dot.finish(), ink(color, 1.0));
+            let mut dot = PathBuilder::new();
+            dot.push_circle(x as f32, y as f32, radius as f32);
+            let color = mix(colors.active, colors.active_text, piece.glow);
+            self.fill(dot.finish(), ink(color, 1.0));
+        }
     }
 
     fn icon_and_name(&mut self, labels: &mut Labels, app_id: &str, place: Rect, what: &Content) {
@@ -696,6 +784,108 @@ impl Canvas {
             let at = (place.x + 46.0 + label.width / 2.0, place.y + place.h / 2.0);
             self.put(&label.picture, at, None, shown);
         }
+    }
+
+    /// Draw a menu, which has the whole canvas.
+    pub fn sheet(&mut self, labels: &mut Labels, sheet: &Sheet) -> Rows {
+        let all = Rows {
+            start: 0,
+            end: self.pixels.height(),
+        };
+        self.clear(all);
+        let colors = labels.colors;
+        let width = f64::from(self.pixels.width()) / f64::from(self.scale);
+        let whole = Rect {
+            w: width,
+            h: sheet.height(),
+            ..Rect::default()
+        };
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, whole, [CORNERS.2; 4]);
+        // It can be over a card, so it needs a color and an edge of its own.
+        self.fill(
+            path.finish(),
+            ink(mix(colors.piece, colors.text, 0.07), 1.0),
+        );
+        let inner = Rect {
+            x: 0.5,
+            y: 0.5,
+            w: whole.w - 1.0,
+            h: whole.h - 1.0,
+        };
+        let mut edge = PathBuilder::new();
+        add_rounded(&mut edge, inner, [CORNERS.2 - 0.5; 4]);
+        self.stroke(edge.finish(), 1.0, ink(colors.text, 0.18));
+        let left = if has_marks(&sheet.rows) {
+            SHEET_ENDS + SHEET_MARK
+        } else {
+            SHEET_ENDS
+        };
+        let room = width - beside(&sheet.rows);
+        for (index, (row, (top, height))) in sheet.rows.iter().zip(sheet.places()).enumerate() {
+            if top + height < 0.0 || top > whole.h {
+                continue;
+            }
+            let middle = top + height / 2.0;
+            if row.line {
+                let mut line = PathBuilder::new();
+                line.move_to(SHEET_ENDS as f32, middle as f32);
+                line.line_to((width - SHEET_ENDS) as f32, middle as f32);
+                debug_assert_eq!(height, LINE);
+                self.stroke(line.finish(), 1.0, ink(colors.text, 0.2));
+                continue;
+            }
+            if sheet.lit == Some(index) {
+                let light = Rect {
+                    x: PADDING,
+                    y: top,
+                    w: width - 2.0 * PADDING,
+                    h: height,
+                };
+                let mut path = PathBuilder::new();
+                add_rounded(&mut path, light, [CORNERS.0; 4]);
+                self.fill(path.finish(), ink(colors.text, HIGHLIGHT));
+            }
+            let shown = if row.action.is_some() { 1.0 } else { FAINT };
+            let color = ink(colors.text, shown);
+            let mark = ((SHEET_ENDS + 6.0) as f32, middle as f32);
+            match (row.mark, &row.action) {
+                (_, Some(Action::Back)) => self.arrow(mark, -1.0, color),
+                (Mark::Check(true), _) => {
+                    let mut check = PathBuilder::new();
+                    check.move_to(mark.0 - 5.0, mark.1);
+                    check.line_to(mark.0 - 1.5, mark.1 + 4.0);
+                    check.line_to(mark.0 + 5.5, mark.1 - 4.0);
+                    self.stroke(check.finish(), 2.0, color);
+                }
+                (Mark::Choice(true), _) => {
+                    let mut dot = PathBuilder::new();
+                    dot.push_circle(mark.0, mark.1, 4.0);
+                    self.fill(dot.finish(), color);
+                }
+                _ => {}
+            }
+            if matches!(row.action, Some(Action::Into(_))) {
+                let at = ((width - SHEET_ENDS - 4.0) as f32, middle as f32);
+                self.arrow(at, 1.0, color);
+            }
+            let name = labels.within(&tidy(&row.label), room);
+            let label = name.and_then(|name| labels.name(&name, colors.text, self.scale));
+            if let Some(label) = label {
+                let at = (left + label.width / 2.0, middle);
+                self.put(&label.picture, at, None, shown);
+            }
+        }
+        all
+    }
+
+    /// `way` is 1 for one that points to the right.
+    fn arrow(&mut self, (x, y): (f32, f32), way: f32, color: Ink) {
+        let mut arrow = PathBuilder::new();
+        arrow.move_to(x - 2.5 * way, y - 5.0);
+        arrow.line_to(x + 2.5 * way, y);
+        arrow.line_to(x - 2.5 * way, y + 5.0);
+        self.stroke(arrow.finish(), 1.8, color);
     }
 
     fn hover(&mut self, labels: &mut Labels, window: &Window, at: &HoverPlaces, on_close: bool) {

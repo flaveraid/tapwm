@@ -134,6 +134,7 @@
       <arg name="window" type="uint" summary="a number that stays the same"/>
       <arg name="page" type="uint"/>
       <arg name="width" type="int" summary="in logical pixels"/>
+      <arg name="process" type="uint" summary="the process that it is from, or 0"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>
     </event>

@@ -24,6 +24,8 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  cargo-rpm-macros >= 25
 # The tests paint names, which needs a font
 BuildRequires:  default-fonts-core-sans
+# And some talk to apps with a tray icon
+BuildRequires:  dbus-daemon
 BuildRequires:  gcc
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd

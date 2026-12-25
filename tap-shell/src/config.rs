@@ -44,6 +44,7 @@ pub struct Config {
     pub mode: Mode,
     pub icons: Icons,
     pub icon_theme: String,
+    pub tray: bool,
     pub colors: Colors,
 }
 
@@ -55,6 +56,7 @@ struct File {
     mode: Option<Mode>,
     icons: Option<Icons>,
     icon_theme: Option<String>,
+    tray: Option<bool>,
     colors: RawColors,
 }
 
@@ -84,6 +86,7 @@ impl Default for Config {
             mode: Mode::Auto,
             icons: Icons::Themed,
             icon_theme: String::new(),
+            tray: true,
             colors: Colors {
                 piece: black,
                 text: black,
@@ -112,6 +115,7 @@ impl Config {
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
         self.mode = file.mode.unwrap_or(self.mode);
         self.icons = file.icons.unwrap_or(self.icons);
+        self.tray = file.tray.unwrap_or(self.tray);
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;
         }

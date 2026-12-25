@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libseat-dev libinput-dev libudev-dev libgbm-dev libegl-dev \
+            dbus-daemon libseat-dev libinput-dev libudev-dev libgbm-dev libegl-dev \
             libxkbcommon-dev libdrm-dev libpixman-1-dev xkb-data
       - name: Update Rust
         run: |
