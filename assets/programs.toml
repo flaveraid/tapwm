@@ -30,6 +30,11 @@ may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "displ
 path = "/usr/bin/noctalia"
 may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
 
+# The gesture bar of tap-shell. If you built it yourself, it is in /usr/local/bin.
+[[program]]
+path = "/usr/bin/tap-shell"
+may = ["panels", "windows"]
+
 # Separate programs
 [[program]]
 path = "/usr/bin/fuzzel"

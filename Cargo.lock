@@ -2180,6 +2180,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap-shell"
+version = "0.3.0"
+dependencies = [
+ "rustix 1.1.7",
+ "serde",
+ "tapdraw",
+ "tempfile",
+ "toml",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+]
+
+[[package]]
 name = "tapboard"
 version = "0.3.0"
 dependencies = [
@@ -2196,15 +2212,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "tapdraw"
+version = "0.3.0"
+dependencies = [
+ "resvg",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "tapwm"
 version = "0.3.0"
 dependencies = [
  "libc",
  "nix",
- "resvg",
  "serde",
  "smithay",
+ "tap-shell",
  "tapboard",
+ "tapdraw",
  "tempfile",
  "toml",
  "tracing",

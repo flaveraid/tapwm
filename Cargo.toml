@@ -1,6 +1,6 @@
 [workspace]
-members = ["tapboard"]
-default-members = [".", "tapboard"]
+members = ["tapboard", "tapdraw", "tap-shell"]
+default-members = [".", "tapboard", "tapdraw", "tap-shell"]
 
 [package]
 name = "tapwm"
@@ -15,8 +15,8 @@ publish = false
 [dependencies]
 libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["socket"] }
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tapdraw = { path = "tapdraw" }
 toml = "1.2.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -41,6 +41,7 @@ features = [
 ]
 
 [dev-dependencies]
+tap-shell = { path = "tap-shell" }
 tapboard = { path = "tapboard" }
 tempfile = "3"
 wayland-client = "0.31"

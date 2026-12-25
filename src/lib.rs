@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod backend;
+mod bar;
 mod capture;
 pub mod closing;
 pub mod colors;
@@ -10,7 +11,6 @@ pub mod floating;
 mod foreign;
 pub mod gesture;
 mod handlers;
-mod icons;
 mod idle;
 pub mod input;
 mod input_method;

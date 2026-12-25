@@ -31,6 +31,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    bar::Bar,
     config,
     floating::{Float, Floats},
     input::Holder,
@@ -125,6 +126,7 @@ pub struct Monitor {
     pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
+    pub bar: Bar,
     pub separator: Separator,
     pub separator_drag: Option<(Holder, f64)>,
     pub rotation: Rotation,
@@ -187,6 +189,7 @@ impl App {
             pips,
             overview,
             panels,
+            bar,
             separator,
             separator_drag,
             rotation,
@@ -203,6 +206,7 @@ impl App {
         swap(&mut self.pips, pips);
         swap(&mut self.overview, overview);
         swap(&mut self.panels, panels);
+        swap(&mut self.bar, bar);
         swap(&mut self.separator, separator);
         swap(&mut self.separator_drag, separator_drag);
         swap(&mut self.rotation, rotation);
@@ -223,6 +227,7 @@ impl App {
             pips: Pips::default(),
             overview: Overview::new(),
             panels: Panels::default(),
+            bar: Bar::default(),
             separator: Separator::new(&self.colors),
             separator_drag: None,
             rotation: Rotation::default(),

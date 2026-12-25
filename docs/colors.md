@@ -4,8 +4,9 @@ tapwm draws the line between windows with its handle, a line at the top of the a
 windows, which has the color of the handle, the frame in the overview and the background without
 a wallpaper. Their colors are in the table `[colors]` of the settings file.
 
-They can also follow the wallpaper, and so can the on-screen keyboard. Their colors then come
-from `~/.config/tapwm/colors.toml` and `~/.config/tapboard/colors.toml`, which
+They can also follow the wallpaper, and so can the on-screen keyboard and the bar of
+[tap-shell](tap-shell.md). Their colors then come from `colors.toml` in `~/.config/tapwm`,
+`~/.config/tapboard` and `~/.config/tap-shell`, which
 [matugen](https://github.com/InioX/matugen) or a desktop shell writes from the templates in
 `assets/matugen`. These go on top of the settings files, and changes show at once. Delete them to
 go back.
@@ -16,7 +17,7 @@ For matugen and for Dux, which runs it, copy the templates from the folder with
 the tapwm source:
 
 ```sh
-mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard
+mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard ~/.config/tap-shell
 cp assets/matugen/*.toml ~/.config/matugen/templates/
 ```
 
@@ -31,6 +32,10 @@ output_path = "~/.config/tapwm/colors.toml"
 [templates.tapboard]
 input_path = "~/.config/matugen/templates/tapboard.toml"
 output_path = "~/.config/tapboard/colors.toml"
+
+[templates.tap-shell]
+input_path = "~/.config/matugen/templates/tap-shell.toml"
+output_path = "~/.config/tap-shell/colors.toml"
 ```
 
 In Dux, change the wallpaper or the theme once to have it write the colors. With one of its own
@@ -39,12 +44,13 @@ themes instead of the wallpaper's colors, tapwm and the keyboard get the colors 
 ## With Noctalia
 
 Noctalia does not need matugen. Copy the templates to `~/.config/noctalia/templates/` and put the same
-four settings, with that directory in `input_path`, in `~/.config/noctalia/templates.toml`.
-The tables are called `[theme.templates.user.tapwm]` and `[theme.templates.user.tapboard]` there.
+settings, with that directory in `input_path`, in `~/.config/noctalia/templates.toml`.
+The tables are called `[theme.templates.user.tapwm]` and so on there. This has not been tried with
+tap-shell yet.
 
 ## Dark and light
 
-tapwm's colors are those of the style, dark or light, that the wallpaper program or shell is set
+The colors of tapwm and tap-shell are those of the style, dark or light, that the wallpaper program or shell is set
 to. The keyboard gets both and switches with the desktop.
 
 ## If the colors do not appear

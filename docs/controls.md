@@ -23,6 +23,8 @@
 
 To close a window, swipe it up in [the overview](#the-overview), or press Super+Q.
 
+With [tap-shell](tap-shell.md#with-fingers), the bottom edge has other gestures.
+
 These are the defaults. You can change the gestures in the [settings](settings.md). For example,
 this makes three fingers down close the window, as it did up to version 0.3.0:
 

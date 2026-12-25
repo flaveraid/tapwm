@@ -17,13 +17,13 @@ use std::{
 };
 
 use smithay::{
-    backend::input::{ButtonState, KeyState, TouchSlot},
+    backend::input::{Axis, AxisSource, ButtonState, KeyState, TouchSlot},
     input::{
         keyboard::{
             GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode,
             ModifiersState,
         },
-        pointer::RelativeMotionEvent,
+        pointer::{AxisFrame, RelativeMotionEvent},
         SeatHandler,
     },
     output::Scale,
@@ -4101,6 +4101,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "ext_output_image_capture_source_manager_v1",
             "ext_session_lock_manager_v1",
             "ext_workspace_manager_v1",
+            "tapwm_bar_manager_v1",
             "wp_security_context_manager_v1",
             "zwlr_data_control_manager_v1",
             "zwlr_foreign_toplevel_manager_v1",
@@ -4315,7 +4316,12 @@ fn programs_get_only_the_features_in_the_list() {
         assert_eq!(more, expected);
         left.retain(|name| !more.contains(name));
     }
-    assert!(left.is_empty(), "{left:?} belong to no feature");
+    // A bar that moves windows needs two of them.
+    assert_eq!(left, ["tapwm_bar_manager_v1"]);
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let both = Access::Only(vec![Feature::Panels, Feature::Windows]);
+    rig.app.add_client(theirs, Arc::new(Connected::new(both)));
+    assert!(names(&mut rig, ours).contains(left[0]));
 }
 
 #[test]
@@ -5394,4 +5400,301 @@ fn touches_do_not_show_on_the_lock_screen() {
     rig.up(1);
     rig.settle();
     assert!(rig.all(RED));
+}
+
+// ---- The bar of tap-shell ----
+
+/// The real bar, on a thread instead of in a program of its own.
+struct Bar {
+    stream: UnixStream,
+    thread: Option<JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Bar {
+    fn start(rig: &mut Rig, settings: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, settings).unwrap();
+        let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
+        let own = stream.try_clone().unwrap();
+        let thread = std::thread::spawn(move || {
+            let connection = Connection::from_socket(own).unwrap();
+            // It ends when the connection does.
+            let _ = tap_shell::run(&connection, Some(&path));
+        });
+        rig.until("room for the bar", |rig| {
+            rig.app.usable.size.h == rig.app.output_size().h - 44
+        });
+        Self {
+            stream,
+            thread: Some(thread),
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for Bar {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Where the bar is when nothing happens.
+const ON_BAR: f64 = 380.0;
+
+impl Rig {
+    fn wait(&mut self, time: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            self.step();
+        }
+    }
+
+    /// Move a finger that is down in small steps.
+    fn slide(&mut self, from: (f64, f64), to: (f64, f64)) {
+        for step in 1..=10 {
+            let part = f64::from(step) / 10.0;
+            let (x, y) = (to.0 - from.0, to.1 - from.1);
+            self.motion(0, from.0 + x * part, from.1 + y * part);
+        }
+    }
+
+    /// Hold a finger on the bar until the previews are open, and let go.
+    fn open_previews(&mut self) {
+        self.down(0, 300.0, ON_BAR);
+        self.until("the previews", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+        });
+        self.up(0);
+        self.wait(Duration::from_millis(300));
+    }
+
+    /// The distinct colors of windows in a row.
+    fn windows_at(&mut self, y: i32) -> Vec<u32> {
+        let mut row = self.row_at(y);
+        row.retain(|color| [RED, GREEN, BLUE].contains(color));
+        row.dedup();
+        row
+    }
+}
+
+/// In the middle of the pictures on the bar.
+const PREVIEWS: i32 = 295;
+
+#[test]
+fn the_bar_goes_from_window_to_window() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    assert_eq!(red.size(), (WIDTH, HEIGHT - 44));
+    // The bar shows below the windows.
+    assert!(rig.pixels()[((HEIGHT - 44) * WIDTH) as usize..]
+        .iter()
+        .any(|color| *color != BACKGROUND));
+
+    // A flick goes one window on, however far it is.
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (500.0, ON_BAR));
+    rig.up(0);
+    rig.until("the empty screen", |rig| {
+        rig.colors() == [BACKGROUND] && !rig.app.is_moving()
+    });
+    for color in [BLUE, GREEN] {
+        rig.down(0, 300.0, ON_BAR);
+        rig.slide((300.0, ON_BAR), (100.0, ON_BAR));
+        rig.up(0);
+        rig.until("the window before", |rig| {
+            rig.colors() == [color] && !rig.app.is_moving()
+        });
+    }
+    rig.until("focus", |_| green.focused() && !blue.focused());
+
+    // A slide takes the windows along, which make room for the larger bar.
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (280.0, ON_BAR));
+    rig.until("small windows", |rig| rig.app.shrunk().is_some());
+    rig.until("both windows", |rig| rig.windows_at(100) == [RED, GREEN]);
+    rig.slide((280.0, ON_BAR), (245.0, ON_BAR));
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("the first window", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+    });
+    // It has not been told of any other size.
+    assert_eq!(red.size(), (WIDTH, HEIGHT - 44));
+    // Nothing on the bar is for the windows.
+    assert_eq!(red.events(), Vec::<String>::new());
+}
+
+#[test]
+fn holding_the_bar_shows_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = dir.path().join("launcher");
+    let mut rig = Rig::new(1);
+    rig.app.config.launcher = format!("touch {}", made.display());
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+
+    rig.open_previews();
+    rig.until("both pictures", |rig| {
+        rig.windows_at(PREVIEWS) == [RED, GREEN]
+    });
+    // The large window is in the middle, with the one before beside it.
+    rig.until("the windows", |rig| rig.windows_at(80) == [RED, GREEN]);
+
+    // They can be moved, too.
+    rig.down(0, 200.0, 80.0);
+    rig.slide((200.0, 80.0), (420.0, 80.0));
+    rig.until("the window before", |rig| rig.color_at(300, 80) == RED);
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("focus", |rig| red.focused() && !rig.app.is_moving());
+    assert_eq!(rig.windows_at(80), [RED, GREEN]);
+
+    // A tap on a picture goes there.
+    let x = rig.row_at(PREVIEWS).iter().rposition(|c| *c == GREEN);
+    rig.tap((x.unwrap() as f64 - 20.0, f64::from(PREVIEWS)));
+    rig.until("the window", |rig| {
+        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+    });
+
+    // So does one on a large window.
+    rig.settle();
+    rig.open_previews();
+    let x = rig.row_at(80).iter().position(|color| *color == RED);
+    rig.tap((x.unwrap() as f64 + 10.0, 80.0));
+    rig.until("the other window", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none()
+    });
+
+    // The search field is for opening apps.
+    rig.settle();
+    rig.open_previews();
+    assert!(!made.exists());
+    rig.tap((300.0, 208.0));
+    rig.until("the launcher", |rig| {
+        made.exists() && rig.app.shrunk().is_none()
+    });
+    assert_eq!(red.events(), Vec::<String>::new());
+    assert_eq!(green.events(), Vec::<String>::new());
+}
+
+#[test]
+fn swiping_up_on_the_bar_shows_the_overview() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (300.0, 250.0));
+    rig.up(0);
+    rig.until("the overview", |rig| rig.app.overview.is_open());
+}
+
+#[test]
+fn a_bar_that_stops_leaves_everything_in_order() {
+    let mut rig = Rig::new(1);
+    let bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (280.0, ON_BAR));
+    rig.until("small windows", |rig| rig.windows_at(100) == [RED, GREEN]);
+    drop(bar);
+    rig.until("the whole screen", |rig| {
+        let color = rig.color_at(300, 200);
+        (color == RED || color == GREEN) && rig.all(color) && !rig.app.is_moving()
+    });
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
+    assert_eq!(green.size(), (WIDTH, HEIGHT));
+    rig.up(0);
+
+    // Another one can take its place.
+    let _bar = Bar::start(&mut rig, "");
+    rig.open_previews();
+}
+
+#[test]
+fn the_mouse_gets_previews_in_desktop_mode() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let on_red = (60.0, ON_BAR);
+    rig.mouse_to(on_red.0, on_red.1);
+    let shows = |color| move |rig: &mut Rig| rig.windows_at(280).contains(&color);
+    rig.until("the preview", shows(RED));
+    // Windows stay as they are.
+    assert!(rig.app.shrunk().is_none());
+    assert_eq!(rig.color_at(500, 200), GREEN);
+    rig.mouse_to(300.0, 150.0);
+    rig.until("no preview", |rig| rig.windows_at(280) == [GREEN]);
+    // The mouse can go there, and click.
+    rig.mouse_to(on_red.0, on_red.1);
+    rig.until("the preview", shows(RED));
+    rig.mouse_to(100.0, 280.0);
+    rig.wait(Duration::from_millis(300));
+    assert!(shows(RED)(&mut rig));
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    rig.wait(Duration::from_millis(300));
+
+    // The wheel goes on by one window.
+    rig.mouse_to(300.0, ON_BAR);
+    let pointer = rig.app.pointer.clone();
+    let turn = AxisFrame::new(0)
+        .source(AxisSource::Wheel)
+        .value(Axis::Vertical, 15.0);
+    pointer.axis(&mut rig.app, turn);
+    pointer.frame(&mut rig.app);
+    // At the side, where no preview gets.
+    rig.until("the other window", |rig| {
+        rig.color_at(590, 100) == GREEN && !rig.app.is_moving()
+    });
+    rig.mouse_to(on_red.0, on_red.1);
+    rig.until("the preview", shows(RED));
+    // It may have come from another window.
+    rig.wait(Duration::from_millis(400));
+    // The cross is below the picture, on the right.
+    let row = rig.row_at(280);
+    let right = row.iter().take(320).rposition(|color| *color == RED);
+    rig.mouse_to(right.unwrap() as f64 - 10.0, 340.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("it to close", |_| {
+        red.events().contains(&"close".to_string())
+    });
+    assert!(green.focused());
+}
+
+#[test]
+fn each_monitor_has_its_own_bar() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let monitor = rig.plug("A");
+    let shows = |rig: &mut Rig| {
+        let pixels = rig.pixels_of(monitor);
+        let edge = (MONITOR.0 * (MONITOR.1 - 44)) as usize;
+        pixels[edge..].iter().any(|color| *color != BACKGROUND)
+    };
+    rig.until("a bar on the monitor", shows);
+    let _green = rig.open(GREEN);
+    rig.command(Command::MoveToMonitor);
+    rig.until("the window to move", |rig| {
+        rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED]
+    });
+    // This one is about the windows of the tablet.
+    rig.open_previews();
+    rig.until("one picture", |rig| rig.windows_at(PREVIEWS) == [RED]);
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.settle();
 }

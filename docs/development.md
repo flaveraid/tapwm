@@ -14,8 +14,8 @@
 | `src/pip_shell.rs` | The protocol for those, which Smithay does not have |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | Where windows go when all are shown at once |
-| `src/labels.rs` | Paints the icons and names in the overview, in a thread of its own |
-| `src/icons.rs` | Finds the names and icons of apps |
+| `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
+| `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
 | `src/memory.rs` | Keeps the use of memory low |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
@@ -41,11 +41,29 @@
 | `src/output_settings.rs` | Display settings |
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
+| `tap-shell/` | The gesture bar, a program of its own |
+| `tapdraw/` | Finds and paints the names and icons of apps, for tapwm and tap-shell |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
+
+### The bar
+
+The bar of [tap-shell](tap-shell.md) and tapwm share the work through a protocol of their own. The bar
+draws itself, follows the fingers on it and says where the strip should be. tapwm moves the strip and
+shrinks windows, so that they never wait for another program, and draws the previews in holes that the
+bar leaves for them. If the bar crashes, tapwm puts all windows back.
+
+| File in `tap-shell/src/` | What it does |
+|---|---|
+| `map.rs` | Where each piece of the bar goes |
+| `touch.rs` | What fingers do |
+| `motion.rs` | Springs |
+| `draw.rs` | Paints the bar |
+| `view.rs` | Puts these together for one screen |
+| `wayland.rs` | The connection to tapwm |
 
 ### Several screens
 
@@ -90,6 +108,7 @@ give memory back to the system early.
 | Bringing a window to the front | xdg-activation |
 | Dialogs | xdg-dialog, and xdg-foreign v1 and v2 for those of other programs |
 | Picture-in-picture | xx-pip v1, which is experimental. Its description is in `protocols/`, taken from KWin |
+| The bar of tap-shell | tapwm-bar v1, which is in `protocols/`. Only for tapwm and tap-shell, as it can change with each version |
 | Lock screen | ext-session-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |

@@ -7,6 +7,9 @@ A desktop shell has all of these. You can also [pick a program for each](program
 [Noctalia](https://noctalia.dev) 5.8 and [Dux](https://duxlabs.dev) 2.2 (formerly Dank
 Material Shell) have been tried with tapwm in a virtual machine, and Dux on a Surface.
 
+tapwm is getting [a shell of its own](tap-shell.md). So far that is a gesture bar, which you can use
+along with one of these.
+
 ## Noctalia
 
 Put this in the [settings file](settings.md):

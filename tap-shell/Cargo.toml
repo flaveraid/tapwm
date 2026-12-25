@@ -1,0 +1,26 @@
+[package]
+name = "tap-shell"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.87"
+description = "A gesture bar for tapwm"
+repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
+publish = false
+
+[dependencies]
+rustix = { version = "1", features = ["event", "fs", "process"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tapdraw = { path = "../tapdraw" }
+toml = "1.2.3"
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-scanner = "0.31"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

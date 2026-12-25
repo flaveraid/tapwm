@@ -1,7 +1,8 @@
 # Fedora package
 
-There are two packages, `tapwm` and `tapboard`, the on-screen keyboard. tapboard does not
-need tapwm. They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
+There are three packages: `tapwm`, `tapboard`, the on-screen keyboard, and `tap-shell`, a
+[gesture bar](tap-shell.md) that is not installed unless you ask for it. tapboard does not need tapwm.
+The build that is there now is older than tap-shell. They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
 where anyone can offer packages, not from Fedora itself. There is one build so far, for Fedora 45
 on 64-bit Intel and AMD processors.
 
@@ -44,6 +45,8 @@ This packs the last commit, without changes that you have not committed. It take
 ```sh
 sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm
 ```
+
+Add `/tmp/tapwm/*/tap-shell-[0-9]*.rpm` for the gesture bar.
 
 ## What goes where
 

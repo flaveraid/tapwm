@@ -1,0 +1,240 @@
+//! The settings file, and the color file next to it.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The built-in settings, which double as the documentation for the file.
+pub const DEFAULT: &str = include_str!("../assets/config.toml");
+
+/// Red, green and blue.
+pub type Color = [u8; 3];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colors {
+    pub piece: Color,
+    pub text: Color,
+    pub active: Color,
+    pub active_text: Color,
+    pub outline: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// It depends on whether a keyboard is attached.
+    #[default]
+    Auto,
+    Tablet,
+    Desktop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Icons {
+    #[default]
+    Themed,
+    Color,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub start_anywhere: bool,
+    pub short_slides: bool,
+    pub mode: Mode,
+    pub icons: Icons,
+    pub icon_theme: String,
+    pub colors: Colors,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct File {
+    start_anywhere: Option<bool>,
+    short_slides: Option<bool>,
+    mode: Option<Mode>,
+    icons: Option<Icons>,
+    icon_theme: Option<String>,
+    colors: RawColors,
+}
+
+/// What a program such as matugen writes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ColorFile {
+    colors: RawColors,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct RawColors {
+    piece: Option<String>,
+    text: Option<String>,
+    active: Option<String>,
+    active_text: Option<String>,
+    outline: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let black = [0; 3];
+        let mut config = Self {
+            start_anywhere: true,
+            short_slides: true,
+            mode: Mode::Auto,
+            icons: Icons::Themed,
+            icon_theme: String::new(),
+            colors: Colors {
+                piece: black,
+                text: black,
+                active: black,
+                active_text: black,
+                outline: black,
+            },
+        };
+        let file = toml::from_str(DEFAULT).expect("the built-in settings are valid");
+        config.apply(file, &mut Vec::new());
+        config
+    }
+}
+
+/// Read a file. Returns an empty one and adds to `problems` if something is wrong with it.
+fn parse<T: for<'a> Deserialize<'a> + Default>(text: &str, problems: &mut Vec<String>) -> T {
+    toml::from_str(text).unwrap_or_else(|err| {
+        problems.push(err.to_string().trim_end().to_string());
+        T::default()
+    })
+}
+
+impl Config {
+    fn apply(&mut self, file: File, problems: &mut Vec<String>) {
+        self.start_anywhere = file.start_anywhere.unwrap_or(self.start_anywhere);
+        self.short_slides = file.short_slides.unwrap_or(self.short_slides);
+        self.mode = file.mode.unwrap_or(self.mode);
+        self.icons = file.icons.unwrap_or(self.icons);
+        if let Some(theme) = file.icon_theme {
+            self.icon_theme = theme;
+        }
+        self.colors.apply(file.colors, problems);
+    }
+
+    /// The defaults with the settings and then the color file on top, and what is wrong with
+    /// them.
+    pub fn parse(settings: &str, colors: &str) -> (Self, Vec<String>) {
+        let mut problems = Vec::new();
+        let mut config = Self::default();
+        config.apply(parse(settings, &mut problems), &mut problems);
+        let file: ColorFile = parse(colors, &mut problems);
+        config.colors.apply(file.colors, &mut problems);
+        (config, problems)
+    }
+
+    /// Read the settings file and the color file next to it. Missing ones are fine.
+    pub fn load(path: Option<&Path>) -> (Self, Vec<String>) {
+        let mut unreadable = Vec::new();
+        let mut read = |path: PathBuf| {
+            std::fs::read_to_string(&path).unwrap_or_else(|err| {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    unreadable.push(format!("{}: {err}", path.display()));
+                }
+                String::new()
+            })
+        };
+        let (settings, colors) = match path {
+            Some(path) => (
+                read(path.to_path_buf()),
+                read(path.with_file_name("colors.toml")),
+            ),
+            None => Default::default(),
+        };
+        let (config, problems) = Self::parse(&settings, &colors);
+        unreadable.extend(problems);
+        (config, unreadable)
+    }
+}
+
+impl Colors {
+    fn apply(&mut self, raw: RawColors, problems: &mut Vec<String>) {
+        let all = [
+            (&mut self.piece, raw.piece),
+            (&mut self.text, raw.text),
+            (&mut self.active, raw.active),
+            (&mut self.active_text, raw.active_text),
+            (&mut self.outline, raw.outline),
+        ];
+        for (color, text) in all {
+            let Some(text) = text else { continue };
+            match parse_color(&text) {
+                Some(new) => *color = new,
+                None => problems.push(format!("{text:?} is not a color like \"#1a2b3c\"")),
+            }
+        }
+    }
+}
+
+fn parse_color(text: &str) -> Option<Color> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+/// `~/.config/tap-shell/config.toml`, or its equivalent.
+pub fn default_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
+    Some(base.join("tap-shell/config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_go_on_top_of_the_defaults() {
+        let settings = "short-slides = false\nmode = 'desktop'\n[colors]\ntext = '#010203'";
+        let (config, problems) = Config::parse(settings, "[colors]\npiece = '#0a0b0c'");
+        assert_eq!(problems, Vec::<String>::new());
+        assert!(config.start_anywhere && !config.short_slides);
+        assert_eq!(config.mode, Mode::Desktop);
+        assert_eq!(
+            (config.colors.text, config.colors.piece),
+            ([1, 2, 3], [10, 11, 12])
+        );
+        assert_eq!(config.colors.active, Config::default().colors.active);
+        assert_ne!(config.colors.active, [0; 3]);
+    }
+
+    #[test]
+    fn mistakes_are_explained_and_the_rest_still_works() {
+        let (config, problems) =
+            Config::parse("[colors]\ntext = 'red'\npiece = '#010203'", "[colors");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(config.colors.piece, [1, 2, 3]);
+        assert_eq!(config.colors.text, Config::default().colors.text);
+        assert_eq!(Config::parse("shortslides = true", "").1.len(), 1);
+    }
+
+    #[test]
+    fn the_matugen_template_sets_every_color() {
+        let text: String = include_str!("../../assets/matugen/tap-shell.toml")
+            .split("{{")
+            .map(|part| {
+                part.split_once("}}")
+                    .map_or(part.into(), |(_, rest)| format!("#010101{rest}"))
+            })
+            .collect();
+        let (config, problems) = Config::parse("", &text);
+        assert_eq!(problems, Vec::<String>::new());
+        let one = [1; 3];
+        let all = Colors {
+            piece: one,
+            text: one,
+            active: one,
+            active_text: one,
+            outline: one,
+        };
+        assert_eq!(config.colors, all);
+    }
+}

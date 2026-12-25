@@ -422,7 +422,8 @@ impl App {
         }
         self.show_cursor(false);
         self.show_touch(slot, pos);
-        if self.starts_typing(pos) {
+        // The bar has gestures of its own.
+        if self.starts_typing(pos) || (!self.recognizer.is_captured() && self.is_on_bar(pos)) {
             self.typing_fingers.push((slot, pos));
             self.forward_down(slot, pos, time);
             return;
@@ -904,7 +905,7 @@ impl App {
         }
     }
 
-    fn run_command(&mut self, command: &Command) {
+    pub fn run_command(&mut self, command: &Command) {
         if self.lock.is_locked() && !works_when_locked(command) {
             return;
         }

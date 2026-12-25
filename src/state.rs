@@ -65,6 +65,7 @@ use tracing::{debug, info, warn};
 use crate::{
     animation::Kind,
     backend::Backend,
+    bar::{self, Bar},
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
@@ -165,6 +166,7 @@ pub struct App {
     pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
+    pub bar: Bar,
     pub separator: Separator,
     /// What is dragging the separator, and how far from its centre it is.
     pub separator_drag: Option<(Holder, f64)>,
@@ -306,6 +308,7 @@ impl App {
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
         pip_shell::create_global(&dh);
+        bar::create_global(&dh);
 
         let config = Config::default();
         let colors = config.colors;
@@ -370,6 +373,7 @@ impl App {
             overview_parts: OverviewParts::default(),
             labels: Labels::default(),
             panels: Panels::default(),
+            bar: Bar::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -618,6 +622,10 @@ impl App {
             // Windows are pictures then, but panels work as usual.
             return self.layer_surface_under(&ABOVE, point);
         }
+        if self.bar.has_room() {
+            // So they are when a bar makes them small.
+            return self.layer_surface_under(&ABOVE, point);
+        }
         // Of the windows on the strip, menus may reach over the one next to theirs, but
         // nothing else does.
         let menu = || {
@@ -800,7 +808,7 @@ impl App {
     }
 
     /// The windows of this screen for the overview, by screenful, with their places in it.
-    fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
+    pub fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
         let height = f64::from(self.usable.size.h);
         self.strip
             .pages()
@@ -973,6 +981,7 @@ impl App {
         self.update_focus();
         self.update_toplevels();
         self.update_workspaces();
+        self.on_each(Self::update_bar);
         let stale = |app: &mut Self| app.needs_redraw && !app.strip.is_dragging();
         if self.cursor.visible && self.on(self.pointer_on, stale) == Some(true) {
             self.refresh_pointer_focus();
@@ -996,6 +1005,7 @@ impl App {
             || self.pips_are_moving()
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
+            || self.bar.is_moving()
             || self.rotation.is_fading()
             || (self.here == self.tablet && self.touches.is_fading())
     }
@@ -1011,6 +1021,7 @@ impl App {
             self.strip.stop_waiting(now);
         }
         self.strip.tick(now);
+        self.tick_bar(now);
         self.tick_floats(now);
         self.tick_pips(now);
         if self.here == self.tablet {
@@ -1073,7 +1084,11 @@ impl App {
         }
         let showing = |placed: &Placed<Window>| {
             let mut on_screen = self.strip.visible().chain(self.strip.drawn());
-            self.overview.is_showing() || on_screen.any(|p| p.item == placed.item)
+            // Small windows leave room for some of the next ones.
+            self.overview.is_showing()
+                || self.bar.has_room()
+                || self.bar.shows(placed.item)
+                || on_screen.any(|p| p.item == placed.item)
         };
         for placed in self.strip.placed().filter(showing) {
             placed
