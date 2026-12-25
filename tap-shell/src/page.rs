@@ -47,6 +47,8 @@ impl Page {
         let edges = Edge::Bottom | Edge::Left;
         let card = Card::new(about, (output, view), edges, globals, qh);
         card.layer.set_keyboard_interactivity(keyboard);
+        // tapwm says how much space there is, with the on-screen keyboard as well.
+        card.layer.set_exclusive_zone(-1);
         Self {
             view,
             scale,
@@ -64,8 +66,8 @@ impl Page {
         }
     }
 
-    /// `middle` is where that of the page is on the screen, and `lift` how much higher it is
-    /// than usual.
+    /// `middle` is where that of the page is on the screen, and `lift` how far its
+    /// end is from that of the screen.
     pub fn place(&mut self, middle: f64, lift: f64) {
         let (width, height) = (self.finder.width(), self.finder.height());
         let left = (middle - width / 2.0).round() as i32;

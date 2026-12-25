@@ -959,6 +959,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 active,
                 page_width,
                 height,
+                below,
                 keyboard,
                 rotation_locked,
             } => {
@@ -968,6 +969,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     active,
                     page_width: page_width.into(),
                     height: height.into(),
+                    below: below.into(),
                     keyboard: keyboard != 0,
                     rotation_locked: rotation_locked != 0,
                     ..Strip::default()

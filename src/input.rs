@@ -132,6 +132,9 @@ impl App {
             }
             InputEvent::PointerAxis { event } => {
                 self.refresh_pointer_focus();
+                if self.scroll_overview::<B>(&event) {
+                    return;
+                }
                 let speed = match event.source() {
                     AxisSource::Finger => self.config.touchpad.scroll_speed,
                     _ => 1.0,
@@ -604,6 +607,38 @@ impl App {
         held
     }
 
+    /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
+    /// there is none under the mouse.
+    fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
+        let at = self.pointer.current_location();
+        let speed = self.config.touchpad.scroll_speed;
+        self.on(self.pointer_on, |app| {
+            if !app.overview.is_open()
+                || app.layer_surface_under(&ABOVE, at - app.origin()).is_some()
+            {
+                return false;
+            }
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                if event.source() == AxisSource::Finger {
+                    match event.amount(axis) {
+                        Some(0.0) => app.overview.settle(),
+                        Some(amount) => app.overview.scroll(amount * speed),
+                        None => {}
+                    }
+                } else {
+                    let steps = event.amount_v120(axis).or(event.amount(axis));
+                    let steps = steps.filter(|steps| *steps != 0.0);
+                    if let Some(steps) = steps {
+                        app.overview.step(steps.signum());
+                    }
+                }
+            }
+            app.needs_redraw = true;
+            true
+        })
+        .unwrap_or_default()
+    }
+
     fn release_overview(&mut self, holder: Holder) -> bool {
         let now = self.now();
         let Some(outcome) = self.overview.release(holder, now) else {
@@ -613,7 +648,7 @@ impl App {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Leave(Some(window)) => self.go_to(&window),
-            Outcome::Leave(None) => self.leave_overview(),
+            Outcome::Leave(None) => self.go_back_from_overview(),
             Outcome::Visit(monitor) => {
                 self.leave_overview();
                 self.use_monitor(monitor);
@@ -984,7 +1019,7 @@ impl App {
                     }
                 }
             }
-            Shortcut::Pick => self.leave_overview(),
+            Shortcut::Pick => self.go_back_from_overview(),
             Shortcut::Nothing => {}
         }
     }

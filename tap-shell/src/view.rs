@@ -117,6 +117,8 @@ pub struct View {
     pointed_since: Duration,
     hover: Option<u32>,
     hover_x: Spring,
+    /// How many pieces there is room for.
+    units: Spring,
     wheel: Duration,
 
     now: Option<Now>,
@@ -179,6 +181,7 @@ impl View {
             pointed_since: Duration::ZERO,
             hover: None,
             hover_x: Spring::default(),
+            units: Spring::default(),
             wheel: Duration::ZERO,
             now: None,
             clock_width: 0.0,
@@ -267,6 +270,10 @@ impl View {
             position: self.strip.position,
             ..strip
         };
+        self.units.to = map::units(&self.strip);
+        if self.units.now == 0.0 {
+            self.units.jump(self.units.to);
+        }
         let is_there = |id: &u32| self.strip.windows.iter().any(|w| w.id == *id);
         self.hover = self.hover.filter(is_there);
         self.pointed = self.pointed.filter(is_there);
@@ -520,6 +527,8 @@ impl View {
             open: self.opened.now,
             shift: self.shift.now,
             clock: if is_desktop { self.clock_width } else { 0.0 },
+            units: self.units.now,
+            need: map::widest_need(&self.strip, self.needs.as_deref().unwrap_or_default()),
         }
     }
 
@@ -908,7 +917,13 @@ impl View {
     }
 
     pub fn is_moving(&self) -> bool {
-        let springs = [&self.grown, &self.opened, &self.shift, &self.hover_x];
+        let springs = [
+            &self.grown,
+            &self.opened,
+            &self.shift,
+            &self.hover_x,
+            &self.units,
+        ];
         springs.iter().any(|spring| spring.is_moving())
     }
 
@@ -924,6 +939,7 @@ impl View {
         self.grown.tick(passed, 1.0, 0.002);
         self.opened.tick(passed, 1.0, 0.002);
         self.hover_x.tick(passed, 1.0, 0.4);
+        self.units.tick(passed, 1.0, 0.004);
         let pace = if self.shift.to == 0.0 && !self.open {
             RECENTER_PACE
         } else {

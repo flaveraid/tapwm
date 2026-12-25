@@ -205,6 +205,8 @@ enum Kind {
     Indicators,
     /// 100 pixels high at the bottom, keeps the keyboard to itself.
     Launcher,
+    /// Takes room at the bottom, as an on-screen keyboard does.
+    Keys,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
     /// The same, but takes a while to draw.
@@ -463,6 +465,7 @@ fn run_client(
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
+            Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
             _ => (Layer::Top, Anchor::Top, 40),
         };
         let shell = state.layer_shell.as_ref().unwrap();
@@ -3292,8 +3295,7 @@ fn windows_on(rig: &mut Rig, y: i32, colors: &[u32]) -> Vec<u32> {
     row
 }
 
-/// Open the overview and wait for the windows to be in place.
-/// The same swipe goes back.
+/// Opens the overview, and goes back from there.
 fn swipe_from_the_left(rig: &mut Rig) {
     rig.down(0, 5.0, 200.0);
     for step in 1..=20 {
@@ -3302,6 +3304,7 @@ fn swipe_from_the_left(rig: &mut Rig) {
     rig.up(0);
 }
 
+/// Open the overview and wait for the windows to be in place.
 fn open_overview(rig: &mut Rig) {
     swipe_from_the_left(rig);
     assert!(rig.app.overview.is_open());
@@ -3317,15 +3320,23 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     let green = rig.open(GREEN);
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
-    // Two rows, with the last window in the middle of the second.
-    assert_eq!(windows_on(&mut rig, HEIGHT / 3, &colors), [RED, GREEN]);
-    assert_eq!(windows_on(&mut rig, HEIGHT * 3 / 4, &colors), [BLUE]);
+    // One row, with the current window in the middle and a part of the one before.
+    let middle = f64::from(HEIGHT) / 2.0;
+    assert_eq!(windows_on(&mut rig, HEIGHT / 2, &colors), [GREEN, BLUE]);
+    assert_eq!(middle_of(&mut rig, BLUE).0.round(), 300.0);
     assert!(!blue.focused());
 
-    let x = rig.row_at(HEIGHT / 3).iter().position(|c| *c == RED);
-    let at = (x.unwrap() as f64 + 20.0, f64::from(HEIGHT) / 3.0);
-    rig.down(0, at.0, at.1);
+    // It slides, and stops with a window in the middle.
+    rig.down(0, 200.0, middle);
+    drag(&mut rig, (200.0, middle), (500.0, middle));
+    rig.wait(Duration::from_millis(120));
     rig.up(0);
+    rig.settle();
+    assert_eq!(
+        windows_on(&mut rig, HEIGHT / 2, &colors),
+        [RED, GREEN, BLUE]
+    );
+    rig.tap((30.0, middle));
     rig.until("the red window", |rig| {
         rig.all(RED) && red.focused() && !rig.app.overview.is_showing()
     });
@@ -3343,6 +3354,18 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     swipe_from_the_left(&mut rig);
     assert!(!rig.app.overview.is_open());
     rig.until("the red window once more", |rig| rig.all(RED));
+
+    // After sliding, both go to the window in the middle.
+    open_overview(&mut rig);
+    rig.down(0, 500.0, middle);
+    drag(&mut rig, (500.0, middle), (200.0, middle));
+    rig.wait(Duration::from_millis(120));
+    rig.up(0);
+    rig.settle();
+    swipe_from_the_left(&mut rig);
+    rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
+    rig.app.move_focus(-1);
+    rig.until("the red window yet again", |rig| rig.all(RED));
 
     // Three fingers are a gesture here as well.
     open_overview(&mut rig);
@@ -3412,54 +3435,56 @@ fn windows_can_be_rearranged_in_the_overview() {
     let red = rig.open(RED);
     let _green = rig.open(GREEN);
     let blue = rig.open(BLUE);
-    let order = |rig: &mut Rig| {
-        let mut order = windows_on(rig, HEIGHT / 4, &colors);
-        order.extend(windows_on(rig, HEIGHT * 3 / 4, &colors));
-        order
-    };
+    let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
     open_overview(&mut rig);
+    rig.app.overview.step(-1.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
     assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
 
-    // Sideways picks it up at once, and the others make room while it is held.
-    let (from, to) = (middle_of(&mut rig, RED), middle_of(&mut rig, GREEN));
+    // Down picks it up at once, and the others make room while it is held.
+    let middle = f64::from(HEIGHT) / 2.0;
+    let from = middle_of(&mut rig, GREEN);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), (70.0, middle));
     rig.settle();
-    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
     rig.up(0);
     rig.settle();
     assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
     assert!(rig.app.overview.is_open());
 
-    // Upwards needs a moment first, because a swipe up closes a window.
-    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    // Otherwise it needs a moment first, because a swipe up closes a window.
+    let from = middle_of(&mut rig, RED);
     rig.down(0, from.0, from.1);
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(450) {
         rig.step();
     }
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (530.0, middle - 60.0));
     rig.up(0);
     rig.settle();
-    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(order(&mut rig), [GREEN, BLUE, RED]);
     assert_eq!(blue.events(), Vec::<String>::new());
 
     // A gesture with more fingers puts it back.
-    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    let from = middle_of(&mut rig, BLUE);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), (70.0, middle));
     rig.down(1, 300.0, 200.0);
     rig.down(2, 350.0, 200.0);
     for finger in 0..3 {
         rig.up(finger);
     }
     rig.settle();
-    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(order(&mut rig), [GREEN, BLUE, RED]);
 
     // The strip has the new order, and focus is still on the window that had it.
     rig.app.leave_overview();
     rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
-    rig.app.move_focus(2);
+    rig.app.move_focus(1);
     rig.until("the red window", |rig| rig.all(RED) && red.focused());
 }
 
@@ -3983,11 +4008,15 @@ fn overview_shows_dialogs_over_their_window() {
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
     let row = HEIGHT / 2;
+    // Go back by one, so that the whole dialog shows.
+    rig.app.overview.step(-1.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
     assert_eq!(windows_on(&mut rig, row, &colors), [RED, GREEN, RED, BLUE]);
     let [left, right, top, bottom] = place_of(&mut rig, GREEN);
     let (width, height) = (right - left, bottom - top);
     assert!(
-        width < 100 && (width - 2 * height).abs() < 4,
+        width < 130 && (width - 2 * height).abs() < 4,
         "{width} {height}"
     );
     assert!(!blue.focused());
@@ -4569,7 +4598,9 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     let zone = (f64::from(WIDTH) * 0.88, f64::from(HEIGHT) / 2.0);
     let from = middle_of(&mut rig, GREEN);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, zone);
+    // Sideways would slide the row, so down at first.
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), zone);
     rig.settle();
     // Nothing happens before the finger lets go.
     assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
@@ -4599,7 +4630,9 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     // A tap on one that is there goes to it.
     let from = middle_of(&mut rig, RED);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, zone);
+    // Sideways would slide the row, so down at first.
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), zone);
     rig.up(0);
     rig.settle();
     let at = middle_of(&mut rig, RED);
@@ -4655,6 +4688,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     let (x, y) = middle_of(&mut rig, RED);
     rig.mouse_to(x, y);
     rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_to(x, y + 30.0);
     rig.mouse_to(900.0, 200.0);
     rig.mouse_button(ButtonState::Released);
     rig.until("the window to move", |rig| {
@@ -5711,6 +5745,19 @@ fn the_mouse_gets_previews_in_desktop_mode() {
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     rig.wait(Duration::from_millis(300));
 
+    // So it can on the pieces, any number of times.
+    for color in [GREEN, RED, GREEN, RED] {
+        rig.mouse_to(300.0, 150.0);
+        rig.until("no preview", |rig| rig.windows_at(280).len() == 1);
+        let x = if color == RED { 60.0 } else { 350.0 };
+        rig.mouse_to(x, ON_BAR);
+        rig.wait(Duration::from_millis(700));
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.until("the window", |rig| rig.color_at(590, 100) == color);
+    }
+    rig.wait(Duration::from_millis(300));
+
     // The wheel goes on by one window.
     rig.mouse_to(300.0, ON_BAR);
     let pointer = rig.app.pointer.clone();
@@ -5755,6 +5802,8 @@ fn windows_have_the_menu_of_their_tray_icon() {
     let elsewhere = (300.0, 100.0);
     rig.mouse_to(elsewhere.0, elsewhere.1);
     let bar = |rig: &mut Rig| rig.pixels().split_off(((HEIGHT - 44) * WIDTH) as usize);
+    // It has grown for the new window by then.
+    rig.wait(Duration::from_millis(500));
     let plain = bar(&mut rig);
     let has_menu = |rig: &mut Rig| {
         // There is only the window and the mouse otherwise.
@@ -6101,6 +6150,13 @@ fn the_empty_screen_has_apps_to_start() {
     assert!(!shown.exists());
     rig.tap(FIELD);
     rig.until("the on-screen keyboard", |_| shown.exists());
+    // The list and the field make way for that.
+    let above = |rig: &mut Rig| rig.color_at(300, HEIGHT - 44 - 120 - 40);
+    let keys = Client::start_as(&rig.app, BLUE, Kind::Keys);
+    rig.until("the keys", |rig| rig.color_at(300, 300) == BLUE);
+    rig.until("the field above them", |rig| above(rig) != BACKGROUND);
+    drop(keys);
+    rig.until("the keys to go", |rig| rig.color_at(300, 300) != BLUE);
 
     // It goes along with the windows, also under a finger.
     let red = rig.open(RED);

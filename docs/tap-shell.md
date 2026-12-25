@@ -6,9 +6,10 @@ tapwm.
 
 The bar is a map of the strip. There is a piece with an icon for each window, a wider one for the
 window that you see, and one with a plus for the empty screen at the end. Two windows side by side
-are two pieces that touch.
+are two pieces that touch. With few windows, the bar is short.
 
-It is new. It has been tried in memory with simulated fingers and a few real apps, not yet on a tablet.
+It is new. It has been tried for a short time on one tablet, and otherwise with simulated fingers and a
+few real apps.
 
 ## Try it
 

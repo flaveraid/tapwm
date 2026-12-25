@@ -51,9 +51,9 @@ pub mod protocol {
 
 type Rect = Rectangle<f64, Logical>;
 
-/// Windows shrink on a spring that does not bounce.
 /// As the launcher in the settings, this means the search of tap-shell.
 pub const LAUNCHER_ON_BAR: &str = "bar";
+/// Windows shrink on a spring that does not bounce.
 const STIFFNESS: f64 = 400.0;
 const DAMPING: f64 = 40.0;
 /// It is worked out in steps no longer than this, in seconds.
@@ -133,6 +133,7 @@ struct Told {
     active: u32,
     page_width: i32,
     height: i32,
+    below: i32,
     keyboard: bool,
     rotation_locked: bool,
 }
@@ -258,7 +259,8 @@ impl App {
         if self.bar.room.is_moving() {
             self.bar.room.tick(passed, instant);
         }
-        let position = self.strip.position();
+        let position = self.overview.position();
+        let position = position.unwrap_or_else(|| self.strip.position());
         if let Some(link) = &self.bar.link {
             if self.bar.position != Some(position) {
                 self.bar.position = Some(position);
@@ -305,6 +307,7 @@ impl App {
             active: self.strip.focused().map_or(0, number),
             page_width: self.usable.size.w + self.config.separator_width,
             height: self.usable.size.h,
+            below: self.output_size().h - self.usable.loc.y - self.usable.size.h,
             keyboard: self.keyboards.is_attached(),
             rotation_locked,
         };
@@ -328,6 +331,7 @@ impl App {
             told.active,
             told.page_width,
             told.height,
+            told.below,
             told.keyboard.into(),
             told.rotation_locked.into(),
         );

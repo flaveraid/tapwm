@@ -721,9 +721,17 @@ impl App {
 
     pub fn toggle_overview(&mut self) {
         if self.overview.is_open() {
-            self.leave_overview();
+            self.go_back_from_overview();
         } else {
             self.open_overview();
+        }
+    }
+
+    /// Leave it for the window in the middle if the user moved there, or for where it was opened.
+    pub fn go_back_from_overview(&mut self) {
+        match self.overview.chosen().cloned() {
+            Some(window) => self.go_to(&window),
+            None => self.leave_overview(),
         }
     }
 
@@ -750,7 +758,7 @@ impl App {
                 // Spreading the fingers over a window goes to that one.
                 match self.window_between_fingers() {
                     Some(window) => self.go_to(&window),
-                    None => self.leave_overview(),
+                    None => self.go_back_from_overview(),
                 }
             }
             _ => return,
@@ -844,7 +852,9 @@ impl App {
             .filter_map(|id| {
                 self.on(id, |app| {
                     let side = Side::between(from, place(app));
-                    (id, side, app.overview_pages(), app.usable.size.to_f64())
+                    let current = app.strip.focused_page();
+                    let size = app.usable.size.to_f64();
+                    (id, side, app.overview_pages(), size, current)
                 })
             })
             .collect();
@@ -856,14 +866,16 @@ impl App {
             size: self.usable.size.to_f64(),
             area,
             header: 0.0,
+            current: self.strip.focused_page(),
         }];
-        for ((monitor, _, pages, size), area) in others.into_iter().zip(zones) {
+        for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
             groups.push(Group {
                 monitor,
                 pages,
                 size,
                 area,
                 header: self.name_room(),
+                current,
             });
         }
         groups
