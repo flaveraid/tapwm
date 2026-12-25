@@ -14,24 +14,23 @@ theme = "auto"
 # The dark colors. To have them follow the wallpaper, a program such as matugen can write
 # both color tables to colors.toml, next to this file. Those go on top of these.
 [colors]
-background = "#161616"
-key = "#333333"
-special = "#242424"     # keys that do not type a character
-pressed = "#5a7fb0"
-active = "#3d5a80"      # Shift and the like while they are on
-text = "#f0f0f0"
-# Text on keys in the other colors, if it should differ:
-# special-text = "#f0f0f0"
-# pressed-text = "#f0f0f0"
-# active-text = "#f0f0f0"
+key = "#393339"
+text = "#eae0e7"
+# Shift and the like while they are on
+active = "#e7b6f1"
+active-text = "#462151"
+# These are made from the ones above, unless you set them:
+# background = "#252125"
+# special = "#2f2a2f"       # keys that do not type a character
+# special-text = "#eae0e7"
+# pressed = "#715d74"
+# pressed-text = "#eae0e7"
 
 [light-colors]
-background = "#d3d5da"
-key = "#ffffff"
-special = "#bcc0c8"
-pressed = "#8fb4e8"
-active = "#a8c6f0"
-text = "#1a1a1a"
+key = "#eae0e7"
+text = "#1f1a1f"
+active = "#784f83"
+active-text = "#ffffff"
 
 # Rows of keys from top to bottom, separated by spaces. Each key is a character on a
 # US keyboard or one of these names:

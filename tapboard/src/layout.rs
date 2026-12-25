@@ -52,12 +52,13 @@ const CHARACTERS: [(u32, char, char); 47] = [
     (53, '/', '?'),
 ];
 
-/// Other keys that send a key code: name, code and label.
+/// Other keys that send a key code: name, code and label. Those without a label are blank or have
+/// a symbol, which is in `draw.rs`.
 const NAMED: [(&str, u32, &str); 27] = [
     ("esc", 1, "Esc"),
-    ("backspace", 14, "⌫"),
+    ("backspace", 14, ""),
     ("tab", 15, "Tab"),
-    ("enter", 28, "⏎"),
+    ("enter", 28, ""),
     ("space", 57, ""),
     ("f1", 59, "F1"),
     ("f2", 60, "F2"),
@@ -72,12 +73,12 @@ const NAMED: [(&str, u32, &str); 27] = [
     ("f11", 87, "F11"),
     ("f12", 88, "F12"),
     ("home", 102, "Home"),
-    ("up", 103, "↑"),
+    ("up", 103, ""),
     ("pageup", 104, "PgUp"),
-    ("left", 105, "←"),
-    ("right", 106, "→"),
+    ("left", 105, ""),
+    ("right", 106, ""),
     ("end", 107, "End"),
-    ("down", 108, "↓"),
+    ("down", 108, ""),
     ("pagedown", 109, "PgDn"),
     ("insert", 110, "Ins"),
     ("delete", 111, "Del"),
@@ -117,6 +118,9 @@ pub enum Action {
     Symbols,
     Hide,
 }
+
+/// Space between the keys and the edges of the keyboard, in logical pixels.
+pub const RIM: f64 = 4.0;
 
 /// A rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,12 +198,12 @@ impl Key {
         };
         let special = || {
             Some(match name {
-                "shift" => same(Action::Modifier(Modifier::Shift), "⇧"),
+                "shift" => same(Action::Modifier(Modifier::Shift), ""),
                 "ctrl" => same(Action::Modifier(Modifier::Ctrl), "Ctrl"),
                 "alt" => same(Action::Modifier(Modifier::Alt), "Alt"),
                 "super" => same(Action::Modifier(Modifier::Super), "Super"),
                 "symbols" => same(Action::Symbols, "{&="),
-                "hide" => same(Action::Hide, "▼"),
+                "hide" => same(Action::Hide, ""),
                 _ => return None,
             })
         };
@@ -237,11 +241,12 @@ impl Key {
 
     /// Where it goes on a keyboard of this size.
     pub fn area(&self, width: f64, height: f64) -> Area {
+        let (inner_width, inner_height) = (width - 2.0 * RIM, height - 2.0 * RIM);
         Area {
-            x: self.share.x * width,
-            y: self.share.y * height,
-            width: self.share.width * width,
-            height: self.share.height * height,
+            x: RIM + self.share.x * inner_width,
+            y: RIM + self.share.y * inner_height,
+            width: self.share.width * inner_width,
+            height: self.share.height * inner_height,
         }
     }
 }
@@ -280,11 +285,11 @@ impl Layout {
         Ok(Self { keys })
     }
 
-    /// The key at a point. There are no gaps between keys, only between the
-    /// boxes that are drawn, so that near misses count.
+    /// The key at a point. There are no gaps between keys or around them, only
+    /// between the boxes that are drawn, so that near misses count.
     pub fn at(&self, (x, y): (f64, f64), (width, height): (f64, f64)) -> Option<usize> {
-        let x = x.clamp(0.0, (width - 0.01).max(0.0));
-        let y = y.clamp(0.0, (height - 0.01).max(0.0));
+        let x = x.clamp(RIM, (width - RIM - 0.01).max(RIM));
+        let y = y.clamp(RIM, (height - RIM - 0.01).max(RIM));
         self.keys
             .iter()
             .position(|key| key.area(width, height).contains(x, y))
@@ -306,23 +311,23 @@ mod tests {
     #[test]
     fn rows_fill_the_width() {
         let l = layout(&["a space:2 b", "enter"]).unwrap();
-        let size = (400.0, 100.0);
+        let size = (400.0 + 2.0 * RIM, 100.0 + 2.0 * RIM);
         assert_eq!(
             l.find("space").unwrap().area(size.0, size.1),
             Area {
-                x: 100.0,
-                y: 0.0,
+                x: RIM + 100.0,
+                y: RIM,
                 width: 200.0,
                 height: 50.0
             }
         );
         let name = |x, y| l.at((x, y), size).map(|i| l.keys[i].name.as_str());
-        assert_eq!(name(99.9, 10.0), Some("a"));
-        assert_eq!(name(100.0, 10.0), Some("space"));
+        assert_eq!(name(RIM + 99.9, 10.0), Some("a"));
+        assert_eq!(name(RIM + 100.0, 10.0), Some("space"));
         assert_eq!(name(399.0, 99.0), Some("enter"));
         // Fingers can slide off the edge.
         assert_eq!(name(-5.0, 10.0), Some("a"));
-        assert_eq!(name(400.0, 100.0), Some("enter"));
+        assert_eq!(name(size.0, size.1), Some("enter"));
     }
 
     #[test]

@@ -2,16 +2,16 @@
 name = "tapboard"
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "An on-screen keyboard for Wayland compositors"
 repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
 publish = false
 
 [dependencies]
-ab_glyph = "0.2.33"
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }

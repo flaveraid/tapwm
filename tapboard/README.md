@@ -7,6 +7,8 @@ It works on compositors that have the layer-shell and virtual-keyboard protocols
 has been tested on tapwm and Sway. Hyprland, niri, river and labwc have both protocols
 too. It does not work on GNOME, which lacks them.
 
+It looks like [tap-shell](../docs/tap-shell.md), but does not need that either.
+
 ## Build and run
 
 It needs only Rust to build:
@@ -25,11 +27,13 @@ bindsym $mod+k exec tapboard --toggle
 
 ## Keys
 
-- Tap Shift for one capital, or twice to lock it. Tap Ctrl, Alt or Super to combine it
+- Tap Shift for one capital, or twice to lock it, which adds a line below its arrow. Tap Ctrl, Alt or Super to combine it
   with the next key. All of them can also be held while you type with another finger.
 - Hold a key to repeat it.
 - `{&=` switches between letters and symbols.
-- `▼` closes the keyboard.
+- The last key, which points down, closes the keyboard.
+
+The keys use the sans-serif font of your system.
 
 ## Settings
 
@@ -44,6 +48,9 @@ mkdir -p ~/.config/tapboard
 It follows the desktop between dark and light, and switches while it is showing. This needs
 xdg-desktop-portal, which desktop shells and GNOME tell about their style. Without it, the
 keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
+
+Four colors are enough: `key`, `text`, `active` and `active-text`. The others are made from them, in
+the same way as in tap-shell, unless you set them.
 
 New colors in the settings file show at once. Other changes wait until the next start.
 
@@ -60,6 +67,10 @@ input_path = "~/.config/matugen/templates/tapboard.toml"
 output_path = "~/.config/tapboard/colors.toml"
 ```
 
+If you copied the template of version 0.3.0 or older, copy it again. The old one still works, but
+its colors differ from those of tap-shell. A settings file made from the old defaults keeps the old
+colors as well, until you take its color tables out.
+
 [tapwm's page on colors](../docs/colors.md) has the steps for desktop shells.
 
 ## Not there yet
@@ -70,5 +81,6 @@ output_path = "~/.config/tapboard/colors.toml"
 
 ## License of the font
 
-`assets/DejaVuSans.ttf` is DejaVu Sans, built into the program. Its license is in
+`assets/DejaVuSans.ttf` is DejaVu Sans, built into the program for systems without fonts and for
+characters that theirs do not have. Its license is in
 `assets/DejaVuSans-LICENSE.txt`.
