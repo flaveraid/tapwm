@@ -68,6 +68,7 @@ use crate::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
         tapwm_bar_v1::{self, TapwmBarV1},
     },
+    radios::{Around, Radios},
     system::{Levels, Sources, System},
     tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
@@ -139,6 +140,10 @@ pub struct State {
     system: Option<System>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
+    /// The same for networks and devices.
+    radios: Option<Radios>,
+    around: Around,
+    known_radios: bool,
     sources: Sources,
     config: Config,
     labels: Labels,
@@ -268,6 +273,9 @@ pub fn run(
         typing: Typing::default(),
         system: None,
         levels: None,
+        radios: None,
+        around: Around::default(),
+        known_radios: false,
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
@@ -333,6 +341,9 @@ pub fn run(
         }
         if let Some(system) = &state.system {
             waiting.push(PollFd::new(system, PollFlags::IN));
+        }
+        if let Some(radios) = &state.radios {
+            waiting.push(PollFd::new(radios, PollFlags::IN));
         }
         let timeout = timeout.map(|time| Timespec {
             tv_sec: time.as_secs() as i64,

@@ -8,7 +8,8 @@ use wayland_client::{
     QueueHandle,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor as Edge,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor as Edge, KeyboardInteractivity},
 };
 
 use crate::{
@@ -21,8 +22,10 @@ use crate::{
     wayland::{Globals, State},
 };
 
+pub use pages::{device_state, network_state, Button, Field, Page};
 pub use plan::{Act, Line, Places, Plan, Status, Thing};
 
+mod pages;
 mod plan;
 
 /// Space between the panel and the edge of the screen.
@@ -60,6 +63,10 @@ pub struct Panel {
     /// Until then it waits for what is on it.
     ready: Option<Duration>,
     ticked: Duration,
+    /// Whether networks and devices are looked for.
+    pub looks: (bool, bool),
+    /// It has the keyboard.
+    types: bool,
 }
 
 impl Panel {
@@ -105,7 +112,27 @@ impl Panel {
             is_opening: false,
             ready: Some(now + PATIENCE),
             ticked: now,
+            looks: (false, false),
+            types: false,
         }
+    }
+
+    pub fn types(&self) -> bool {
+        self.types
+    }
+
+    /// Take the keyboard, or give it back.
+    pub fn set_types(&mut self, types: bool) {
+        self.types = types;
+        let keyboard = if types {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        };
+        self.card.layer.set_keyboard_interactivity(keyboard);
+        self.card.go_on();
+        // An on-screen keyboard has to stay in reach.
+        self.cover.set_zone(if types { 0 } else { -1 });
     }
 
     pub fn part(&self, surface: &WlSurface) -> Option<Part> {

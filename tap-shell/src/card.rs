@@ -75,6 +75,12 @@ impl Cover {
         }
     }
 
+    /// Whether it leaves out what others reserve, which it does with 0 and not with -1.
+    pub fn set_zone(&mut self, zone: i32) {
+        self.layer.set_exclusive_zone(zone);
+        self.surface.commit();
+    }
+
     pub fn set_shade(&mut self, shade: f64) {
         self.is_shown &= (shade - self.shade).abs() < 0.004;
         if !self.is_shown {

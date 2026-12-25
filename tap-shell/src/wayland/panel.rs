@@ -8,6 +8,7 @@ use super::{is_panel, State};
 use crate::{
     notices::Entry,
     panel::{Act, Line, Panel, Plan, Status},
+    radios::{bluetooth, wifi, Radios, Update},
     system::System,
     tray::{self, Item},
     view::{Part, View},
@@ -40,6 +41,7 @@ impl State {
         let is_corner = x.is_none() && view.is_desktop(&self.config);
         let status = Status {
             levels: self.levels.unwrap_or_default(),
+            around: self.around.clone(),
             notes: self.has_notes().then(Vec::new),
             ..Status::default()
         };
@@ -51,6 +53,9 @@ impl State {
             panel.is_ready();
         }
         self.panel = Some(panel);
+        self.radios = Radios::start(self.sources.system_bus.as_deref())
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks Wi-Fi and Bluetooth: {err}"))
+            .ok();
         self.system = System::start(self.sources.clone())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks its controls: {err}"))
             .ok();
@@ -58,8 +63,15 @@ impl State {
 
     pub(super) fn drop_panel(&mut self) {
         self.system = None;
+        self.radios = None;
+        self.around.bluetooth.question = None;
         if let Some(panel) = self.panel.take() {
             panel.destroy();
+            self.typing.focus = self.typing.focus.filter(|(_, part)| !is_panel(*part));
+            if panel.types() {
+                self.hide_keys();
+                self.stop_listening_if_idle();
+            }
             self.fingers.retain(|_, (_, part)| !is_panel(*part));
             self.mouse_on = self.mouse_on.filter(|(_, part)| !is_panel(*part));
         }
@@ -88,6 +100,21 @@ impl State {
             self.levels = Some(levels);
             panel.plan.set_levels(levels);
             panel.redraw();
+        }
+        let updates = self.radios.as_ref().map(Radios::updates);
+        for update in updates.unwrap_or_default() {
+            // What was just touched on the other part stays as it is.
+            let mut around = panel.plan.status.around.clone();
+            match update {
+                Update::Wifi(wifi) => around.wifi = wifi,
+                Update::Bluetooth(bluetooth) => around.bluetooth = bluetooth,
+            }
+            self.known_radios = true;
+            self.around = around.clone();
+            panel.plan.set_around(around);
+            panel.redraw();
+        }
+        if self.levels.is_some() && self.known_radios {
             panel.is_ready();
         }
         if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
@@ -103,6 +130,7 @@ impl State {
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels,
+                around: panel.plan.status.around.clone(),
                 rotation_locked: view.strip.rotation_locked,
                 keyboard: view.strip.keyboard,
                 running,
@@ -112,6 +140,7 @@ impl State {
         }
         let acts = panel.plan.wait(now);
         self.perform(acts, now, qh)?;
+        self.follow_page(qh);
         if let Some(panel) = &mut self.panel {
             panel.draw(now, &mut self.labels, &self.globals, qh)?;
         }
@@ -119,6 +148,37 @@ impl State {
             self.drop_panel();
         }
         Ok(())
+    }
+
+    /// Look for networks or devices while their page is open, and take keys while there is
+    /// something to type in.
+    fn follow_page(&mut self, qh: &QueueHandle<Self>) {
+        let Some(panel) = self.panel.as_mut().filter(|panel| !panel.is_closing()) else {
+            return;
+        };
+        let looks = panel.plan.looks();
+        let before = std::mem::replace(&mut panel.looks, looks);
+        if let Some(radios) = &self.radios {
+            if looks.0 != before.0 {
+                radios.wifi(wifi::Command::Look(looks.0));
+            }
+            if looks.1 != before.1 {
+                radios.bluetooth(bluetooth::Command::Look(looks.1));
+            }
+        }
+        let types = panel.plan.types();
+        if types == panel.types() {
+            return;
+        }
+        panel.set_types(types);
+        let view = panel.view;
+        if types {
+            self.listen(qh);
+            self.show_keys(view);
+        } else {
+            self.hide_keys();
+            self.stop_listening_if_idle();
+        }
     }
 
     /// Do what a finger on the panel wants.
@@ -140,6 +200,17 @@ impl State {
                         system.change(change);
                     }
                 }
+                Act::Wifi(command) => {
+                    if let Some(radios) = &self.radios {
+                        radios.wifi(command);
+                    }
+                }
+                Act::Bluetooth(command) => {
+                    if let Some(radios) = &self.radios {
+                        radios.bluetooth(command);
+                    }
+                }
+                Act::Type => self.show_keys(id),
                 Act::Rotation => {
                     if let Some(view) = self.view(id) {
                         view.toggle_rotation_lock();

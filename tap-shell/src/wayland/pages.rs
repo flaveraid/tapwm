@@ -8,7 +8,7 @@ use wayland_client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{self, ZwpTextInputV3},
+    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 
 use super::State;
@@ -16,6 +16,7 @@ use crate::{
     finder::{Act, Finder, Key, Open},
     launch,
     page::Page,
+    panel::Panel,
     view::{Part, View},
 };
 
@@ -28,8 +29,8 @@ pub(super) fn is_page(part: Part) -> bool {
 pub(super) struct Typing {
     keyboard: Option<WlKeyboard>,
     text: Option<ZwpTextInputV3>,
-    /// The list that has the keyboard.
-    focus: Option<(u32, Part)>,
+    /// The list or panel that has the keyboard.
+    pub(super) focus: Option<(u32, Part)>,
     /// What an input method has for it.
     draft: String,
     ready: String,
@@ -66,7 +67,7 @@ impl State {
         }
     }
 
-    fn show_keys(&mut self, view: u32) {
+    pub(super) fn show_keys(&mut self, view: u32) {
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
             if !view.strip.keyboard {
                 view.show_keys(true);
@@ -75,7 +76,7 @@ impl State {
         }
     }
 
-    fn hide_keys(&mut self) {
+    pub(super) fn hide_keys(&mut self) {
         if std::mem::take(&mut self.typing.showed_keys) {
             if let Some(view) = self.views.first() {
                 view.show_keys(false);
@@ -121,16 +122,25 @@ impl State {
             // Most icons were only for the list.
             self.labels.keep(self.views.iter().map(|view| &view.strip));
         }
-        if self.pages.is_empty() {
-            self.stop_listening();
-        }
+        self.stop_listening_if_idle();
     }
 
     // ---- Keys ----
 
-    /// Only while there is a list, because understanding keys takes memory.
+    /// Whether there is a field to type in.
+    fn has_field(&self) -> bool {
+        !self.pages.is_empty() || self.panel.as_ref().is_some_and(Panel::types)
+    }
+
+    pub(super) fn stop_listening_if_idle(&mut self) {
+        if !self.has_field() {
+            self.stop_listening();
+        }
+    }
+
+    /// Only while there is a field, because understanding keys takes memory.
     pub(super) fn listen(&mut self, qh: &QueueHandle<Self>) {
-        if self.pages.is_empty() {
+        if !self.has_field() {
             return;
         }
         if self.has_keys && self.typing.keyboard.is_none() {
@@ -153,7 +163,10 @@ impl State {
     }
 
     fn typed(&mut self, key: Key, qh: &QueueHandle<Self>) {
-        if let Some((view, part)) = self.typing.focus {
+        if let Some((_, Part::Panel)) = self.typing.focus {
+            let now = self.now();
+            self.on_panel(Part::Panel, now, qh, |plan| plan.key(key));
+        } else if let Some((view, part)) = self.typing.focus {
             self.on_page(view, part, qh, |finder| finder.key(key));
         }
     }
@@ -298,7 +311,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                 size,
             } => state.keys.set_keymap(fd, size),
             wl_keyboard::Event::Enter { surface, .. } => {
-                state.typing.focus = state.find(&surface).filter(|(_, part)| is_page(*part));
+                let can_type = |part: Part| is_page(part) || part == Part::Panel;
+                state.typing.focus = state.find(&surface).filter(|(_, part)| can_type(*part));
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.typing.focus = None;
@@ -343,6 +357,13 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
         match event {
             zwp_text_input_v3::Event::Enter { surface } => {
                 let on = state.find(&surface);
+                if let Some((_, Part::Panel)) = on {
+                    text.enable();
+                    // Nobody should remember or suggest passwords.
+                    let hint = ContentHint::SensitiveData | ContentHint::HiddenText;
+                    text.set_content_type(hint, ContentPurpose::Password);
+                    return text.commit();
+                }
                 let Some(page) = on.and_then(|(view, part)| state.page(view, part)) else {
                     return;
                 };
