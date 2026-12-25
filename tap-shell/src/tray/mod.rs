@@ -28,7 +28,6 @@ use futures_util::{
 use rustix::event::{eventfd, EventfdFlags};
 use zbus::{
     connection::Builder,
-    fdo::RequestNameReply,
     message::Message,
     names::BusName,
     zvariant::{DynamicType, ObjectPath, Value},
@@ -303,7 +302,7 @@ impl Host {
             .await?;
         let mut owners = owner_changes(connection, watcher::NAME).await?.fuse();
         // Without a flag, this waits until the name is free.
-        let reply = connection
+        connection
             .request_name_with_flags(watcher::NAME, BitFlags::empty())
             .await?;
         let own = connection.unique_name().map(|name| name.to_string());
@@ -322,10 +321,9 @@ impl Host {
         let mut jobs: FuturesUnordered<LocalBoxFuture<()>> = FuturesUnordered::new();
         let mut known = Known::new();
         let mut menu: LocalBoxFuture<()> = future::pending().boxed_local();
-        if reply != RequestNameReply::PrimaryOwner {
-            for key in self.listed(&host).await {
-                self.follow(key, &mut known, &icons);
-            }
+        // Apps can have signed up already, also when the list is our own.
+        for key in self.listed(&host).await {
+            self.follow(key, &mut known, &icons);
         }
         let commands = commands.fuse();
         pin_mut!(commands);
