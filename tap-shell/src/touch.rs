@@ -180,6 +180,15 @@ impl Touch {
             .map(|finger| finger.to)
     }
 
+    /// The bar's surface got higher by this much. It grows at the top, so everything on it is
+    /// further down now.
+    pub fn moved_down(&mut self, by: f64) {
+        if let Some(finger) = &mut self.finger {
+            finger.landed.1 += by;
+            finger.last.1 += by;
+        }
+    }
+
     pub fn down(
         &mut self,
         id: i32,
