@@ -218,6 +218,7 @@ impl App {
     pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
         // Fewer fingers move the pointer and scroll.
         if fingers >= 3 {
+            self.touchpad.set_has_panel(self.bar.is_there());
             // The gesture is for the screen that the user looks at.
             self.touchpad_on = if self.cursor.visible {
                 self.pointer_on
@@ -428,6 +429,7 @@ impl App {
             self.forward_down(slot, pos, time);
             return;
         }
+        self.recognizer.set_has_panel(self.bar.is_there());
         match self.recognizer.down(slot, (pos.x, pos.y), time) {
             Action::Forward => self.forward_down(slot, pos, time),
             Action::TakeOver => self.cancel_app_touches(slot, time),
@@ -777,7 +779,7 @@ impl App {
         let now = self.now();
         let is_for_this = match &action {
             Action::Trigger(command) => !leaves_monitor(command),
-            Action::ScrollBegin | Action::PinchBegin(_) => true,
+            Action::ScrollBegin | Action::PullBegin(_) | Action::PinchBegin(_) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
@@ -805,6 +807,9 @@ impl App {
             Action::ScrollUpdate(dx) => self.strip.drag_to(dx),
             Action::ScrollEnd(velocity) => self.strip.drag_end(velocity, now),
             Action::ScrollCancel => self.strip.drag_cancel(now),
+            Action::PullBegin(x) => self.pull_control_panel(x),
+            Action::PullUpdate(distance) => self.move_control_panel(distance),
+            Action::PullEnd(speed) => self.let_go_of_control_panel(speed),
             Action::PinchBegin(pinch) => self.begin_overview_pinch(pinch),
             Action::PinchUpdate(part) => self.overview.pinch_to(part),
             Action::PinchEnd(enough) => self.end_overview_pinch(enough),
@@ -943,6 +948,7 @@ impl App {
             }
             Command::PictureInPicture => self.move_pip_on(),
             Command::Overview => self.toggle_overview(),
+            Command::ControlPanel => self.toggle_control_panel(),
             Command::NextMonitor => self.go_to_next_monitor(),
             Command::MoveToMonitor => self.move_to_next_monitor(),
             Command::Mirror => self.toggle_mirroring(),
@@ -997,6 +1003,7 @@ pub fn shortcut(
         Keysym::Right => Command::FocusRight,
         Keysym::Return => Command::Terminal,
         Keysym::d => Command::Launcher,
+        Keysym::c => Command::ControlPanel,
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::f => Command::Float,

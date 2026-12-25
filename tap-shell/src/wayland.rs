@@ -48,15 +48,18 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
+    clock::Clock,
     config::Config,
     draw::Labels,
     map::{Strip, Window},
+    panel::{Act, Panel, Plan, Status},
     popup::Anchor,
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
         tapwm_bar_v1::{self, TapwmBarV1},
     },
-    tray::{Entry, Item, Status, Tray, Update},
+    system::{Levels, Sources, System},
+    tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
 };
 
@@ -106,9 +109,16 @@ pub struct State {
     /// The bar that the mouse is on, or was on when a button was pressed.
     mouse_on: Option<(u32, Part)>,
     mouse_at: (f64, f64),
+    clock: Option<Clock>,
     tray: Option<Tray>,
     items: Vec<Item>,
     waiting: Option<Waiting>,
+    panel: Option<Panel>,
+    /// Only there along with the panel.
+    system: Option<System>,
+    /// As they were when the panel was last open.
+    levels: Option<Levels>,
+    sources: Sources,
     config: Config,
     labels: Labels,
     /// When the labels were last needed.
@@ -119,7 +129,7 @@ pub struct State {
 /// A menu that opens as soon as its app has told what is in it.
 struct Waiting {
     view: u32,
-    window: u32,
+    window: Option<u32>,
     anchor: Anchor,
     key: String,
     /// Then it opens without that.
@@ -178,12 +188,11 @@ fn load(path: Option<&Path>) -> Config {
     config
 }
 
-/// Show the bar until tapwm goes away. The settings are in the file at `path`. Tray icons come
-/// from the D-Bus at the address `bus`, or from that of the session.
+/// Show the bar until tapwm goes away. The settings are in the file at `path`.
 pub fn run(
     connection: &Connection,
     path: Option<&Path>,
-    bus: Option<&str>,
+    sources: Sources,
 ) -> Result<(), Box<dyn Error>> {
     let files = path.map(Files::new);
     let config = load(path);
@@ -216,16 +225,21 @@ pub fn run(
         fingers: HashMap::new(),
         mouse_on: None,
         mouse_at: (0.0, 0.0),
+        clock: None,
         tray: None,
         items: Vec::new(),
         waiting: None,
+        panel: None,
+        system: None,
+        levels: None,
+        sources,
         labels: Labels::new(&config),
         config,
         busy: Duration::ZERO,
         started: Instant::now(),
     };
     if state.config.tray {
-        state.tray = Tray::start(bus)
+        state.tray = Tray::start(state.sources.session_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: there are no tray icons: {err}"))
             .ok();
     }
@@ -242,7 +256,9 @@ pub fn run(
             state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
         let now = state.now();
+        state.update_clock();
         state.update_tray(now, &qh)?;
+        state.update_panel(now, &qh)?;
         for view in &mut state.views {
             view.wait(now, &state.config);
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
@@ -259,8 +275,15 @@ pub fn run(
         if let Some(changes) = files.as_ref().and_then(|files| files.changes.as_ref()) {
             waiting.push(PollFd::new(changes, PollFlags::IN));
         }
+        if let Some(clock) = &state.clock {
+            let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
+            waiting.extend(clock.fds().map(news));
+        }
         if let Some(tray) = &state.tray {
             waiting.push(PollFd::new(tray, PollFlags::IN));
+        }
+        if let Some(system) = &state.system {
+            waiting.push(PollFd::new(system, PollFlags::IN));
         }
         let timeout = timeout.map(|time| Timespec {
             tv_sec: time.as_secs() as i64,
@@ -295,6 +318,10 @@ fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &
     items.iter().filter(is_own)
 }
 
+fn is_panel(part: Part) -> bool {
+    matches!(part, Part::Panel | Part::PanelCover)
+}
+
 impl State {
     fn now(&self) -> Duration {
         self.started.elapsed()
@@ -312,6 +339,9 @@ impl State {
     fn remove_view(&mut self, id: u32) {
         self.fingers.retain(|_, (view, _)| *view != id);
         self.mouse_on = self.mouse_on.filter(|(view, _)| *view != id);
+        if self.panel.as_ref().is_some_and(|panel| panel.view == id) {
+            self.drop_panel();
+        }
         if let Some(index) = self.views.iter().position(|view| view.id == id) {
             self.views.remove(index).destroy();
         }
@@ -323,9 +353,32 @@ impl State {
             return;
         }
         self.config = config;
+        self.clock = None;
         self.labels = Labels::new(&self.config);
         for view in &mut self.views {
             view.restyle();
+        }
+        if let Some(panel) = &mut self.panel {
+            panel.redraw();
+        }
+    }
+
+    /// Keep the time while it shows somewhere.
+    fn update_clock(&mut self) {
+        let config = &self.config;
+        let is_shown = |view: &View| config.clock && view.is_desktop(config);
+        if self.panel.is_none() && !self.views.iter().any(is_shown) {
+            self.clock = None;
+        } else if self.clock.is_none() {
+            self.clock = Clock::start(config.hours, &self.sources.batteries)
+                .inspect_err(|err| eprintln!("tap-shell: there is no clock: {err}"))
+                .ok();
+        } else if let Some(clock) = &mut self.clock {
+            clock.update();
+        }
+        for view in &mut self.views {
+            let now = self.clock.as_ref().filter(|_| is_shown(view));
+            view.set_now(now.map(|clock| clock.now.clone()));
         }
     }
 
@@ -345,14 +398,27 @@ impl State {
             asks.extend(view.asks.drain(..).map(|ask| (view.id, ask)));
         }
         for (view, ask) in asks {
-            if let Ask::Menu(window, anchor) = ask {
-                self.menu_wanted(view, (window, anchor), now, qh)?;
-                continue;
+            match ask {
+                Ask::Menu(window, anchor) => {
+                    let key = self.tray_icon_of(view, window);
+                    self.menu_wanted(view, (Some(window), anchor), key, now, qh)?;
+                    continue;
+                }
+                Ask::Panel => {
+                    self.toggle_panel(view, now, qh);
+                    continue;
+                }
+                _ => {}
             }
             let is_open = self.waiting.is_some() || self.views.iter().any(|v| v.popup.is_some());
             let Some(tray) = &self.tray else { continue };
             match ask {
-                Ask::Choose(key, entry) => tray.choose(&key, entry),
+                Ask::Choose(key, entry) => {
+                    tray.choose(&key, entry);
+                    if let Some(panel) = &mut self.panel {
+                        panel.close();
+                    }
+                }
                 Ask::Prepare(key, entry) => tray.prepare(&key, entry),
                 Ask::Closed if !is_open => tray.close_menu(),
                 _ => {}
@@ -365,11 +431,12 @@ impl State {
         Ok(())
     }
 
-    /// Open the menu of a window, or ask its app for what is in it first.
+    /// Open the menu of a window or of a tray icon, or ask its app for what is in it first.
     fn menu_wanted(
         &mut self,
         id: u32,
-        to: (u32, Anchor),
+        to: (Option<u32>, Anchor),
+        key: Option<String>,
         now: Duration,
         qh: &QueueHandle<Self>,
     ) -> Result<(), Box<dyn Error>> {
@@ -377,7 +444,6 @@ impl State {
         for view in &mut self.views {
             view.close_popup();
         }
-        let key = self.tray_icon_of(id, to.0);
         let (Some(key), Some(tray)) = (key, &self.tray) else {
             return self.open_popup(id, to, None, Vec::new(), qh);
         };
@@ -395,7 +461,7 @@ impl State {
     fn open_popup(
         &mut self,
         view: u32,
-        to: (u32, Anchor),
+        to: (Option<u32>, Anchor),
         key: Option<String>,
         entries: Vec<Entry>,
         qh: &QueueHandle<Self>,
@@ -426,6 +492,158 @@ impl State {
         Ok(())
     }
 
+    // ---- The control panel ----
+
+    fn toggle_panel(&mut self, view: u32, now: Duration, qh: &QueueHandle<Self>) {
+        match &mut self.panel {
+            Some(panel) if !panel.is_closing() => panel.close(),
+            _ => self.open_panel(view, None, now, qh),
+        }
+    }
+
+    /// `x` is where a finger pulls it down.
+    fn open_panel(&mut self, id: u32, x: Option<f64>, now: Duration, qh: &QueueHandle<Self>) {
+        self.drop_panel();
+        for view in &mut self.views {
+            view.close_popup();
+        }
+        let Some(view) = self.views.iter().find(|view| view.id == id) else {
+            return;
+        };
+        let is_corner = x.is_none() && view.is_desktop(&self.config);
+        let status = Status {
+            levels: self.levels.unwrap_or_default(),
+            ..Status::default()
+        };
+        let plan = Plan::new(status, is_corner, view.screen().0);
+        let screen = (id, &view.output, view.scale);
+        let x = x.unwrap_or(view.screen().0 / 2.0);
+        let mut panel = Panel::new(screen, plan, x, now, &self.globals, qh);
+        if self.levels.is_some() {
+            panel.is_ready();
+        }
+        self.panel = Some(panel);
+        self.system = System::start(self.sources.clone())
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks its controls: {err}"))
+            .ok();
+    }
+
+    fn drop_panel(&mut self) {
+        self.system = None;
+        if let Some(panel) = self.panel.take() {
+            panel.destroy();
+            self.fingers.retain(|_, (_, part)| !is_panel(*part));
+            self.mouse_on = self.mouse_on.filter(|(_, part)| !is_panel(*part));
+        }
+    }
+
+    /// Show what is new on the panel.
+    fn update_panel(
+        &mut self,
+        now: Duration,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        if self.panel.as_ref().is_some_and(Panel::is_gone) {
+            self.drop_panel();
+        }
+        let Some(panel) = &mut self.panel else {
+            return Ok(());
+        };
+        if let Some(levels) = self.system.as_ref().and_then(System::levels) {
+            self.levels = Some(levels);
+            panel.plan.set_levels(levels);
+            panel.redraw();
+            panel.is_ready();
+        }
+        if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
+            let windows = || self.views.iter().flat_map(|view| &view.strip.windows);
+            let has_window = |item: &Item| {
+                windows().any(|window| item.owner.has_window(&window.app_id, window.process))
+            };
+            let items = self.items.iter();
+            let items = items.filter(|item| item.status != tray::Status::Passive);
+            let mut running: Vec<Item> = items.filter(|item| !has_window(item)).cloned().collect();
+            running.sort_by_key(|item| item.title.to_lowercase());
+            panel.scale = view.scale;
+            panel.set_status(Status {
+                now: self.clock.as_ref().map(|clock| clock.now.clone()),
+                levels: panel.plan.status.levels,
+                rotation_locked: view.strip.rotation_locked,
+                keyboard: view.strip.keyboard,
+                running,
+            });
+        }
+        let acts = panel.plan.wait(now);
+        self.perform(acts, now, qh)?;
+        if let Some(panel) = &mut self.panel {
+            panel.draw(now, &mut self.labels, &self.globals, qh)?;
+        }
+        if self.panel.as_ref().is_some_and(Panel::is_gone) {
+            self.drop_panel();
+        }
+        Ok(())
+    }
+
+    /// Do what a finger on the panel wants.
+    fn perform(
+        &mut self,
+        acts: Vec<Act>,
+        now: Duration,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        let Some(panel) = &mut self.panel else {
+            return Ok(());
+        };
+        let id = panel.view;
+        for act in panel.follow(acts) {
+            let Some(panel) = &mut self.panel else { break };
+            match act {
+                Act::Change(change) => {
+                    if let Some(system) = &self.system {
+                        system.change(change);
+                    }
+                }
+                Act::Rotation => {
+                    if let Some(view) = self.view(id) {
+                        view.toggle_rotation_lock();
+                    }
+                }
+                Act::Activate(key) => {
+                    panel.close();
+                    if let Some(tray) = &self.tray {
+                        tray.activate(&key);
+                    }
+                }
+                Act::Menu(key, place) => {
+                    let view = self.views.iter().find(|view| view.id == id);
+                    let screen = view.map_or((0.0, 0.0), View::screen);
+                    let anchor = panel.anchor(place, screen);
+                    self.menu_wanted(id, (None, anchor), Some(key), now, qh)?;
+                }
+                Act::Redraw | Act::Pull(_) | Act::LetGo(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A finger on the panel, or beside it.
+    fn on_panel(
+        &mut self,
+        part: Part,
+        now: Duration,
+        qh: &QueueHandle<Self>,
+        what: impl FnOnce(&mut Plan) -> Vec<Act>,
+    ) {
+        let Some(panel) = &mut self.panel else { return };
+        if part == Part::PanelCover {
+            return panel.close();
+        }
+        let acts = what(&mut panel.plan);
+        if let Err(err) = self.perform(acts, now, qh) {
+            eprintln!("tap-shell: could not open a menu: {err}");
+        }
+    }
+
     /// The tray icon with a menu that belongs to a window.
     fn tray_icon_of(&self, view: u32, window: u32) -> Option<String> {
         let view = self.views.iter().find(|known| known.id == view)?;
@@ -438,7 +656,7 @@ impl State {
         for view in &mut self.views {
             view.mark_windows(|window| {
                 let own = || items_of(&self.items, window);
-                let wants = |item: &Item| item.status == Status::NeedsAttention;
+                let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
                 (own().any(|item| item.has_menu), own().any(wants))
             });
         }
@@ -451,7 +669,8 @@ impl State {
             .iter()
             .filter_map(|view| view.deadline(&self.config))
             .collect();
-        if self.views.iter().any(|view| !view.is_quiet()) {
+        deadlines.extend(self.panel.as_ref().and_then(Panel::deadline));
+        if self.panel.is_some() || self.views.iter().any(|view| !view.is_quiet()) {
             self.busy = now;
         }
         deadlines.extend(self.waiting.as_ref().map(|waiting| waiting.until));
@@ -470,6 +689,11 @@ impl State {
 
     /// The bar and its part that a surface belongs to.
     fn find(&self, surface: &WlSurface) -> Option<(u32, Part)> {
+        if let Some(panel) = &self.panel {
+            if let Some(part) = panel.part(surface) {
+                return Some((panel.view, part));
+            }
+        }
         self.views
             .iter()
             .find_map(|view| Some((view.id, view.part(surface)?)))
@@ -486,10 +710,18 @@ impl State {
             (Part::Menu, Some(view)) => view.mouse_on_menu(pos.map(|pos| pos.1)),
             _ => {}
         }
+        if let (Part::Panel, Some(panel)) = (part, &mut self.panel) {
+            let acts = panel.plan.point(pos);
+            panel.follow(acts);
+        }
     }
 
     fn cancel_touches(&mut self) {
         self.fingers.clear();
+        if let Some(panel) = &mut self.panel {
+            let acts = panel.plan.cancel();
+            panel.follow(acts);
+        }
         for view in &mut self.views {
             view.cancel(&self.config);
         }
@@ -503,7 +735,7 @@ impl Dispatch<WlTouch, ()> for State {
         event: wl_touch::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let now = state.now();
         let config = state.config.clone();
@@ -520,12 +752,20 @@ impl Dispatch<WlTouch, ()> for State {
                     return;
                 };
                 state.fingers.insert(id, (view, part));
+                if is_panel(part) {
+                    let down = |plan: &mut Plan| plan.down(id, (x, y), time.into(), now);
+                    return state.on_panel(part, now, qh, down);
+                }
                 if let Some(view) = state.view(view) {
                     view.down(part, id, (x, y), time.into(), now, &config);
                 }
             }
             wl_touch::Event::Motion { time, id, x, y } => {
                 if let Some((view, part)) = state.fingers.get(&id).copied() {
+                    if part == Part::Panel {
+                        let motion = |plan: &mut Plan| plan.motion(id, (x, y), time.into());
+                        return state.on_panel(part, now, qh, motion);
+                    }
                     if let Some(view) = state.view(view) {
                         view.motion(part, id, (x, y), time.into(), now, &config);
                     }
@@ -533,6 +773,9 @@ impl Dispatch<WlTouch, ()> for State {
             }
             wl_touch::Event::Up { time, id, .. } => {
                 if let Some((view, part)) = state.fingers.remove(&id) {
+                    if part == Part::Panel {
+                        return state.on_panel(part, now, qh, |plan| plan.up(id, time.into()));
+                    }
                     if let Some(view) = state.view(view) {
                         view.up(part, id, time.into(), now, &config);
                     }
@@ -551,7 +794,7 @@ impl Dispatch<WlPointer, ()> for State {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         /// From linux/input-event-codes.h.
         const LEFT_BUTTON: u32 = 0x110;
@@ -579,6 +822,10 @@ impl Dispatch<WlPointer, ()> for State {
             } => {
                 let pos = (surface_x, surface_y);
                 state.mouse_moved(Some(pos), now, &config);
+                if let Some((_, part @ Part::Panel)) = state.mouse_on {
+                    let motion = |plan: &mut Plan| plan.motion(MOUSE, pos, time.into());
+                    return state.on_panel(part, now, qh, motion);
+                }
                 // On the covers, the mouse does not move anything.
                 let Some((view, part @ (Part::Bar | Part::Menu))) = state.mouse_on else {
                     return;
@@ -598,6 +845,18 @@ impl Dispatch<WlPointer, ()> for State {
                 let Some((view, part)) = state.mouse_on else {
                     return;
                 };
+                if is_panel(part) {
+                    let what = |plan: &mut Plan| match (button, pressed) {
+                        (LEFT_BUTTON, true) => plan.down(MOUSE, pos, at, now),
+                        (LEFT_BUTTON, false) => plan.up(MOUSE, at),
+                        (RIGHT_BUTTON, true) => plan.second_button(),
+                        _ => Vec::new(),
+                    };
+                    if part == Part::Panel || pressed {
+                        state.on_panel(part, now, qh, what);
+                    }
+                    return;
+                }
                 let Some(view) = state.view(view) else { return };
                 match (part, button) {
                     (Part::Bar, LEFT_BUTTON) => view.mouse_button(pressed, at, now, &config),
@@ -665,8 +924,9 @@ impl Dispatch<TapwmBarV1, u32> for State {
         event: tapwm_bar_v1::Event,
         id: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
+        let now = state.now();
         let Some(view) = state.view(*id) else { return };
         match event {
             tapwm_bar_v1::Event::Window {
@@ -692,6 +952,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 page_width,
                 height,
                 keyboard,
+                rotation_locked,
             } => {
                 view.strip_changed(Strip {
                     pages: pages as usize,
@@ -700,6 +961,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     page_width: page_width.into(),
                     height: height.into(),
                     keyboard: keyboard != 0,
+                    rotation_locked: rotation_locked != 0,
                     ..Strip::default()
                 });
                 state.mark_windows();
@@ -708,6 +970,23 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     .keep(state.views.iter().map(|view| &view.strip));
             }
             tapwm_bar_v1::Event::Position { position } => view.moved(position),
+            tapwm_bar_v1::Event::TogglePanel => state.toggle_panel(*id, now, qh),
+            tapwm_bar_v1::Event::Pull { x } => {
+                state.open_panel(*id, Some(x), now, qh);
+                if let Some(panel) = &mut state.panel {
+                    panel.grab();
+                }
+            }
+            tapwm_bar_v1::Event::PullTo { distance } => {
+                if let Some(panel) = &mut state.panel {
+                    panel.pull_to(distance);
+                }
+            }
+            tapwm_bar_v1::Event::PullEnd { speed } => {
+                if let Some(panel) = &mut state.panel {
+                    panel.let_go(speed);
+                }
+            }
         }
     }
 }
@@ -727,12 +1006,17 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
                 width,
                 height,
             } => {
-                if let Some(view) = state.view(*id) {
+                if is_panel(*part) {
+                    if let Some(panel) = &mut state.panel {
+                        panel.configured(*part, serial, width, height);
+                    }
+                } else if let Some(view) = state.view(*id) {
                     view.configured(*part, serial, width, height);
                 }
             }
             zwlr_layer_surface_v1::Event::Closed => match (part, state.view(*id)) {
                 (Part::Bar, _) => state.remove_view(*id),
+                (Part::Panel | Part::PanelCover, _) => state.drop_panel(),
                 (Part::Menu | Part::MenuCover, Some(view)) => view.close_popup(),
                 _ => {}
             },
@@ -767,8 +1051,13 @@ impl Dispatch<WlBuffer, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let (wl_buffer::Event::Release, Some(view)) = (event, state.view(*id)) {
-            view.buffer_released(buffer);
+        if let wl_buffer::Event::Release = event {
+            if let Some(panel) = &mut state.panel {
+                panel.buffer_released(buffer);
+            }
+            if let Some(view) = state.view(*id) {
+                view.buffer_released(buffer);
+            }
         }
     }
 }
@@ -783,7 +1072,9 @@ impl Dispatch<WlCallback, (u32, Part)> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let (wl_callback::Event::Done { .. }, Some(view)) = (event, state.view(*id)) {
+        if let (Part::Panel, Some(panel)) = (part, &mut state.panel) {
+            panel.frame_done();
+        } else if let (wl_callback::Event::Done { .. }, Some(view)) = (event, state.view(*id)) {
             view.frame_done(*part);
         }
     }

@@ -20,6 +20,9 @@ use crate::{
 
 type Rect = Rectangle<f64, Logical>;
 
+/// The control panel of tap-shell follows a finger, so it is not for this module.
+const OWN_WAY: &str = "tap-shell-panel";
+
 #[derive(Debug)]
 struct Panel {
     surface: LayerSurface,
@@ -159,6 +162,9 @@ impl App {
         let mut lingering = Vec::new();
         for layer in ABOVE {
             for (surface, corner) in self.layers(&[layer]) {
+                if surface.namespace().starts_with(OWN_WAY) {
+                    continue;
+                }
                 let is_keyboard = self.is_shown_as_keyboard(&surface);
                 if hiding && is_keyboard {
                     lingering.push(surface);

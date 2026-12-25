@@ -19,6 +19,11 @@ icons = "themed"
 # Name of an icon theme. Empty for the one that GTK apps use.
 icon-theme = ""
 
+# Show the time and the battery at the end of the bar while it shows names.
+clock = true
+# "12", "24", or "auto" for what is usual in the region of the system's language settings.
+hours = "auto"
+
 # Show the menus that apps have in the tray, on the windows of these apps. This takes a restart of
 # tap-shell.
 tray = true

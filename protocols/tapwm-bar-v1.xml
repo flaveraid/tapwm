@@ -53,6 +53,7 @@
       <entry name="overview" value="0" summary="show all windows at once, or go back"/>
       <entry name="launcher" value="1" summary="open the launcher"/>
       <entry name="on_screen_keyboard" value="2" summary="show or hide it"/>
+      <entry name="rotation_lock" value="3" summary="keep the screen as it is, or let it turn"/>
     </enum>
 
     <request name="destroy" type="destructor"/>
@@ -147,11 +148,33 @@
       <arg name="page_width" type="int" summary="from one page to the next, in logical pixels"/>
       <arg name="height" type="int" summary="of the windows, in logical pixels"/>
       <arg name="keyboard" type="uint" summary="1 if a keyboard is attached, or else 0"/>
+      <arg name="rotation_locked" type="uint" summary="1 if the screen does not turn by itself"/>
     </event>
 
     <event name="position">
       <description summary="where the strip is now, for each frame while it moves"/>
       <arg name="position" type="fixed" summary="in pages"/>
+    </event>
+
+    <event name="toggle_panel">
+      <description summary="show the control panel, or hide it"/>
+    </event>
+
+    <event name="pull">
+      <description summary="a finger begins to pull the control panel down">
+        It comes from the top edge of the screen. pull_to and pull_end follow.
+      </description>
+      <arg name="x" type="fixed" summary="from the left of the screen, in logical pixels"/>
+    </event>
+
+    <event name="pull_to">
+      <description summary="the finger is here now"/>
+      <arg name="distance" type="fixed" summary="since pull, in logical pixels, positive downwards"/>
+    </event>
+
+    <event name="pull_end">
+      <description summary="the finger let go"/>
+      <arg name="speed" type="fixed" summary="logical pixels per second, positive downwards"/>
     </event>
   </interface>
 </protocol>

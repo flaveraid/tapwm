@@ -71,6 +71,12 @@ pub enum Action {
     /// Fingers lifted, with this horizontal speed in pixels per second.
     ScrollEnd(f64),
     ScrollCancel,
+    /// The control panel comes down with the fingers, which are here horizontally.
+    PullBegin(f64),
+    /// How far they went down since then.
+    PullUpdate(f64),
+    /// Fingers lifted, with this speed in pixels per second, positive downwards.
+    PullEnd(f64),
     /// A pinch for the overview, which follows the fingers.
     PinchBegin(Pinch),
     /// How far along it is, from 0 to 1.
@@ -88,6 +94,10 @@ enum Phase {
     Captured,
     /// `origin` is the horizontal travel when scrolling began.
     Scrolling {
+        origin: f64,
+    },
+    /// The same for the control panel, vertically.
+    Pulling {
         origin: f64,
     },
     /// The same for a pinch and how large it was.
@@ -149,7 +159,7 @@ pub struct Recognizer<S> {
     was_apart: bool,
     /// Description of the last gesture, until someone asks for it.
     report: Option<String>,
-    /// Recent average horizontal positions, for the release velocity.
+    /// Recent positions along the way of a scroll or pull, for the release velocity.
     history: VecDeque<(Duration, f64)>,
 }
 
@@ -179,6 +189,11 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         self.gestures = gestures;
     }
 
+    /// Whether there is a control panel, see [`Gestures::has_panel`].
+    pub fn set_has_panel(&mut self, has_panel: bool) {
+        self.gestures.has_panel = has_panel;
+    }
+
     pub fn set_screen(&mut self, width: f64, height: f64) {
         self.screen = (width, height);
     }
@@ -206,7 +221,10 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         // coming back, so it just joins in.
         if !matches!(
             self.phase,
-            Phase::Scrolling { .. } | Phase::Pinching { .. } | Phase::Pinched(_)
+            Phase::Scrolling { .. }
+                | Phase::Pulling { .. }
+                | Phase::Pinching { .. }
+                | Phase::Pinched(_)
         ) {
             self.most = self.most.max(count);
             for place in self.gestures.places(pos, self.screen) {
@@ -295,16 +313,12 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
                 Action::PinchUpdate(self.pinch_progress(pinch, origin))
             }
             Phase::Scrolling { origin } => {
-                let dx = dx - origin;
-                self.history.push_back((time, dx));
-                while self
-                    .history
-                    .front()
-                    .is_some_and(|(t, _)| time.saturating_sub(*t) > VELOCITY_WINDOW)
-                {
-                    self.history.pop_front();
-                }
-                Action::ScrollUpdate(dx)
+                self.remember(time, dx - origin);
+                Action::ScrollUpdate(dx - origin)
+            }
+            Phase::Pulling { origin } => {
+                self.remember(time, dy - origin);
+                Action::PullUpdate(dy - origin)
             }
         }
     }
@@ -324,6 +338,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
         match std::mem::replace(&mut self.phase, Phase::Forwarding) {
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
+            Phase::Pulling { .. } => Action::PullEnd(self.velocity(time)),
             Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
             Phase::Pinched(pinch) => self.pinched(pinch),
             Phase::Held => self.finished(time).unwrap_or(Action::ReleaseTap),
@@ -373,6 +388,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             // Lifting the fingers unevenly counts as cancelled too, so let the
             // windows go on from where they are.
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
+            Phase::Pulling { .. } => Action::PullEnd(self.velocity(time)),
             Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
             Phase::Pinched(pinch) if !cancelled => self.pinched(pinch),
             Phase::Captured if !cancelled => self.finished(time).unwrap_or(Action::Swallow),
@@ -405,6 +421,8 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         self.fingers.clear();
         match std::mem::replace(&mut self.phase, Phase::Forwarding) {
             Phase::Scrolling { .. } => Action::ScrollCancel,
+            // Back up.
+            Phase::Pulling { .. } => Action::PullEnd(-f64::MAX),
             Phase::Pinching { .. } => Action::PinchEnd(false),
             _ => Action::Swallow,
         }
@@ -579,24 +597,41 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
     }
 
-    /// Start scrolling if the fingers have clearly moved sideways. Slow swipes
-    /// often start with a wobble, so an unclear start just means waiting.
+    /// Start scrolling if the fingers have clearly moved sideways, or pull the control panel
+    /// down. Slow swipes often start with a wobble, so an unclear start just means waiting.
     fn try_scroll(&mut self, time: Duration) -> Action {
         let (dx, dy) = self.travel;
-        if dx.abs() < SLOP || dx.abs() <= dy.abs() {
+        let direction = self.direction();
+        if dx.abs().max(dy.abs()) < SLOP || dx.abs() == dy.abs() {
             return Action::Swallow;
         }
-        let swipe = Trigger::Swipe(self.direction());
-        if self.gestures.find(self.most, swipe, &self.places) != Some(&Command::Scroll) {
-            return Action::Swallow;
-        }
-        let direction = format!("swipe {:?}", self.direction()).to_lowercase();
-        self.report = Some(self.describe(&direction, Some(&Command::Scroll)));
-        // Measure from here so the strip does not jump by the slop.
-        self.phase = Phase::Scrolling { origin: dx };
+        let swipe = Trigger::Swipe(direction);
+        let command = self.gestures.find(self.most, swipe, &self.places);
+        // Measure from here so that nothing jumps by the slop.
+        let (phase, action) = match (command, direction) {
+            (Some(Command::Scroll), Direction::Left | Direction::Right) => {
+                (Phase::Scrolling { origin: dx }, Action::ScrollBegin)
+            }
+            (Some(Command::ControlPanel), Direction::Down) => {
+                let x = self.landed.first().map_or(0.0, |(_, landed)| landed.0);
+                (Phase::Pulling { origin: dy }, Action::PullBegin(x + dx))
+            }
+            _ => return Action::Swallow,
+        };
+        let movement = format!("swipe {direction:?}").to_lowercase();
+        self.report = Some(self.describe(&movement, command));
+        self.phase = phase;
         self.history.clear();
         self.history.push_back((time, 0.0));
-        Action::ScrollBegin
+        action
+    }
+
+    fn remember(&mut self, time: Duration, at: f64) {
+        self.history.push_back((time, at));
+        let is_old = |(t, _): &(Duration, f64)| time.saturating_sub(*t) > VELOCITY_WINDOW;
+        while self.history.front().is_some_and(is_old) {
+            self.history.pop_front();
+        }
     }
 
     /// The gesture that was made, now that all fingers have lifted.
@@ -701,6 +736,26 @@ mod tests {
         assert_eq!(r.motion(0, (400.0, 100.0), ms(5)), Action::Forward);
         assert_eq!(r.up(0, ms(9)), Action::Forward);
         assert_eq!(r.up(1, ms(9)), Action::Forward);
+    }
+
+    #[test]
+    fn the_control_panel_follows_a_finger_from_the_top() {
+        let mut r = recognizer();
+        // Without one, the app gets the finger.
+        assert_eq!(r.down(0, (300.0, 3.0), ms(0)), Action::Forward);
+        r.up(0, ms(5));
+        r.set_has_panel(true);
+        assert_eq!(r.down(0, (300.0, 3.0), ms(100)), Action::Hold);
+        let began = r.motion(0, (300.0, 23.0), ms(110));
+        assert_eq!(began, Action::PullBegin(300.0));
+        let moved = r.motion(0, (310.0, 123.0), ms(120));
+        assert_eq!(moved, Action::PullUpdate(100.0));
+        assert!(matches!(r.up(0, ms(125)), Action::PullEnd(v) if v > 0.0));
+        // Taps and other swipes are still for the app.
+        r.down(0, (300.0, 3.0), ms(1000));
+        assert_eq!(r.up(0, ms(1050)), Action::ReleaseTap);
+        r.down(0, (300.0, 3.0), ms(2000));
+        assert_eq!(r.motion(0, (400.0, 8.0), ms(2010)), Action::Release);
     }
 
     #[test]

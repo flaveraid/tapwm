@@ -12,11 +12,14 @@ use tapdraw::{
 };
 
 use crate::{
+    clock::Now,
     config::{Color, Colors, Config, Icons},
     map::{self, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     sheet::{Action, Row, Sheet, LINE, PADDING},
-    tray::Mark,
+    tray::{Icon, Item, Mark},
 };
+
+mod panel;
 
 /// Sizes in logical pixels.
 const ICON: f64 = 16.0;
@@ -39,6 +42,13 @@ const HOVER: (f64, f64) = (256.0, 160.0);
 const HOVER_GAP: f64 = 8.0;
 /// How much lighter a piece gets under the mouse.
 const HIGHLIGHT: f64 = 0.1;
+
+/// The clock: space at both ends, and the size of the battery.
+const CLOCK_ENDS: f64 = 14.0;
+const BATTERY: (f64, f64) = (20.0, 11.0);
+/// A battery with less than this gets another color.
+const LOW: u32 = 15;
+const BOLT: &str = "M13 3L6 13h5l-1 8 8-11h-6z";
 
 /// Menus: how wide they can be, and what a row needs beside its name.
 const SHEET: (f64, f64) = (190.0, 330.0);
@@ -117,6 +127,7 @@ pub struct Scene<'a> {
     /// The piece under the mouse.
     pub pointed: Option<usize>,
     pub hover: Option<Hover>,
+    pub now: Option<&'a Now>,
 }
 
 /// A name as a picture.
@@ -129,6 +140,10 @@ struct Label {
 
 type LabelKey = (String, Color, u32);
 
+/// Size in logical pixels, and weight.
+type Style = (u32, u32);
+const NORMAL: Style = (TEXT, WEIGHT);
+
 /// Icons and names, which are painted once and then kept. Shared by all screens.
 pub struct Labels {
     painter: Option<Painter>,
@@ -137,6 +152,11 @@ pub struct Labels {
     icon_theme: String,
     app_names: HashMap<String, String>,
     names: HashMap<LabelKey, Option<Label>>,
+    /// Text that does not stay for long.
+    texts: HashMap<(LabelKey, Style), Option<Label>>,
+    symbols: HashMap<(&'static str, u32, Color), Option<Pixmap>>,
+    /// Icons from the tray, by size.
+    others: HashMap<(Icon, u32), Option<Pixmap>>,
     /// Longest names that fit, by name and room.
     cut: HashMap<(String, i32), Option<String>>,
     /// By app, size and whether it is the active one.
@@ -198,6 +218,9 @@ impl Labels {
             icon_theme: config.icon_theme.clone(),
             app_names: HashMap::new(),
             names: HashMap::new(),
+            texts: HashMap::new(),
+            symbols: HashMap::new(),
+            others: HashMap::new(),
             cut: HashMap::new(),
             pictures: HashMap::new(),
         }
@@ -211,6 +234,109 @@ impl Labels {
     /// Give the memory for fonts back until there is something new to paint.
     pub fn rest(&mut self) {
         self.painter = None;
+        self.texts.clear();
+        self.symbols.clear();
+        self.others.clear();
+    }
+
+    /// Text in any size, which is kept until `rest`.
+    fn text(&mut self, text: &str, style: Style, color: Color, scale: u32) -> Option<Label> {
+        let key = ((text.to_string(), color, scale), style);
+        if let Some(label) = self.texts.get(&key) {
+            return label.clone();
+        }
+        let label = self.paint_name(text, style, color, scale);
+        self.texts.insert(key, label.clone());
+        label
+    }
+
+    /// The same, but cut if it is wider than `room`.
+    fn text_within(
+        &mut self,
+        text: &str,
+        style: Style,
+        color: Color,
+        (room, scale): (f64, u32),
+    ) -> Option<Label> {
+        let whole = self.text(text, style, color, scale)?;
+        if whole.width <= room {
+            return Some(whole);
+        }
+        let font = Font {
+            size: style.0,
+            weight: style.1,
+            color,
+        };
+        let short = self.shorten(text, font, room)?;
+        self.text(&short, style, color, scale)
+    }
+
+    /// One of the drawings in `symbols`.
+    fn symbol(
+        &mut self,
+        path: &'static str,
+        size: f64,
+        color: Color,
+        scale: u32,
+    ) -> Option<Pixmap> {
+        let size = (size * f64::from(scale)).round() as u32;
+        let new = || {
+            let mut symbol = tapdraw::symbol(path, size, color);
+            symbol.iter_mut().for_each(swap);
+            symbol
+        };
+        let known = self.symbols.entry((path, size, color));
+        known.or_insert_with(new).clone()
+    }
+
+    /// The icon of an app in the tray.
+    fn tray_icon(&mut self, item: &Item, size: f64, scale: u32) -> Option<Pixmap> {
+        let owner = &item.owner;
+        let names = [owner.sandbox.as_deref(), owner.program.as_deref()];
+        let app = names.into_iter().flatten().next().unwrap_or(&owner.id);
+        self.loose_icon(&item.icon, size, scale)
+            .or_else(|| self.icon(app, size, scale, false))
+    }
+
+    fn loose_icon(&mut self, icon: &Icon, size: f64, scale: u32) -> Option<Pixmap> {
+        let size = (size * f64::from(scale)).round() as u32;
+        let key = (icon.clone(), size);
+        if let Some(known) = self.others.get(&key) {
+            return known.clone();
+        }
+        let theme = self.icon_theme.clone();
+        let named = (!icon.name.is_empty())
+            .then(|| {
+                self.painter()
+                    .other_icon(&icon.name, &icon.theme_path, &theme, size)
+            })
+            .flatten();
+        let mut painted = named.or_else(|| {
+            let picture = icon.picture.as_ref()?;
+            tapdraw::picture((picture.width, picture.height), &picture.pixels, size)
+        });
+        if let Some(painted) = &mut painted {
+            if self.icons == Icons::Themed {
+                tint(painted, self.colors.piece, self.colors.text);
+            }
+            swap(painted);
+        }
+        self.others.insert(key, painted.clone());
+        painted
+    }
+
+    /// The width of the clock with the battery.
+    pub fn clock_width(&mut self, now: &Now, scale: u32) -> f64 {
+        let color = self.colors.text;
+        let mut width = |text: &str| {
+            let label = self.text(text, NORMAL, color, scale);
+            label.map_or(0.0, |label| label.width)
+        };
+        let time = width(&now.time);
+        let battery = now.battery.map_or(0.0, |battery| {
+            2.0 * BETWEEN + BATTERY.0 + 2.0 + width(&format!("{}%", battery.percent))
+        });
+        (time + battery + 2.0 * CLOCK_ENDS).ceil()
     }
 
     pub fn is_awake(&self) -> bool {
@@ -248,24 +374,30 @@ impl Labels {
         if let Some(label) = self.names.get(&key) {
             return label.clone();
         }
-        let label = self.paint_name(name, color, scale);
+        let label = self.paint_name(name, NORMAL, color, scale);
         self.names.insert(key, label.clone());
         label
     }
 
-    fn paint_name(&mut self, name: &str, color: Color, scale: u32) -> Option<Label> {
+    fn paint_name(
+        &mut self,
+        name: &str,
+        (size, weight): Style,
+        color: Color,
+        scale: u32,
+    ) -> Option<Label> {
         let font = Font {
-            size: TEXT,
-            weight: WEIGHT,
+            size,
+            weight,
             color,
         };
         let text = self.painter().fit(name, font, f64::INFINITY)?;
         let factor = f64::from(scale);
         // Letters can reach a little outside.
         let width = ((text.width + 2.0) * factor).ceil() as u32;
-        let height = f64::from(TEXT) * 1.6;
+        let height = f64::from(size) * 1.6;
         let mut picture = Pixmap::new(width, (height * factor).ceil() as u32)?;
-        let line = height / 2.0 + f64::from(TEXT) * 0.35;
+        let line = height / 2.0 + f64::from(size) * 0.35;
         text.draw(&mut picture.as_mut(), 1.0, line, factor);
         swap(&mut picture);
         Some(Label {
@@ -503,6 +635,9 @@ impl Canvas {
                 }
                 None => self.empty(labels, piece, look, lit),
             }
+        }
+        if let (Some(now), Some(place)) = (scene.now, map::clock(look)) {
+            self.clock(labels, place, now, 1.0 - look.open);
         }
         if look.open > 0.0 {
             let place = map::search(look);
@@ -767,6 +902,92 @@ impl Canvas {
                 self.put(&label.picture, at, None, alpha * shown * shown);
             }
         }
+    }
+
+    fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
+        let colors = labels.colors;
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, place, [CORNERS.0; 4]);
+        self.fill(path.finish(), ink(colors.piece, shown));
+        let middle = place.y + place.h / 2.0;
+        let at = (place.x + CLOCK_ENDS, middle);
+        self.write(labels, (&now.time, NORMAL), at, shown);
+        if now.battery.is_some() {
+            self.battery(labels, (place.right() - CLOCK_ENDS, middle), now, shown);
+        }
+    }
+
+    /// Text that starts here. Returns its width.
+    fn write(
+        &mut self,
+        labels: &mut Labels,
+        (text, style): (&str, Style),
+        (x, y): (f64, f64),
+        shown: f64,
+    ) -> f64 {
+        let label = labels.text(text, style, labels.colors.text, self.scale);
+        label.map_or(0.0, |label| {
+            self.put(&label.picture, (x + label.width / 2.0, y), None, shown);
+            label.width
+        })
+    }
+
+    /// The battery and how full it is, up to `right`.
+    fn battery(&mut self, labels: &mut Labels, (right, y): (f64, f64), now: &Now, shown: f64) {
+        let Some(battery) = now.battery else { return };
+        let colors = labels.colors;
+        let text = format!("{}%", battery.percent);
+        let label = labels.text(&text, NORMAL, colors.text, self.scale);
+        let width = label.as_ref().map_or(0.0, |label| label.width);
+        if let Some(label) = label {
+            let at = (right - width / 2.0, y);
+            self.put(&label.picture, at, None, shown);
+        }
+        let (w, h) = BATTERY;
+        let x = right - width - BETWEEN - 2.0 - w;
+        let outline = Rect {
+            x: x + 0.75,
+            y: y - h / 2.0 + 0.75,
+            w: w - 1.5,
+            h: h - 1.5,
+        };
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, outline, [3.5; 4]);
+        self.stroke(path.finish(), 1.5, ink(colors.text, 0.6 * shown));
+        let level = Rect {
+            x: x + 2.5,
+            y: y - h / 2.0 + 2.5,
+            w: ((w - 5.0) * f64::from(battery.percent) / 100.0).max(1.5),
+            h: h - 5.0,
+        };
+        let knob = Rect {
+            x: x + w + 0.75,
+            y: y - 2.0,
+            w: 1.75,
+            h: 4.0,
+        };
+        let is_low = battery.percent <= LOW && !battery.charging;
+        let color = if is_low { colors.active } else { colors.text };
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, level, [1.5; 4]);
+        add_rounded(&mut path, knob, [0.8; 4]);
+        self.fill(path.finish(), ink(color, shown));
+        if battery.charging {
+            let bolt = labels.symbol(BOLT, 15.0, colors.text, self.scale);
+            if let Some(bolt) = bolt {
+                // On the level it would not show, so it gets an edge.
+                let mut round = PathBuilder::new();
+                round.push_circle((x + w / 2.0) as f32, y as f32, 6.0);
+                self.fill(round.finish(), ink(colors.piece, 0.8 * shown));
+                self.put(&bolt, (x + w / 2.0, y), None, shown);
+            }
+        }
+    }
+
+    /// One pixel for a cover.
+    pub fn shade(&mut self, shade: f64) -> Rows {
+        self.pixels.fill(ink([0; 3], shade));
+        Rows { start: 0, end: 1 }
     }
 
     fn search(&mut self, labels: &mut Labels, place: Rect, shown: f64) {

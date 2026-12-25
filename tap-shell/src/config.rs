@@ -37,6 +37,19 @@ pub enum Icons {
     Color,
 }
 
+/// How to write the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub enum Hours {
+    /// As people do in the region that the system is set to.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "12")]
+    Twelve,
+    #[serde(rename = "24")]
+    TwentyFour,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub start_anywhere: bool,
@@ -44,6 +57,8 @@ pub struct Config {
     pub mode: Mode,
     pub icons: Icons,
     pub icon_theme: String,
+    pub clock: bool,
+    pub hours: Hours,
     pub tray: bool,
     pub colors: Colors,
 }
@@ -56,6 +71,8 @@ struct File {
     mode: Option<Mode>,
     icons: Option<Icons>,
     icon_theme: Option<String>,
+    clock: Option<bool>,
+    hours: Option<Hours>,
     tray: Option<bool>,
     colors: RawColors,
 }
@@ -86,6 +103,8 @@ impl Default for Config {
             mode: Mode::Auto,
             icons: Icons::Themed,
             icon_theme: String::new(),
+            clock: true,
+            hours: Hours::Auto,
             tray: true,
             colors: Colors {
                 piece: black,
@@ -115,6 +134,8 @@ impl Config {
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
         self.mode = file.mode.unwrap_or(self.mode);
         self.icons = file.icons.unwrap_or(self.icons);
+        self.clock = file.clock.unwrap_or(self.clock);
+        self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;

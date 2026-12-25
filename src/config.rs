@@ -66,6 +66,7 @@ impl Command {
             Self::Float => "float",
             Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
+            Self::ControlPanel => "control-panel",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
             Self::Mirror => "mirror",
@@ -105,6 +106,8 @@ pub enum Command {
     PictureInPicture,
     /// Show all windows at once, or go back.
     Overview,
+    /// Show or hide the panel of tap-shell. It can follow a finger that comes down.
+    ControlPanel,
     /// Use the other screen.
     NextMonitor,
     /// Take the window there.
@@ -146,6 +149,9 @@ pub struct Gestures {
     bindings: Vec<Binding>,
     regions: Vec<Region>,
     edge_size: f64,
+    /// Something shows a control panel. Without that, gestures for it do not count, so that
+    /// nothing is kept from apps.
+    pub has_panel: bool,
 }
 
 impl Gestures {
@@ -183,7 +189,7 @@ impl Gestures {
         };
         self.bindings
             .iter()
-            .filter(|b| b.fingers == fingers && b.trigger == trigger)
+            .filter(|b| b.fingers == fingers && b.trigger == trigger && self.is_on(b))
             .filter(|b| b.place == Place::Anywhere || places.contains(&b.place))
             .min_by_key(|b| rank(&b.place))
             .map(|b| &b.command)
@@ -194,7 +200,12 @@ impl Gestures {
     pub fn may_start(&self, fingers: usize, places: &[Place]) -> bool {
         self.bindings
             .iter()
+            .filter(|b| self.is_on(b))
             .any(|b| (fingers..=2).contains(&b.fingers) && places.contains(&b.place))
+    }
+
+    fn is_on(&self, binding: &Binding) -> bool {
+        self.has_panel || binding.command != Command::ControlPanel
     }
 }
 
@@ -379,6 +390,7 @@ enum ActionName {
     Float,
     PictureInPicture,
     Overview,
+    ControlPanel,
     NextMonitor,
     MoveToMonitor,
     Mirror,
@@ -618,6 +630,7 @@ impl RawGesture {
                 ActionName::Float => Some(Command::Float),
                 ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
+                ActionName::ControlPanel => Some(Command::ControlPanel),
                 ActionName::NextMonitor => Some(Command::NextMonitor),
                 ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
                 ActionName::Mirror => Some(Command::Mirror),

@@ -49,6 +49,7 @@ pub struct Strip {
     pub page_width: f64,
     pub height: f64,
     pub keyboard: bool,
+    pub rotation_locked: bool,
     /// In pages.
     pub position: f64,
 }
@@ -103,6 +104,8 @@ pub struct Look {
     pub open: f64,
     /// How far from the middle it is.
     pub shift: f64,
+    /// Width of the clock in the corner, or 0 without one.
+    pub clock: f64,
 }
 
 /// The piece for a window, or for the empty screen at the end.
@@ -128,7 +131,12 @@ fn mix(a: f64, b: f64, part: f64) -> f64 {
 pub fn frame(look: &Look) -> Rect {
     let most = (look.width - 2.0 * SIDE).max(1.0);
     let (rest, grown) = if look.desktop {
-        let same = (most.min(1100.0), 34.0, 5.0);
+        let beside = if look.clock > 0.0 {
+            look.clock + GAP
+        } else {
+            0.0
+        };
+        let same = ((most - beside).clamp(1.0, 1100.0), 34.0, 5.0);
         (same, same)
     } else {
         (
@@ -142,12 +150,28 @@ pub fn frame(look: &Look) -> Rect {
     let h = part(rest.1, grown.1, open.1);
     let below = part(rest.2, grown.2, open.2);
     let reach = ((most - w) / 2.0).max(0.0);
+    // In the middle, unless the clock is there.
+    let aside = if look.desktop && look.clock > 0.0 {
+        (look.clock + GAP - reach).max(0.0) * (1.0 - look.open)
+    } else {
+        0.0
+    };
     Rect {
-        x: (look.width - w) / 2.0 + look.shift.clamp(-reach, reach),
+        x: (look.width - w) / 2.0 + look.shift.clamp(-reach, reach) - aside,
         y: look.height - below - h,
         w,
         h,
     }
+}
+
+/// The clock and the battery, on the right.
+pub fn clock(look: &Look) -> Option<Rect> {
+    (look.clock > 0.0 && look.open < 1.0).then_some(Rect {
+        x: look.width - SIDE - look.clock,
+        y: look.height - 39.0,
+        w: look.clock,
+        h: 34.0,
+    })
 }
 
 /// How far the bar can go to a finger at `x`.
@@ -402,6 +426,21 @@ pub mod tests {
                 }
                 assert_eq!(pieces[1].glow, pieces[2].glow);
             }
+        }
+    }
+
+    #[test]
+    fn the_clock_gets_a_place_of_its_own() {
+        for width in [800.0, 1368.0, 2560.0] {
+            let look = Look {
+                width,
+                desktop: true,
+                clock: 130.0,
+                ..look()
+            };
+            let clock = clock(&look).unwrap();
+            assert!(frame(&look).right() < clock.x);
+            assert_eq!(clock.right(), width - SIDE);
         }
     }
 

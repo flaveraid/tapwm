@@ -1,25 +1,32 @@
-//! The surfaces for a menu, and invisible ones that catch touches elsewhere.
+//! Shows a menu, for a window or a tray icon without one.
 
 use std::error::Error;
 
 use wayland_client::{
-    protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
+    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
     QueueHandle,
 };
-use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor as Edge, ZwlrLayerSurfaceV1},
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor as Edge,
 };
 
 use crate::{
-    buffers::Buffers,
-    draw::{Canvas, Labels},
+    card::{Card, Cover, Screen},
+    draw::Labels,
     map::SIDE,
     sheet::Sheet,
     view::Part,
     wayland::{Globals, State},
 };
+
+/// The edge that a menu goes by, and how far away from that it begins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    /// Above the space that the bar keeps free.
+    Above(f64),
+    /// Below the upper edge of the screen.
+    Below(f64),
+}
 
 /// Where a menu goes, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,67 +34,14 @@ pub struct Anchor {
     /// Its middle, or its right end.
     pub x: f64,
     pub is_end: bool,
-    /// How far it is above the space that the bar keeps free.
-    pub above: f64,
+    pub side: Side,
     /// It was opened with the mouse, which does not need as much space.
     pub mouse: bool,
 }
 
-/// An invisible surface for touches.
-pub struct Cover {
-    pub surface: WlSurface,
-    layer: ZwlrLayerSurfaceV1,
-    viewport: WpViewport,
-    buffer: WlBuffer,
-}
-
-impl Cover {
-    /// `zone` and `below` are the exclusive zone and the space that it leaves at the bottom.
-    pub fn new(
-        (layer, name, part): (Layer, &str, Part),
-        (output, id): (&WlOutput, u32),
-        (zone, below): (i32, i32),
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<Self, Box<dyn Error>> {
-        let (_, buffer) = globals.new_buffer((1, 1), qh, id)?;
-        let surface = globals.compositor.create_surface(qh, ());
-        let shell = &globals.layer_shell;
-        let name = name.to_string();
-        let layer = shell.get_layer_surface(&surface, Some(output), layer, name, qh, (id, part));
-        layer.set_anchor(Edge::all());
-        layer.set_exclusive_zone(zone);
-        layer.set_margin(0, 0, below, 0);
-        surface.commit();
-        Ok(Self {
-            viewport: globals.viewporter.get_viewport(&surface, qh, ()),
-            surface,
-            layer,
-            buffer,
-        })
-    }
-
-    pub fn configured(&self, serial: u32, width: u32, height: u32) {
-        self.layer.ack_configure(serial);
-        if width > 0 && height > 0 {
-            self.viewport.set_destination(width as i32, height as i32);
-            self.surface.attach(Some(&self.buffer), 0, 0);
-            self.surface.damage_buffer(0, 0, 1, 1);
-            self.surface.commit();
-        }
-    }
-
-    pub fn destroy(&self) {
-        self.viewport.destroy();
-        self.layer.destroy();
-        self.surface.destroy();
-        self.buffer.destroy();
-    }
-}
-
-/// The menu of a window.
 pub struct Popup {
-    pub window: u32,
+    /// `None` for an app without a window.
+    pub window: Option<u32>,
     /// The tray icon that it is from.
     pub key: Option<String>,
     pub sheet: Sheet,
@@ -95,60 +49,46 @@ pub struct Popup {
     /// Of the screen.
     width: f64,
     cover: Cover,
-    surface: WlSurface,
-    layer: ZwlrLayerSurfaceV1,
-    /// What was asked for last, and whether the compositor has agreed to any size.
-    size: Option<(u32, u32)>,
-    configured: bool,
-    canvas: Option<Canvas>,
-    pub buffers: Buffers,
-    pub needs_draw: bool,
-    pub frame_pending: bool,
+    pub card: Card,
+    is_placed: bool,
 }
 
 impl Popup {
     pub fn new(
-        window: u32,
+        window: Option<u32>,
         key: Option<String>,
         sheet: Sheet,
         anchor: Anchor,
-        (output, id, width): (&WlOutput, u32, f64),
+        (screen, width): (Screen, f64),
         globals: &Globals,
         qh: &QueueHandle<State>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Self {
         // Over the bar as well.
         let about = (Layer::Overlay, "tap-shell-menu-cover", Part::MenuCover);
-        let cover = Cover::new(about, (output, id), (-1, 0), globals, qh)?;
-        let surface = globals.compositor.create_surface(qh, ());
-        let layer = globals.layer_shell.get_layer_surface(
-            &surface,
-            Some(output),
-            Layer::Overlay,
-            "tap-shell-menu".into(),
-            qh,
-            (id, Part::Menu),
-        );
-        layer.set_anchor(Edge::Bottom | Edge::Left);
-        Ok(Self {
+        let cover = Cover::new(about, screen, (-1, 0), globals, qh);
+        let about = (Layer::Overlay, "tap-shell-menu", Part::Menu);
+        let edge = match anchor.side {
+            Side::Above(_) => Edge::Bottom,
+            Side::Below(_) => Edge::Top,
+        };
+        let card = Card::new(about, screen, edge | Edge::Left, globals, qh);
+        if edge == Edge::Top {
+            card.layer.set_exclusive_zone(-1);
+        }
+        Self {
             window,
             key,
             sheet,
             anchor,
             width,
             cover,
-            surface,
-            layer,
-            size: None,
-            configured: false,
-            canvas: None,
-            buffers: Buffers::default(),
-            needs_draw: true,
-            frame_pending: false,
-        })
+            card,
+            is_placed: false,
+        }
     }
 
     pub fn part(&self, surface: &WlSurface) -> Option<Part> {
-        if self.surface == *surface {
+        if self.card.surface == *surface {
             Some(Part::Menu)
         } else {
             (self.cover.surface == *surface).then_some(Part::MenuCover)
@@ -157,80 +97,50 @@ impl Popup {
 
     pub fn configured(&mut self, part: Part, serial: u32, width: u32, height: u32) {
         if part == Part::MenuCover {
-            return self.cover.configured(serial, width, height);
+            self.cover.configured(serial, width, height);
+        } else {
+            self.card.configured(serial);
         }
-        self.layer.ack_configure(serial);
-        self.configured = true;
-        self.needs_draw = true;
+    }
+
+    pub fn buffer_released(&mut self, buffer: &WlBuffer) {
+        self.cover.buffers.released(buffer);
+        self.card.buffer_released(buffer);
     }
 
     /// There is something else in it.
     pub fn resized(&mut self) {
-        self.canvas = None;
-        self.size = None;
-        self.needs_draw = true;
+        self.is_placed = false;
+        self.card.needs_draw = true;
     }
 
     pub fn draw(
         &mut self,
         labels: &mut Labels,
         scale: u32,
-        id: u32,
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
-        if !self.needs_draw || self.frame_pending {
-            return Ok(());
+        self.cover.draw(globals, qh)?;
+        if !self.is_placed {
+            self.is_placed = true;
+            let width = labels.sheet_width(&self.sheet, scale);
+            let most = (self.width - width - SIDE).max(SIDE);
+            let share = if self.anchor.is_end { 1.0 } else { 0.5 };
+            let left = (self.anchor.x - width * share).clamp(SIDE, most);
+            let margins = match self.anchor.side {
+                Side::Above(bottom) => [0, 0, bottom as i32, left as i32],
+                Side::Below(top) => [top as i32, 0, 0, left as i32],
+            };
+            self.card.place((width, self.sheet.height()), margins);
         }
-        let size = match self.size {
-            Some(size) => size,
-            None => {
-                let width = labels.sheet_width(&self.sheet, scale);
-                let size = (width as u32, self.sheet.height().ceil() as u32);
-                let most = (self.width - width - SIDE).max(SIDE);
-                let share = if self.anchor.is_end { 1.0 } else { 0.5 };
-                let left = (self.anchor.x - width * share).clamp(SIDE, most);
-                self.layer.set_size(size.0, size.1);
-                self.layer
-                    .set_margin(0, 0, self.anchor.above as i32, left as i32);
-                self.size = Some(size);
-                size
-            }
-        };
-        if !self.configured {
-            // It has to agree before there can be a picture.
-            self.needs_draw = false;
-            self.surface.commit();
-            return Ok(());
-        }
-        if self.canvas.is_none() {
-            self.canvas = Canvas::new(size.0.into(), size.1.into(), scale);
-        }
-        let Some(canvas) = &mut self.canvas else {
-            return Ok(());
-        };
-        let Some(index) = self.buffers.free(canvas.size(), id, globals, qh)? else {
-            // Try again when the compositor returns one.
-            return Ok(());
-        };
-        self.needs_draw = false;
-        let changed = canvas.sheet(labels, &self.sheet);
-        let buffer = self.buffers.write(index, canvas, changed)?;
-        let (width, height) = canvas.size();
-        self.surface.set_buffer_scale(scale as i32);
-        self.surface.attach(Some(&buffer), 0, 0);
-        self.surface
-            .damage_buffer(0, 0, width as i32, height as i32);
-        self.surface.frame(qh, (id, Part::Menu));
-        self.surface.commit();
-        self.frame_pending = true;
-        Ok(())
+        let sheet = &self.sheet;
+        let paint = |canvas: &mut crate::draw::Canvas| canvas.sheet(labels, sheet);
+        self.card.draw(scale, globals, qh, paint)
     }
 
     pub fn destroy(&self) {
         self.cover.destroy();
-        self.layer.destroy();
-        self.surface.destroy();
-        self.buffers.destroy();
+        self.card.destroy();
     }
 }

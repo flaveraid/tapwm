@@ -13,11 +13,13 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     buffers::Buffers,
+    card::Cover,
+    clock::Now,
     config::{Config, Mode},
     draw::{self, Canvas, Hover, Labels},
     map::{self, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
-    popup::{Anchor, Cover, Popup},
+    popup::{Anchor, Popup, Side},
     protocol::tapwm_bar_v1::{Command as Request, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
@@ -54,9 +56,11 @@ pub enum Part {
     Menu,
     /// Everywhere else while there is a menu.
     MenuCover,
+    Panel,
+    PanelCover,
 }
 
-/// What the bar needs from the tray.
+/// What the bar needs from the tray and the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// The menu of a window, to show at this place.
@@ -67,6 +71,8 @@ pub enum Ask {
     Prepare(String, i32),
     /// The menu is closed.
     Closed,
+    /// Open the control panel.
+    Panel,
 }
 
 pub struct View {
@@ -104,6 +110,11 @@ pub struct View {
     hover: Option<u32>,
     hover_x: Spring,
     wheel: Duration,
+
+    now: Option<Now>,
+    clock_width: f64,
+    /// A finger on the clock.
+    on_clock: Option<i32>,
 
     pub popup: Option<Popup>,
     pub asks: Vec<Ask>,
@@ -161,6 +172,9 @@ impl View {
             hover: None,
             hover_x: Spring::default(),
             wheel: Duration::ZERO,
+            now: None,
+            clock_width: 0.0,
+            on_clock: None,
             popup: None,
             asks: Vec::new(),
             canvas: None,
@@ -212,7 +226,7 @@ impl View {
     // ---- What tapwm says ----
 
     pub fn configured(&mut self, part: Part, serial: u32, width: u32, height: u32) {
-        match (part, &self.cover) {
+        match (part, &mut self.cover) {
             (Part::Bar, _) => {
                 self.layer.ack_configure(serial);
                 let width = Some(f64::from(width.max(1)));
@@ -248,7 +262,7 @@ impl View {
         let is_there = |id: &u32| self.strip.windows.iter().any(|w| w.id == *id);
         self.hover = self.hover.filter(is_there);
         self.pointed = self.pointed.filter(is_there);
-        let is_gone = |popup: &Popup| !is_there(&popup.window);
+        let is_gone = |popup: &Popup| popup.window.is_some_and(|window| !is_there(&window));
         if self.popup.as_ref().is_some_and(is_gone) {
             self.close_popup();
         }
@@ -263,15 +277,18 @@ impl View {
     pub fn frame_done(&mut self, part: Part) {
         match (part, &mut self.popup) {
             (Part::Bar, _) => self.frame_pending = false,
-            (Part::Menu, Some(popup)) => popup.frame_pending = false,
+            (Part::Menu, Some(popup)) => popup.card.frame_done(),
             _ => {}
         }
     }
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
         self.buffers.released(buffer);
+        if let Some(cover) = &mut self.cover {
+            cover.buffers.released(buffer);
+        }
         if let Some(popup) = &mut self.popup {
-            popup.buffers.released(buffer);
+            popup.buffer_released(buffer);
         }
     }
 
@@ -309,7 +326,7 @@ impl View {
             },
             // The button is at that end of the preview.
             is_end: !mouse,
-            above: look.height - RESERVED - bottom,
+            side: Side::Above(look.height - RESERVED - bottom),
             mouse,
         })
     }
@@ -326,20 +343,30 @@ impl View {
     /// `key` is for the tray icon that the entries are from.
     pub fn open_popup(
         &mut self,
-        (window, anchor): (u32, Anchor),
+        (window, anchor): (Option<u32>, Anchor),
         key: Option<String>,
         entries: Vec<Entry>,
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
         self.close_popup();
-        if !self.strip.windows.iter().any(|w| w.id == window) {
+        let is_there = |window| self.strip.windows.iter().any(|w| w.id == window);
+        if !window.is_none_or(is_there) {
             return Ok(());
         }
-        let room = self.strip.height - anchor.above - MENU_GAP;
-        let sheet = Sheet::new(entries, anchor.mouse, room.max(MENU_LEAST));
-        let screen = (&self.output, self.id, self.width.unwrap_or(1.0));
-        self.popup = Some(Popup::new(window, key, sheet, anchor, screen, globals, qh)?);
+        let room = match anchor.side {
+            Side::Above(bottom) => self.strip.height - bottom,
+            Side::Below(top) => self.screen().1 - top,
+        };
+        let sheet = Sheet::new(
+            entries,
+            window.is_some(),
+            anchor.mouse,
+            (room - MENU_GAP).max(MENU_LEAST),
+        );
+        let screen = ((&self.output, self.id), self.screen().0);
+        let popup = Popup::new(window, key, sheet, anchor, screen, globals, qh);
+        self.popup = Some(popup);
         Ok(())
     }
 
@@ -356,7 +383,7 @@ impl View {
         };
         let (window, key) = (popup.window, popup.key.clone());
         match act {
-            sheet::Act::Redraw => popup.needs_draw = true,
+            sheet::Act::Redraw => popup.card.needs_draw = true,
             sheet::Act::Changed => popup.resized(),
             sheet::Act::Prepare(entry) => {
                 popup.resized();
@@ -367,7 +394,9 @@ impl View {
                 self.leave_popup();
             }
             sheet::Act::CloseWindow => {
-                self.bar.close_window(window);
+                if let Some(window) = window {
+                    self.bar.close_window(window);
+                }
                 self.leave_popup();
             }
         }
@@ -383,17 +412,41 @@ impl View {
 
     // ---- The state of the bar ----
 
+    /// The size of the screen, except for what other bars reserve.
+    pub fn screen(&self) -> (f64, f64) {
+        (self.width.unwrap_or(1.0), self.strip.height + RESERVED)
+    }
+
+    pub fn toggle_rotation_lock(&self) {
+        self.bar.run(Request::RotationLock);
+    }
+
+    /// Whether there are names on the bar.
+    pub fn is_desktop(&self, config: &Config) -> bool {
+        match config.mode {
+            Mode::Auto => self.strip.keyboard,
+            mode => mode == Mode::Desktop,
+        }
+    }
+
+    /// What the clock shows. `None` hides it.
+    pub fn set_now(&mut self, now: Option<Now>) {
+        if self.now != now {
+            self.now = now;
+            self.restyle();
+        }
+    }
+
     fn look(&self, config: &Config) -> Look {
+        let is_desktop = self.is_desktop(config);
         Look {
             width: self.width.unwrap_or(1.0),
             height: self.height,
-            desktop: match config.mode {
-                Mode::Auto => self.strip.keyboard,
-                mode => mode == Mode::Desktop,
-            },
+            desktop: is_desktop,
             grown: self.grown.now,
             open: self.opened.now,
             shift: self.shift.now,
+            clock: if is_desktop { self.clock_width } else { 0.0 },
         }
     }
 
@@ -499,6 +552,10 @@ impl View {
     ) {
         self.ticked = self.ticked.max(now);
         match part {
+            Part::Bar if self.is_on_clock(pos, config) => {
+                self.on_clock = Some(id);
+                self.hover = None;
+            }
             Part::Bar => {
                 self.touched(config, |touch, scene| touch.down(id, pos, at, now, scene));
             }
@@ -514,6 +571,7 @@ impl View {
                 self.sheet_act(act);
             }
             Part::MenuCover => self.close_popup(),
+            Part::Panel | Part::PanelCover => {}
         }
     }
 
@@ -527,6 +585,7 @@ impl View {
         config: &Config,
     ) {
         match part {
+            Part::Bar if self.on_clock == Some(id) => {}
             Part::Bar => {
                 self.touched(config, |touch, scene| touch.motion(id, pos, at, now, scene));
             }
@@ -541,13 +600,16 @@ impl View {
                     .and_then(|popup| popup.sheet.motion(id, pos.1));
                 self.sheet_act(act);
             }
-            Part::MenuCover => {}
+            Part::MenuCover | Part::Panel | Part::PanelCover => {}
         }
     }
 
     pub fn up(&mut self, part: Part, id: i32, at: f64, now: Duration, config: &Config) {
         self.ticked = self.ticked.max(now);
         match part {
+            Part::Bar if self.on_clock.take_if(|on| *on == id).is_some() => {
+                self.asks.push(Ask::Panel);
+            }
             Part::Bar => self.touched(config, |touch, scene| touch.up(id, at, scene)),
             Part::Cover => {
                 let acts = self.drag.up(id, at);
@@ -557,16 +619,22 @@ impl View {
                 let act = self.popup.as_mut().and_then(|popup| popup.sheet.up(id));
                 self.sheet_act(act);
             }
-            Part::MenuCover => {}
+            Part::MenuCover | Part::Panel | Part::PanelCover => {}
         }
     }
 
     pub fn cancel(&mut self, config: &Config) {
+        self.on_clock = None;
         self.touched(config, |touch, scene| touch.cancel(scene));
         let acts = self.drag.cancel();
         self.dragged(acts, config);
         let act = self.popup.as_mut().and_then(|popup| popup.sheet.cancel());
         self.sheet_act(act);
+    }
+
+    fn is_on_clock(&self, pos: (f64, f64), config: &Config) -> bool {
+        let place = map::clock(&self.look(config));
+        place.is_some_and(|place| !self.open && place.contains(pos))
     }
 
     /// A finger moved the windows themselves.
@@ -808,7 +876,10 @@ impl View {
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
         if let Some(popup) = &mut self.popup {
-            popup.draw(labels, self.scale, self.id, globals, qh)?;
+            popup.draw(labels, self.scale, globals, qh)?;
+        }
+        if let Some(cover) = &mut self.cover {
+            cover.draw(globals, qh)?;
         }
         let Some(width) = self.width else {
             return Ok(());
@@ -824,6 +895,8 @@ impl View {
         self.tick(now);
         if self.needs.is_none() {
             self.needs = Some(labels.needs(&self.strip, self.scale));
+            let width = |now| labels.clock_width(now, self.scale);
+            self.clock_width = self.now.as_ref().map_or(0.0, width);
         }
         let height = self.wanted_height();
         if self.height != height || self.canvas.is_none() {
@@ -857,6 +930,7 @@ impl View {
             look,
             pointed,
             hover,
+            now: self.now.as_ref(),
         };
         let Some(canvas) = &mut self.canvas else {
             return Ok(());
@@ -880,7 +954,7 @@ impl View {
         self.surface.commit();
         self.frame_pending = true;
         if self.open && self.cover.is_none() {
-            self.cover = Some(self.new_cover(globals, qh)?);
+            self.cover = Some(self.new_cover(globals, qh));
         }
         Ok(())
     }
@@ -944,11 +1018,7 @@ impl View {
         self.region = region;
     }
 
-    fn new_cover(
-        &self,
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<Cover, Box<dyn Error>> {
+    fn new_cover(&self, globals: &Globals, qh: &QueueHandle<State>) -> Cover {
         // Above the bar, which has the rest of that height.
         let below = (TALL - RESERVED) as i32;
         let about = (Layer::Top, "tap-shell-cover", Part::Cover);

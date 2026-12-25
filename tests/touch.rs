@@ -5421,11 +5421,27 @@ struct Bar {
 impl Bar {
     fn start(rig: &mut Rig, settings: &str) -> Self {
         // There can be a real tray where this runs.
-        Self::with_tray(rig, &format!("tray = false\n{settings}"), None)
+        let sources = Self::sources(None);
+        Self::with_sources(rig, &format!("tray = false\n{settings}"), sources)
     }
 
     fn with_tray(rig: &mut Rig, settings: &str, bus: Option<&pretend::Bus>) -> Self {
-        let bus = bus.map(|bus| bus.address.clone());
+        Self::with_sources(rig, settings, Self::sources(bus))
+    }
+
+    /// Nothing of the computer that this runs on.
+    fn sources(bus: Option<&pretend::Bus>) -> tap_shell::Sources {
+        let address = bus.map(|bus| bus.address.clone());
+        tap_shell::Sources {
+            session_bus: address.clone(),
+            system_bus: address.or(Some("unix:path=/nowhere".into())),
+            backlights: "/nowhere".into(),
+            batteries: "/nowhere".into(),
+            mixer: "/nowhere".into(),
+        }
+    }
+
+    fn with_sources(rig: &mut Rig, settings: &str, sources: tap_shell::Sources) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, settings).unwrap();
@@ -5434,7 +5450,7 @@ impl Bar {
         let thread = std::thread::spawn(move || {
             let connection = Connection::from_socket(own).unwrap();
             // It ends when the connection does.
-            let _ = tap_shell::run(&connection, Some(&path), bus.as_deref());
+            let _ = tap_shell::run(&connection, Some(&path), sources);
         });
         rig.until("room for the bar", |rig| {
             rig.app.usable.size.h == rig.app.output_size().h - 44
@@ -5783,6 +5799,131 @@ fn previews_have_a_button_for_the_menu() {
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("large windows", |rig| rig.app.shrunk().is_none());
     assert!(!red.events().contains(&"close".to_string()));
+}
+
+/// The colors of the bar's right end, where the clock is.
+fn clock(rig: &mut Rig) -> Vec<u32> {
+    let row = rig.row_at(ON_BAR as i32);
+    row[WIDTH as usize - 80..].to_vec()
+}
+
+#[test]
+fn the_control_panel_comes_down_with_a_finger() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::Radio::start(&bus);
+    let app = pretend::App::start(&bus);
+    let dir = tempfile::tempdir().unwrap();
+    let light = dir.path().join("panel");
+    std::fs::create_dir(&light).unwrap();
+    std::fs::write(light.join("max_brightness"), "100").unwrap();
+    std::fs::write(light.join("brightness"), "25").unwrap();
+    let mut rig = Rig::new(1);
+    let sources = tap_shell::Sources {
+        backlights: dir.path().into(),
+        ..Bar::sources(Some(&bus))
+    };
+    let _bar = Bar::with_sources(&mut rig, "", sources);
+    app.sign_up();
+    let bare = rig.pixels();
+    // Rows with something of the panel on them. Everything beside it is darker.
+    let height = |rig: &mut Rig| {
+        let pixels = rig.pixels();
+        let is_light = |y: &i32| pixels[(y * WIDTH + 300) as usize] > BACKGROUND;
+        (0..HEIGHT - 44).filter(is_light).count()
+    };
+
+    // It stays with the finger, and goes back up without a push.
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 112.0));
+    rig.until("part of it", |rig| (80..105).contains(&height(rig)));
+    rig.wait(Duration::from_millis(200));
+    assert!((80..105).contains(&height(&mut rig)));
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+
+    let open = |rig: &mut Rig| {
+        rig.down(0, 300.0, 2.0);
+        rig.slide((300.0, 2.0), (300.0, 200.0));
+        rig.up(0);
+        rig.until("all of it", |rig| height(rig) > 330);
+        rig.wait(Duration::from_millis(300));
+    };
+    open(&mut rig);
+    rig.tap((200.0, 168.0));
+    rig.until("Wi-Fi", |_| *radio.wifi.lock().unwrap());
+    rig.tap((400.0, 168.0));
+    rig.until("Bluetooth", |_| *radio.bluetooth.lock().unwrap());
+    rig.tap((200.0, 168.0));
+    rig.until("no Wi-Fi", |_| !*radio.wifi.lock().unwrap());
+    let brightness = || std::fs::read_to_string(light.join("brightness")).unwrap();
+    rig.down(0, 150.0, 104.0);
+    rig.slide((150.0, 104.0), (490.0, 104.0));
+    rig.until("a bright screen", |_| brightness() == "100");
+    rig.slide((490.0, 104.0), (300.0, 104.0));
+    rig.up(0);
+    rig.until("half of that", |_| brightness() == "25");
+    rig.tap((300.0, 238.0));
+    rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
+
+    // Its app has no window, so this is the place for its icon.
+    let icon = (146.0, 340.0);
+    rig.down(0, icon.0, icon.1);
+    rig.wait(Duration::from_millis(800));
+    rig.up(0);
+    // There is more room for the menu above it.
+    rig.wait(Duration::from_millis(300));
+    rig.tap((icon.0, 312.0 - 6.0 - 8.0 - 23.0));
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    open(&mut rig);
+    rig.tap(icon);
+    rig.until("the app", |_| app.events().last().unwrap() == "activate");
+    rig.until("nothing", |rig| rig.pixels() == bare);
+
+    // A push up closes it, and so does a tap beside it.
+    open(&mut rig);
+    rig.down(0, 300.0, 168.0);
+    rig.slide((300.0, 168.0), (300.0, 40.0));
+    rig.up(0);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    open(&mut rig);
+    rig.tap((20.0, 200.0));
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_clock_opens_the_control_panel() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nhours = '24'");
+    rig.until("the clock", |rig| {
+        clock(rig).iter().any(|color| *color != BACKGROUND)
+    });
+    rig.wait(Duration::from_millis(200));
+    rig.mouse_to(300.0, 100.0);
+    rig.wait(Duration::from_millis(50));
+    let bare = rig.pixels();
+    let at_clock = (WIDTH as f64 - 30.0, ON_BAR);
+    let click = |rig: &mut Rig| {
+        rig.mouse_to(at_clock.0, at_clock.1);
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.mouse_to(300.0, 100.0);
+    };
+    let is_open = |rig: &mut Rig| rig.color_at(WIDTH - 100, 300) != BACKGROUND;
+    for _ in 0..2 {
+        click(&mut rig);
+        rig.until("the panel", is_open);
+        // It is over the rest, so this is a click beside it.
+        rig.wait(Duration::from_millis(100));
+        click(&mut rig);
+        rig.until("no panel", |rig| rig.pixels() == bare);
+    }
+    rig.command(Command::ControlPanel);
+    rig.until("the panel", is_open);
+    rig.command(Command::ControlPanel);
+    rig.until("no panel", |rig| rig.pixels() == bare);
 }
 
 #[test]

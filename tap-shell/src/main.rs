@@ -1,6 +1,6 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use tap_shell::config;
+use tap_shell::{config, Sources};
 use wayland_client::Connection;
 
 const HELP: &str = "\
@@ -46,7 +46,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Option<Pa
 fn run(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let path = path.or_else(config::default_path);
     let connection = Connection::connect_to_env()?;
-    tap_shell::run(&connection, path.as_deref(), None)
+    tap_shell::run(&connection, path.as_deref(), Sources::default())
 }
 
 fn main() -> ExitCode {

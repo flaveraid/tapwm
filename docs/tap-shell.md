@@ -1,7 +1,7 @@
 # tap-shell
 
-tap-shell is going to be a desktop shell made for touch, to go with tapwm. So far it is one thing: a
-gesture bar at the bottom of the screen. It is a program of its own, and you do not need it to use
+tap-shell is going to be a desktop shell made for touch, to go with tapwm. So far it is a gesture bar
+at the bottom of the screen and a control panel that comes down from the top. It is a program of its own, and you do not need it to use
 tapwm.
 
 The bar is a map of the strip. There is a piece with an icon for each window, a wider one for the
@@ -68,16 +68,42 @@ only the active one has its name. Rest the mouse on a piece for a preview. Click
 window, or its cross to close the window. The mouse wheel moves from window to window.
 The right button opens a menu to close the window, along with the [menu of its app](#tray-icons).
 
+The time and the battery are at the end of the bar then. A click on them opens the panel. `clock` and
+`hours` in the settings change or hide them.
+
+## The panel
+
+Swipe down from the top edge with one finger. The panel comes down where your finger is and follows
+it. Push it back up, or tap beside it, to close it. With a keyboard, click on the clock or press
+Super+C.
+
+It has the time, the date and the battery, and what your computer has of these:
+
+| | Needs |
+|---|---|
+| Brightness of the screen | A login through logind or elogind, or the right to write to the files in `/sys/class/backlight` |
+| Volume | PipeWire, with `wpctl` from WirePlumber |
+| Wi-Fi on or off | NetworkManager |
+| Bluetooth on or off | BlueZ |
+| Rotation lock | Nothing. It only shows without a keyboard |
+
+What is missing on your computer does not show. The panel does not choose a Wi-Fi network or pair
+devices. Use the settings app of your choice for that.
+
+Apps with a tray icon but no window are at the bottom, under "Running in the background". Tap one to
+open it, or hold it for its menu.
+
+This has been tested with pretend hardware and services only, not with a real screen, sound or radio.
+
 ## Tray icons
 
 Apps like chat programs put an icon in the tray, with a menu. In tap-shell, that menu is on the
-windows of the app instead, so that there is no second icon to look for. A dot on the piece of a window
+windows of the app instead, so that there is no second icon to look for. Apps without a window are in
+the [panel](#the-panel). A dot on the piece of a window
 means that its app wants you to look at it.
 
 This has limits so far:
 
-- Apps that run without a window have no place yet. They will get one in the panel to pull down from the
-  top. Until then, use the tray of your [desktop shell](desktop-shells.md).
 - Few apps ask for the dot. Many only change the picture of their icon, which does not show.
 - An app says nothing about which windows go with its icon. tap-shell goes by the process and by names,
   and that will not always work.
@@ -116,5 +142,4 @@ does not run at all. This has not been measured on a tablet.
 
 ## What is missing
 
-A clock and battery, a panel to pull down from the top, a place for apps that run without a window,
-notifications, and a launcher of its own.
+Notifications, and a launcher of its own.

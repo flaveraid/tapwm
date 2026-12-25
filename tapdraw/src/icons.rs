@@ -313,6 +313,31 @@ impl Library {
         })
     }
 
+    /// The same for an icon that does not belong to an app. `dir` can have it as well.
+    pub fn other_icon(
+        &self,
+        name: &str,
+        dir: &str,
+        theme: &str,
+        size: u32,
+    ) -> Option<(Vec<u8>, bool)> {
+        let is_svg = |path: &Path| path.extension().is_some_and(|e| e == "svg");
+        if name.starts_with('/') {
+            let path = Path::new(name);
+            return Some((read(path)?, is_svg(path)));
+        }
+        if !is_plain(name) {
+            return None;
+        }
+        let own = Some(Path::new(dir)).filter(|dir| dir.is_absolute());
+        let own = own.and_then(|dir| {
+            let files = ["svg", "png"].map(|kind| dir.join(format!("{name}.{kind}")));
+            files.into_iter().find(|path| path.is_file())
+        });
+        let path = own.or_else(|| self.find(name, &self.themes(theme), size))?;
+        Some((read(&path)?, is_svg(&path)))
+    }
+
     /// The theme that is set for GTK apps.
     fn gtk_theme(&self) -> Option<String> {
         let settings = self.settings.as_ref()?;

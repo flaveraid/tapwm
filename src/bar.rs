@@ -65,6 +65,8 @@ const ALL_GAP: f64 = 60.0;
 const MOST_ROOM: f64 = 0.6;
 /// More previews than this are not from a bar that means well.
 const MOST_PREVIEWS: usize = 512;
+/// Faster than any finger, and it fits into a message.
+const FASTEST: f64 = 100_000.0;
 
 /// A bar and its surface.
 #[derive(Debug)]
@@ -130,6 +132,7 @@ struct Told {
     page_width: i32,
     height: i32,
     keyboard: bool,
+    rotation_locked: bool,
 }
 
 /// The bar of a screen, if it has one.
@@ -150,6 +153,10 @@ pub struct Bar {
 impl Bar {
     pub fn is_moving(&self) -> bool {
         self.room.is_moving()
+    }
+
+    pub fn is_there(&self) -> bool {
+        self.link.is_some()
     }
 
     /// Whether windows are small, and only pictures.
@@ -271,6 +278,7 @@ impl App {
 
     /// Tell the bar of this screen if anything about the strip changed.
     pub fn update_bar(&mut self) {
+        let rotation_locked = self.bar.is_there() && self.is_rotation_locked();
         let Some(link) = &self.bar.link else { return };
         if !link.bar.is_alive() || !link.surface.is_alive() {
             self.let_go_of_bar();
@@ -296,6 +304,7 @@ impl App {
             page_width: self.usable.size.w + self.config.separator_width,
             height: self.usable.size.h,
             keyboard: self.keyboards.is_attached(),
+            rotation_locked,
         };
         if self.bar.told.as_ref() == Some(&told) {
             return;
@@ -318,6 +327,7 @@ impl App {
             told.page_width,
             told.height,
             told.keyboard.into(),
+            told.rotation_locked.into(),
         );
         self.bar.told = Some(told);
         // Also when nothing is drawn, as this can be the first time.
@@ -416,6 +426,7 @@ impl App {
                     Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,
                     Ok(tapwm_bar_v1::Command::Launcher) => Command::Launcher,
                     Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => Command::OnScreenKeyboard,
+                    Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
                     _ => return,
                 };
                 self.run_command(&command);
@@ -423,6 +434,32 @@ impl App {
             _ => {}
         }
         self.needs_redraw = true;
+    }
+
+    /// The program of the bar also has the control panel.
+    pub fn toggle_control_panel(&self) {
+        if let Some(link) = &self.bar.link {
+            link.bar.toggle_panel();
+        }
+    }
+
+    pub fn pull_control_panel(&mut self, x: f64) {
+        self.dismiss_popups();
+        if let Some(link) = &self.bar.link {
+            link.bar.pull(x);
+        }
+    }
+
+    pub fn move_control_panel(&self, distance: f64) {
+        if let Some(link) = &self.bar.link {
+            link.bar.pull_to(distance);
+        }
+    }
+
+    pub fn let_go_of_control_panel(&self, speed: f64) {
+        if let Some(link) = &self.bar.link {
+            link.bar.pull_end(speed.clamp(-FASTEST, FASTEST));
+        }
     }
 
     /// Strip pixels for one that a finger moves over windows, which are smaller with a bar.

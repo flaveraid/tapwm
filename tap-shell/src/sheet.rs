@@ -61,6 +61,8 @@ pub struct Sheet {
     path: Vec<i32>,
     pub rows: Vec<Row>,
     mouse: bool,
+    /// There is a window to close.
+    has_window: bool,
     /// The most that fits on the screen.
     room: f64,
     pub scroll: f64,
@@ -71,8 +73,9 @@ pub struct Sheet {
 
 impl Sheet {
     /// `mouse` makes it smaller. `room` is the height that it can have.
-    pub fn new(entries: Vec<Entry>, mouse: bool, room: f64) -> Self {
+    pub fn new(entries: Vec<Entry>, has_window: bool, mouse: bool, room: f64) -> Self {
         let mut sheet = Self {
+            has_window,
             mouse,
             room,
             ..Self::default()
@@ -126,14 +129,21 @@ impl Sheet {
             all.extend(rows);
         } else {
             all.extend(rows);
-            if !all.is_empty() {
-                all.push(line);
+            if self.has_window {
+                if !all.is_empty() {
+                    all.push(line);
+                }
+                all.push(Row {
+                    label: "Close window".into(),
+                    action: Some(Action::CloseWindow),
+                    ..Row::default()
+                });
+            } else if all.is_empty() {
+                all.push(Row {
+                    label: "Nothing here".into(),
+                    ..Row::default()
+                });
             }
-            all.push(Row {
-                label: "Close window".into(),
-                action: Some(Action::CloseWindow),
-                ..Row::default()
-            });
         }
         // What was open can be gone.
         self.path.truncate(depth);
@@ -278,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_window_can_always_be_closed() {
-        let mut sheet = Sheet::new(Vec::new(), true, 500.0);
+        let mut sheet = Sheet::new(Vec::new(), true, true, 500.0);
         assert_eq!(sheet.rows.len(), 1);
         assert_eq!(tap(&mut sheet, 0), Some(Act::CloseWindow));
     }
@@ -290,7 +300,7 @@ mod tests {
         let mut more = entry(3);
         (more.submenu, more.entries) = (true, vec![entry(4)]);
         let all = vec![entry(1), off, more];
-        let mut sheet = Sheet::new(all.clone(), false, 500.0);
+        let mut sheet = Sheet::new(all.clone(), true, false, 500.0);
         assert_eq!(tap(&mut sheet, 0), Some(Act::Choose(1)));
         assert_eq!(tap(&mut sheet, 1), None);
         assert_eq!(tap(&mut sheet, 2), Some(Act::Prepare(3)));
@@ -308,7 +318,7 @@ mod tests {
 
     #[test]
     fn long_menus_scroll() {
-        let mut sheet = Sheet::new((0..50).map(entry).collect(), false, 300.0);
+        let mut sheet = Sheet::new((0..50).map(entry).collect(), true, false, 300.0);
         assert_eq!(sheet.height(), 300.0);
         sheet.down(0, 250.0);
         assert!(sheet.lit.is_some());

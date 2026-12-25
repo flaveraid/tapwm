@@ -26,7 +26,7 @@ pub enum Status {
 }
 
 /// A picture that came over D-Bus.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Picture {
     pub width: u32,
     pub height: u32,
@@ -34,7 +34,7 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Icon {
     /// In the icon theme, or the path of a file. May be empty.
     pub name: String,

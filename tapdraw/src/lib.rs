@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 pub use resvg::tiny_skia;
 use resvg::{
-    tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform},
+    tiny_skia::{ColorU8, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform},
     usvg::{fontdb, ImageHrefResolver, Options, Tree},
 };
 use tracing::debug;
@@ -123,6 +123,17 @@ impl Painter {
         icon
     }
 
+    /// An icon that is not the one of an app, by its name in the theme or the path of its file.
+    /// `dir` is another directory that can have it, or is empty.
+    pub fn other_icon(&self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        let (bytes, svg) = self.library.other_icon(name, dir, theme, size)?;
+        if svg {
+            paint_svg(&bytes, &self.options, size)
+        } else {
+            paint_png(&bytes, size)
+        }
+    }
+
     /// Lay out a name, with its end cut off if it is wider than `room`.
     pub fn fit(&mut self, name: &str, font: Font, room: f64) -> Option<Text> {
         self.load_fonts();
@@ -192,6 +203,29 @@ impl Text {
     }
 }
 
+/// Paint a symbol from the path of an SVG with lines, on a square with sides of 24. `size` is in
+/// pixels.
+pub fn symbol(path: &str, size: u32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>\
+         <path d='{path}' fill='none' stroke='rgb({r},{g},{b})' stroke-width='2' \
+         stroke-linecap='round' stroke-linejoin='round'/></svg>"
+    );
+    paint_svg(svg.as_bytes(), &Options::default(), size)
+}
+
+/// A picture from red, green, blue and alpha, as a square with sides of this many pixels.
+pub fn picture((width, height): (u32, u32), pixels: &[u8], side: u32) -> Option<Pixmap> {
+    let mut picture = Pixmap::new(width, height)?;
+    if pixels.len() != picture.data().len() {
+        return None;
+    }
+    for (to, from) in picture.pixels_mut().iter_mut().zip(pixels.chunks_exact(4)) {
+        *to = ColorU8::from_rgba(from[0], from[1], from[2], from[3]).premultiply();
+    }
+    shrink(picture, side)
+}
+
 /// Apps can put anything in a title, such as line breaks.
 pub fn tidy(name: &str) -> String {
     let name: String = name
@@ -226,7 +260,10 @@ fn paint_png(bytes: &[u8], side: u32) -> Option<Pixmap> {
     if number(16)?.max(number(20)?) > LARGEST_PNG {
         return None;
     }
-    let mut picture = Pixmap::decode_png(bytes).ok()?;
+    shrink(Pixmap::decode_png(bytes).ok()?, side)
+}
+
+fn shrink(mut picture: Pixmap, side: u32) -> Option<Pixmap> {
     // Halving it first keeps thin lines when it gets a lot smaller.
     while picture.width().min(picture.height()) >= 2 * side {
         picture = resized(&picture, picture.width() / 2, picture.height() / 2)?;

@@ -23,7 +23,8 @@
 
 To close a window, swipe it up in [the overview](#the-overview), or press Super+Q.
 
-With [tap-shell](tap-shell.md#with-fingers), the bottom edge has other gestures.
+With [tap-shell](tap-shell.md#with-fingers), the bottom edge has other gestures, and a swipe down from
+the top edge pulls down its [panel](tap-shell.md#the-panel).
 
 These are the defaults. You can change the gestures in the [settings](settings.md). For example,
 this makes three fingers down close the window, as it did up to version 0.3.0:
@@ -43,6 +44,7 @@ action = "close-window"
 | Super+Tab | Show all windows at once, or go back |
 | Super+Return | Open a terminal |
 | Super+D | Open the launcher |
+| Super+C | Show or hide the [panel](tap-shell.md#the-panel) of tap-shell |
 | Super+S | Put two windows side by side, or undo it |
 | Super+F | Let the window float, or put it on the strip |
 | Super+V | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |

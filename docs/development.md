@@ -61,10 +61,14 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `map.rs` | Where each piece of the bar goes |
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
-| `draw.rs` | Paints the bar |
+| `draw/` | Paints the bar, menus and the panel |
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
+| `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
+| `clock.rs` | The time and the battery |
+| `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
 | `view.rs` | Puts these together for one screen |
 | `wayland.rs` | The connection to tapwm |
 
