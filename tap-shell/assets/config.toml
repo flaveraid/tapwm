@@ -1,0 +1,50 @@
+# Settings of tap-shell. Copy this to ~/.config/tap-shell/config.toml and keep what you want to
+# change. Changes apply at once.
+
+# Slide from anywhere on the bottom edge of the screen. The slide counts from where the finger
+# lands, and the bar comes to it. Without this, slide on the bar itself.
+start-anywhere = true
+
+# A short way with the finger is enough for each window, about 9 mm on a Surface. Without this,
+# it is the width of a piece of the bar.
+short-slides = true
+
+# "auto" shows names on the bar and previews under the mouse while a keyboard is attached.
+# "tablet" and "desktop" stay the same.
+mode = "auto"
+
+# "themed" paints the icons of apps in the colors below. "color" leaves them as they are.
+icons = "themed"
+
+# Name of an icon theme. Empty for the one that GTK apps use.
+icon-theme = ""
+
+# Show the time and the battery at the end of the bar while it shows names.
+clock = true
+# "12", "24", or "auto" for what is usual in the region of the system's language settings.
+hours = "auto"
+
+# Show the menus that apps have in the tray, on the windows of these apps. This takes a restart of
+# tap-shell.
+tray = true
+
+# Show the notifications of apps, unless another program such as a desktop shell already does. This
+# takes a restart of tap-shell as well.
+notifications = true
+
+# Show apps to start on the empty screen after the last window, and search in the bar itself. Without
+# this, both open the launcher that is set in tapwm.
+search = true
+# The command for apps that need a terminal, which comes before theirs. Some terminals want a "-e" at
+# the end of it.
+terminal = "foot"
+
+# matugen can replace these, see docs/colors.md in the source of tapwm.
+[colors]
+piece = "#393339"
+text = "#eae0e7"
+# The window that is showing
+active = "#e7b6f1"
+active-text = "#462151"
+# Around the piece for a new window
+outline = "#cfc3cd"

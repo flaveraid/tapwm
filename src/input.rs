@@ -28,6 +28,7 @@ use tracing::{debug, warn};
 
 use crate::{
     backend::Backend,
+    bar::LAUNCHER_ON_BAR,
     config::Command,
     gesture::{Action, HOLD_TIME},
     layers::ABOVE,
@@ -131,6 +132,9 @@ impl App {
             }
             InputEvent::PointerAxis { event } => {
                 self.refresh_pointer_focus();
+                if self.scroll_overview::<B>(&event) {
+                    return;
+                }
                 let speed = match event.source() {
                     AxisSource::Finger => self.config.touchpad.scroll_speed,
                     _ => 1.0,
@@ -218,6 +222,7 @@ impl App {
     pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
         // Fewer fingers move the pointer and scroll.
         if fingers >= 3 {
+            self.touchpad.set_has_panel(self.bar.is_there());
             // The gesture is for the screen that the user looks at.
             self.touchpad_on = if self.cursor.visible {
                 self.pointer_on
@@ -318,12 +323,14 @@ impl App {
     fn take_button(&mut self, pressed: bool, at: Point<f64, Logical>) -> bool {
         let mouse = Holder::Mouse;
         if pressed {
-            self.press_overview(mouse, at)
+            self.press_problems(mouse, at)
+                || self.press_overview(mouse, at)
                 || self.grab_pip(mouse, at)
                 || self.grab_float(mouse, at)
                 || self.grab_separator(mouse, at)
         } else {
-            self.release_overview(mouse)
+            self.release_problems(mouse)
+                || self.release_overview(mouse)
                 || self.release_separator(mouse)
                 // If the app asked for this, it knows about the button.
                 || ((self.release_pip(mouse) || self.release_float(mouse))
@@ -361,6 +368,7 @@ impl App {
         } else {
             self.surface_under_pointer(pos)
         };
+        self.pointer_corner = under.as_ref().map(|(_, corner)| *corner);
         let pointer = self.pointer.clone();
         pointer.motion(
             self,
@@ -376,16 +384,25 @@ impl App {
     }
 
     /// Point the mouse at whatever is under it now. Windows can move beneath a
-    /// pointer that stays still, most of all with swipes on a touchpad.
+    /// pointer that stays still, most of all with swipes on a touchpad. Panels can also
+    /// grow or shrink, and then have to hear where on them the pointer is.
     pub fn refresh_pointer_focus(&mut self) {
         let pos = self.pointer.current_location();
         let under = self.surface_under_pointer(pos);
         let surface = under.as_ref().map(|(surface, _)| surface);
         let pointer = self.pointer.clone();
         // While a button is held, the app it was pressed in keeps the pointer.
-        if pointer.is_grabbed() || pointer.current_focus().as_ref() == surface {
+        if pointer.is_grabbed() {
             return;
         }
+        let corner = under.as_ref().map(|(_, corner)| *corner);
+        if pointer.current_focus().as_ref() == surface {
+            let is_panel = surface.is_some_and(|surface| self.layer_of(surface).is_some());
+            if corner == self.pointer_corner || !is_panel {
+                return;
+            }
+        }
+        self.pointer_corner = corner;
         let event = MotionEvent {
             location: pos,
             serial: SERIAL_COUNTER.next_serial(),
@@ -422,11 +439,16 @@ impl App {
         }
         self.show_cursor(false);
         self.show_touch(slot, pos);
-        if self.starts_typing(pos) {
+        if self.press_problems(Holder::Finger(slot), pos) {
+            return;
+        }
+        // The bar has gestures of its own.
+        if self.starts_typing(pos) || (!self.recognizer.is_captured() && self.is_on_bar(pos)) {
             self.typing_fingers.push((slot, pos));
             self.forward_down(slot, pos, time);
             return;
         }
+        self.recognizer.set_has_panel(self.bar.is_there());
         match self.recognizer.down(slot, (pos.x, pos.y), time) {
             Action::Forward => self.forward_down(slot, pos, time),
             Action::TakeOver => self.cancel_app_touches(slot, time),
@@ -448,6 +470,9 @@ impl App {
 
     fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.move_shown_touch(slot, pos);
+        if self.is_on_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
             finger.1 = pos;
             self.forward_motion(slot, pos, time);
@@ -465,6 +490,9 @@ impl App {
 
     fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
         self.fade_shown_touch(slot);
+        if self.release_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
             self.typing_fingers.swap_remove(index);
             self.forward_up(slot, time);
@@ -589,6 +617,38 @@ impl App {
         held
     }
 
+    /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
+    /// there is none under the mouse.
+    fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
+        let at = self.pointer.current_location();
+        let speed = self.config.touchpad.scroll_speed;
+        self.on(self.pointer_on, |app| {
+            if !app.overview.is_open()
+                || app.layer_surface_under(&ABOVE, at - app.origin()).is_some()
+            {
+                return false;
+            }
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                if event.source() == AxisSource::Finger {
+                    match event.amount(axis) {
+                        Some(0.0) => app.overview.settle(),
+                        Some(amount) => app.overview.scroll(amount * speed),
+                        None => {}
+                    }
+                } else {
+                    let steps = event.amount_v120(axis).or(event.amount(axis));
+                    let steps = steps.filter(|steps| *steps != 0.0);
+                    if let Some(steps) = steps {
+                        app.overview.step(steps.signum());
+                    }
+                }
+            }
+            app.needs_redraw = true;
+            true
+        })
+        .unwrap_or_default()
+    }
+
     fn release_overview(&mut self, holder: Holder) -> bool {
         let now = self.now();
         let Some(outcome) = self.overview.release(holder, now) else {
@@ -598,7 +658,7 @@ impl App {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Leave(Some(window)) => self.go_to(&window),
-            Outcome::Leave(None) => self.leave_overview(),
+            Outcome::Leave(None) => self.go_back_from_overview(),
             Outcome::Visit(monitor) => {
                 self.leave_overview();
                 self.use_monitor(monitor);
@@ -776,7 +836,7 @@ impl App {
         let now = self.now();
         let is_for_this = match &action {
             Action::Trigger(command) => !leaves_monitor(command),
-            Action::ScrollBegin | Action::PinchBegin(_) => true,
+            Action::ScrollBegin | Action::PullBegin(_) | Action::PinchBegin(_) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
@@ -804,6 +864,9 @@ impl App {
             Action::ScrollUpdate(dx) => self.strip.drag_to(dx),
             Action::ScrollEnd(velocity) => self.strip.drag_end(velocity, now),
             Action::ScrollCancel => self.strip.drag_cancel(now),
+            Action::PullBegin(x) => self.pull_control_panel(x),
+            Action::PullUpdate(distance) => self.move_control_panel(distance),
+            Action::PullEnd(speed) => self.let_go_of_control_panel(speed),
             Action::PinchBegin(pinch) => self.begin_overview_pinch(pinch),
             Action::PinchUpdate(part) => self.overview.pinch_to(part),
             Action::PinchEnd(enough) => self.end_overview_pinch(enough),
@@ -904,7 +967,7 @@ impl App {
         }
     }
 
-    fn run_command(&mut self, command: &Command) {
+    pub fn run_command(&mut self, command: &Command) {
         if self.lock.is_locked() && !works_when_locked(command) {
             return;
         }
@@ -929,6 +992,7 @@ impl App {
                 let configured = &self.config.terminal;
                 self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
+            Command::Launcher if self.config.launcher == LAUNCHER_ON_BAR => self.toggle_search(),
             Command::Launcher => self.spawn(&self.config.launcher),
             Command::Split => {
                 let now = self.now();
@@ -942,6 +1006,7 @@ impl App {
             }
             Command::PictureInPicture => self.move_pip_on(),
             Command::Overview => self.toggle_overview(),
+            Command::ControlPanel => self.toggle_control_panel(),
             Command::NextMonitor => self.go_to_next_monitor(),
             Command::MoveToMonitor => self.move_to_next_monitor(),
             Command::Mirror => self.toggle_mirroring(),
@@ -964,7 +1029,7 @@ impl App {
                     }
                 }
             }
-            Shortcut::Pick => self.leave_overview(),
+            Shortcut::Pick => self.go_back_from_overview(),
             Shortcut::Nothing => {}
         }
     }
@@ -996,6 +1061,7 @@ pub fn shortcut(
         Keysym::Right => Command::FocusRight,
         Keysym::Return => Command::Terminal,
         Keysym::d => Command::Launcher,
+        Keysym::c => Command::ControlPanel,
         Keysym::q => Command::CloseWindow,
         Keysym::s => Command::Split,
         Keysym::f => Command::Float,

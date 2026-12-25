@@ -41,6 +41,9 @@ pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// Layers drawn below the windows, topmost first.
 pub const BELOW: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
+/// The list of apps of tap-shell on the empty page.
+pub const LIST_OF_APPS: &str = "tap-shell-new";
+
 /// Marks a surface that was a layer surface and is no longer.
 #[derive(Default)]
 struct Retired(AtomicBool);
@@ -265,6 +268,15 @@ impl App {
         })
     }
 
+    /// The apps that tap-shell has on the empty page. Keys go there, because there is
+    /// nothing else to type into.
+    pub fn list_of_apps(&self) -> Option<LayerSurface> {
+        let layers = self.layers(&BELOW).into_iter().map(|(layer, _)| layer);
+        layers
+            .filter(|layer| layer.namespace() == LIST_OF_APPS)
+            .find(|layer| layer.can_receive_keyboard_focus() && has_content(layer.wl_surface()))
+    }
+
     /// Give the keyboard to a panel that was touched, if it wants it, or back
     /// to the windows.
     pub fn focus_touched_layer(&mut self, touched: Option<&WlSurface>) {
@@ -277,7 +289,7 @@ impl App {
     }
 
     /// The layer surface that a surface, such as its menu, belongs to.
-    fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
+    pub fn layer_of(&self, surface: &WlSurface) -> Option<LayerSurface> {
         let root = self.root_window_surface(surface)?;
         self.all_layers(&ABOVE)
             .into_iter()

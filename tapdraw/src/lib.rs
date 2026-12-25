@@ -1,0 +1,316 @@
+//! What tapwm and its shell both draw: the icons of apps, and names in the fonts of the system.
+
+use std::{collections::HashMap, sync::Arc, time::Instant};
+
+pub use resvg::tiny_skia;
+use resvg::{
+    tiny_skia::{ColorU8, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform},
+    usvg::{fontdb, ImageHrefResolver, Options, Tree},
+};
+use tracing::debug;
+
+mod apps;
+mod icons;
+pub use apps::App;
+pub use icons::{Entry, Library};
+
+/// Longer names are cut before looking at how wide they are.
+const LONGEST: usize = 200;
+/// Largest side of a PNG file, in pixels.
+const LARGEST_PNG: u32 = 1024;
+
+/// How to write a name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Font {
+    /// In logical pixels.
+    pub size: u32,
+    /// 400 is normal and 700 is bold.
+    pub weight: u32,
+    /// Red, green and blue.
+    pub color: [u8; 3],
+}
+
+/// Finds and paints things, and remembers them.
+pub struct Painter {
+    library: Library,
+    options: Options<'static>,
+    entries: HashMap<String, Entry>,
+    /// By app, theme and size.
+    icons: HashMap<(String, String, u32), Option<Pixmap>>,
+    has_fonts: bool,
+}
+
+impl Painter {
+    pub fn new(library: Library) -> Self {
+        let mut options = Options {
+            // An icon has no business reading other files.
+            image_href_resolver: ImageHrefResolver {
+                resolve_data: ImageHrefResolver::default_data_resolver(),
+                resolve_string: Box::new(|_, _| None),
+            },
+            ..Options::default()
+        };
+        options.font_family = "sans-serif".into();
+        Self {
+            library,
+            options,
+            entries: HashMap::new(),
+            icons: HashMap::new(),
+            has_fonts: false,
+        }
+    }
+
+    /// What an app calls itself.
+    pub fn app_name(&mut self, app_id: &str) -> Option<String> {
+        self.entry(app_id).name
+    }
+
+    fn entry(&mut self, app_id: &str) -> Entry {
+        let library = &self.library;
+        let new = || library.entry(app_id);
+        self.entries
+            .entry(app_id.into())
+            .or_insert_with(new)
+            .clone()
+    }
+
+    fn load_fonts(&mut self) {
+        if std::mem::replace(&mut self.has_fonts, true) {
+            return;
+        }
+        let start = Instant::now();
+        let mut fonts = fontdb::Database::new();
+        fonts.load_system_fonts();
+        let found = |fonts: &fontdb::Database, family| {
+            let query = fontdb::Query {
+                families: &[family],
+                ..fontdb::Query::default()
+            };
+            fonts.query(&query).is_some()
+        };
+        // The usual one may not be installed, but any is better than none.
+        if !found(&fonts, fontdb::Family::SansSerif) {
+            let names = || fonts.faces().filter_map(|face| face.families.first());
+            let sans = names().find(|(name, _)| name.contains("Sans"));
+            let any = sans.or_else(|| names().next());
+            if let Some(name) = any.map(|(name, _)| name.clone()) {
+                fonts.set_sans_serif_family(name);
+            }
+        }
+        debug!(faces = fonts.len(), took = ?start.elapsed(), "loaded fonts");
+        self.options.fontdb = Arc::new(fonts);
+    }
+
+    /// The icon of an app, as a square with sides of this many pixels. `theme` may be empty for
+    /// the one that GTK apps use.
+    pub fn icon(&mut self, app_id: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        let key = (app_id.to_string(), theme.to_string(), size);
+        if let Some(icon) = self.icons.get(&key) {
+            return icon.clone();
+        }
+        let entry = self.entry(app_id);
+        let file = self.library.icon(app_id, &entry, theme, size);
+        let icon = file.and_then(|(bytes, svg)| {
+            let icon = if svg {
+                paint_svg(&bytes, &self.options, size)
+            } else {
+                paint_png(&bytes, size)
+            };
+            if icon.is_none() {
+                debug!(app_id, "could not read the icon");
+            }
+            icon
+        });
+        self.icons.insert(key, icon.clone());
+        icon
+    }
+
+    /// An icon that is not the one of an app, by its name in the theme or the path of its file.
+    /// `dir` is another directory that can have it, or is empty.
+    pub fn other_icon(&self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        let (bytes, svg) = self.library.other_icon(name, dir, theme, size)?;
+        if svg {
+            paint_svg(&bytes, &self.options, size)
+        } else {
+            paint_png(&bytes, size)
+        }
+    }
+
+    /// Lay out a name, with its end cut off if it is wider than `room`.
+    pub fn fit(&mut self, name: &str, font: Font, room: f64) -> Option<Text> {
+        self.load_fonts();
+        let whole = self.lay_out(name, font)?;
+        if whole.width <= room {
+            return Some(whole);
+        }
+        let letters: Vec<char> = name.chars().collect();
+        let (mut fits, mut too_many) = (0, letters.len());
+        let mut best = None;
+        while too_many - fits > 1 {
+            let middle = (fits + too_many) / 2;
+            let start: String = letters[..middle].iter().collect();
+            let text = self.lay_out(&format!("{}…", start.trim_end()), font);
+            match text.filter(|text| text.width <= room) {
+                Some(text) => {
+                    fits = middle;
+                    best = Some(text);
+                }
+                None => too_many = middle,
+            }
+        }
+        // One or two letters do not tell anything.
+        best.filter(|_| fits > 2)
+    }
+
+    fn lay_out(&self, name: &str, font: Font) -> Option<Text> {
+        let name = name
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let Font {
+            size,
+            weight,
+            color: [r, g, b],
+        } = font;
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'>\
+             <text font-family='sans-serif' font-size='{size}' \
+             font-weight='{weight}' fill='rgb({r},{g},{b})'>{name}</text></svg>"
+        );
+        let tree = Tree::from_str(&svg, &self.options)
+            .inspect_err(|err| debug!(%err, "could not lay out a name"))
+            .ok()?;
+        let place = tree.root().abs_bounding_box()?;
+        let (left, width) = (f64::from(place.left()), f64::from(place.width()));
+        // No font has any of the letters.
+        (width > 0.0 && !tree.root().children().is_empty()).then_some(Text { tree, left, width })
+    }
+}
+
+/// A name that can be drawn.
+pub struct Text {
+    tree: Tree,
+    /// Where the first letter starts.
+    left: f64,
+    /// In logical pixels.
+    pub width: f64,
+}
+
+impl Text {
+    /// Draw it from `x` with its baseline at `y`, in logical pixels.
+    pub fn draw(&self, canvas: &mut PixmapMut, x: f64, y: f64, scale: f64) {
+        let to = Transform::from_translate((x - self.left) as f32, y as f32)
+            .post_scale(scale as f32, scale as f32);
+        resvg::render(&self.tree, to, canvas);
+    }
+}
+
+/// Paint a symbol from the path of an SVG with lines, on a square with sides of 24. `size` is in
+/// pixels.
+pub fn symbol(path: &str, size: u32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>\
+         <path d='{path}' fill='none' stroke='rgb({r},{g},{b})' stroke-width='2' \
+         stroke-linecap='round' stroke-linejoin='round'/></svg>"
+    );
+    paint_svg(svg.as_bytes(), &Options::default(), size)
+}
+
+/// A picture from red, green, blue and alpha, as a square with sides of this many pixels.
+pub fn picture((width, height): (u32, u32), pixels: &[u8], side: u32) -> Option<Pixmap> {
+    let mut picture = Pixmap::new(width, height)?;
+    if pixels.len() != picture.data().len() {
+        return None;
+    }
+    for (to, from) in picture.pixels_mut().iter_mut().zip(pixels.chunks_exact(4)) {
+        *to = ColorU8::from_rgba(from[0], from[1], from[2], from[3]).premultiply();
+    }
+    shrink(picture, side)
+}
+
+/// Apps can put anything in a title, such as line breaks.
+pub fn tidy(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .take(LONGEST)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        // XML does not allow these two.
+        .filter(|c| !matches!(c, '\u{fffe}' | '\u{ffff}'))
+        .collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How to get something of this size into the middle of a square.
+fn into_square(width: f32, height: f32, side: u32) -> Transform {
+    let side = side as f32;
+    let zoom = side / width.max(height);
+    Transform::from_scale(zoom, zoom)
+        .post_translate((side - width * zoom) / 2.0, (side - height * zoom) / 2.0)
+}
+
+fn paint_svg(bytes: &[u8], options: &Options, side: u32) -> Option<Pixmap> {
+    let tree = Tree::from_data(bytes, options).ok()?;
+    let mut icon = Pixmap::new(side, side)?;
+    let to = into_square(tree.size().width(), tree.size().height(), side);
+    resvg::render(&tree, to, &mut icon.as_mut());
+    Some(icon)
+}
+
+fn paint_png(bytes: &[u8], side: u32) -> Option<Pixmap> {
+    // A small file can say that it is huge, so look at the size before unpacking it.
+    let number = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    if number(16)?.max(number(20)?) > LARGEST_PNG {
+        return None;
+    }
+    shrink(Pixmap::decode_png(bytes).ok()?, side)
+}
+
+fn shrink(mut picture: Pixmap, side: u32) -> Option<Pixmap> {
+    // Halving it first keeps thin lines when it gets a lot smaller.
+    while picture.width().min(picture.height()) >= 2 * side {
+        picture = resized(&picture, picture.width() / 2, picture.height() / 2)?;
+    }
+    let mut icon = Pixmap::new(side, side)?;
+    let to = into_square(picture.width() as f32, picture.height() as f32, side);
+    draw(&mut icon, &picture, to);
+    Some(icon)
+}
+
+fn resized(picture: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
+    let mut smaller = Pixmap::new(width, height)?;
+    let across = width as f32 / picture.width() as f32;
+    let down = height as f32 / picture.height() as f32;
+    draw(&mut smaller, picture, Transform::from_scale(across, down));
+    Some(smaller)
+}
+
+fn draw(canvas: &mut Pixmap, picture: &Pixmap, to: Transform) {
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    canvas.draw_pixmap(0, 0, picture.as_ref(), &paint, to, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_cannot_break_anything_with_a_name() {
+        assert_eq!(tidy(" a\n\tb\u{0} "), "a b");
+        assert_eq!(tidy(&"x".repeat(1000)).len(), LONGEST);
+    }
+
+    #[test]
+    fn pictures_that_say_they_are_huge_are_left_alone() {
+        let small = Pixmap::new(300, 100).unwrap().encode_png().unwrap();
+        let icon = paint_png(&small, 48).unwrap();
+        assert_eq!((icon.width(), icon.height()), (48, 48));
+        let mut huge = small;
+        huge[16..20].copy_from_slice(&60_000_u32.to_be_bytes());
+        assert!(paint_png(&huge, 48).is_none());
+        assert!(paint_png(b"\x89PNG", 48).is_none());
+        assert!(paint_svg(b"<svg", &Options::default(), 48).is_none());
+    }
+}

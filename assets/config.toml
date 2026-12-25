@@ -5,6 +5,7 @@
 # is no need to restart it (except for scale, startup, ignore-keyboards and x11-command).
 
 terminal = "foot"
+# "bar" stands for the search of tap-shell, if that runs.
 launcher = "fuzzel"
 
 # The program that locks the screen and asks for your password. It has to use the
@@ -210,6 +211,8 @@ curve = "ease-in-out"
 #              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back; with a pinch, in
 #                              opens it and out goes back, and windows follow your fingers
+#              "control-panel" show or hide the panel of tap-shell. A swipe down pulls it
+#                              along. Without tap-shell, such a gesture is off
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there
 #              "mirror"        let monitors show the same as the tablet, or stop that
@@ -295,6 +298,12 @@ fingers = 1
 swipe = "up"
 edge = "bottom"
 action = "launcher"
+
+[[gesture]]
+fingers = 1
+swipe = "down"
+edge = "top"
+action = "control-panel"
 
 [[gesture]]
 fingers = 2

@@ -65,6 +65,7 @@ use tracing::{debug, info, warn};
 use crate::{
     animation::Kind,
     backend::Backend,
+    bar::{self, Bar},
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
@@ -83,6 +84,7 @@ use crate::{
     panels::Panels,
     pip::Pips,
     pip_shell::{self, XdgSurfaces},
+    problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
@@ -165,6 +167,7 @@ pub struct App {
     pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
+    pub bar: Bar,
     pub separator: Separator,
     /// What is dragging the separator, and how far from its centre it is.
     pub separator_drag: Option<(Holder, f64)>,
@@ -181,6 +184,8 @@ pub struct App {
     pub tablet: MonitorId,
     /// The screen that the mouse pointer is on.
     pub pointer_on: MonitorId,
+    /// Where the surface under it began when it was last told about the pointer.
+    pub pointer_corner: Option<Point<f64, Logical>>,
     /// The one it was on when a button was pressed, until that is let go.
     pub pressed_on: Option<MonitorId>,
     /// The one that a swipe on a touchpad is for.
@@ -191,6 +196,7 @@ pub struct App {
 
     pub overview_parts: OverviewParts,
     pub labels: Labels,
+    pub problems: Problems,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -306,6 +312,7 @@ impl App {
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
         pip_shell::create_global(&dh);
+        bar::create_global(&dh);
 
         let config = Config::default();
         let colors = config.colors;
@@ -352,6 +359,7 @@ impl App {
             in_use: 0,
             tablet: 0,
             pointer_on: 0,
+            pointer_corner: None,
             pressed_on: None,
             touchpad_on: 0,
             mirroring: false,
@@ -369,7 +377,9 @@ impl App {
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
             labels: Labels::default(),
+            problems: Problems::default(),
             panels: Panels::default(),
+            bar: Bar::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -528,10 +538,13 @@ impl App {
     }
 
     fn use_settings(&mut self, text: &str) {
-        let path = self.config_file.as_ref().map(ConfigFile::path);
+        let path = self.config_file.as_ref().map(|file| file.path().to_owned());
         let (config, problems) = Config::parse(text);
-        for problem in problems {
+        for problem in &problems {
             warn!(?path, "problem in settings: {problem}");
+        }
+        if let Some(path) = &path {
+            self.show_problems(path, problems);
         }
         info!(?path, "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
@@ -616,6 +629,10 @@ impl App {
         };
         if self.overview.is_open() {
             // Windows are pictures then, but panels work as usual.
+            return self.layer_surface_under(&ABOVE, point);
+        }
+        if self.bar.has_room() {
+            // So they are when a bar makes them small.
             return self.layer_surface_under(&ABOVE, point);
         }
         // Of the windows on the strip, menus may reach over the one next to theirs, but
@@ -707,9 +724,17 @@ impl App {
 
     pub fn toggle_overview(&mut self) {
         if self.overview.is_open() {
-            self.leave_overview();
+            self.go_back_from_overview();
         } else {
             self.open_overview();
+        }
+    }
+
+    /// Leave it for the window in the middle if the user moved there, or for where it was opened.
+    pub fn go_back_from_overview(&mut self) {
+        match self.overview.chosen().cloned() {
+            Some(window) => self.go_to(&window),
+            None => self.leave_overview(),
         }
     }
 
@@ -736,7 +761,7 @@ impl App {
                 // Spreading the fingers over a window goes to that one.
                 match self.window_between_fingers() {
                     Some(window) => self.go_to(&window),
-                    None => self.leave_overview(),
+                    None => self.go_back_from_overview(),
                 }
             }
             _ => return,
@@ -800,7 +825,7 @@ impl App {
     }
 
     /// The windows of this screen for the overview, by screenful, with their places in it.
-    fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
+    pub fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
         let height = f64::from(self.usable.size.h);
         self.strip
             .pages()
@@ -830,7 +855,9 @@ impl App {
             .filter_map(|id| {
                 self.on(id, |app| {
                     let side = Side::between(from, place(app));
-                    (id, side, app.overview_pages(), app.usable.size.to_f64())
+                    let current = app.strip.focused_page();
+                    let size = app.usable.size.to_f64();
+                    (id, side, app.overview_pages(), size, current)
                 })
             })
             .collect();
@@ -842,14 +869,16 @@ impl App {
             size: self.usable.size.to_f64(),
             area,
             header: 0.0,
+            current: self.strip.focused_page(),
         }];
-        for ((monitor, _, pages, size), area) in others.into_iter().zip(zones) {
+        for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
             groups.push(Group {
                 monitor,
                 pages,
                 size,
                 area,
                 header: self.name_room(),
+                current,
             });
         }
         groups
@@ -932,7 +961,8 @@ impl App {
                     return None;
                 }
                 let window = || focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
-                self.focused_pip().cloned().or_else(window)
+                let list = || self.list_of_apps().map(|layer| layer.wl_surface().clone());
+                self.focused_pip().cloned().or_else(window).or_else(list)
             });
         if let Some(grab) = &self.popup_grab {
             let root = grab
@@ -973,6 +1003,7 @@ impl App {
         self.update_focus();
         self.update_toplevels();
         self.update_workspaces();
+        self.on_each(Self::update_bar);
         let stale = |app: &mut Self| app.needs_redraw && !app.strip.is_dragging();
         if self.cursor.visible && self.on(self.pointer_on, stale) == Some(true) {
             self.refresh_pointer_focus();
@@ -996,6 +1027,7 @@ impl App {
             || self.pips_are_moving()
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
+            || self.bar.is_moving()
             || self.rotation.is_fading()
             || (self.here == self.tablet && self.touches.is_fading())
     }
@@ -1011,6 +1043,7 @@ impl App {
             self.strip.stop_waiting(now);
         }
         self.strip.tick(now);
+        self.tick_bar(now);
         self.tick_floats(now);
         self.tick_pips(now);
         if self.here == self.tablet {
@@ -1028,6 +1061,7 @@ impl App {
         }
         self.arrange_overview(now);
         self.update_labels();
+        self.update_problems();
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);
@@ -1073,7 +1107,11 @@ impl App {
         }
         let showing = |placed: &Placed<Window>| {
             let mut on_screen = self.strip.visible().chain(self.strip.drawn());
-            self.overview.is_showing() || on_screen.any(|p| p.item == placed.item)
+            // Small windows leave room for some of the next ones.
+            self.overview.is_showing()
+                || self.bar.has_room()
+                || self.bar.shows(placed.item)
+                || on_screen.any(|p| p.item == placed.item)
         };
         for placed in self.strip.placed().filter(showing) {
             placed

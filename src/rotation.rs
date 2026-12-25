@@ -245,6 +245,11 @@ impl App {
         self.follow_tablet();
     }
 
+    pub fn is_rotation_locked(&mut self) -> bool {
+        let held = self.on(self.tablet, |app| app.rotation.held);
+        held.unwrap_or_default()
+    }
+
     /// In a window, turning is up to the desktop around it.
     pub fn can_rotate(&self) -> bool {
         !matches!(self.backend, Some(Backend::Winit(_)))

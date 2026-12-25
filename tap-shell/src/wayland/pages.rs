@@ -1,0 +1,398 @@
+//! What the lists of apps need from everything else, and the keyboard for them.
+
+use std::{error::Error, rc::Rc, time::Duration};
+
+use wayland_client::{
+    protocol::wl_keyboard::{self, WlKeyboard},
+    Connection, Dispatch, QueueHandle, WEnum,
+};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+
+use super::State;
+use crate::{
+    finder::{Act, Finder, Key, Open},
+    launch,
+    page::Page,
+    view::{Part, View},
+};
+
+pub(super) fn is_page(part: Part) -> bool {
+    matches!(part, Part::New | Part::Finder)
+}
+
+/// What tells the program that something was typed.
+#[derive(Default)]
+pub(super) struct Typing {
+    keyboard: Option<WlKeyboard>,
+    text: Option<ZwpTextInputV3>,
+    /// The list that has the keyboard.
+    focus: Option<(u32, Part)>,
+    /// What an input method has for it.
+    draft: String,
+    ready: String,
+    /// The on-screen keyboard is there because of a list.
+    showed_keys: bool,
+}
+
+impl State {
+    pub(super) fn page(&mut self, view: u32, part: Part) -> Option<&mut Page> {
+        let mut pages = self.pages.iter_mut();
+        pages.find(|page| page.view == view && page.part() == part)
+    }
+
+    /// Open the search over the windows, or close it.
+    pub(super) fn toggle_search(&mut self, view: u32, types: bool, qh: &QueueHandle<Self>) {
+        if self.pages.iter().any(|page| page.finder.is_over) {
+            return self.drop_search();
+        }
+        for view in &mut self.views {
+            view.close_popup();
+        }
+        self.drop_panel();
+        let shows = |page: &Page| page.view == view && page.part() == Part::New;
+        let view = self.views.iter().find(|known| known.id == view);
+        let on_new = view.is_some_and(View::is_on_new);
+        if let Some(view) = view.map(|view| view.id) {
+            // On the empty screen there is a list already.
+            if !(on_new && self.pages.iter().any(shows)) {
+                self.add_page(view, true, qh);
+            }
+            if types {
+                self.show_keys(view);
+            }
+        }
+    }
+
+    fn show_keys(&mut self, view: u32) {
+        if let Some(view) = self.views.iter().find(|known| known.id == view) {
+            if !view.strip.keyboard {
+                view.show_keys(true);
+                self.typing.showed_keys = true;
+            }
+        }
+    }
+
+    fn hide_keys(&mut self) {
+        if std::mem::take(&mut self.typing.showed_keys) {
+            if let Some(view) = self.views.first() {
+                view.show_keys(false);
+            }
+        }
+    }
+
+    fn add_page(&mut self, view: u32, is_over: bool, qh: &QueueHandle<Self>) {
+        let library = &self.sources.apps;
+        let changed = library.apps_changed();
+        if self.apps.as_ref().is_none_or(|(then, _)| *then != changed) {
+            self.apps = Some((changed, Rc::new(library.apps())));
+        }
+        let apps = self.apps.as_ref().map(|(_, apps)| apps.clone());
+        let finder = Finder::new(apps.unwrap_or_default(), self.recent.ids.clone(), is_over);
+        if let Some(view) = self.views.iter().find(|known| known.id == view) {
+            let screen = (view.id, &view.output, view.scale);
+            let page = Page::new(screen, finder, &self.globals, qh);
+            self.pages.push(page);
+        }
+        self.listen(qh);
+    }
+
+    pub(super) fn drop_search(&mut self) {
+        self.drop_pages(|page| page.finder.is_over);
+        self.hide_keys();
+    }
+
+    pub(super) fn drop_pages(&mut self, is_over: impl Fn(&Page) -> bool) {
+        let (gone, stay) = std::mem::take(&mut self.pages)
+            .into_iter()
+            .partition::<Vec<_>, _>(is_over);
+        self.pages = stay;
+        for page in &gone {
+            let is_it = |on: &(u32, Part)| *on == (page.view, page.part());
+            self.fingers.retain(|_, on| !is_it(on));
+            self.mouse_on = self.mouse_on.filter(|on| !is_it(on));
+            self.typing.focus = self.typing.focus.filter(|on| !is_it(on));
+            page.destroy();
+        }
+        if !gone.is_empty() {
+            self.is_untidy = true;
+            // Most icons were only for the list.
+            self.labels.keep(self.views.iter().map(|view| &view.strip));
+        }
+        if self.pages.is_empty() {
+            self.stop_listening();
+        }
+    }
+
+    // ---- Keys ----
+
+    /// Only while there is a list, because understanding keys takes memory.
+    pub(super) fn listen(&mut self, qh: &QueueHandle<Self>) {
+        if self.pages.is_empty() {
+            return;
+        }
+        if self.has_keys && self.typing.keyboard.is_none() {
+            self.typing.keyboard = Some(self.seat.get_keyboard(qh, ()));
+        }
+        if let (None, Some(manager)) = (&self.typing.text, &self.text_manager) {
+            self.typing.text = Some(manager.get_text_input(&self.seat, qh, ()));
+        }
+    }
+
+    pub(super) fn stop_listening(&mut self) {
+        if let Some(keyboard) = self.typing.keyboard.take() {
+            keyboard.release();
+        }
+        if let Some(text) = self.typing.text.take() {
+            text.destroy();
+        }
+        self.typing.focus = None;
+        self.keys = Default::default();
+    }
+
+    fn typed(&mut self, key: Key, qh: &QueueHandle<Self>) {
+        if let Some((view, part)) = self.typing.focus {
+            self.on_page(view, part, qh, |finder| finder.key(key));
+        }
+    }
+
+    pub(super) fn repeat_keys(&mut self, now: Duration, qh: &QueueHandle<Self>) {
+        if let Some(key) = self.keys.again(now) {
+            self.typed(key, qh);
+        }
+    }
+
+    // ---- The lists ----
+
+    /// Have the list on each empty screen that shows, and everything in the lists up to date.
+    pub(super) fn update_pages(
+        &mut self,
+        now: Duration,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), Box<dyn Error>> {
+        let config = &self.config;
+        let shown = |view: &&View| config.search && view.new_page().is_some();
+        let shown: Vec<u32> = self
+            .views
+            .iter()
+            .filter(shown)
+            .map(|view| view.id)
+            .collect();
+        self.drop_pages(|page| !page.finder.is_over && !shown.contains(&page.view));
+        for view in shown {
+            if self.page(view, Part::New).is_none() {
+                self.add_page(view, false, qh);
+            }
+        }
+        let windows = self.views.iter().flat_map(|view| &view.strip.windows);
+        let windows = windows.map(|window| Open {
+            id: window.id,
+            app_id: window.app_id.clone(),
+            title: window.title.clone(),
+        });
+        let windows: Vec<Open> = if self.pages.is_empty() {
+            Vec::new()
+        } else {
+            windows.collect()
+        };
+        for page in &mut self.pages {
+            let Some(view) = self.views.iter().find(|view| view.id == page.view) else {
+                continue;
+            };
+            let finder = &mut page.finder;
+            let is_dense = view.is_desktop(&self.config);
+            let time = self.clock.as_ref().filter(|_| !finder.is_over);
+            let time = time.map(|clock| clock.now.clone());
+            let mut is_new = finder.set_windows(windows.clone());
+            is_new |= finder.set_room((view.screen().0, view.strip.height));
+            is_new |= finder.is_dense != is_dense || finder.now != time;
+            (finder.is_dense, finder.now) = (is_dense, time);
+            page.card.needs_draw |= is_new || page.scale != view.scale;
+            page.scale = view.scale;
+            let (middle, lift) = if finder.is_over {
+                (view.screen().0 / 2.0, 0.0)
+            } else {
+                view.new_page().unwrap_or_default()
+            };
+            page.place(middle, view.strip.below + lift);
+            page.draw(now, &mut self.labels, &self.globals, qh)?;
+        }
+        Ok(())
+    }
+
+    /// Something was done with a list.
+    pub(super) fn on_page(
+        &mut self,
+        view: u32,
+        part: Part,
+        qh: &QueueHandle<Self>,
+        what: impl FnOnce(&mut Finder) -> Vec<Act>,
+    ) {
+        let Some(page) = self.page(view, part) else {
+            return;
+        };
+        let acts = what(&mut page.finder);
+        page.card.needs_draw |= !acts.is_empty();
+        for act in acts {
+            match act {
+                Act::Redraw => {}
+                Act::Start(app) => {
+                    let page = self.page(view, part);
+                    let app = page.and_then(|page| page.finder.apps.get(app).cloned());
+                    let Some(app) = app else { continue };
+                    if let Err(err) = launch::start(&app, &self.config.terminal) {
+                        eprintln!("tap-shell: could not start {}: {err}", app.name);
+                    }
+                    self.recent.add(&app.id);
+                    self.leave_page(view, part);
+                }
+                Act::Window(window) => {
+                    if let Some(view) = self.view(view) {
+                        view.go_to_window(window);
+                    }
+                    self.leave_page(view, part);
+                }
+                Act::Close => self.leave_page(view, part),
+                Act::Type => self.show_keys(view),
+                Act::Grab | Act::Drag(_) | Act::Fling(_) => {
+                    if let Some(view) = self.view(view) {
+                        view.drag_strip(&act);
+                    }
+                }
+            }
+        }
+        self.listen(qh);
+    }
+
+    /// Something was chosen.
+    fn leave_page(&mut self, view: u32, part: Part) {
+        if part == Part::Finder {
+            self.drop_search();
+        } else {
+            self.hide_keys();
+            let recent = self.recent.ids.clone();
+            if let Some(page) = self.page(view, part) {
+                page.finder.start_over(recent);
+                page.card.needs_draw = true;
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let now = state.now();
+        match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => state.keys.set_keymap(fd, size),
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.typing.focus = state.find(&surface).filter(|(_, part)| is_page(*part));
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.typing.focus = None;
+                state.keys.release_all();
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: is_down,
+                ..
+            } => {
+                if is_down != WEnum::Value(wl_keyboard::KeyState::Pressed) {
+                    state.keys.release(key);
+                } else if let Some(key) = state.keys.press(key, now) {
+                    state.typed(key, qh);
+                }
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => state
+                .keys
+                .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.keys.set_repeat(rate, delay),
+            _ => {}
+        }
+    }
+}
+
+/// For input methods, which write some languages with several keys for one letter.
+impl Dispatch<ZwpTextInputV3, ()> for State {
+    fn event(
+        state: &mut Self,
+        text: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                let on = state.find(&surface);
+                let Some(page) = on.and_then(|(view, part)| state.page(view, part)) else {
+                    return;
+                };
+                let field = page.finder.places().field;
+                text.enable();
+                let (x, y) = (field.x as i32 + 52, field.y as i32);
+                text.set_cursor_rectangle(x, y, 2, field.h as i32);
+                text.commit();
+            }
+            zwp_text_input_v3::Event::Leave { .. } => {
+                text.disable();
+                text.commit();
+                state.typing.draft.clear();
+                state.show_draft();
+            }
+            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+                state.typing.draft = text.unwrap_or_default();
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                state.typing.ready = text.unwrap_or_default();
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                let ready = std::mem::take(&mut state.typing.ready);
+                if !ready.is_empty() {
+                    state.typed(Key::Text(ready), qh);
+                }
+                state.show_draft();
+                state.typing.draft.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl State {
+    fn show_draft(&mut self) {
+        let draft = self.typing.draft.clone();
+        let focus = self.typing.focus;
+        for page in &mut self.pages {
+            let own = if focus == Some((page.view, page.part())) {
+                draft.as_str()
+            } else {
+                ""
+            };
+            if page.finder.draft != own {
+                page.finder.draft = own.into();
+                page.card.needs_draw = true;
+            }
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ZwpTextInputManagerV3);

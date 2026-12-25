@@ -13,9 +13,10 @@
 | `src/pip.rs` | Picture-in-picture windows, and the corners that they stay in |
 | `src/pip_shell.rs` | The protocol for those, which Smithay does not have |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
-| `src/overview.rs` | Where windows go when all are shown at once |
-| `src/labels.rs` | Paints the icons and names in the overview, in a thread of its own |
-| `src/icons.rs` | Finds the names and icons of apps |
+| `src/overview.rs` | The row of all windows, and how it slides |
+| `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
+| `src/problems.rs` | Shows mistakes in the settings on the screen |
+| `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
 | `src/memory.rs` | Keeps the use of memory low |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
@@ -41,11 +42,44 @@
 | `src/output_settings.rs` | Display settings |
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
+| `tap-shell/` | The gesture bar, a program of its own |
+| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
+
+### The bar
+
+The bar of [tap-shell](tap-shell.md) and tapwm share the work through a protocol of their own. The bar
+draws itself, follows the fingers on it and says where the strip should be. tapwm moves the strip and
+shrinks windows, so that they never wait for another program, and draws the previews in holes that the
+bar leaves for them. If the bar crashes, tapwm puts all windows back.
+
+| File in `tap-shell/src/` | What it does |
+|---|---|
+| `map.rs` | Where each piece of the bar goes |
+| `touch.rs` | What fingers do |
+| `motion.rs` | Springs |
+| `draw/` | Paints the bar, menus and the panel |
+| `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
+| `sheet.rs` | What is in the menu of a window, and what fingers do there |
+| `popup.rs` | Shows that menu |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
+| `memory.rs` | Gives memory back after use |
+| `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
+| `clock.rs` | The time and the battery |
+| `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
+| `bubble.rs` | Shows a new notification |
+| `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
+| `page.rs` | Shows that list, on the empty screen or over the windows |
+| `keys.rs` | What the keys of a keyboard mean |
+| `launch.rs` | Starts apps, and remembers which |
+| `bus.rs` | What the tray and notifications have in common for D-Bus |
+| `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
+| `view.rs` | Puts these together for one screen |
+| `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
 ### Several screens
 
@@ -59,7 +93,8 @@ of them, measured from the corner of the tablet's screen.
 ## Tests
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
-simulated fingers and monitors. It needs no screen.
+simulated fingers and monitors. It needs no screen, but `dbus-daemon` for the tray icons of pretend
+apps.
 
 ## Measuring on a tablet
 
@@ -90,6 +125,7 @@ give memory back to the system early.
 | Bringing a window to the front | xdg-activation |
 | Dialogs | xdg-dialog, and xdg-foreign v1 and v2 for those of other programs |
 | Picture-in-picture | xx-pip v1, which is experimental. Its description is in `protocols/`, taken from KWin |
+| The bar of tap-shell | tapwm-bar v1, which is in `protocols/`. Only for tapwm and tap-shell, as it can change with each version |
 | Lock screen | ext-session-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |

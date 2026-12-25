@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tapwm_bar_v1">
+  <copyright>
+    Copyright © 2026 The tapwm authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="lets a bar show the strip of windows and move along it">
+    This belongs to tapwm and its gesture bar. It can change in any way from
+    one version of tapwm to the next, and nothing else should use it.
+
+    tapwm shows windows on a strip, in pages as wide as the screen. A page has
+    one window, or two side by side. After the last page there is an empty one
+    for the next window. Pages are numbered from 0, from the left.
+  </description>
+
+  <interface name="tapwm_bar_manager_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="bars that exist are unaffected"/>
+    </request>
+
+    <request name="get_bar">
+      <description summary="make a layer surface the bar of its screen">
+        Touches that land on the surface go to it at once, without waiting for
+        whether they become a gesture of tapwm at the edge of the screen. This
+        also makes the new object tell about the strip on that screen.
+      </description>
+      <arg name="id" type="new_id" interface="tapwm_bar_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="tapwm_bar_v1" version="1">
+    <enum name="command">
+      <entry name="overview" value="0" summary="show all windows at once, or go back"/>
+      <entry name="launcher" value="1" summary="open the launcher"/>
+      <entry name="on_screen_keyboard" value="2" summary="show or hide it"/>
+      <entry name="rotation_lock" value="3" summary="keep the screen as it is, or let it turn"/>
+      <entry name="type" value="4" summary="show the on-screen keyboard"/>
+      <entry name="stop_typing" value="5" summary="hide it"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="go_to_window">
+      <arg name="window" type="uint" summary="number from the window event"/>
+    </request>
+
+    <request name="close_window">
+      <arg name="window" type="uint" summary="number from the window event"/>
+    </request>
+
+    <request name="go_to_page">
+      <description summary="go to a page, or to the empty one after the last"/>
+      <arg name="page" type="uint"/>
+    </request>
+
+    <request name="slide">
+      <description summary="move the strip along with a finger on the bar">
+        The strip follows softly, because a small movement on the bar can stand
+        for a whole window. It stays under the finger's control until fling.
+      </description>
+      <arg name="position" type="fixed" summary="in pages"/>
+    </request>
+
+    <request name="grab">
+      <description summary="stop the strip under a finger, for drag"/>
+    </request>
+
+    <request name="drag">
+      <description summary="move the strip exactly as far as a finger moved"/>
+      <arg name="distance" type="fixed" summary="since grab, in logical pixels, positive to the right"/>
+    </request>
+
+    <request name="fling">
+      <description summary="let go after slide or grab">
+        Windows coast on as far as the speed takes them. The last one snaps
+        into place.
+      </description>
+      <arg name="speed" type="fixed" summary="logical pixels per second, positive to the right"/>
+    </request>
+
+    <request name="set_room">
+      <description summary="shrink windows so that the bar covers none of them">
+        This is on top of the space that the surface reserves. Apps do not
+        notice, only their picture gets smaller. While there is such room,
+        windows do not get any touches or clicks.
+      </description>
+      <arg name="height" type="int" summary="in logical pixels, 0 for none"/>
+    </request>
+
+    <request name="add_preview">
+      <description summary="have a small live picture of a window on the bar">
+        It fills this place on the surface, and what does not fit is cut off.
+        Previews appear with show_previews.
+      </description>
+      <arg name="window" type="uint" summary="number from the window event"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="show_previews">
+      <description summary="show those added since the last time, and no others">
+        This happens together with the next commit of the surface.
+      </description>
+    </request>
+
+    <request name="run">
+      <arg name="command" type="uint" enum="command"/>
+    </request>
+
+    <event name="window">
+      <description summary="a window on the strip, from left to right">
+        When anything about the strip changes, there is one such event for each
+        window that is on it then, followed by strip.
+      </description>
+      <arg name="window" type="uint" summary="a number that stays the same"/>
+      <arg name="page" type="uint"/>
+      <arg name="width" type="int" summary="in logical pixels"/>
+      <arg name="process" type="uint" summary="the process that it is from, or 0"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="strip">
+      <description summary="the rest of what there is to know about the strip"/>
+      <arg name="pages" type="uint" summary="without the empty one at the end"/>
+      <arg name="focus" type="uint" summary="the page to which the strip goes or where it is"/>
+      <arg name="active" type="uint" summary="the window with focus, or 0"/>
+      <arg name="page_width" type="int" summary="from one page to the next, in logical pixels"/>
+      <arg name="height" type="int" summary="of the windows, in logical pixels"/>
+      <arg name="below" type="int" summary="the space below the windows, in logical pixels"/>
+      <arg name="keyboard" type="uint" summary="1 if a keyboard is attached, or else 0"/>
+      <arg name="rotation_locked" type="uint" summary="1 if the screen does not turn by itself"/>
+    </event>
+
+    <event name="position">
+      <description summary="where the strip is now, for each frame while it moves"/>
+      <arg name="position" type="fixed" summary="in pages"/>
+    </event>
+
+    <event name="toggle_panel">
+      <description summary="show the control panel, or hide it"/>
+    </event>
+
+    <event name="toggle_search">
+      <description summary="let the user look for an app, or stop that"/>
+    </event>
+
+    <event name="pull">
+      <description summary="a finger begins to pull the control panel down">
+        It comes from the top edge of the screen. pull_to and pull_end follow.
+      </description>
+      <arg name="x" type="fixed" summary="from the left of the screen, in logical pixels"/>
+    </event>
+
+    <event name="pull_to">
+      <description summary="the finger is here now"/>
+      <arg name="distance" type="fixed" summary="since pull, in logical pixels, positive downwards"/>
+    </event>
+
+    <event name="pull_end">
+      <description summary="the finger let go"/>
+      <arg name="speed" type="fixed" summary="logical pixels per second, positive downwards"/>
+    </event>
+  </interface>
+</protocol>

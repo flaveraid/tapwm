@@ -29,3 +29,7 @@ mkdir -p ~/.config/tapwm
 tapwm picks up changes when you save the file, except for `scale`, `startup`,
 `ignore-keyboards` and `x11-command`, which need a restart. It skips entries with mistakes, and
 `tapwm --check-config` explains what is wrong with them.
+
+If the file cannot be read at all, for example because a setting is in it twice or its name is
+misspelled, tapwm ignores the whole file. Then nothing in `startup` starts, and the screen stays
+empty. tapwm shows a message about any mistake at the top of the screen, until you fix or tap it.

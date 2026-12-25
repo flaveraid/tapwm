@@ -1,0 +1,777 @@
+//! What is on the panel, where it goes and what fingers do with it.
+//!
+//! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
+//! pixels.
+
+use std::{rc::Rc, time::Duration};
+
+use crate::{
+    clock::Now,
+    map::Rect,
+    notices::Note,
+    system::{Change, Levels},
+    tray::Item,
+};
+
+/// A notification in the list.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Line {
+    pub note: Rc<Note>,
+    pub age: String,
+}
+
+/// Everything that the panel shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Status {
+    pub now: Option<Now>,
+    pub levels: Levels,
+    pub rotation_locked: bool,
+    /// There is a keyboard, so the screen stays as it is anyway.
+    pub keyboard: bool,
+    /// Tray icons of apps that have no window.
+    pub running: Vec<Item>,
+    /// The newest first. `None` if they go to another program.
+    pub notes: Option<Vec<Line>>,
+    /// Do not disturb.
+    pub is_quiet: bool,
+}
+
+/// Something to touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Thing {
+    Brightness,
+    Volume,
+    Wifi,
+    Bluetooth,
+    Rotation,
+    Quiet,
+    /// One of `Status::running`.
+    App(usize),
+    /// A notification, by its number.
+    Note(u32),
+    /// All of them.
+    Clear,
+    /// At the lower edge, to push it back up.
+    Grip,
+}
+
+impl Thing {
+    fn is_slider(self) -> bool {
+        matches!(self, Self::Brightness | Self::Volume)
+    }
+}
+
+/// Sizes for fingers, or for the mouse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizes {
+    pub width: f64,
+    pub corner: f64,
+    pub pad: f64,
+    pub time: u32,
+    header: f64,
+    pub slider: f64,
+    pub toggle: f64,
+    gap: f64,
+    heading: f64,
+    pub app: f64,
+    note: f64,
+    grip: f64,
+}
+
+const TOUCH: Sizes = Sizes {
+    width: 400.0,
+    corner: 32.0,
+    pad: 18.0,
+    time: 34,
+    header: 54.0,
+    slider: 48.0,
+    toggle: 60.0,
+    gap: 10.0,
+    heading: 34.0,
+    app: 56.0,
+    note: 66.0,
+    grip: 38.0,
+};
+const MOUSE: Sizes = Sizes {
+    width: 340.0,
+    corner: 22.0,
+    pad: 14.0,
+    time: 28,
+    header: 44.0,
+    slider: 38.0,
+    toggle: 42.0,
+    gap: 8.0,
+    heading: 28.0,
+    app: 44.0,
+    note: 60.0,
+    grip: 14.0,
+};
+/// Space at the sides of the screen.
+const SIDE: f64 = 10.0;
+/// Before a finger does something else than a tap.
+const SLOP: f64 = 10.0;
+/// A finger that rests this long on an app gets its menu.
+const HOLD: Duration = Duration::from_millis(450);
+/// The speed at the end is measured over this many milliseconds.
+const TRAIL: f64 = 80.0;
+/// Between notifications.
+const NOTE_GAP: f64 = 6.0;
+/// What the panel leaves free of the height of the screen.
+const ABOVE_AND_BELOW: f64 = 70.0;
+/// A notification goes when it is pushed this far.
+const FAR: f64 = 90.0;
+/// How soon the list comes to rest: the part of its speed that it loses in a second.
+const FRICTION: f64 = 4.0;
+const SLOW: f64 = 12.0;
+
+/// Where everything goes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Places {
+    pub height: f64,
+    pub header: Rect,
+    pub things: Vec<(Thing, Rect)>,
+    /// The heading of the apps without a window.
+    pub running: Option<Rect>,
+    /// The heading of the notifications.
+    pub notes: Option<Rect>,
+    /// What shows of the list below it. The rest is cut off.
+    pub list: Rect,
+    /// The height of the whole list.
+    whole: f64,
+}
+
+/// What a finger does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    Redraw,
+    Change(Change),
+    Rotation,
+    Activate(String),
+    /// Open the menu of an app, for the icon at this place.
+    Menu(String, Rect),
+    /// The panel follows, this far from where it was.
+    Pull(f64),
+    Quiet,
+    /// Open a notification, or put it away.
+    Open(u32),
+    Dismiss(u32),
+    Clear,
+    /// Let go, at this speed in pixels per second.
+    LetGo(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grab {
+    Slider(Thing),
+    /// On something, or beside everything, since then.
+    Tap(Option<Thing>, Duration),
+    Pull,
+    /// The list goes along, from where it was.
+    Scroll(f64),
+    /// This notification goes aside.
+    Swipe(u32),
+    /// Whatever it was is over.
+    Nothing,
+}
+
+#[derive(Debug, Clone)]
+struct Finger {
+    id: i32,
+    start: (f64, f64),
+    grab: Grab,
+    /// Recent heights with their times.
+    trail: Vec<(f64, f64)>,
+}
+
+/// The panel without its surface.
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub status: Status,
+    /// It is at the clock, for the mouse.
+    pub is_corner: bool,
+    screen: (f64, f64),
+    /// How far the list is scrolled, and how fast it goes on, in pixels per second.
+    scroll: f64,
+    speed: f64,
+    /// How far a notification is pushed aside.
+    pub aside: Option<(u32, f64)>,
+    finger: Option<Finger>,
+    /// What the mouse is on.
+    pub pointed: Option<Thing>,
+}
+
+impl Plan {
+    pub fn new(status: Status, is_corner: bool, screen: (f64, f64)) -> Self {
+        Self {
+            status,
+            is_corner,
+            screen,
+            ..Self::default()
+        }
+    }
+
+    pub fn sizes(&self) -> Sizes {
+        if self.is_corner {
+            MOUSE
+        } else {
+            TOUCH
+        }
+    }
+
+    pub fn width(&self) -> f64 {
+        let most = (self.screen.0 - 2.0 * SIDE).max(200.0);
+        self.sizes().width.min(most)
+    }
+
+    /// The left end for a panel that comes down under a finger at `x`.
+    pub fn left(&self, x: f64) -> f64 {
+        let most = (self.screen.0 - self.width() - SIDE).max(SIDE);
+        (x - self.width() / 2.0).clamp(SIDE, most)
+    }
+
+    pub fn places(&self) -> Places {
+        let sizes = self.sizes();
+        let (left, room) = (sizes.pad, self.width() - 2.0 * sizes.pad);
+        let mut places = Places {
+            header: Rect {
+                x: left,
+                y: sizes.pad,
+                w: room,
+                h: sizes.header,
+            },
+            ..Places::default()
+        };
+        let mut y = sizes.pad + sizes.header;
+        let levels = &self.status.levels;
+        for (thing, level) in [
+            (Thing::Brightness, levels.brightness),
+            (Thing::Volume, levels.volume),
+        ] {
+            if level.is_some() {
+                let place = Rect {
+                    x: left,
+                    y,
+                    w: room,
+                    h: sizes.slider,
+                };
+                places.things.push((thing, place));
+                y += sizes.slider + sizes.gap;
+            }
+        }
+        let toggles = [
+            (Thing::Wifi, levels.wifi.is_some()),
+            (Thing::Bluetooth, levels.bluetooth.is_some()),
+            (Thing::Quiet, self.status.notes.is_some()),
+            (Thing::Rotation, !self.status.keyboard),
+        ];
+        let toggles = toggles.into_iter().filter(|(_, is_there)| *is_there);
+        let toggles: Vec<Thing> = toggles.map(|(thing, _)| thing).collect();
+        for pair in toggles.chunks(2) {
+            let count = pair.len() as f64;
+            let w = (room - (count - 1.0) * sizes.gap) / count;
+            for (index, thing) in pair.iter().enumerate() {
+                let place = Rect {
+                    x: left + index as f64 * (w + sizes.gap),
+                    y,
+                    w,
+                    h: sizes.toggle,
+                };
+                places.things.push((*thing, place));
+            }
+            y += sizes.toggle + sizes.gap;
+        }
+        if !self.status.running.is_empty() {
+            places.running = Some(Rect {
+                x: left,
+                y,
+                w: room,
+                h: sizes.heading,
+            });
+            y += sizes.heading;
+            let step = sizes.app + sizes.gap;
+            let in_row = ((room + sizes.gap) / step).floor().max(1.0) as usize;
+            for index in 0..self.status.running.len() {
+                let (row, column) = (index / in_row, index % in_row);
+                let place = Rect {
+                    x: left + column as f64 * step,
+                    y: y + row as f64 * step,
+                    w: sizes.app,
+                    h: sizes.app,
+                };
+                places.things.push((Thing::App(index), place));
+            }
+            y += self.status.running.len().div_ceil(in_row) as f64 * step;
+        }
+        if let Some(notes) = &self.status.notes {
+            places.notes = Some(Rect {
+                x: left,
+                y,
+                w: room,
+                h: sizes.heading,
+            });
+            if !notes.is_empty() {
+                let w = 84.0;
+                let place = Rect {
+                    x: left + room - w,
+                    y: y + 1.0,
+                    w,
+                    h: sizes.heading - 4.0,
+                };
+                places.things.push((Thing::Clear, place));
+            }
+            y += sizes.heading;
+            let step = sizes.note + NOTE_GAP;
+            let whole = notes.len() as f64 * step;
+            // Two of them are always there, even if the screen is too low for that.
+            let most = self.screen.1 - ABOVE_AND_BELOW - sizes.grip - y;
+            let shown = whole.min(most.max(2.0 * step));
+            places.whole = whole;
+            places.list = Rect {
+                x: left,
+                y,
+                w: room,
+                h: shown,
+            };
+            let scroll = self.scroll.clamp(0.0, whole - shown);
+            for (index, line) in notes.iter().enumerate() {
+                let top = y + index as f64 * step - scroll;
+                if top + step > y && top < y + shown {
+                    let place = Rect {
+                        x: left,
+                        y: top,
+                        w: room,
+                        h: sizes.note,
+                    };
+                    places.things.push((Thing::Note(line.note.id), place));
+                }
+            }
+            y += shown;
+            y += if notes.is_empty() {
+                0.0
+            } else {
+                sizes.gap - NOTE_GAP
+            };
+        }
+        y -= sizes.gap;
+        if !self.is_corner {
+            let place = Rect {
+                x: 0.0,
+                y,
+                w: self.width(),
+                h: sizes.grip,
+            };
+            places.things.push((Thing::Grip, place));
+        }
+        places.height = y + sizes.grip;
+        places
+    }
+
+    fn at(&self, pos: (f64, f64)) -> Option<Thing> {
+        let places = self.places();
+        let in_list = places.list.contains(pos);
+        let hit = places.things.into_iter().find(|(thing, place)| {
+            let is_there = in_list || !matches!(thing, Thing::Note(_));
+            is_there && place.contains(pos)
+        });
+        hit.map(|(thing, _)| thing)
+    }
+
+    /// What is under a finger or the mouse.
+    pub fn lit(&self) -> Option<Thing> {
+        match self.finger.as_ref().map(|finger| finger.grab) {
+            Some(Grab::Tap(thing, _)) => thing,
+            Some(_) => None,
+            None => self.pointed,
+        }
+    }
+
+    /// New levels, except for a slider that a finger is on.
+    pub fn set_levels(&mut self, levels: Levels) {
+        let before = self.status.levels;
+        self.status.levels = levels;
+        let grab = self.finger.as_ref().map(|finger| finger.grab);
+        let levels = &mut self.status.levels;
+        match grab {
+            Some(Grab::Slider(Thing::Brightness)) => levels.brightness = before.brightness,
+            Some(Grab::Slider(_)) => levels.volume = before.volume,
+            _ => {}
+        }
+    }
+
+    fn slide(&mut self, thing: Thing, x: f64) -> Vec<Act> {
+        let places = self.places().things;
+        let Some((_, place)) = places.iter().find(|(known, _)| *known == thing) else {
+            return Vec::new();
+        };
+        let level = ((x - place.x) / place.w).clamp(0.0, 1.0);
+        let levels = &mut self.status.levels;
+        let change = if thing == Thing::Brightness {
+            levels.brightness = Some(level);
+            Change::Brightness(level)
+        } else {
+            levels.volume = Some(level);
+            Change::Volume(level)
+        };
+        vec![Act::Redraw, Act::Change(change)]
+    }
+
+    pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64, now: Duration) -> Vec<Act> {
+        if self.finger.is_some() {
+            return Vec::new();
+        }
+        let thing = self.at(pos);
+        let slider = thing.filter(|thing| thing.is_slider());
+        self.speed = 0.0;
+        self.finger = Some(Finger {
+            id,
+            start: pos,
+            grab: slider.map_or(Grab::Tap(thing, now), Grab::Slider),
+            trail: vec![(at, pos.1)],
+        });
+        match slider {
+            Some(thing) => self.slide(thing, pos.0),
+            None => vec![Act::Redraw],
+        }
+    }
+
+    pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
+        let is_corner = self.is_corner;
+        let places = self.places();
+        let can_scroll = places.whole > places.list.h;
+        let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
+            return Vec::new();
+        };
+        finger.trail.retain(|(time, _)| at - time <= TRAIL);
+        finger.trail.push((at, pos.1));
+        let way = (pos.0 - finger.start.0, pos.1 - finger.start.1);
+        match finger.grab {
+            Grab::Slider(thing) => self.slide(thing, pos.0),
+            Grab::Tap(Some(Thing::Note(id)), _) if way.0.abs() > SLOP.max(way.1.abs()) => {
+                finger.grab = Grab::Swipe(id);
+                vec![Act::Redraw]
+            }
+            Grab::Tap(Some(Thing::Note(_)), _) if can_scroll && way.1.abs() > SLOP => {
+                finger.grab = Grab::Scroll(self.scroll);
+                finger.start = pos;
+                vec![Act::Redraw]
+            }
+            Grab::Scroll(from) => {
+                self.scroll = (from - way.1).clamp(0.0, places.whole - places.list.h);
+                vec![Act::Redraw]
+            }
+            Grab::Swipe(id) => {
+                self.aside = Some((id, way.0));
+                vec![Act::Redraw]
+            }
+            Grab::Tap(..) if way.0.hypot(way.1) > SLOP => {
+                if is_corner || way.0.abs() > way.1.abs() {
+                    finger.grab = Grab::Nothing;
+                    return vec![Act::Redraw];
+                }
+                finger.grab = Grab::Pull;
+                finger.start = pos;
+                vec![Act::Redraw, Act::Pull(0.0)]
+            }
+            Grab::Pull => vec![Act::Pull(way.1)],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn up(&mut self, id: i32, at: f64) -> Vec<Act> {
+        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
+            return Vec::new();
+        };
+        match finger.grab {
+            Grab::Tap(Some(thing), _) => self.tap(thing),
+            Grab::Swipe(id) => {
+                let far = self.aside.take().is_some_and(|(_, way)| way.abs() > FAR);
+                let gone = far.then_some(Act::Dismiss(id));
+                [Act::Redraw].into_iter().chain(gone).collect()
+            }
+            Grab::Pull | Grab::Scroll(_) => {
+                let mut trail = finger.trail.iter().filter(|(time, _)| at - time <= TRAIL);
+                let speed = match (trail.clone().next(), trail.next_back()) {
+                    (Some(first), Some(last)) if at > first.0 => {
+                        (last.1 - first.1) / (at - first.0) * 1000.0
+                    }
+                    _ => 0.0,
+                };
+                if let Grab::Scroll(_) = finger.grab {
+                    self.speed = -speed;
+                    return vec![Act::Redraw];
+                }
+                vec![Act::LetGo(speed)]
+            }
+            _ => vec![Act::Redraw],
+        }
+    }
+
+    pub fn cancel(&mut self) -> Vec<Act> {
+        self.aside = None;
+        match self.finger.take().map(|finger| finger.grab) {
+            Some(Grab::Pull) => vec![Act::LetGo(0.0)],
+            Some(_) => vec![Act::Redraw],
+            None => Vec::new(),
+        }
+    }
+
+    fn tap(&mut self, thing: Thing) -> Vec<Act> {
+        if let Thing::App(index) = thing {
+            let item = self.status.running.get(index);
+            // There are some that have nothing but a menu.
+            if item.is_some_and(Item::is_only_menu) {
+                let menu = self.menu_at(Some(thing));
+                return [Act::Redraw].into_iter().chain(menu).collect();
+            }
+        }
+        let levels = &mut self.status.levels;
+        let mut flip = |which: fn(&mut Levels) -> &mut Option<bool>| {
+            let on = which(levels);
+            *on = on.map(|on| !on);
+            on.unwrap_or_default()
+        };
+        let act = match thing {
+            Thing::Wifi => Act::Change(Change::Wifi(flip(|levels| &mut levels.wifi))),
+            Thing::Bluetooth => {
+                Act::Change(Change::Bluetooth(flip(|levels| &mut levels.bluetooth)))
+            }
+            Thing::Rotation => Act::Rotation,
+            Thing::Quiet => Act::Quiet,
+            Thing::Note(id) => Act::Open(id),
+            Thing::Clear => Act::Clear,
+            Thing::App(index) => match self.status.running.get(index) {
+                Some(item) => Act::Activate(item.key.clone()),
+                None => return Vec::new(),
+            },
+            Thing::Brightness | Thing::Volume | Thing::Grip => return vec![Act::Redraw],
+        };
+        vec![Act::Redraw, act]
+    }
+
+    fn menu_at(&self, thing: Option<Thing>) -> Option<Act> {
+        let Some(Thing::App(index)) = thing else {
+            return None;
+        };
+        let item = self.status.running.get(index)?;
+        let places = self.places().things;
+        let (_, place) = places.iter().find(|(known, _)| Some(*known) == thing)?;
+        let act = Act::Menu(item.key.clone(), *place);
+        item.has_menu.then_some(act)
+    }
+
+    /// When a finger that stays where it is opens a menu.
+    pub fn deadline(&self) -> Option<Duration> {
+        match self.finger.as_ref()?.grab {
+            Grab::Tap(thing, since) => self.menu_at(thing).map(|_| since + HOLD),
+            _ => None,
+        }
+    }
+
+    pub fn wait(&mut self, now: Duration) -> Vec<Act> {
+        if self.deadline().is_none_or(|time| now < time) {
+            return Vec::new();
+        }
+        let menu = self.menu_at(self.lit());
+        if let Some(finger) = &mut self.finger {
+            finger.grab = Grab::Nothing;
+        }
+        menu.into_iter().chain([Act::Redraw]).collect()
+    }
+
+    /// Let the list go on after a finger. Returns whether it does.
+    pub fn coast(&mut self, passed: Duration) -> bool {
+        if self.speed == 0.0 {
+            return false;
+        }
+        let places = self.places();
+        let most = (places.whole - places.list.h).max(0.0);
+        let passed = passed.as_secs_f64().min(0.04);
+        let wanted = self.scroll + self.speed * passed;
+        self.scroll = wanted.clamp(0.0, most);
+        self.speed *= (-FRICTION * passed).exp();
+        if self.scroll != wanted || self.speed.abs() < SLOW {
+            self.speed = 0.0;
+        }
+        true
+    }
+
+    pub fn wheel(&mut self, way: f64) -> Vec<Act> {
+        let places = self.places();
+        let most = (places.whole - places.list.h).max(0.0);
+        let to = (self.scroll + 3.0 * way).clamp(0.0, most);
+        let is_new = std::mem::replace(&mut self.scroll, to) != to;
+        is_new.then_some(Act::Redraw).into_iter().collect()
+    }
+
+    /// The other button of the mouse.
+    pub fn second_button(&self) -> Vec<Act> {
+        if let Some(Thing::Note(id)) = self.pointed {
+            return vec![Act::Dismiss(id)];
+        }
+        self.menu_at(self.pointed).into_iter().collect()
+    }
+
+    pub fn point(&mut self, pos: Option<(f64, f64)>) -> Vec<Act> {
+        let pointed = pos.and_then(|pos| self.at(pos));
+        let is_new = std::mem::replace(&mut self.pointed, pointed) != pointed;
+        is_new.then_some(Act::Redraw).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(id: u32) -> Line {
+        let note = Note {
+            id,
+            ..Note::default()
+        };
+        Line {
+            note: note.into(),
+            age: "now".into(),
+        }
+    }
+
+    fn plan() -> Plan {
+        let app = |key: &str| {
+            let mut item = Item::default();
+            (item.key, item.has_menu) = (key.into(), key == "b");
+            item
+        };
+        let status = Status {
+            levels: Levels {
+                brightness: Some(0.5),
+                volume: Some(0.5),
+                wifi: Some(true),
+                bluetooth: Some(false),
+            },
+            running: vec![app("a"), app("b")],
+            notes: Some((1..=2).map(line).collect()),
+            ..Status::default()
+        };
+        Plan::new(status, false, (1368.0, 912.0))
+    }
+
+    fn middle(plan: &Plan, thing: Thing) -> (f64, f64) {
+        let places = plan.places().things;
+        let (_, place) = places.iter().find(|(known, _)| *known == thing).unwrap();
+        (place.x + place.w / 2.0, place.y + place.h / 2.0)
+    }
+
+    const START: Duration = Duration::ZERO;
+
+    #[test]
+    fn nothing_overlaps_and_only_what_there_is_shows() {
+        for screen in [1368.0, 300.0] {
+            for is_corner in [false, true] {
+                let mut plan = plan();
+                (plan.screen.0, plan.is_corner) = (screen, is_corner);
+                let places = plan.places();
+                let inside = |place: &Rect| {
+                    place.x >= 0.0
+                        && place.right() <= plan.width()
+                        && place.y + place.h <= places.height
+                };
+                assert!(places.things.iter().all(|(_, place)| inside(place)));
+                for (i, (a, first)) in places.things.iter().enumerate() {
+                    for (b, second) in &places.things[i + 1..] {
+                        let apart = first.right() <= second.x
+                            || second.right() <= first.x
+                            || first.y + first.h <= second.y;
+                        assert!(apart, "{a:?} {b:?}");
+                    }
+                }
+            }
+        }
+        let few = Plan::new(Status::default(), false, (1368.0, 912.0)).places();
+        let things: Vec<_> = few.things.iter().map(|(thing, _)| *thing).collect();
+        assert_eq!(things, [Thing::Rotation, Thing::Grip]);
+        assert_eq!(few.running, None);
+    }
+
+    #[test]
+    fn sliders_follow_the_finger_and_nothing_else() {
+        let mut plan = plan();
+        let (_, y) = middle(&plan, Thing::Volume);
+        plan.down(1, (18.0, y), 0.0, START);
+        assert_eq!(plan.status.levels.volume, Some(0.0));
+        let acts = plan.motion(1, (400.0, y - 90.0), 10.0);
+        assert_eq!(acts[1], Act::Change(Change::Volume(1.0)));
+        // What the sound system says comes late.
+        plan.set_levels(Levels {
+            volume: Some(0.2),
+            ..Levels::default()
+        });
+        assert_eq!(plan.status.levels.volume, Some(1.0));
+        assert_eq!(plan.up(1, 20.0), [Act::Redraw]);
+    }
+
+    #[test]
+    fn taps_flip_and_swipes_push_the_panel_away() {
+        let mut plan = plan();
+        let wifi = middle(&plan, Thing::Wifi);
+        plan.down(1, wifi, 0.0, START);
+        assert_eq!(plan.lit(), Some(Thing::Wifi));
+        let acts = plan.up(1, 20.0);
+        assert_eq!(acts, [Act::Redraw, Act::Change(Change::Wifi(false))]);
+
+        plan.down(1, wifi, 100.0, START);
+        let up = |by: f64| (wifi.0, wifi.1 - by);
+        assert_eq!(
+            plan.motion(1, up(12.0), 110.0),
+            [Act::Redraw, Act::Pull(0.0)]
+        );
+        assert_eq!(plan.motion(1, up(52.0), 120.0), [Act::Pull(-40.0)]);
+        let acts = plan.up(1, 130.0);
+        assert!(matches!(acts[..], [Act::LetGo(speed)] if speed < -500.0));
+        assert_eq!(plan.status.levels.wifi, Some(false));
+    }
+
+    #[test]
+    fn apps_open_by_a_tap_and_their_menus_by_holding() {
+        let mut plan = plan();
+        let a = middle(&plan, Thing::App(0));
+        plan.down(1, a, 0.0, START);
+        assert_eq!(plan.deadline(), None);
+        assert_eq!(plan.up(1, 9.0)[1], Act::Activate("a".into()));
+        let b = middle(&plan, Thing::App(1));
+        plan.down(1, b, 0.0, START);
+        let time = plan.deadline().unwrap();
+        assert!(plan.wait(START).is_empty());
+        assert!(matches!(&plan.wait(time)[0], Act::Menu(key, _) if key == "b"));
+        assert_eq!(plan.up(1, 900.0), [Act::Redraw]);
+    }
+
+    #[test]
+    fn notifications_scroll_open_and_go_aside() {
+        let mut plan = plan();
+        plan.status.notes = Some((1..=40).map(line).collect());
+        let places = plan.places();
+        assert!(places.height + ABOVE_AND_BELOW <= 912.0 + NOTE_GAP);
+        let (x, y) = middle(&plan, Thing::Note(1));
+        plan.down(1, (x, y), 0.0, START);
+        plan.motion(1, (x, y - 12.0), 8.0);
+        plan.motion(1, (x, y - 112.0), 16.0);
+        assert_eq!(plan.scroll, 100.0);
+        plan.up(1, 17.0);
+        while plan.coast(Duration::from_millis(16)) {}
+        assert!(plan.scroll > 200.0);
+        // Those that are cut off cannot be touched.
+        let above = (x, places.list.y - 2.0);
+        assert!(!matches!(plan.at(above), Some(Thing::Note(_))));
+
+        let Some(Thing::Note(id)) = plan.at((x, y)) else {
+            panic!("there is nothing");
+        };
+        plan.down(1, (x, y), 0.0, START);
+        assert_eq!(plan.up(1, 5.0)[1], Act::Open(id));
+        for (way, goes) in [(50.0, false), (-100.0, true)] {
+            plan.down(1, (x, y), 0.0, START);
+            plan.motion(1, (x + way / 2.0, y), 5.0);
+            plan.motion(1, (x + way, y), 9.0);
+            assert_eq!(plan.aside, Some((id, way)));
+            assert_eq!(plan.up(1, 9.0).contains(&Act::Dismiss(id)), goes);
+        }
+    }
+}

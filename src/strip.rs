@@ -28,7 +28,37 @@ enum Motion {
         velocity: f64,
         start: Duration,
     },
+    /// Moved by a bar, see `slide_to` and `fling`: on a firm spring that goes a little too
+    /// far and comes back.
+    Springing {
+        velocity: f64,
+        /// While windows coast past, how many seconds the rest of the way takes at this speed.
+        coast: Option<f64>,
+        damping: f64,
+        /// Where a finger wants the view. Without one, it goes to the focused page.
+        held: Option<f64>,
+    },
 }
+
+/// The spring for a bar. Higher damping takes the bounce out.
+const STIFFNESS: f64 = 480.0;
+const DAMPING_HELD: f64 = 46.0;
+const DAMPING: f64 = 34.0;
+/// After windows coasted. The spring then only has the last bit of the way to go.
+const DAMPING_AFTER_COAST: f64 = 29.0;
+/// Seconds of the release speed that windows coast on for. Fast ones go further than that.
+const COAST: f64 = 0.42;
+const COAST_EXTRA: f64 = 0.15;
+/// Shortest and longest time constant for slowing down, in seconds.
+const COAST_TIME: (f64, f64) = (0.16, 0.5);
+/// The spring takes over this far from the end, in pages.
+const COAST_END: f64 = 0.35;
+/// A fling at this speed in pages per second leaves the page, however short it is.
+const LEAVE_SPEED: f64 = 0.35;
+/// The spring is worked out in steps no longer than this, in seconds.
+const STEP: f64 = 0.002;
+/// A pause between frames counts as no more than this.
+const LONGEST_FRAME: Duration = Duration::from_millis(40);
 
 /// Separators this far outside the screen still count as on it, because their
 /// handle is wider than they are.
@@ -175,12 +205,22 @@ impl<T: PartialEq + Clone> Strip<T> {
     }
 
     pub fn is_dragging(&self) -> bool {
-        matches!(self.motion, Motion::Dragging { .. })
+        matches!(
+            self.motion,
+            Motion::Dragging { .. } | Motion::Springing { held: Some(_), .. }
+        )
     }
 
     /// Whether the view is still moving on its own.
     pub fn is_settling(&self) -> bool {
-        matches!(self.motion, Motion::Settling { .. })
+        match self.motion {
+            Motion::Idle | Motion::Dragging { .. } => false,
+            Motion::Settling { .. } => true,
+            // The finger may keep still.
+            Motion::Springing { velocity, held, .. } => {
+                velocity != 0.0 || held.is_none_or(|held| held != self.view)
+            }
+        }
     }
 
     /// Whether the next frame will differ even if nothing else happens.
@@ -201,6 +241,11 @@ impl<T: PartialEq + Clone> Strip<T> {
     /// Distance between the left edges of neighbouring pages.
     fn stride(&self) -> f64 {
         self.width + self.gap
+    }
+
+    /// Where the view is, in pages from the first one.
+    pub fn position(&self) -> f64 {
+        self.view / self.stride()
     }
 
     fn target(&self) -> f64 {
@@ -497,9 +542,7 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.gap = gap.into();
         let moved = self.target() - before;
         self.view += moved;
-        if let Motion::Dragging { origin } = &mut self.motion {
-            *origin += moved;
-        }
+        self.shift_held(moved);
     }
 
     /// Left edges of the gaps on screen, between windows that share a page and
@@ -668,8 +711,17 @@ impl<T: PartialEq + Clone> Strip<T> {
                 *x += distance;
             }
         }
-        if let Motion::Dragging { origin } = &mut self.motion {
-            *origin += distance;
+        self.shift_held(distance);
+    }
+
+    /// Everything on the strip moved by this much under a finger.
+    fn shift_held(&mut self, distance: f64) {
+        match &mut self.motion {
+            Motion::Dragging { origin } => *origin += distance,
+            Motion::Springing {
+                held: Some(held), ..
+            } => *held += distance,
+            _ => {}
         }
     }
 
@@ -776,6 +828,13 @@ impl<T: PartialEq + Clone> Strip<T> {
         }
     }
 
+    /// Make this the active window of its page, without going there.
+    pub fn focus_on_page(&mut self, item: &T) {
+        if let Some((index, side)) = self.find(item) {
+            self.pages[index].active = side;
+        }
+    }
+
     /// Animate to the focused page, unless fingers are holding the strip. In
     /// that case the animation starts when they let go.
     fn follow_focus(&mut self, now: Duration) {
@@ -827,6 +886,118 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.settle(-velocity, now);
     }
 
+    // ---- For a bar ----
+
+    /// Follow a finger that slides along a bar, where a little way stands for a whole window,
+    /// so the view goes to `position` softly.
+    pub fn slide_to(&mut self, position: f64, now: Duration) {
+        self.wake(now);
+        let position = position.clamp(0.0, self.pages.len() as f64);
+        let velocity = match self.motion {
+            Motion::Springing { velocity, .. } => velocity,
+            _ => 0.0,
+        };
+        self.motion = Motion::Springing {
+            velocity,
+            coast: None,
+            damping: DAMPING_HELD,
+            held: Some(position * self.stride()),
+        };
+    }
+
+    /// Let go of the strip, with the finger speed in pixels per second, positive to the
+    /// right. Unlike with `drag_end`, windows coast past for as long as the speed takes them.
+    pub fn fling(&mut self, velocity: f64, now: Duration) {
+        if !self.is_dragging() {
+            return;
+        }
+        let stride = self.stride();
+        let (position, speed) = (self.position(), -velocity / stride);
+        let before = self.focus as f64;
+        let far = speed * COAST * (1.0 + speed.abs() * COAST_EXTRA);
+        let mut page = (position + far).round();
+        if page == before && speed.abs() > LEAVE_SPEED && (position - before) * speed > 0.0 {
+            page += speed.signum();
+        }
+        let page = page.clamp(0.0, self.pages.len() as f64);
+        self.focus = page as usize;
+        let left = page - position;
+        let coasts = left * speed > 0.0 && left.abs() > COAST_END;
+        self.spring(
+            speed * stride,
+            coasts.then(|| (left / speed).clamp(COAST_TIME.0, COAST_TIME.1)),
+            DAMPING_AFTER_COAST,
+            now,
+        );
+    }
+
+    /// Time that passed while nothing moved does not count.
+    fn wake(&mut self, now: Duration) {
+        if !self.is_settling() {
+            self.now = now;
+        }
+    }
+
+    /// Go to a page with the spring for bars.
+    pub fn spring_to_page(&mut self, page: usize, now: Duration) {
+        let velocity = match self.motion {
+            Motion::Springing { velocity, .. } => velocity,
+            _ => 0.0,
+        };
+        self.focus = page.min(self.pages.len());
+        self.spring(velocity, None, DAMPING, now);
+    }
+
+    fn spring(&mut self, velocity: f64, coast: Option<f64>, damping: f64, now: Duration) {
+        if self.timings.slide.is_instant() {
+            return self.settle(0.0, now);
+        }
+        self.wake(now);
+        self.motion = Motion::Springing {
+            velocity,
+            coast,
+            damping,
+            held: None,
+        };
+    }
+
+    /// Advance the spring for bars.
+    fn bounce(&mut self, passed: Duration) {
+        let (stride, end) = (self.stride(), self.target());
+        let instant = self.timings.slide.is_instant();
+        let Motion::Springing {
+            velocity,
+            coast,
+            damping,
+            held,
+        } = &mut self.motion
+        else {
+            return;
+        };
+        let to = held.unwrap_or(end);
+        let passed = passed.min(LONGEST_FRAME).as_secs_f64();
+        let steps = (passed / STEP).ceil();
+        for _ in 0..steps as usize {
+            let step = passed / steps;
+            if let Some(time) = *coast {
+                *velocity = (to - self.view) / time;
+                if (to - self.view).abs() < COAST_END * stride {
+                    *coast = None;
+                }
+            } else {
+                *velocity += ((to - self.view) * STIFFNESS - *velocity * *damping) * step;
+            }
+            self.view += *velocity * step;
+        }
+        if instant || ((to - self.view).abs() < 0.5 && velocity.abs() < 10.0) {
+            self.view = to;
+            *velocity = 0.0;
+            if held.is_none() {
+                self.motion = Motion::Idle;
+            }
+        }
+    }
+
     /// Give up on a drag and return to the focused page.
     pub fn drag_cancel(&mut self, now: Duration) {
         if self.is_dragging() {
@@ -836,6 +1007,7 @@ impl<T: PartialEq + Clone> Strip<T> {
 
     /// Advance the animations to `now`.
     pub fn tick(&mut self, now: Duration) {
+        self.bounce(now.saturating_sub(self.now));
         self.now = now;
         self.slide(now);
         let Timings {
@@ -998,6 +1170,63 @@ mod tests {
         s.drag_end(3000.0, T0);
         settle(&mut s);
         assert_eq!(on_screen(&s), [(1, 0.0)]);
+    }
+
+    /// Let go of a drag at this speed. Returns the furthest and the last position.
+    fn flung(s: &mut Strip<u32>, dx: f64, velocity: f64) -> (f64, f64) {
+        s.tick(T0);
+        s.drag_begin();
+        s.drag_to(dx);
+        s.fling(velocity, T0);
+        let mut furthest = s.position();
+        for frame in 1..240 {
+            s.tick(T0 + Duration::from_millis(16) * frame);
+            furthest = furthest.max(s.position());
+        }
+        assert!(!s.is_settling(), "animation never finished");
+        (furthest, s.position())
+    }
+
+    #[test]
+    fn a_fling_coasts_past_windows_and_snaps_with_a_small_bounce() {
+        for (dx, velocity, page) in [
+            (-600.0, 0.0, 1.0),
+            (-400.0, 0.0, 0.0),
+            (-100.0, -500.0, 1.0),
+            (-300.0, -4000.0, 3.0),
+            (-300.0, -20_000.0, 9.0),
+        ] {
+            let mut s = strip(9);
+            s.focus_page(0, T0);
+            settle(&mut s);
+            let (furthest, last) = flung(&mut s, dx, velocity);
+            assert_eq!((last, s.focused_page() as f64), (page, page), "{velocity}");
+            let bounce = furthest - page;
+            assert!(page == 0.0 || (0.001..0.05).contains(&bounce), "{bounce}");
+        }
+    }
+
+    #[test]
+    fn a_bar_moves_the_strip_softly() {
+        let mut s = strip(4);
+        let from = s.position();
+        s.tick(T0);
+        s.slide_to(1.0, T0);
+        s.tick(T0 + Duration::from_millis(16));
+        assert!(s.position() < from && s.position() > from - 0.5);
+        for frame in 2..100 {
+            s.tick(T0 + Duration::from_millis(16) * frame);
+        }
+        assert_eq!((s.position(), s.focused_page()), (1.0, 3));
+        // The finger is still there, but nothing moves.
+        assert!(s.is_dragging() && !s.is_moving());
+        s.slide_to(9.0, T0);
+        s.fling(0.0, T0);
+        settle(&mut s);
+        assert_eq!(s.focused_page(), 1);
+        s.spring_to_page(3, T0);
+        settle(&mut s);
+        assert_eq!((s.position(), s.focused()), (3.0, Some(&3)));
     }
 
     #[test]

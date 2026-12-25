@@ -17,13 +17,13 @@ use std::{
 };
 
 use smithay::{
-    backend::input::{ButtonState, KeyState, TouchSlot},
+    backend::input::{Axis, AxisSource, ButtonState, KeyState, TouchSlot},
     input::{
         keyboard::{
             GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode,
             ModifiersState,
         },
-        pointer::RelativeMotionEvent,
+        pointer::{AxisFrame, RelativeMotionEvent},
         SeatHandler,
     },
     output::Scale,
@@ -130,6 +130,9 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+#[path = "../tap-shell/tests/pretend/mod.rs"]
+mod pretend;
+
 /// Generated from the same description as the side of the compositor.
 mod pip {
     #![allow(missing_docs, non_camel_case_types, non_upper_case_globals)]
@@ -202,6 +205,8 @@ enum Kind {
     Indicators,
     /// 100 pixels high at the bottom, keeps the keyboard to itself.
     Launcher,
+    /// Takes room at the bottom, as an on-screen keyboard does.
+    Keys,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
     /// The same, but takes a while to draw.
@@ -460,6 +465,7 @@ fn run_client(
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
+            Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
             _ => (Layer::Top, Anchor::Top, 40),
         };
         let shell = state.layer_shell.as_ref().unwrap();
@@ -1695,6 +1701,34 @@ fn edge_swipe_runs_a_command_and_changes_apply_live() {
         Vec::<String>::new(),
         "gestures leaked to the app"
     );
+}
+
+#[test]
+fn a_mistake_in_the_settings_shows_until_it_is_tapped_or_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    let fine = "[colors]\nbackground = '#101112'\n";
+    std::fs::write(&settings, format!("{fine}{fine}")).unwrap();
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.app.watch_config(settings.clone());
+    let shows = |rig: &mut Rig| rig.pixels().contains(&0xffffff);
+    rig.until("the message", shows);
+
+    // A tap hides it, and is not for the window below.
+    rig.tap((f64::from(WIDTH) / 2.0, 40.0));
+    rig.until("the message to go", |rig| rig.all(RED));
+    rig.settle();
+    assert_eq!(red.events(), Vec::<String>::new());
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&settings, format!("{fine}no-such-setting = 1\n")).unwrap();
+    rig.until("the next message", shows);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&settings, fine).unwrap();
+    rig.until("the message to go again", |rig| rig.all(RED));
+    rig.tap((f64::from(WIDTH) / 2.0, 40.0));
+    rig.until("the tap", |_| !red.events().is_empty());
 }
 
 #[test]
@@ -3261,8 +3295,7 @@ fn windows_on(rig: &mut Rig, y: i32, colors: &[u32]) -> Vec<u32> {
     row
 }
 
-/// Open the overview and wait for the windows to be in place.
-/// The same swipe goes back.
+/// Opens the overview, and goes back from there.
 fn swipe_from_the_left(rig: &mut Rig) {
     rig.down(0, 5.0, 200.0);
     for step in 1..=20 {
@@ -3271,6 +3304,7 @@ fn swipe_from_the_left(rig: &mut Rig) {
     rig.up(0);
 }
 
+/// Open the overview and wait for the windows to be in place.
 fn open_overview(rig: &mut Rig) {
     swipe_from_the_left(rig);
     assert!(rig.app.overview.is_open());
@@ -3286,15 +3320,23 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     let green = rig.open(GREEN);
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
-    // Two rows, with the last window in the middle of the second.
-    assert_eq!(windows_on(&mut rig, HEIGHT / 3, &colors), [RED, GREEN]);
-    assert_eq!(windows_on(&mut rig, HEIGHT * 3 / 4, &colors), [BLUE]);
+    // One row, with the current window in the middle and a part of the one before.
+    let middle = f64::from(HEIGHT) / 2.0;
+    assert_eq!(windows_on(&mut rig, HEIGHT / 2, &colors), [GREEN, BLUE]);
+    assert_eq!(middle_of(&mut rig, BLUE).0.round(), 300.0);
     assert!(!blue.focused());
 
-    let x = rig.row_at(HEIGHT / 3).iter().position(|c| *c == RED);
-    let at = (x.unwrap() as f64 + 20.0, f64::from(HEIGHT) / 3.0);
-    rig.down(0, at.0, at.1);
+    // It slides, and stops with a window in the middle.
+    rig.down(0, 200.0, middle);
+    drag(&mut rig, (200.0, middle), (500.0, middle));
+    rig.wait(Duration::from_millis(120));
     rig.up(0);
+    rig.settle();
+    assert_eq!(
+        windows_on(&mut rig, HEIGHT / 2, &colors),
+        [RED, GREEN, BLUE]
+    );
+    rig.tap((30.0, middle));
     rig.until("the red window", |rig| {
         rig.all(RED) && red.focused() && !rig.app.overview.is_showing()
     });
@@ -3312,6 +3354,18 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     swipe_from_the_left(&mut rig);
     assert!(!rig.app.overview.is_open());
     rig.until("the red window once more", |rig| rig.all(RED));
+
+    // After sliding, both go to the window in the middle.
+    open_overview(&mut rig);
+    rig.down(0, 500.0, middle);
+    drag(&mut rig, (500.0, middle), (200.0, middle));
+    rig.wait(Duration::from_millis(120));
+    rig.up(0);
+    rig.settle();
+    swipe_from_the_left(&mut rig);
+    rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
+    rig.app.move_focus(-1);
+    rig.until("the red window yet again", |rig| rig.all(RED));
 
     // Three fingers are a gesture here as well.
     open_overview(&mut rig);
@@ -3381,54 +3435,56 @@ fn windows_can_be_rearranged_in_the_overview() {
     let red = rig.open(RED);
     let _green = rig.open(GREEN);
     let blue = rig.open(BLUE);
-    let order = |rig: &mut Rig| {
-        let mut order = windows_on(rig, HEIGHT / 4, &colors);
-        order.extend(windows_on(rig, HEIGHT * 3 / 4, &colors));
-        order
-    };
+    let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
     open_overview(&mut rig);
+    rig.app.overview.step(-1.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
     assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
 
-    // Sideways picks it up at once, and the others make room while it is held.
-    let (from, to) = (middle_of(&mut rig, RED), middle_of(&mut rig, GREEN));
+    // Down picks it up at once, and the others make room while it is held.
+    let middle = f64::from(HEIGHT) / 2.0;
+    let from = middle_of(&mut rig, GREEN);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), (70.0, middle));
     rig.settle();
-    assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
+    assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
     rig.up(0);
     rig.settle();
     assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
     assert!(rig.app.overview.is_open());
 
-    // Upwards needs a moment first, because a swipe up closes a window.
-    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    // Otherwise it needs a moment first, because a swipe up closes a window.
+    let from = middle_of(&mut rig, RED);
     rig.down(0, from.0, from.1);
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(450) {
         rig.step();
     }
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (530.0, middle - 60.0));
     rig.up(0);
     rig.settle();
-    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(order(&mut rig), [GREEN, BLUE, RED]);
     assert_eq!(blue.events(), Vec::<String>::new());
 
     // A gesture with more fingers puts it back.
-    let (from, to) = (middle_of(&mut rig, BLUE), middle_of(&mut rig, GREEN));
+    let from = middle_of(&mut rig, BLUE);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, to);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), (70.0, middle));
     rig.down(1, 300.0, 200.0);
     rig.down(2, 350.0, 200.0);
     for finger in 0..3 {
         rig.up(finger);
     }
     rig.settle();
-    assert_eq!(order(&mut rig), [BLUE, GREEN, RED]);
+    assert_eq!(order(&mut rig), [GREEN, BLUE, RED]);
 
     // The strip has the new order, and focus is still on the window that had it.
     rig.app.leave_overview();
     rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
-    rig.app.move_focus(2);
+    rig.app.move_focus(1);
     rig.until("the red window", |rig| rig.all(RED) && red.focused());
 }
 
@@ -3952,11 +4008,15 @@ fn overview_shows_dialogs_over_their_window() {
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
     let row = HEIGHT / 2;
+    // Go back by one, so that the whole dialog shows.
+    rig.app.overview.step(-1.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
     assert_eq!(windows_on(&mut rig, row, &colors), [RED, GREEN, RED, BLUE]);
     let [left, right, top, bottom] = place_of(&mut rig, GREEN);
     let (width, height) = (right - left, bottom - top);
     assert!(
-        width < 100 && (width - 2 * height).abs() < 4,
+        width < 130 && (width - 2 * height).abs() < 4,
         "{width} {height}"
     );
     assert!(!blue.focused());
@@ -4101,6 +4161,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "ext_output_image_capture_source_manager_v1",
             "ext_session_lock_manager_v1",
             "ext_workspace_manager_v1",
+            "tapwm_bar_manager_v1",
             "wp_security_context_manager_v1",
             "zwlr_data_control_manager_v1",
             "zwlr_foreign_toplevel_manager_v1",
@@ -4315,7 +4376,12 @@ fn programs_get_only_the_features_in_the_list() {
         assert_eq!(more, expected);
         left.retain(|name| !more.contains(name));
     }
-    assert!(left.is_empty(), "{left:?} belong to no feature");
+    // A bar that moves windows needs two of them.
+    assert_eq!(left, ["tapwm_bar_manager_v1"]);
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let both = Access::Only(vec![Feature::Panels, Feature::Windows]);
+    rig.app.add_client(theirs, Arc::new(Connected::new(both)));
+    assert!(names(&mut rig, ours).contains(left[0]));
 }
 
 #[test]
@@ -4455,7 +4521,11 @@ impl Rig {
     }
 
     fn mouse_button(&mut self, state: ButtonState) {
-        self.app.pointer_button(0x110, state, 0);
+        self.button(0x110, state);
+    }
+
+    fn button(&mut self, button: u32, state: ButtonState) {
+        self.app.pointer_button(button, state, 0);
         self.step();
     }
 
@@ -4528,7 +4598,9 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     let zone = (f64::from(WIDTH) * 0.88, f64::from(HEIGHT) / 2.0);
     let from = middle_of(&mut rig, GREEN);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, zone);
+    // Sideways would slide the row, so down at first.
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), zone);
     rig.settle();
     // Nothing happens before the finger lets go.
     assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
@@ -4558,7 +4630,9 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     // A tap on one that is there goes to it.
     let from = middle_of(&mut rig, RED);
     rig.down(0, from.0, from.1);
-    drag(&mut rig, from, zone);
+    // Sideways would slide the row, so down at first.
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    drag(&mut rig, (from.0, from.1 + 40.0), zone);
     rig.up(0);
     rig.settle();
     let at = middle_of(&mut rig, RED);
@@ -4614,6 +4688,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     let (x, y) = middle_of(&mut rig, RED);
     rig.mouse_to(x, y);
     rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_to(x, y + 30.0);
     rig.mouse_to(900.0, 200.0);
     rig.mouse_button(ButtonState::Released);
     rig.until("the window to move", |rig| {
@@ -5394,4 +5469,828 @@ fn touches_do_not_show_on_the_lock_screen() {
     rig.up(1);
     rig.settle();
     assert!(rig.all(RED));
+}
+
+// ---- The bar of tap-shell ----
+
+/// The real bar, on a thread instead of in a program of its own.
+struct Bar {
+    stream: UnixStream,
+    thread: Option<JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Bar {
+    fn start(rig: &mut Rig, settings: &str) -> Self {
+        // There can be a real tray where this runs.
+        let sources = Self::sources(None);
+        Self::with_sources(
+            rig,
+            &format!("tray = false\nnotifications = false\nsearch = false\n{settings}"),
+            sources,
+        )
+    }
+
+    fn with_tray(rig: &mut Rig, settings: &str, bus: Option<&pretend::Bus>) -> Self {
+        Self::with_sources(rig, settings, Self::sources(bus))
+    }
+
+    /// Nothing of the computer that this runs on.
+    fn sources(bus: Option<&pretend::Bus>) -> tap_shell::Sources {
+        let address = bus.map(|bus| bus.address.clone());
+        tap_shell::Sources {
+            session_bus: address.clone(),
+            system_bus: address.or(Some("unix:path=/nowhere".into())),
+            backlights: "/nowhere".into(),
+            batteries: "/nowhere".into(),
+            mixer: "/nowhere".into(),
+            others: Duration::ZERO,
+            apps: tapdraw::Library::of(Vec::new()),
+            recent: None,
+        }
+    }
+
+    fn with_sources(rig: &mut Rig, settings: &str, sources: tap_shell::Sources) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, settings).unwrap();
+        let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
+        let own = stream.try_clone().unwrap();
+        let thread = std::thread::spawn(move || {
+            let connection = Connection::from_socket(own).unwrap();
+            // It ends when the connection does.
+            let _ = tap_shell::run(&connection, Some(&path), sources);
+        });
+        rig.until("room for the bar", |rig| {
+            rig.app.usable.size.h == rig.app.output_size().h - 44
+        });
+        Self {
+            stream,
+            thread: Some(thread),
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for Bar {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Where the bar is when nothing happens.
+const ON_BAR: f64 = 380.0;
+
+impl Rig {
+    fn wait(&mut self, time: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            self.step();
+        }
+    }
+
+    /// Move a finger that is down in small steps.
+    fn slide(&mut self, from: (f64, f64), to: (f64, f64)) {
+        for step in 1..=10 {
+            let part = f64::from(step) / 10.0;
+            let (x, y) = (to.0 - from.0, to.1 - from.1);
+            self.motion(0, from.0 + x * part, from.1 + y * part);
+        }
+    }
+
+    /// Hold a finger on the bar until the previews are open, and let go.
+    fn open_previews(&mut self) {
+        self.down(0, 300.0, ON_BAR);
+        self.until("the previews", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+        });
+        self.up(0);
+        self.wait(Duration::from_millis(300));
+    }
+
+    /// The distinct colors of windows in a row.
+    fn windows_at(&mut self, y: i32) -> Vec<u32> {
+        let mut row = self.row_at(y);
+        row.retain(|color| [RED, GREEN, BLUE].contains(color));
+        row.dedup();
+        row
+    }
+}
+
+/// In the middle of the pictures on the bar.
+const PREVIEWS: i32 = 295;
+
+#[test]
+fn the_bar_goes_from_window_to_window() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    assert_eq!(red.size(), (WIDTH, HEIGHT - 44));
+    // The bar shows below the windows.
+    assert!(rig.pixels()[((HEIGHT - 44) * WIDTH) as usize..]
+        .iter()
+        .any(|color| *color != BACKGROUND));
+
+    // A flick goes one window on, however far it is.
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (500.0, ON_BAR));
+    rig.up(0);
+    rig.until("the empty screen", |rig| {
+        rig.colors() == [BACKGROUND] && !rig.app.is_moving()
+    });
+    for color in [BLUE, GREEN] {
+        rig.down(0, 300.0, ON_BAR);
+        rig.slide((300.0, ON_BAR), (100.0, ON_BAR));
+        rig.up(0);
+        rig.until("the window before", |rig| {
+            rig.colors() == [color] && !rig.app.is_moving()
+        });
+    }
+    rig.until("focus", |_| green.focused() && !blue.focused());
+
+    // A slide takes the windows along, which make room for the larger bar.
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (280.0, ON_BAR));
+    rig.until("small windows", |rig| rig.app.shrunk().is_some());
+    rig.until("both windows", |rig| rig.windows_at(100) == [RED, GREEN]);
+    rig.slide((280.0, ON_BAR), (245.0, ON_BAR));
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("the first window", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+    });
+    // It has not been told of any other size.
+    assert_eq!(red.size(), (WIDTH, HEIGHT - 44));
+    // Nothing on the bar is for the windows.
+    assert_eq!(red.events(), Vec::<String>::new());
+}
+
+#[test]
+fn holding_the_bar_shows_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = dir.path().join("launcher");
+    let mut rig = Rig::new(1);
+    rig.app.config.launcher = format!("touch {}", made.display());
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+
+    rig.open_previews();
+    rig.until("both pictures", |rig| {
+        rig.windows_at(PREVIEWS) == [RED, GREEN]
+    });
+    // The large window is in the middle, with the one before beside it.
+    rig.until("the windows", |rig| rig.windows_at(80) == [RED, GREEN]);
+
+    // They can be moved, too.
+    rig.down(0, 200.0, 80.0);
+    rig.slide((200.0, 80.0), (420.0, 80.0));
+    rig.until("the window before", |rig| rig.color_at(300, 80) == RED);
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("focus", |rig| red.focused() && !rig.app.is_moving());
+    assert_eq!(rig.windows_at(80), [RED, GREEN]);
+
+    // A tap on a picture goes there.
+    let x = rig.row_at(PREVIEWS).iter().rposition(|c| *c == GREEN);
+    rig.tap((x.unwrap() as f64 - 20.0, f64::from(PREVIEWS)));
+    rig.until("the window", |rig| {
+        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+    });
+
+    // So does one on a large window.
+    rig.settle();
+    rig.open_previews();
+    let x = rig.row_at(80).iter().position(|color| *color == RED);
+    rig.tap((x.unwrap() as f64 + 10.0, 80.0));
+    rig.until("the other window", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none()
+    });
+
+    // The search field is for opening apps.
+    rig.settle();
+    rig.open_previews();
+    assert!(!made.exists());
+    rig.tap((300.0, 208.0));
+    rig.until("the launcher", |rig| {
+        made.exists() && rig.app.shrunk().is_none()
+    });
+    assert_eq!(red.events(), Vec::<String>::new());
+    assert_eq!(green.events(), Vec::<String>::new());
+}
+
+#[test]
+fn swiping_up_on_the_bar_shows_the_overview() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (300.0, 250.0));
+    rig.up(0);
+    rig.until("the overview", |rig| rig.app.overview.is_open());
+}
+
+#[test]
+fn a_bar_that_stops_leaves_everything_in_order() {
+    let mut rig = Rig::new(1);
+    let bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (280.0, ON_BAR));
+    rig.until("small windows", |rig| rig.windows_at(100) == [RED, GREEN]);
+    drop(bar);
+    rig.until("the whole screen", |rig| {
+        let color = rig.color_at(300, 200);
+        (color == RED || color == GREEN) && rig.all(color) && !rig.app.is_moving()
+    });
+    assert_eq!(red.size(), (WIDTH, HEIGHT));
+    assert_eq!(green.size(), (WIDTH, HEIGHT));
+    rig.up(0);
+
+    // Another one can take its place.
+    let _bar = Bar::start(&mut rig, "");
+    rig.open_previews();
+}
+
+#[test]
+fn the_mouse_gets_previews_in_desktop_mode() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let on_red = (60.0, ON_BAR);
+    rig.mouse_to(on_red.0, on_red.1);
+    let shows = |color| move |rig: &mut Rig| rig.windows_at(280).contains(&color);
+    rig.until("the preview", shows(RED));
+    // Windows stay as they are.
+    assert!(rig.app.shrunk().is_none());
+    assert_eq!(rig.color_at(500, 200), GREEN);
+    rig.mouse_to(300.0, 150.0);
+    rig.until("no preview", |rig| rig.windows_at(280) == [GREEN]);
+    // The mouse can go there, and click.
+    rig.mouse_to(on_red.0, on_red.1);
+    rig.until("the preview", shows(RED));
+    rig.mouse_to(100.0, 280.0);
+    rig.wait(Duration::from_millis(300));
+    assert!(shows(RED)(&mut rig));
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    rig.wait(Duration::from_millis(300));
+
+    // So it can on the pieces, any number of times.
+    for color in [GREEN, RED, GREEN, RED] {
+        rig.mouse_to(300.0, 150.0);
+        rig.until("no preview", |rig| rig.windows_at(280).len() == 1);
+        let x = if color == RED { 60.0 } else { 350.0 };
+        rig.mouse_to(x, ON_BAR);
+        rig.wait(Duration::from_millis(700));
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.until("the window", |rig| rig.color_at(590, 100) == color);
+    }
+    rig.wait(Duration::from_millis(300));
+
+    // The wheel goes on by one window.
+    rig.mouse_to(300.0, ON_BAR);
+    let pointer = rig.app.pointer.clone();
+    let turn = AxisFrame::new(0)
+        .source(AxisSource::Wheel)
+        .value(Axis::Vertical, 15.0);
+    pointer.axis(&mut rig.app, turn);
+    pointer.frame(&mut rig.app);
+    // At the side, where no preview gets.
+    rig.until("the other window", |rig| {
+        rig.color_at(590, 100) == GREEN && !rig.app.is_moving()
+    });
+    rig.mouse_to(on_red.0, on_red.1);
+    rig.until("the preview", shows(RED));
+    // It may have come from another window.
+    rig.wait(Duration::from_millis(400));
+    // The cross is below the picture, on the right.
+    let row = rig.row_at(280);
+    let right = row.iter().take(320).rposition(|color| *color == RED);
+    rig.mouse_to(right.unwrap() as f64 - 10.0, 340.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("it to close", |_| {
+        red.events().contains(&"close".to_string())
+    });
+    assert!(green.focused());
+}
+
+#[test]
+fn clicks_on_the_bar_count_without_leaving_it() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.wait(Duration::from_millis(600));
+    // With a preview that shows, and before it can. It goes away while the button is down,
+    // which makes the bar lower.
+    for wait in [700, 0] {
+        for color in [RED, GREEN, RED, GREEN] {
+            let x = if color == RED { 80.0 } else { 330.0 };
+            rig.mouse_to(x, ON_BAR);
+            rig.wait(Duration::from_millis(wait));
+            rig.mouse_button(ButtonState::Pressed);
+            rig.wait(Duration::from_millis(70));
+            rig.mouse_button(ButtonState::Released);
+            rig.until("the window", |rig| rig.color_at(590, 100) == color);
+            rig.until("it to rest", |rig| !rig.app.is_moving());
+        }
+    }
+
+    // The mouse can keep still, too, while the preview comes and goes under it.
+    rig.wait(Duration::from_millis(700));
+    for wait in [0, 60, 200, 700] {
+        // To the other window with the wheel, and back with a click.
+        let pointer = rig.app.pointer.clone();
+        let turn = AxisFrame::new(0)
+            .source(AxisSource::Wheel)
+            .value(Axis::Vertical, -15.0);
+        pointer.axis(&mut rig.app, turn);
+        pointer.frame(&mut rig.app);
+        rig.until("the other window", |rig| rig.color_at(590, 100) == RED);
+        rig.wait(Duration::from_millis(600 + wait));
+        rig.mouse_button(ButtonState::Pressed);
+        rig.wait(Duration::from_millis(70));
+        rig.mouse_button(ButtonState::Released);
+        rig.until("the window again", |rig| rig.color_at(590, 100) == GREEN);
+    }
+}
+
+#[test]
+fn windows_have_the_menu_of_their_tray_icon() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "mode = 'desktop'", Some(&bus));
+    let app = pretend::App::start(&bus);
+    let red = rig.open(RED);
+    let bare = rig.pixels();
+    app.sign_up();
+    // Its dot. The app wants to be looked at, and has the same process as the window.
+    rig.until("the dot", |rig| rig.pixels() != bare);
+
+    let on_piece = (300.0, ON_BAR);
+    let elsewhere = (300.0, 100.0);
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    let bar = |rig: &mut Rig| rig.pixels().split_off(((HEIGHT - 44) * WIDTH) as usize);
+    // It has grown for the new window by then.
+    rig.wait(Duration::from_millis(500));
+    let plain = bar(&mut rig);
+    let has_menu = |rig: &mut Rig| {
+        // There is only the window and the mouse otherwise.
+        let row = rig.row_at(330);
+        row.iter().filter(|color| **color != RED).count() > 100
+    };
+    let open = |rig: &mut Rig| {
+        rig.mouse_to(on_piece.0, on_piece.1);
+        rig.button(0x111, ButtonState::Pressed);
+        rig.button(0x111, ButtonState::Released);
+        rig.until("the menu", has_menu);
+    };
+    open(&mut rig);
+    // Somewhere else, it goes away and nothing else happens.
+    rig.mouse_to(20.0, 100.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("no menu", |rig| !has_menu(rig));
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    rig.until("the bar as before", |rig| bar(rig) == plain);
+
+    // From the bottom: a gap, "Close window", a line and "Quit".
+    let quit = ON_BAR - 90.0;
+    open(&mut rig);
+    rig.mouse_to(on_piece.0, quit);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("no menu", |rig| !has_menu(rig));
+    assert!(red.focused());
+
+    // Without the app there is still something to do.
+    rig.mouse_to(elsewhere.0, elsewhere.1);
+    rig.until("the bar as before", |rig| bar(rig) == plain);
+    app.quit();
+    open(&mut rig);
+    rig.mouse_to(on_piece.0, ON_BAR - 45.0);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.until("it to close", |_| {
+        red.events().contains(&"close".to_string())
+    });
+}
+
+#[test]
+fn previews_have_a_button_for_the_menu() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "search = false", Some(&bus));
+    let app = pretend::App::start(&bus);
+    let red = rig.open(RED);
+    let bare = rig.pixels();
+    app.sign_up();
+    rig.until("the dot", |rig| rig.pixels() != bare);
+    rig.open_previews();
+    // The button is below the picture, on the right.
+    let row = rig.row_at(PREVIEWS);
+    let right = row.iter().rposition(|color| *color == RED).unwrap() as f64;
+    let picture = |rig: &mut Rig| {
+        let row = rig.row_at(PREVIEWS);
+        row.iter().filter(|color| **color == RED).count()
+    };
+    let whole = picture(&mut rig);
+    rig.tap((right - 12.0, 373.0));
+    // It covers part of the picture. The previews stay for now.
+    rig.until("the menu", |rig| (1..whole).contains(&picture(rig)));
+    rig.wait(Duration::from_millis(300));
+    rig.tap((20.0, 100.0));
+    rig.until("no menu", |rig| picture(rig) == whole);
+    assert!(rig.app.shrunk().is_some());
+
+    rig.tap((right - 12.0, 373.0));
+    rig.until("the menu", |rig| (1..whole).contains(&picture(rig)));
+    // The rows are taller for fingers.
+    rig.tap((190.0, 356.0 - 8.0 - 46.0 - 9.0 - 23.0));
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("large windows", |rig| rig.app.shrunk().is_none());
+    assert!(!red.events().contains(&"close".to_string()));
+}
+
+/// The colors of the bar's right end, where the clock is.
+fn clock(rig: &mut Rig) -> Vec<u32> {
+    let row = rig.row_at(ON_BAR as i32);
+    row[WIDTH as usize - 80..].to_vec()
+}
+
+#[test]
+fn the_control_panel_comes_down_with_a_finger() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::Radio::start(&bus);
+    let app = pretend::App::start(&bus);
+    let dir = tempfile::tempdir().unwrap();
+    let light = dir.path().join("panel");
+    std::fs::create_dir(&light).unwrap();
+    std::fs::write(light.join("max_brightness"), "100").unwrap();
+    std::fs::write(light.join("brightness"), "25").unwrap();
+    let mut rig = Rig::new(1);
+    let sources = tap_shell::Sources {
+        backlights: dir.path().into(),
+        ..Bar::sources(Some(&bus))
+    };
+    let _bar = Bar::with_sources(&mut rig, "search = false", sources);
+    app.sign_up();
+    let bare = rig.pixels();
+    // Rows with something of the panel on them. Everything beside it is darker.
+    let height = |rig: &mut Rig| {
+        let pixels = rig.pixels();
+        let is_light = |y: &i32| pixels[(y * WIDTH + 300) as usize] > BACKGROUND;
+        (0..HEIGHT - 44).filter(is_light).count()
+    };
+
+    // It stays with the finger, and goes back up without a push.
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 112.0));
+    rig.until("part of it", |rig| (80..105).contains(&height(rig)));
+    rig.wait(Duration::from_millis(200));
+    let now = height(&mut rig);
+    assert!((80..105).contains(&now), "{now}");
+    rig.time += Duration::from_millis(500);
+    rig.up(0);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+
+    let open = |rig: &mut Rig| {
+        rig.down(0, 300.0, 2.0);
+        rig.slide((300.0, 2.0), (300.0, 200.0));
+        rig.up(0);
+        rig.until("all of it", |rig| height(rig) > 330);
+        rig.wait(Duration::from_millis(300));
+    };
+    open(&mut rig);
+    rig.tap((200.0, 168.0));
+    rig.until("Wi-Fi", |_| *radio.wifi.lock().unwrap());
+    rig.tap((400.0, 168.0));
+    rig.until("Bluetooth", |_| *radio.bluetooth.lock().unwrap());
+    rig.tap((200.0, 168.0));
+    rig.until("no Wi-Fi", |_| !*radio.wifi.lock().unwrap());
+    let brightness = || std::fs::read_to_string(light.join("brightness")).unwrap();
+    rig.down(0, 150.0, 104.0);
+    rig.slide((150.0, 104.0), (490.0, 104.0));
+    rig.until("a bright screen", |_| brightness() == "100");
+    rig.slide((490.0, 104.0), (300.0, 104.0));
+    rig.up(0);
+    rig.until("half of that", |_| brightness() == "25");
+    rig.tap((400.0, 238.0));
+    rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
+
+    // Its app has no window, so this is the place for its icon.
+    let icon = (146.0, 340.0);
+    rig.down(0, icon.0, icon.1);
+    rig.wait(Duration::from_millis(800));
+    rig.up(0);
+    // There is more room for the menu above it.
+    rig.wait(Duration::from_millis(300));
+    rig.tap((icon.0, 312.0 - 6.0 - 8.0 - 23.0));
+    rig.until("the click", |_| app.events() == ["clicked 7"]);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    open(&mut rig);
+    rig.tap(icon);
+    rig.until("the app", |_| app.events().last().unwrap() == "activate");
+    rig.until("nothing", |rig| rig.pixels() == bare);
+
+    // A push up closes it, and so does a tap beside it.
+    open(&mut rig);
+    rig.down(0, 300.0, 168.0);
+    rig.slide((300.0, 168.0), (300.0, 40.0));
+    rig.up(0);
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    open(&mut rig);
+    rig.tap((20.0, 200.0));
+    rig.until("nothing", |rig| rig.pixels() == bare);
+    assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_clock_opens_the_control_panel() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nhours = '24'");
+    rig.until("the clock", |rig| {
+        clock(rig).iter().any(|color| *color != BACKGROUND)
+    });
+    rig.wait(Duration::from_millis(200));
+    rig.mouse_to(300.0, 100.0);
+    rig.wait(Duration::from_millis(50));
+    let bare = rig.pixels();
+    let at_clock = (WIDTH as f64 - 30.0, ON_BAR);
+    let click = |rig: &mut Rig| {
+        rig.mouse_to(at_clock.0, at_clock.1);
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.mouse_to(300.0, 100.0);
+    };
+    let is_open = |rig: &mut Rig| rig.color_at(WIDTH - 100, 300) != BACKGROUND;
+    for _ in 0..2 {
+        click(&mut rig);
+        rig.until("the panel", is_open);
+        // It is over the rest, so this is a click beside it.
+        rig.wait(Duration::from_millis(100));
+        click(&mut rig);
+        rig.until("no panel", |rig| rig.pixels() == bare);
+    }
+    rig.command(Command::ControlPanel);
+    rig.until("the panel", is_open);
+    rig.command(Command::ControlPanel);
+    rig.until("no panel", |rig| rig.pixels() == bare);
+}
+
+#[test]
+fn notifications_come_out_of_the_bar() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let _bar = Bar::with_tray(&mut rig, "search = false", Some(&bus));
+    let mut app = pretend::Sender::new(&bus);
+    let red = rig.open(RED);
+    let hint = |name: &'static str, value: zbus::zvariant::Value<'static>| [(name, value)].into();
+    // Everything above the bar.
+    let has_bubble = |rig: &mut Rig| rig.windows_at(330) != [RED] || rig.row_at(330)[300] != RED;
+
+    // A tap on it is a tap on what the app wants.
+    let first = app.say("One", &["default", "Open"], Default::default());
+    rig.until("the bubble", has_bubble);
+    rig.wait(Duration::from_millis(500));
+    rig.tap((300.0, 330.0));
+    rig.until("no bubble", |rig| !has_bubble(rig));
+    assert_eq!(
+        app.hear(),
+        ("ActionInvoked".into(), first, "default".into())
+    );
+    assert_eq!(app.hear(), ("NotificationClosed".into(), first, "2".into()));
+
+    // From elsewhere, it brings its window, which has a dot until then.
+    rig.command(Command::FocusRight);
+    rig.until("the empty screen", |rig| {
+        rig.colors() == [BACKGROUND] && !rig.app.is_moving()
+    });
+    let bar = |rig: &mut Rig| rig.pixels().split_off(((HEIGHT - 44) * WIDTH) as usize);
+    rig.wait(Duration::from_millis(300));
+    let plain = bar(&mut rig);
+    let is_shown = |rig: &mut Rig| rig.row_at(330).iter().any(|c| *c != BACKGROUND);
+    app.say("Two", &["yes", "Yes"], Default::default());
+    rig.until("the bubble", is_shown);
+    rig.until("the dot", |rig| bar(rig) != plain);
+    rig.wait(Duration::from_millis(500));
+    // Pushed aside, it is still in the panel.
+    rig.down(0, 250.0, 320.0);
+    rig.slide((250.0, 320.0), (400.0, 320.0));
+    rig.up(0);
+    rig.until("no bubble", |rig| !is_shown(rig));
+    assert!(bar(&mut rig) != plain);
+    let open = |rig: &mut Rig| {
+        rig.down(0, 300.0, 2.0);
+        rig.slide((300.0, 2.0), (300.0, 200.0));
+        rig.up(0);
+        rig.wait(Duration::from_millis(900));
+    };
+    open(&mut rig);
+    // Below the time, two switches and the heading.
+    let first_line = (300.0, 80.0 + 70.0 + 34.0 + 33.0);
+    rig.tap(first_line);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    assert_eq!(app.hear().0, "NotificationClosed");
+
+    // The app can take it back.
+    let third = app.say("Three", &[], Default::default());
+    rig.until("the bubble", has_bubble);
+    app.call("CloseNotification", &third);
+    rig.until("no bubble", |rig| !has_bubble(rig));
+    assert_eq!(app.hear(), ("NotificationClosed".into(), third, "3".into()));
+
+    // Only what is critical disturbs.
+    open(&mut rig);
+    rig.tap((200.0, 110.0));
+    rig.tap((20.0, 200.0));
+    rig.until("no panel", |rig| rig.colors() == [RED]);
+    app.say("Four", &[], Default::default());
+    rig.wait(Duration::from_millis(500));
+    assert!(!has_bubble(&mut rig));
+    app.say("Five", &[], hint("urgency", 2_u8.into()));
+    rig.until("the bubble", has_bubble);
+}
+
+/// Apps to start, each of which makes a file with its name in this directory.
+fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
+    std::fs::create_dir_all(dir.join("applications")).unwrap();
+    for name in names {
+        let exec = format!("touch {}/{name}", dir.display());
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n");
+        std::fs::write(dir.join(format!("applications/{name}.desktop")), text).unwrap();
+    }
+    tap_shell::Sources {
+        apps: tapdraw::Library::of(vec![dir.into()]),
+        recent: Some(dir.join("recent")),
+        ..Bar::sources(None)
+    }
+}
+
+/// Without what would look for the real ones.
+const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
+/// The second app in the list, and the field below that.
+const SECOND_APP: (f64, f64) = (300.0, 230.0);
+const FIELD: (f64, f64) = (300.0, 300.0);
+
+impl Rig {
+    fn press(&mut self, code: u32) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            self.app.key(Keycode::new(code + 8), state, 0);
+        }
+    }
+
+    /// Wait until an app has started, and forget about it.
+    fn until_started(&mut self, dir: &Path, name: &str) {
+        self.until(name, |_| dir.join(name).exists());
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn the_empty_screen_has_apps_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let (config, shown) = (dir.path().join("config"), dir.path().join("shown"));
+    let command = format!("on-screen-keyboard = 'touch {}'", shown.display());
+    std::fs::write(&config, command).unwrap();
+    rig.app.watch_config(config);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let has_list = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("the list", has_list);
+    rig.wait(Duration::from_millis(200));
+    rig.tap(SECOND_APP);
+    rig.until_started(dir.path(), "Beta");
+    // It is noted right after the start, which can be later than the app is done.
+    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+    rig.until("the note", |_| recent() == "Beta\n");
+
+    // There is nothing else that wants the keys. G and Enter.
+    rig.until("the keyboard", |rig| {
+        rig.app.keyboard.current_focus().is_some()
+    });
+    rig.wait(Duration::from_millis(200));
+    rig.press(34);
+    rig.press(28);
+    rig.until_started(dir.path(), "Gamma");
+    rig.until("the note", |_| recent() == "Gamma\nBeta\n");
+    // Without a keyboard, there is one on the screen for the field.
+    assert!(!shown.exists());
+    rig.tap(FIELD);
+    rig.until("the on-screen keyboard", |_| shown.exists());
+    // The list and the field make way for that.
+    let above = |rig: &mut Rig| rig.color_at(300, HEIGHT - 44 - 120 - 40);
+    let keys = Client::start_as(&rig.app, BLUE, Kind::Keys);
+    rig.until("the keys", |rig| rig.color_at(300, 300) == BLUE);
+    rig.until("the field above them", |rig| above(rig) != BACKGROUND);
+    drop(keys);
+    rig.until("the keys to go", |rig| rig.color_at(300, 300) != BLUE);
+
+    // It goes along with the windows, also under a finger.
+    let red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    rig.wait(Duration::from_millis(300));
+    rig.command(Command::FocusRight);
+    rig.until("the list", |rig| has_list(rig) && !rig.app.is_moving());
+    rig.wait(Duration::from_millis(300));
+    rig.down(0, 200.0, 230.0);
+    rig.slide((200.0, 230.0), (400.0, 230.0));
+    rig.until("part of the window", |rig| rig.color_at(60, 100) == RED);
+    assert_eq!(rig.color_at(500, 100), BACKGROUND);
+    rig.slide((400.0, 230.0), (560.0, 230.0));
+    rig.up(0);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn search_finds_windows_and_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.until("the window", |rig| rig.colors() == [GREEN]);
+    rig.wait(Duration::from_millis(300));
+    let is_open = |rig: &mut Rig| rig.color_at(300, 300) != GREEN;
+
+    let config = dir.path().join("config");
+    let settings = "launcher = 'bar'\non-screen-keyboard = 'true'";
+    std::fs::write(&config, settings).unwrap();
+    rig.app.watch_config(config);
+
+    // From the field over the previews.
+    rig.open_previews();
+    rig.tap((300.0, 208.0));
+    rig.until("the search", |rig| {
+        is_open(rig) && rig.app.exclusive_layer().is_some()
+    });
+    rig.wait(Duration::from_millis(500));
+    rig.tap(SECOND_APP);
+    rig.until_started(dir.path(), "Beta");
+    rig.until("the window", |rig| rig.colors() == [GREEN]);
+
+    // As the launcher of tapwm, which closes with a second time or beside it.
+    for close in 0..3 {
+        rig.command(Command::Launcher);
+        rig.until("the search", is_open);
+        rig.wait(Duration::from_millis(200));
+        match close {
+            0 => rig.command(Command::Launcher),
+            1 => rig.tap((300.0, 20.0)),
+            // Escape.
+            _ => rig.press(1),
+        }
+        rig.until("the window", |rig| rig.colors() == [GREEN]);
+    }
+    // By the title of its window: F, F, 0 and Enter.
+    rig.command(Command::Launcher);
+    rig.until("the search", is_open);
+    rig.until("the keyboard", |rig| rig.app.exclusive_layer().is_some());
+    rig.wait(Duration::from_millis(300));
+    for code in [33, 33, 11, 28] {
+        rig.press(code);
+    }
+    rig.until("the other window", |rig| {
+        rig.colors() == [RED] && red.focused()
+    });
+}
+
+#[test]
+fn each_monitor_has_its_own_bar() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let monitor = rig.plug("A");
+    let shows = |rig: &mut Rig| {
+        let pixels = rig.pixels_of(monitor);
+        let edge = (MONITOR.0 * (MONITOR.1 - 44)) as usize;
+        pixels[edge..].iter().any(|color| *color != BACKGROUND)
+    };
+    rig.until("a bar on the monitor", shows);
+    let _green = rig.open(GREEN);
+    rig.command(Command::MoveToMonitor);
+    rig.until("the window to move", |rig| {
+        rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED]
+    });
+    // This one is about the windows of the tablet.
+    rig.open_previews();
+    rig.until("one picture", |rig| rig.windows_at(PREVIEWS) == [RED]);
+    backend::headless::disconnect(&mut rig.app, monitor);
+    rig.settle();
 }

@@ -161,7 +161,10 @@ impl CompositorHandler for App {
             return;
         }
         let mut is_layer = false;
-        self.on_each(|app| is_layer |= app.commit_layer(&root));
+        self.on_each(|app| {
+            is_layer |= app.commit_layer(&root);
+            app.commit_bar(surface);
+        });
         if is_layer {
             return;
         }

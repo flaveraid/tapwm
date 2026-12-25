@@ -12,7 +12,7 @@ use smithay::{
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
-                AsRenderElements, Id, Kind as ElementKind,
+                AsRenderElements, Element, Id, Kind as ElementKind,
             },
             utils::CommitCounter,
             Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
@@ -28,10 +28,11 @@ use smithay::{
 
 use crate::{
     animation::{Kind, Pose},
+    bar::Shrunk,
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
     labels::{self, Named},
-    layers::{ABOVE, BELOW},
+    layers::{ABOVE, BELOW, LIST_OF_APPS},
     monitors::MonitorId,
     overview::Group,
     panels::Look,
@@ -142,6 +143,7 @@ where
             .map(|before| RescaleRenderElement::from_element(before, Point::default(), shrink));
         elements.extend(before.ok().map(Drawable::Before));
     }
+    problems(app, renderer, scale, &mut elements);
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {
             let origin = origin.to_f64().to_physical_precise_round(scale);
@@ -168,6 +170,12 @@ where
     pips(app, renderer, pictures, scale, &mut elements);
     if app.overview.is_showing() {
         overview(app, renderer, scale, &mut elements);
+        layers(app, renderer, scale, &BELOW, &mut elements);
+        pictures.update(app, renderer);
+        return elements;
+    }
+    if let Some(shrunk) = app.shrunk() {
+        small_strip(app, renderer, shrunk, scale, &mut elements);
         layers(app, renderer, scale, &BELOW, &mut elements);
         pictures.update(app, renderer);
         return elements;
@@ -290,6 +298,10 @@ fn layers<R>(
     R::TextureId: Clone + Send + 'static,
 {
     for (layer, origin) in app.layers(wanted) {
+        if app.overview.is_showing() && layer.namespace() == LIST_OF_APPS {
+            // It would show between the windows.
+            continue;
+        }
         let origin = origin.to_f64();
         match app.panels.look(&layer, &app.config.animations) {
             Look::Normal => {
@@ -305,7 +317,40 @@ fn layers<R>(
                     Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
                 }));
             }
-            Look::Gone => {}
+            Look::Gone => continue,
+        }
+        // The bar has holes for these.
+        for preview in app.bar.previews_on(layer.wl_surface()) {
+            let size = preview.window.geometry().size.to_f64();
+            let mut place = preview.place;
+            place.loc += origin.to_f64();
+            let mut pose = Pose::NORMAL;
+            pose.zoom = (place.size.w / size.w.max(1.0)).max(place.size.h / size.h.max(1.0));
+            small_window(renderer, &preview.window, place, pose, scale, elements);
+        }
+    }
+}
+
+/// The windows of the strip and those that float over it, while a bar takes room from them.
+fn small_strip<R>(
+    app: &App,
+    renderer: &mut R,
+    shrunk: Shrunk,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let screen = Rectangle::from_size(app.output_size()).to_f64();
+    let mut pose = Pose::NORMAL;
+    pose.zoom = shrunk.zoom;
+    for (page, windows) in app.overview_pages().into_iter().enumerate() {
+        for (window, place) in windows {
+            let place = shrunk.place(page, place);
+            if place.overlaps(screen) {
+                small_window(renderer, &window, place, pose, scale, elements);
+            }
         }
     }
 }
@@ -398,6 +443,21 @@ fn small_window<R>(
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
+    small_window_in(renderer, window, (place, place), pose, scale, elements);
+}
+
+/// The same, where only what is in a second area shows.
+fn small_window_in<R>(
+    renderer: &mut R,
+    window: &Window,
+    (place, clip): (Rectangle<f64, Logical>, Rectangle<f64, Logical>),
+    pose: Pose,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
     let Some(surface) = window.wl_surface() else {
         return;
     };
@@ -405,10 +465,12 @@ fn small_window<R>(
     let corner = place.loc.to_physical_precise_round(scale);
     let origin = place.loc - window.geometry().loc.to_f64();
     let origin = origin.to_physical_precise_round(scale);
-    let place = place.to_physical_precise_round(scale);
+    let place = clip.to_physical_precise_round(scale);
     let parts = surfaces(renderer, &surface, origin, scale, pose.alpha)
         .map(|part| RescaleRenderElement::from_element(part, corner, pose.zoom))
-        .filter_map(|part| CropRenderElement::from_element(part, scale, place));
+        .filter_map(|part| CropRenderElement::from_element(part, scale, place))
+        // Parts can get so small that nothing is left, which not every renderer can draw.
+        .filter(|part| !part.geometry(scale).is_empty());
     elements.extend(parts.map(Drawable::Small));
 }
 
@@ -632,27 +694,28 @@ where
     let now = app.now();
     let shade = app.overview.shade(now) as f32;
     let focused = app.focused_window();
+    let screen = Rectangle::from_size(app.output_size().to_f64());
     for shown in app.overview.placed(now) {
         let (window, place) = (shown.item, shown.place);
-        if focused == Some(window) {
+        // Most of a long row is somewhere else.
+        let Some(clip) = place.intersection(shown.clip.unwrap_or(screen)) else {
+            continue;
+        };
+        let is_whole = shown.clip.is_none() || clip == place;
+        if focused == Some(window) && is_whole {
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
         }
         let below = place.loc.y + place.size.h + labels::GAP;
         let named = Named::Window(window.clone());
-        name(
-            app,
-            renderer,
-            &named,
-            (place, below),
-            shade,
-            scale,
-            elements,
-        );
+        if is_whole {
+            let at = (place, below);
+            name(app, renderer, &named, at, shade, scale, elements);
+        }
         let mut pose = Pose::NORMAL;
         pose.zoom = shown.zoom;
         pose.alpha = shown.alpha as f32;
-        small_window(renderer, window, place, pose, scale, elements);
+        small_window_in(renderer, window, (place, clip), pose, scale, elements);
     }
     for (monitor, place, wanted) in app.overview.zones() {
         let top = place.loc.y + labels::GAP;
@@ -667,7 +730,6 @@ where
         let color = app.colors.frame * (light * shade);
         elements.push(area(place, background, color, scale).into());
     }
-    let screen = Rectangle::from_size(app.output_size().to_f64());
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
     elements.push(area(screen, &app.overview_parts.shade, color, scale).into());
 }
@@ -900,6 +962,31 @@ where
         );
         elements.extend(dot.ok().map(Drawable::Pointer));
     }
+}
+
+/// What is wrong with the settings.
+fn problems<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some((picture, place)) = app.problem_card() else {
+        return;
+    };
+    let corner = place
+        .loc
+        .to_f64()
+        .to_physical_precise_round::<_, i32>(scale);
+    let card = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        corner.to_f64(),
+        picture,
+        None,
+        None,
+        None,
+        ElementKind::Unspecified,
+    );
+    elements.extend(card.ok().map(Drawable::Pointer));
 }
 
 /// The mouse pointer, hidden while the screen is being touched.

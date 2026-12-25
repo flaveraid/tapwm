@@ -24,6 +24,8 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  cargo-rpm-macros >= 25
 # The tests paint names, which needs a font
 BuildRequires:  default-fonts-core-sans
+# And some talk to apps with a tray icon
+BuildRequires:  dbus-daemon
 BuildRequires:  gcc
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
@@ -77,6 +79,17 @@ Requires:       xkeyboard-config
 tapboard is an on-screen keyboard for Wayland compositors that have the
 layer-shell and virtual-keyboard protocols, such as tapwm and Sway.
 
+%package -n tap-shell
+Summary:        Gesture bar for tapwm
+# They talk in a way that can change with each version
+Requires:       tapwm%{?_isa} = %{version}-%{release}
+# The names on the bar
+Recommends:     default-fonts-core-sans
+
+%description -n tap-shell
+tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
+windows, to slide along, and shows previews of them.
+
 %prep
 %autosetup -a1
 %cargo_prep -v vendor
@@ -90,7 +103,7 @@ sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
 # programs.toml is not in /etc/tapwm because it would turn the limits on
@@ -117,3 +130,7 @@ export CARGO_PROFILE_RPM_LTO=off
 %license tapboard/assets/DejaVuSans-LICENSE.txt
 %doc tapboard/README.md
 %{_bindir}/tapboard
+
+%files -n tap-shell
+%license LICENSE LICENSE.dependencies cargo-vendor.txt
+%{_bindir}/tap-shell

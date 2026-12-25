@@ -65,6 +65,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 - [Colors from the wallpaper](docs/colors.md)
 - [Animations](docs/animations.md)
 - [Desktop shells](docs/desktop-shells.md): Noctalia and Dux
+- [tap-shell](docs/tap-shell.md): a gesture bar that is a map of your windows, new and unfinished
 - [Programs to use with tapwm](docs/programs.md): wallpaper, notifications, X11 apps, file pickers
 
 **Security**
@@ -81,12 +82,14 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 In no particular order:
 
+- tap-shell, a desktop shell made for touch. The first version has a gesture bar, a control panel to
+  pull down, notifications, tray menus and a list of apps with a search. It still needs a lot of use on
+  real tablets
 - Blurring what is behind see-through panels
 
 To consider:
 
 - An app with a graphical interface for the settings of tapwm and tapboard
-- tap-shell, a desktop shell made for touch to go with tapwm
 
 ## License
 

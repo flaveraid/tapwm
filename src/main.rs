@@ -156,12 +156,13 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
     }
 
     let (limits, problems) = Limits::load(Path::new(limits::LIST));
-    for problem in problems {
+    for problem in &problems {
         tracing::warn!(
             path = limits::LIST,
             "problem in the list of programs: {problem}"
         );
     }
+    app.show_problems(Path::new(limits::LIST), problems);
     app.limits = limits;
 
     if tty {

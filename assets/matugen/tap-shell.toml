@@ -1,0 +1,8 @@
+# Template for matugen, and for desktop shells that take its templates. See docs/colors.md in
+# the source of tapwm. The result goes to ~/.config/tap-shell/colors.toml.
+[colors]
+piece = "{{colors.surface_container_highest.default.hex}}"
+text = "{{colors.on_surface.default.hex}}"
+active = "{{colors.primary.default.hex}}"
+active-text = "{{colors.on_primary.default.hex}}"
+outline = "{{colors.on_surface_variant.default.hex}}"

@@ -21,7 +21,8 @@ sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
 cargo build --release
 ```
 
-This builds `target/release/tapwm` and `target/release/tapboard`, the on-screen keyboard.
+This builds `target/release/tapwm`, `target/release/tapboard`, the on-screen keyboard, and
+`target/release/tap-shell`, an optional [gesture bar](tap-shell.md).
 It can take several minutes, and needs 2 to 3 GB of free memory near the end, because it optimizes
 each program as a whole. `cargo build` is quicker, for trying out changes to the code.
 
@@ -58,15 +59,16 @@ This puts tapwm in the list of sessions on the login screen. Run it again after 
 build:
 
 ```sh
-sudo install -Dm755 target/release/tapwm target/release/tapboard assets/tapwm-session -t /usr/local/bin
+sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
+    assets/tapwm-session -t /usr/local/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 ```
 
 To undo it, for example before you install a package:
 
 ```sh
-sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tapwm-session \
-    /usr/share/wayland-sessions/tapwm.desktop
+sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
+    /usr/local/bin/tapwm-session /usr/share/wayland-sessions/tapwm.desktop
 ```
 
 This has been tried with GDM and SDDM. The [log](troubleshooting.md#get-a-log) goes to a file
