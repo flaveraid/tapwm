@@ -30,6 +30,7 @@ impl State {
         qh: &QueueHandle<Self>,
     ) {
         self.drop_panel();
+        self.drop_search();
         for view in &mut self.views {
             view.close_popup();
         }

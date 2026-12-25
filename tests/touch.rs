@@ -5424,7 +5424,7 @@ impl Bar {
         let sources = Self::sources(None);
         Self::with_sources(
             rig,
-            &format!("tray = false\nnotifications = false\n{settings}"),
+            &format!("tray = false\nnotifications = false\nsearch = false\n{settings}"),
             sources,
         )
     }
@@ -5443,6 +5443,8 @@ impl Bar {
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
             others: Duration::ZERO,
+            apps: tapdraw::Library::of(Vec::new()),
+            recent: None,
         }
     }
 
@@ -5773,7 +5775,7 @@ fn windows_have_the_menu_of_their_tray_icon() {
 fn previews_have_a_button_for_the_menu() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
-    let _bar = Bar::with_tray(&mut rig, "", Some(&bus));
+    let _bar = Bar::with_tray(&mut rig, "search = false", Some(&bus));
     let app = pretend::App::start(&bus);
     let red = rig.open(RED);
     let bare = rig.pixels();
@@ -5826,7 +5828,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
     };
-    let _bar = Bar::with_sources(&mut rig, "", sources);
+    let _bar = Bar::with_sources(&mut rig, "search = false", sources);
     app.sign_up();
     let bare = rig.pixels();
     // Rows with something of the panel on them. Everything beside it is darker.
@@ -5841,7 +5843,8 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.slide((300.0, 2.0), (300.0, 112.0));
     rig.until("part of it", |rig| (80..105).contains(&height(rig)));
     rig.wait(Duration::from_millis(200));
-    assert!((80..105).contains(&height(&mut rig)));
+    let now = height(&mut rig);
+    assert!((80..105).contains(&now), "{now}");
     rig.time += Duration::from_millis(500);
     rig.up(0);
     rig.until("nothing", |rig| rig.pixels() == bare);
@@ -5867,7 +5870,7 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.slide((490.0, 104.0), (300.0, 104.0));
     rig.up(0);
     rig.until("half of that", |_| brightness() == "25");
-    rig.tap((300.0, 238.0));
+    rig.tap((400.0, 238.0));
     rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
 
     // Its app has no window, so this is the place for its icon.
@@ -5934,7 +5937,7 @@ fn the_clock_opens_the_control_panel() {
 fn notifications_come_out_of_the_bar() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
-    let _bar = Bar::with_tray(&mut rig, "", Some(&bus));
+    let _bar = Bar::with_tray(&mut rig, "search = false", Some(&bus));
     let mut app = pretend::Sender::new(&bus);
     let red = rig.open(RED);
     let hint = |name: &'static str, value: zbus::zvariant::Value<'static>| [(name, value)].into();
@@ -6002,6 +6005,144 @@ fn notifications_come_out_of_the_bar() {
     assert!(!has_bubble(&mut rig));
     app.say("Five", &[], hint("urgency", 2_u8.into()));
     rig.until("the bubble", has_bubble);
+}
+
+/// Apps to start, each of which makes a file with its name in this directory.
+fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
+    std::fs::create_dir_all(dir.join("applications")).unwrap();
+    for name in names {
+        let exec = format!("touch {}/{name}", dir.display());
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n");
+        std::fs::write(dir.join(format!("applications/{name}.desktop")), text).unwrap();
+    }
+    tap_shell::Sources {
+        apps: tapdraw::Library::of(vec![dir.into()]),
+        recent: Some(dir.join("recent")),
+        ..Bar::sources(None)
+    }
+}
+
+/// Without what would look for the real ones.
+const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
+/// The second app in the list, and the field below that.
+const SECOND_APP: (f64, f64) = (300.0, 230.0);
+const FIELD: (f64, f64) = (300.0, 300.0);
+
+impl Rig {
+    fn press(&mut self, code: u32) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            self.app.key(Keycode::new(code + 8), state, 0);
+        }
+    }
+
+    /// Wait until an app has started, and forget about it.
+    fn until_started(&mut self, dir: &Path, name: &str) {
+        self.until(name, |_| dir.join(name).exists());
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn the_empty_screen_has_apps_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let (config, shown) = (dir.path().join("config"), dir.path().join("shown"));
+    let command = format!("on-screen-keyboard = 'touch {}'", shown.display());
+    std::fs::write(&config, command).unwrap();
+    rig.app.watch_config(config);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let has_list = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("the list", has_list);
+    rig.wait(Duration::from_millis(200));
+    rig.tap(SECOND_APP);
+    rig.until_started(dir.path(), "Beta");
+    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap();
+    assert_eq!(recent(), "Beta\n");
+
+    // There is nothing else that wants the keys. G and Enter.
+    rig.until("the keyboard", |rig| {
+        rig.app.keyboard.current_focus().is_some()
+    });
+    rig.wait(Duration::from_millis(200));
+    rig.press(34);
+    rig.press(28);
+    rig.until_started(dir.path(), "Gamma");
+    assert_eq!(recent(), "Gamma\nBeta\n");
+    // Without a keyboard, there is one on the screen for the field.
+    assert!(!shown.exists());
+    rig.tap(FIELD);
+    rig.until("the on-screen keyboard", |_| shown.exists());
+
+    // It goes along with the windows, also under a finger.
+    let red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    rig.wait(Duration::from_millis(300));
+    rig.command(Command::FocusRight);
+    rig.until("the list", |rig| has_list(rig) && !rig.app.is_moving());
+    rig.wait(Duration::from_millis(300));
+    rig.down(0, 200.0, 230.0);
+    rig.slide((200.0, 230.0), (400.0, 230.0));
+    rig.until("part of the window", |rig| rig.color_at(60, 100) == RED);
+    assert_eq!(rig.color_at(500, 100), BACKGROUND);
+    rig.slide((400.0, 230.0), (560.0, 230.0));
+    rig.up(0);
+    rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
+    assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn search_finds_windows_and_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.until("the window", |rig| rig.colors() == [GREEN]);
+    rig.wait(Duration::from_millis(300));
+    let is_open = |rig: &mut Rig| rig.color_at(300, 300) != GREEN;
+
+    let config = dir.path().join("config");
+    let settings = "launcher = 'bar'\non-screen-keyboard = 'true'";
+    std::fs::write(&config, settings).unwrap();
+    rig.app.watch_config(config);
+
+    // From the field over the previews.
+    rig.open_previews();
+    rig.tap((300.0, 208.0));
+    rig.until("the search", |rig| {
+        is_open(rig) && rig.app.exclusive_layer().is_some()
+    });
+    rig.wait(Duration::from_millis(500));
+    rig.tap(SECOND_APP);
+    rig.until_started(dir.path(), "Beta");
+    rig.until("the window", |rig| rig.colors() == [GREEN]);
+
+    // As the launcher of tapwm, which closes with a second time or beside it.
+    for close in 0..3 {
+        rig.command(Command::Launcher);
+        rig.until("the search", is_open);
+        rig.wait(Duration::from_millis(200));
+        match close {
+            0 => rig.command(Command::Launcher),
+            1 => rig.tap((300.0, 20.0)),
+            // Escape.
+            _ => rig.press(1),
+        }
+        rig.until("the window", |rig| rig.colors() == [GREEN]);
+    }
+    // By the title of its window: F, F, 0 and Enter.
+    rig.command(Command::Launcher);
+    rig.until("the search", is_open);
+    rig.until("the keyboard", |rig| rig.app.exclusive_layer().is_some());
+    rig.wait(Duration::from_millis(300));
+    for code in [33, 33, 11, 28] {
+        rig.press(code);
+    }
+    rig.until("the other window", |rig| {
+        rig.colors() == [RED] && red.focused()
+    });
 }
 
 #[test]

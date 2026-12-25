@@ -32,6 +32,13 @@ tray = true
 # takes a restart of tap-shell as well.
 notifications = true
 
+# Show apps to start on the empty screen after the last window, and search in the bar itself. Without
+# this, both open the launcher that is set in tapwm.
+search = true
+# The command for apps that need a terminal, which comes before theirs. Some terminals want a "-e" at
+# the end of it.
+terminal = "foot"
+
 # matugen can replace these, see docs/colors.md in the source of tapwm.
 [colors]
 piece = "#393339"

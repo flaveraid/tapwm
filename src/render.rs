@@ -32,7 +32,7 @@ use crate::{
     closing::{KeepTexture, Pictures, Subject},
     colors::Colors,
     labels::{self, Named},
-    layers::{ABOVE, BELOW},
+    layers::{ABOVE, BELOW, LIST_OF_APPS},
     monitors::MonitorId,
     overview::Group,
     panels::Look,
@@ -297,6 +297,10 @@ fn layers<R>(
     R::TextureId: Clone + Send + 'static,
 {
     for (layer, origin) in app.layers(wanted) {
+        if app.overview.is_showing() && layer.namespace() == LIST_OF_APPS {
+            // It would show between the windows.
+            continue;
+        }
         let origin = origin.to_f64();
         match app.panels.look(&layer, &app.config.animations) {
             Look::Normal => {

@@ -265,7 +265,7 @@ impl App {
         process.is_some_and(|pid| getpgid(Some(pid)) == Ok(Pid::from_child(child)))
     }
 
-    fn show_on_screen_keyboard(&mut self) {
+    pub fn show_on_screen_keyboard(&mut self) {
         self.keyboards.hiding = false;
         if let Some(timer) = self.keyboards.hide_timer.take() {
             // It was about to go, so just keep it.
@@ -305,7 +305,7 @@ impl App {
         }
     }
 
-    fn hide_on_screen_keyboard(&mut self) {
+    pub fn hide_on_screen_keyboard(&mut self) {
         if self.keyboards.hiding || !self.on_screen_keyboard_running() {
             return;
         }

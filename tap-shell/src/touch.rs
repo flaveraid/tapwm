@@ -38,7 +38,6 @@ const UP_SPEED: f64 = 0.4;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Overview,
-    Launcher,
     Keyboard,
 }
 
@@ -59,6 +58,10 @@ pub enum Act {
     Open(Option<f64>),
     Close,
     Run(Command),
+    /// Go to the empty page, to start something.
+    New(usize),
+    /// Look for an app or a window.
+    Search,
     /// Open the menu of a window, by its number.
     Menu(u32),
 }
@@ -196,7 +199,7 @@ impl Touch {
         let on_map = (map.x - 8.0..map.right() + 8.0).contains(&pos.0);
         if scene.open {
             if map::search(scene.look).contains(pos) {
-                return vec![Act::Close, Act::Run(Command::Launcher)];
+                return vec![Act::Close, Act::Search];
             }
             if !on_map || pos.1 < map.y {
                 return vec![Act::Close];
@@ -404,7 +407,7 @@ fn tapped(pos: (f64, f64), scene: &Scene) -> Vec<Act> {
     let piece = &scene.pieces[hit];
     match piece.window {
         Some(window) => vec![Act::Window(scene.strip.windows[window].id)],
-        None => vec![Act::Page(piece.page), Act::Run(Command::Launcher)],
+        None => vec![Act::New(piece.page)],
     }
 }
 
@@ -645,7 +648,7 @@ mod tests {
         assert_eq!(bar.down(x, Y), []);
         assert_eq!(bar.up(), [Act::Window(2)]);
         bar.down(last, Y);
-        assert_eq!(bar.up(), [Act::Page(8), Act::Run(Command::Launcher)]);
+        assert_eq!(bar.up(), [Act::New(8)]);
         // There is nothing beside the bar.
         bar.down(100.0, Y);
         assert_eq!(bar.up(), []);
@@ -700,7 +703,7 @@ mod tests {
 
         let search = map::search(&bar.look);
         let (x, y) = (search.x + 10.0, search.y + 10.0);
-        assert_eq!(bar.down(x, y), [Act::Close, Act::Run(Command::Launcher)]);
+        assert_eq!(bar.down(x, y), [Act::Close, Act::Search]);
         assert_eq!(bar.down(20.0, 150.0), [Act::Close]);
     }
 

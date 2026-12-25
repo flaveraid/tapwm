@@ -43,7 +43,7 @@ action = "close-window"
 | Super+Left, Super+Right | Move between windows |
 | Super+Tab | Show all windows at once, or go back |
 | Super+Return | Open a terminal |
-| Super+D | Open the launcher |
+| Super+D | Open the launcher, or the [search](tap-shell.md#apps-and-search) of tap-shell if you set that |
 | Super+C | Show or hide the [panel](tap-shell.md#the-panel) of tap-shell |
 | Super+S | Put two windows side by side, or undo it |
 | Super+F | Let the window float, or put it on the strip |

@@ -8,7 +8,8 @@ use std::{
     io::ErrorKind,
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    rc::Rc,
+    time::{Duration, Instant, SystemTime},
 };
 
 use rustix::{
@@ -19,6 +20,7 @@ use rustix::{
     },
     io::Errno,
 };
+use tapdraw::App;
 use wayland_client::{
     backend::WaylandError,
     delegate_noop,
@@ -39,8 +41,9 @@ use wayland_client::{
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
 };
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+use wayland_protocols::wp::{
+    text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
@@ -52,8 +55,13 @@ use crate::{
     clock::Clock,
     config::Config,
     draw::Labels,
+    finder::Finder,
+    keys::Keys,
+    launch::Recent,
     map::{Strip, Window},
+    memory,
     notices::{Board, Notices},
+    page::Page,
     panel::{Panel, Plan},
     popup::Anchor,
     protocol::{
@@ -102,7 +110,10 @@ impl Globals {
 
 pub struct State {
     globals: Globals,
-    _seat: WlSeat,
+    seat: WlSeat,
+    /// A keyboard, real or not.
+    has_keys: bool,
+    text_manager: Option<ZwpTextInputManagerV3>,
     touch: Option<WlTouch>,
     pointer: Option<WlPointer>,
     views: Vec<View>,
@@ -119,6 +130,11 @@ pub struct State {
     notices: Option<Notices>,
     board: Board,
     bubble: Option<Bubble>,
+    pages: Vec<Page>,
+    apps: Option<Installed>,
+    recent: Recent,
+    keys: Keys,
+    typing: Typing,
     /// Only there along with the panel.
     system: Option<System>,
     /// As they were when the panel was last open.
@@ -128,8 +144,13 @@ pub struct State {
     labels: Labels,
     /// When the labels were last needed.
     busy: Duration,
+    /// There is memory to free after a while.
+    is_untidy: bool,
     started: Instant,
 }
+
+/// The installed apps, and what tells whether these are still all.
+type Installed = (Vec<Option<SystemTime>>, Rc<Vec<App>>);
 
 /// A menu that opens as soon as its app has told what is in it.
 struct Waiting {
@@ -211,7 +232,7 @@ pub fn run(
             .bind(&qh, 1..=1, ())
             .map_err(missing("shared memory"))?,
         layer_shell: list
-            .bind(&qh, 1..=1, ())
+            .bind(&qh, 4..=4, ())
             .map_err(missing("the layer-shell protocol"))?,
         viewporter: list
             .bind(&qh, 1..=1, ())
@@ -223,7 +244,9 @@ pub fn run(
     let seat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
     let mut state = State {
         globals,
-        _seat: seat,
+        seat,
+        has_keys: false,
+        text_manager: list.bind(&qh, 1..=1, ()).ok(),
         touch: None,
         pointer: None,
         views: Vec::new(),
@@ -238,12 +261,18 @@ pub fn run(
         notices: None,
         board: Board::default(),
         bubble: None,
+        pages: Vec::new(),
+        apps: None,
+        recent: Recent::load(sources.recent.clone()),
+        keys: Keys::default(),
+        typing: Typing::default(),
         system: None,
         levels: None,
+        labels: Labels::new(&config, &sources.apps),
         sources,
-        labels: Labels::new(&config),
         config,
         busy: Duration::ZERO,
+        is_untidy: false,
         started: Instant::now(),
     };
     if state.config.tray {
@@ -274,6 +303,8 @@ pub fn run(
         state.update_tray(now, &qh)?;
         state.update_notes(now, &qh)?;
         state.update_panel(now, &qh)?;
+        state.repeat_keys(now, &qh);
+        state.update_pages(now, &qh)?;
         for view in &mut state.views {
             view.wait(now, &state.config);
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
@@ -337,7 +368,10 @@ fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &
 }
 
 mod notes;
+mod pages;
 mod panel;
+
+use pages::{is_page, Typing};
 
 fn is_panel(part: Part) -> bool {
     matches!(part, Part::Panel | Part::PanelCover)
@@ -366,6 +400,7 @@ impl State {
         if self.bubble.as_ref().is_some_and(|bubble| bubble.view == id) {
             self.drop_bubble();
         }
+        self.drop_pages(|page| page.view == id);
         if let Some(index) = self.views.iter().position(|view| view.id == id) {
             self.views.remove(index).destroy();
         }
@@ -378,12 +413,15 @@ impl State {
         }
         self.config = config;
         self.clock = None;
-        self.labels = Labels::new(&self.config);
+        self.labels = Labels::new(&self.config, &self.sources.apps);
         for view in &mut self.views {
             view.restyle();
         }
         if let Some(panel) = &mut self.panel {
             panel.redraw();
+        }
+        for page in &mut self.pages {
+            page.card.needs_draw = true;
         }
     }
 
@@ -391,7 +429,8 @@ impl State {
     fn update_clock(&mut self) {
         let config = &self.config;
         let is_shown = |view: &View| config.clock && view.is_desktop(config);
-        if self.panel.is_none() && !self.views.iter().any(is_shown) {
+        let is_on_page = self.pages.iter().any(|page| !page.finder.is_over);
+        if self.panel.is_none() && !is_on_page && !self.views.iter().any(is_shown) {
             self.clock = None;
         } else if self.clock.is_none() {
             self.clock = Clock::start(config.hours, &self.sources.batteries)
@@ -430,6 +469,10 @@ impl State {
                 }
                 Ask::Panel => {
                     self.toggle_panel(view, now, qh);
+                    continue;
+                }
+                Ask::Search => {
+                    self.toggle_search(view, true, qh);
                     continue;
                 }
                 _ => {}
@@ -544,15 +587,22 @@ impl State {
             .collect();
         deadlines.extend(self.panel.as_ref().and_then(Panel::deadline));
         deadlines.extend(self.bubble.as_ref().and_then(Bubble::deadline));
-        let is_over = self.panel.is_some() || self.bubble.is_some();
+        deadlines.extend(self.keys.deadline());
+        let is_page_new = |page: &Page| page.card.needs_draw || page.is_moving();
+        let is_over =
+            self.panel.is_some() || self.bubble.is_some() || self.pages.iter().any(is_page_new);
         if is_over || self.views.iter().any(|view| !view.is_quiet()) {
             self.busy = now;
         }
         deadlines.extend(self.waiting.as_ref().map(|waiting| waiting.until));
-        if self.labels.is_awake() {
+        self.is_untidy |= self.labels.is_awake();
+        if self.is_untidy {
             let rest = self.busy + LABELS_REST;
             if now >= rest {
+                self.is_untidy = false;
                 self.labels.rest();
+                self.pages.iter_mut().for_each(|page| page.card.rest());
+                memory::give_back();
             } else {
                 deadlines.push(rest);
             }
@@ -571,6 +621,9 @@ impl State {
         }
         if let Some(bubble) = self.bubble.as_ref().filter(|bubble| bubble.is_on(surface)) {
             return Some((bubble.view, Part::Bubble));
+        }
+        if let Some(page) = self.pages.iter().find(|page| page.card.surface == *surface) {
+            return Some((page.view, page.part()));
         }
         self.views
             .iter()
@@ -596,6 +649,10 @@ impl State {
             (Part::Bubble, _, Some(bubble)) => bubble.is_pointed = pos.is_some(),
             _ => {}
         }
+        if let Some(page) = self.page(view, part) {
+            let acts = page.finder.point(pos);
+            page.card.needs_draw |= !acts.is_empty();
+        }
     }
 
     fn cancel_touches(&mut self) {
@@ -606,6 +663,13 @@ impl State {
         }
         if let Some(bubble) = &mut self.bubble {
             bubble.cancel();
+        }
+        for page in &mut self.pages {
+            let view = self.views.iter().find(|view| view.id == page.view);
+            for act in page.finder.cancel() {
+                view.iter().for_each(|view| view.drag_strip(&act));
+            }
+            page.card.needs_draw = true;
         }
         for view in &mut self.views {
             view.cancel(&self.config);
@@ -644,6 +708,10 @@ impl Dispatch<WlTouch, ()> for State {
                     let down = |plan: &mut Plan| plan.down(id, (x, y), time.into(), now);
                     return state.on_panel(part, now, qh, down);
                 }
+                if is_page(part) {
+                    let down = |finder: &mut Finder| finder.down(id, (x, y), time.into());
+                    return state.on_page(view, part, qh, down);
+                }
                 if let Some(view) = state.view(view) {
                     view.down(part, id, (x, y), time.into(), now, &config);
                 }
@@ -656,6 +724,10 @@ impl Dispatch<WlTouch, ()> for State {
                     if part == Part::Panel {
                         let motion = |plan: &mut Plan| plan.motion(id, (x, y), time.into());
                         return state.on_panel(part, now, qh, motion);
+                    }
+                    if is_page(part) {
+                        let motion = |finder: &mut Finder| finder.motion(id, (x, y), time.into());
+                        return state.on_page(view, part, qh, motion);
                     }
                     if let Some(view) = state.view(view) {
                         view.motion(part, id, (x, y), time.into(), now, &config);
@@ -670,6 +742,9 @@ impl Dispatch<WlTouch, ()> for State {
                     }
                     if part == Part::Panel {
                         return state.on_panel(part, now, qh, |plan| plan.up(id, time.into()));
+                    }
+                    if is_page(part) {
+                        return state.on_page(view, part, qh, |list| list.up(id, time.into()));
                     }
                     if let Some(view) = state.view(view) {
                         view.up(part, id, time.into(), now, &config);
@@ -725,6 +800,10 @@ impl Dispatch<WlPointer, ()> for State {
                     let motion = |plan: &mut Plan| plan.motion(MOUSE, pos, time.into());
                     return state.on_panel(part, now, qh, motion);
                 }
+                if let Some((view, part)) = state.mouse_on.filter(|(_, part)| is_page(*part)) {
+                    let motion = |finder: &mut Finder| finder.motion(MOUSE, pos, time.into());
+                    return state.on_page(view, part, qh, motion);
+                }
                 // On the covers, the mouse does not move anything.
                 let Some((view, part @ (Part::Bar | Part::Menu))) = state.mouse_on else {
                     return;
@@ -768,6 +847,14 @@ impl Dispatch<WlPointer, ()> for State {
                     }
                     return;
                 }
+                if is_page(part) {
+                    let what = |finder: &mut Finder| match (button, pressed) {
+                        (LEFT_BUTTON, true) => finder.down(MOUSE, pos, at),
+                        (LEFT_BUTTON, false) => finder.up(MOUSE, at),
+                        _ => Vec::new(),
+                    };
+                    return state.on_page(view, part, qh, what);
+                }
                 let Some(view) = state.view(view) else { return };
                 match (part, button) {
                     (Part::Bar, LEFT_BUTTON) => view.mouse_button(pressed, at, now, &config),
@@ -784,6 +871,9 @@ impl Dispatch<WlPointer, ()> for State {
                 let Some((view, part)) = state.mouse_on else {
                     return;
                 };
+                if is_page(part) {
+                    return state.on_page(view, part, qh, |finder| finder.wheel(value));
+                }
                 match (part, state.view(view)) {
                     (Part::Bar, Some(view)) => view.wheel(value, now),
                     (Part::Menu, Some(view)) => view.wheel_on_menu(value),
@@ -825,6 +915,12 @@ impl Dispatch<WlSeat, ()> for State {
             }
         } else if state.pointer.is_none() {
             state.pointer = Some(seat.get_pointer(qh, ()));
+        }
+        state.has_keys = has.contains(wl_seat::Capability::Keyboard);
+        if state.has_keys {
+            state.listen(qh);
+        } else {
+            state.stop_listening();
         }
     }
 }
@@ -877,12 +973,15 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     ..Strip::default()
                 });
                 state.mark_windows();
-                state
-                    .labels
-                    .keep(state.views.iter().map(|view| &view.strip));
+                // A list of apps needs more than what is on the bar.
+                if state.pages.is_empty() {
+                    let strips = state.views.iter().map(|view| &view.strip);
+                    state.labels.keep(strips);
+                }
             }
             tapwm_bar_v1::Event::Position { position } => view.moved(position),
             tapwm_bar_v1::Event::TogglePanel => state.toggle_panel(*id, now, qh),
+            tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {
                 state.open_panel(*id, Some(x), now, qh);
                 if let Some(panel) = &mut state.panel {
@@ -924,6 +1023,10 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
                     }
                 } else if let (Part::Bubble, Some(bubble)) = (part, &mut state.bubble) {
                     bubble.configured(serial);
+                } else if is_page(*part) {
+                    if let Some(page) = state.page(*id, *part) {
+                        page.card.configured(serial);
+                    }
                 } else if let Some(view) = state.view(*id) {
                     view.configured(*part, serial, width, height);
                 }
@@ -932,6 +1035,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
                 (Part::Bar, _) => state.remove_view(*id),
                 (Part::Panel | Part::PanelCover, _) => state.drop_panel(),
                 (Part::Bubble, _) => state.drop_bubble(),
+                (Part::Finder, _) => state.drop_search(),
+                (Part::New, _) => state.drop_pages(|page| !page.finder.is_over && page.view == *id),
                 (Part::Menu | Part::MenuCover, Some(view)) => view.close_popup(),
                 _ => {}
             },
@@ -973,6 +1078,9 @@ impl Dispatch<WlBuffer, u32> for State {
             if let Some(bubble) = &mut state.bubble {
                 bubble.buffer_released(buffer);
             }
+            for page in &mut state.pages {
+                page.card.buffer_released(buffer);
+            }
             if let Some(view) = state.view(*id) {
                 view.buffer_released(buffer);
             }
@@ -994,6 +1102,10 @@ impl Dispatch<WlCallback, (u32, Part)> for State {
             panel.frame_done();
         } else if let (Part::Bubble, Some(bubble)) = (part, &mut state.bubble) {
             bubble.frame_done();
+        } else if is_page(*part) {
+            if let Some(page) = state.page(*id, *part) {
+                page.card.frame_done();
+            }
         } else if let (wl_callback::Event::Done { .. }, Some(view)) = (event, state.view(*id)) {
             view.frame_done(*part);
         }

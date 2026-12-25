@@ -42,7 +42,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
-| `tapdraw/` | Finds and paints the names and icons of apps, for tapwm and tap-shell |
+| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
@@ -66,10 +66,15 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
 | `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
+| `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
+| `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
+| `page.rs` | Shows that list, on the empty screen or over the windows |
+| `keys.rs` | What the keys of a keyboard mean |
+| `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |
 | `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
 | `view.rs` | Puts these together for one screen |

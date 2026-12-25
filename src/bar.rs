@@ -52,6 +52,8 @@ pub mod protocol {
 type Rect = Rectangle<f64, Logical>;
 
 /// Windows shrink on a spring that does not bounce.
+/// As the launcher in the settings, this means the search of tap-shell.
+pub const LAUNCHER_ON_BAR: &str = "bar";
 const STIFFNESS: f64 = 400.0;
 const DAMPING: f64 = 40.0;
 /// It is worked out in steps no longer than this, in seconds.
@@ -427,6 +429,10 @@ impl App {
                     Ok(tapwm_bar_v1::Command::Launcher) => Command::Launcher,
                     Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => Command::OnScreenKeyboard,
                     Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
+                    Ok(tapwm_bar_v1::Command::Type) => return self.show_on_screen_keyboard(),
+                    Ok(tapwm_bar_v1::Command::StopTyping) => {
+                        return self.hide_on_screen_keyboard();
+                    }
                     _ => return,
                 };
                 self.run_command(&command);
@@ -440,6 +446,13 @@ impl App {
     pub fn toggle_control_panel(&self) {
         if let Some(link) = &self.bar.link {
             link.bar.toggle_panel();
+        }
+    }
+
+    /// So it does for a launcher.
+    pub fn toggle_search(&self) {
+        if let Some(link) = &self.bar.link {
+            link.bar.toggle_search();
         }
     }
 

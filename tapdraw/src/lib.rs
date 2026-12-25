@@ -9,7 +9,9 @@ use resvg::{
 };
 use tracing::debug;
 
+mod apps;
 mod icons;
+pub use apps::App;
 pub use icons::{Entry, Library};
 
 /// Longer names are cut before looking at how wide they are.

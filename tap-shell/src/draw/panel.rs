@@ -170,7 +170,7 @@ impl Canvas {
         }
     }
 
-    fn block(&mut self, place: Rect, corners: [f64; 4], color: Color) {
+    pub(super) fn block(&mut self, place: Rect, corners: [f64; 4], color: Color) {
         let mut path = PathBuilder::new();
         add_rounded(&mut path, place, corners);
         self.fill(path.finish(), ink(color, 1.0));
@@ -241,7 +241,7 @@ impl Canvas {
 }
 
 /// The color of the panel itself, which is further away from the text than that of the pieces.
-fn behind(labels: &Labels) -> Color {
+pub(super) fn behind(labels: &Labels) -> Color {
     let colors = labels.colors;
     let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
     let away = if sum(colors.text) > sum(colors.piece) {

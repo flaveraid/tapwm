@@ -516,6 +516,14 @@ impl Plan {
     }
 
     fn tap(&mut self, thing: Thing) -> Vec<Act> {
+        if let Thing::App(index) = thing {
+            let item = self.status.running.get(index);
+            // There are some that have nothing but a menu.
+            if item.is_some_and(Item::is_only_menu) {
+                let menu = self.menu_at(Some(thing));
+                return [Act::Redraw].into_iter().chain(menu).collect();
+            }
+        }
         let levels = &mut self.status.levels;
         let mut flip = |which: fn(&mut Levels) -> &mut Option<bool>| {
             let on = which(levels);

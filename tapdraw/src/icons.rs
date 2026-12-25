@@ -30,21 +30,12 @@ pub struct Entry {
 
 impl Entry {
     /// `languages` are the ones to prefer for the name, best first.
-    fn parse(text: &str, languages: &[String]) -> Self {
+    pub(crate) fn parse(text: &str, languages: &[String]) -> Self {
         let mut entry = Self::default();
         // How good the name is that was found, where less is better.
         let mut best = usize::MAX;
-        let lines = text.lines().map(str::trim);
-        let own = lines
-            .skip_while(|line| *line != "[Desktop Entry]")
-            .skip(1)
-            .take_while(|line| !line.starts_with('['));
-        for (key, value) in own.filter_map(|line| line.split_once('=')) {
-            let value = value.trim();
-            if value.is_empty() {
-                continue;
-            }
-            match key.trim() {
+        for (key, value) in own_lines(text) {
+            match key {
                 "Icon" => entry.icon = Some(value.into()),
                 "StartupWMClass" => entry.class = Some(value.into()),
                 "Exec" => {
@@ -68,6 +59,18 @@ impl Entry {
         }
         entry
     }
+}
+
+/// The keys and values in the file of an app that are about the app itself.
+pub(crate) fn own_lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter(|(_, value)| !value.is_empty())
 }
 
 /// `de_CH.UTF-8` means `de_CH`, or else `de`.
@@ -206,7 +209,7 @@ fn read(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-fn read_text(path: &Path) -> Option<String> {
+pub(crate) fn read_text(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&read(path)?).into_owned())
 }
 
@@ -221,6 +224,26 @@ pub struct Library {
 }
 
 impl Library {
+    pub(crate) fn new(
+        data: Vec<PathBuf>,
+        settings: Option<PathBuf>,
+        languages: Vec<String>,
+    ) -> Self {
+        Self {
+            data,
+            settings,
+            languages,
+        }
+    }
+
+    pub(crate) fn languages(&self) -> &[String] {
+        &self.languages
+    }
+
+    pub(crate) fn app_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.data.iter().map(|dir| dir.join("applications"))
+    }
+
     /// The one of this system.
     pub fn system() -> Self {
         let path = |name: &str| {
@@ -242,11 +265,8 @@ impl Library {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()));
-        Self {
-            data,
-            settings: path("XDG_CONFIG_HOME").or_else(|| below_home(".config")),
-            languages: languages(&locale.unwrap_or_default()),
-        }
+        let settings = path("XDG_CONFIG_HOME").or_else(|| below_home(".config"));
+        Self::new(data, settings, languages(&locale.unwrap_or_default()))
     }
 
     /// What is known about the app that calls itself `app_id`.
@@ -254,7 +274,7 @@ impl Library {
         if !is_plain(app_id) {
             return Entry::default();
         }
-        let dirs = || self.data.iter().map(|dir| dir.join("applications"));
+        let dirs = || self.app_dirs();
         let parse = |path: &Path| Some(Entry::parse(&read_text(path)?, &self.languages));
         let exact = dirs().find_map(|dir| parse(&dir.join(format!("{app_id}.desktop"))));
         if let Some(entry) = exact {

@@ -19,6 +19,7 @@ use crate::{
     tray::{Icon, Item, Mark},
 };
 
+mod finder;
 mod note;
 mod panel;
 
@@ -149,6 +150,7 @@ const NORMAL: Style = (TEXT, WEIGHT);
 
 /// Icons and names, which are painted once and then kept. Shared by all screens.
 pub struct Labels {
+    library: Library,
     painter: Option<Painter>,
     colors: Colors,
     icons: Icons,
@@ -215,8 +217,10 @@ fn tint(icon: &mut Pixmap, dark: Color, light: Color) {
 }
 
 impl Labels {
-    pub fn new(config: &Config) -> Self {
+    /// `library` is where the apps are installed.
+    pub fn new(config: &Config, library: &Library) -> Self {
         Self {
+            library: library.clone(),
             painter: None,
             colors: config.colors,
             icons: config.icons,
@@ -234,7 +238,7 @@ impl Labels {
 
     fn painter(&mut self) -> &mut Painter {
         self.painter
-            .get_or_insert_with(|| Painter::new(Library::system()))
+            .get_or_insert_with(|| Painter::new(self.library.clone()))
     }
 
     /// Give the memory for fonts back until there is something new to paint.
@@ -511,6 +515,13 @@ impl Labels {
         });
         let widest = widths.fold(0.0, f64::max);
         (widest + beside(&sheet.rows)).ceil().max(SHEET.0)
+    }
+
+    /// Whether `icon` would have it at once, for an app that is not active.
+    fn has_icon(&self, app_id: &str, size: f64, scale: u32) -> bool {
+        let size = (size * f64::from(scale)).round() as u32;
+        self.pictures
+            .contains_key(&(app_id.to_string(), size, false))
     }
 
     fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Pixmap> {
@@ -1005,17 +1016,26 @@ impl Canvas {
         Rows { start: 0, end: 1 }
     }
 
+    /// What stands for searching.
+    fn glass(&mut self, (x, y): (f64, f64), shown: f64, color: Color) {
+        let (x, y) = (x as f32, y as f32);
+        let mut glass = PathBuilder::new();
+        glass.push_circle(x - 1.5, y - 1.5, 6.0);
+        glass.move_to(x + 3.0, y + 3.0);
+        glass.line_to(x + 7.5, y + 7.5);
+        self.stroke(glass.finish(), 2.0, ink(color, shown));
+    }
+
     fn search(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
         let colors = labels.colors;
         let mut path = PathBuilder::new();
         add_rounded(&mut path, place, [place.h / 2.0; 4]);
         self.fill(path.finish(), ink(colors.piece, shown));
-        let (x, y) = ((place.x + 26.0) as f32, (place.y + place.h / 2.0) as f32);
-        let mut glass = PathBuilder::new();
-        glass.push_circle(x - 1.5, y - 1.5, 6.0);
-        glass.move_to(x + 3.0, y + 3.0);
-        glass.line_to(x + 7.5, y + 7.5);
-        self.stroke(glass.finish(), 2.0, ink(colors.text, shown));
+        self.glass(
+            (place.x + 26.0, place.y + place.h / 2.0),
+            shown,
+            colors.text,
+        );
         if let Some(label) = labels.name(SEARCH, colors.text, self.scale) {
             let at = (place.x + 46.0 + label.width / 2.0, place.y + place.h / 2.0);
             self.put(&label.picture, at, None, shown);

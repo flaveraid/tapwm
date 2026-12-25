@@ -16,6 +16,7 @@ use std::{
 };
 
 use rustix::event::{eventfd, EventfdFlags};
+use tapdraw::Library;
 use zbus::{
     block_on,
     connection::Builder,
@@ -52,6 +53,18 @@ pub struct Sources {
     pub mixer: PathBuf,
     /// How long another program has to be the first that shows notifications.
     pub others: Duration,
+    /// Where apps are installed.
+    pub apps: Library,
+    /// Keeps the apps that were started last. `None` if there is no place for that.
+    pub recent: Option<PathBuf>,
+}
+
+/// Something that programs may keep between sessions.
+fn state_dir() -> Option<PathBuf> {
+    let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    path("XDG_STATE_HOME")
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(path("HOME")?.join(".local/state")))
 }
 
 impl Default for Sources {
@@ -63,6 +76,8 @@ impl Default for Sources {
             batteries: "/sys/class/power_supply".into(),
             mixer: "wpctl".into(),
             others: Duration::from_secs(5),
+            apps: Library::system(),
+            recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
         }
     }
 }
@@ -393,6 +408,7 @@ mod tests {
             batteries: "/nowhere".into(),
             mixer,
             others: Duration::ZERO,
+            ..Sources::default()
         })
         .unwrap();
         let until = |wanted: Levels| {

@@ -54,6 +54,8 @@
       <entry name="launcher" value="1" summary="open the launcher"/>
       <entry name="on_screen_keyboard" value="2" summary="show or hide it"/>
       <entry name="rotation_lock" value="3" summary="keep the screen as it is, or let it turn"/>
+      <entry name="type" value="4" summary="show the on-screen keyboard"/>
+      <entry name="stop_typing" value="5" summary="hide it"/>
     </enum>
 
     <request name="destroy" type="destructor"/>
@@ -158,6 +160,10 @@
 
     <event name="toggle_panel">
       <description summary="show the control panel, or hide it"/>
+    </event>
+
+    <event name="toggle_search">
+      <description summary="let the user look for an app, or stop that"/>
     </event>
 
     <event name="pull">

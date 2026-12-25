@@ -17,6 +17,7 @@ use crate::{
     clock::Now,
     config::{Config, Mode},
     draw::{self, Canvas, Hover, Labels},
+    finder,
     map::{self, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
     popup::{Anchor, Popup, Side},
@@ -60,6 +61,9 @@ pub enum Part {
     PanelCover,
     /// A new notification.
     Bubble,
+    /// The apps on the empty screen, and those that show over the windows.
+    New,
+    Finder,
 }
 
 /// What the bar needs from the tray and the rest.
@@ -75,6 +79,8 @@ pub enum Ask {
     Closed,
     /// Open the control panel.
     Panel,
+    /// Search among windows and apps.
+    Search,
 }
 
 pub struct View {
@@ -448,6 +454,42 @@ impl View {
         self.bar.go_to_window(window);
     }
 
+    /// Show the on-screen keyboard, or hide it.
+    pub fn show_keys(&self, show: bool) {
+        self.bar.run(if show {
+            Request::Type
+        } else {
+            Request::StopTyping
+        });
+    }
+
+    /// The windows follow a finger that is not on them.
+    pub fn drag_strip(&self, act: &finder::Act) {
+        match act {
+            finder::Act::Grab => self.bar.grab(),
+            finder::Act::Drag(distance) => self.bar.drag(*distance),
+            finder::Act::Fling(speed) => self.bar.fling(*speed),
+            _ => {}
+        }
+    }
+
+    /// The empty page after the last one is where the strip goes, or is.
+    pub fn is_on_new(&self) -> bool {
+        self.strip.focus >= self.strip.pages
+    }
+
+    /// Where the middle of the empty page is, and how much higher its lower end is than
+    /// usual. `None` if nothing of it shows.
+    pub fn new_page(&self) -> Option<(f64, f64)> {
+        let strip = &self.strip;
+        let width = self.width.filter(|_| strip.height > 0.0)?;
+        let away = strip.pages as f64 - strip.position;
+        let lift = self.opened.now * f64::from(map::ROOM_OPEN);
+        let zoom = 1.0 - lift / strip.height;
+        let shows = away * strip.page_width * zoom < width;
+        shows.then_some((width / 2.0 + away * strip.page_width * zoom, lift))
+    }
+
     pub fn toggle_rotation_lock(&self) {
         self.bar.run(Request::RotationLock);
     }
@@ -538,9 +580,16 @@ impl View {
             Act::Close => self.close(),
             Act::Run(command) => self.bar.run(match command {
                 Command::Overview => Request::Overview,
-                Command::Launcher => Request::Launcher,
                 Command::Keyboard => Request::OnScreenKeyboard,
             }),
+            Act::New(page) => {
+                self.bar.go_to_page(page as u32);
+                if !config.search {
+                    self.bar.run(Request::Launcher);
+                }
+            }
+            Act::Search if config.search => self.asks.push(Ask::Search),
+            Act::Search => self.bar.run(Request::Launcher),
             Act::Menu(window) => self.ask_for_menu(window, false, config),
         }
         self.needs_draw = true;
@@ -602,7 +651,7 @@ impl View {
                 self.sheet_act(act);
             }
             Part::MenuCover => self.close_popup(),
-            Part::Panel | Part::PanelCover | Part::Bubble => {}
+            _ => {}
         }
     }
 
@@ -631,7 +680,7 @@ impl View {
                     .and_then(|popup| popup.sheet.motion(id, pos.1));
                 self.sheet_act(act);
             }
-            Part::MenuCover | Part::Panel | Part::PanelCover | Part::Bubble => {}
+            _ => {}
         }
     }
 
@@ -650,7 +699,7 @@ impl View {
                 let act = self.popup.as_mut().and_then(|popup| popup.sheet.up(id));
                 self.sheet_act(act);
             }
-            Part::MenuCover | Part::Panel | Part::PanelCover | Part::Bubble => {}
+            _ => {}
         }
     }
 

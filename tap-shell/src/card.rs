@@ -127,7 +127,9 @@ pub struct Card {
     /// It has a new place or size that the compositor does not know yet.
     moved: bool,
     configured: bool,
-    canvas: Option<(Canvas, u32)>,
+    canvas: Option<Canvas>,
+    /// What the picture was painted for.
+    scale: u32,
     buffers: Buffers,
     pub needs_draw: bool,
     frame_pending: bool,
@@ -157,6 +159,7 @@ impl Card {
             moved: false,
             configured: false,
             canvas: None,
+            scale: 0,
             buffers: Buffers::default(),
             needs_draw: true,
             frame_pending: false,
@@ -209,6 +212,11 @@ impl Card {
         self.configured && !self.frame_pending
     }
 
+    /// Free the memory for painting until there is something new to paint.
+    pub fn rest(&mut self) {
+        self.canvas = None;
+    }
+
     /// Have another frame, even if this one is as the last.
     pub fn go_on(&mut self) {
         self.moved = true;
@@ -237,13 +245,14 @@ impl Card {
             self.prepare();
             return Ok(());
         }
-        let is_scaled = self.canvas.as_ref().is_some_and(|(_, old)| *old == scale);
+        let is_scaled = self.scale == scale;
         if self.needs_draw || !is_scaled {
-            if !is_scaled {
-                let new = Canvas::new(width.into(), height.into(), scale);
-                self.canvas = new.map(|canvas| (canvas, scale));
+            if !is_scaled || self.canvas.is_none() {
+                self.canvas = Canvas::new(width.into(), height.into(), scale);
+                self.scale = scale;
+                self.needs_draw = true;
             }
-            let Some((canvas, _)) = &mut self.canvas else {
+            let Some(canvas) = &mut self.canvas else {
                 return Ok(());
             };
             let Some(index) = self.buffers.free(canvas.size(), self.id, globals, qh)? else {

@@ -82,8 +82,9 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 In no particular order:
 
-- tap-shell, a desktop shell made for touch. There is a gesture bar so far, with the menus of tray
-  icons, a control panel to pull down, and notifications. A launcher is to come
+- tap-shell, a desktop shell made for touch. The first version has a gesture bar, a control panel to
+  pull down, notifications, tray menus and a list of apps with a search. It still needs a lot of use on
+  real tablets
 - Blurring what is behind see-through panels
 
 To consider:

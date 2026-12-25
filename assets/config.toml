@@ -5,6 +5,7 @@
 # is no need to restart it (except for scale, startup, ignore-keyboards and x11-command).
 
 terminal = "foot"
+# "bar" stands for the search of tap-shell, if that runs.
 launcher = "fuzzel"
 
 # The program that locks the screen and asks for your password. It has to use the

@@ -940,7 +940,8 @@ impl App {
                     return None;
                 }
                 let window = || focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
-                self.focused_pip().cloned().or_else(window)
+                let list = || self.list_of_apps().map(|layer| layer.wl_surface().clone());
+                self.focused_pip().cloned().or_else(window).or_else(list)
             });
         if let Some(grab) = &self.popup_grab {
             let root = grab

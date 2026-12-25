@@ -61,6 +61,8 @@ pub struct Config {
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
+    pub search: bool,
+    pub terminal: String,
     pub colors: Colors,
 }
 
@@ -76,6 +78,8 @@ struct File {
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
+    search: Option<bool>,
+    terminal: Option<String>,
     colors: RawColors,
 }
 
@@ -109,6 +113,8 @@ impl Default for Config {
             hours: Hours::Auto,
             tray: true,
             notifications: true,
+            search: true,
+            terminal: String::new(),
             colors: Colors {
                 piece: black,
                 text: black,
@@ -141,6 +147,10 @@ impl Config {
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);
+        self.search = file.search.unwrap_or(self.search);
+        if let Some(terminal) = file.terminal {
+            self.terminal = terminal;
+        }
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;
         }

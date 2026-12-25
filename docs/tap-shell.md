@@ -26,7 +26,7 @@ To keep it, [install it](install.md#starting-from-the-login-screen) and add it t
 startup = ["dms run", "tap-shell"]
 ```
 
-It leaves the launcher, the lock screen and so on to [other programs](programs.md) or to the
+It leaves the lock screen, the wallpaper and so on to [other programs](programs.md) or to the
 [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. tap-shell only works in tapwm, and in the version of tapwm that it was built with.
 
@@ -43,10 +43,10 @@ may = ["panels", "windows"]
 
 | On the bar | Action |
 |---|---|
-| Tap a piece | Go to that window. The plus goes to the empty screen and opens the launcher |
+| Tap a piece | Go to that window. The plus goes to the empty screen, which has [your apps](#apps-and-search) |
 | Flick left or right | Go one window on or back |
 | Slide left or right | Move along the strip. The windows follow, and the one in the middle stays |
-| Hold for half a second | Show previews of all windows, and a field that opens the launcher |
+| Hold for half a second | Show previews of all windows, and a field to [search](#apps-and-search) |
 | Swipe up | Show all windows at once |
 | Swipe up with two fingers | Show or hide the on-screen keyboard |
 
@@ -70,6 +70,31 @@ The right button opens a menu to close the window, along with the [menu of its a
 
 The time and the battery are at the end of the bar then. A click on them opens the panel. `clock` and
 `hours` in the settings change or hide them.
+
+## Apps and search
+
+After the last window there is an empty screen. It shows your apps, with those that you started last in
+the first row, and a field to search. Tap an app to start it, swipe up and down to see all of them, and
+to the side to go back to your windows. With a keyboard, just start typing there. Enter opens the first
+match, and the arrow keys choose another.
+
+The search field over the previews opens the same list above your windows, and finds these as well. Without
+a keyboard, the on-screen keyboard comes along, and goes when you have chosen something.
+
+To have it for Super+D and the gestures that open the launcher as well, set this in the
+[settings of tapwm](settings.md):
+
+```toml
+launcher = "bar"
+```
+
+With `search = false` in the settings of tap-shell, the empty screen stays empty, and the plus and the
+search field open the launcher of tapwm instead. Apps that run in a terminal open in `foot`, unless you
+change `terminal`.
+
+The search only looks at names, keywords and window titles, not at files or the web. There is no menu for an
+app, for example to open a private window, and no way to hide or arrange apps. The last 30 apps that you
+started are noted in `~/.local/state/tap-shell/recent-apps`.
 
 ## The panel
 
@@ -155,11 +180,10 @@ The colors can [follow the wallpaper](colors.md). Icons are painted in the same 
 
 ## What it uses
 
-In memory at the size of a Surface's screen, with three windows, the program used about 8 MB, 10 MB
-after some use, and 13 MB while previews showed. The tray is 2 MB of that. The pictures of the bar that it shares with tapwm
-come on top: 1 MB each, and 6 MB with previews, at most three at a time. While nothing happens, it
-does not run at all. This has not been measured on a tablet.
+With three windows on a pretend screen as large as that of a Surface, and everything turned on, the program
+used about 9 MB. That grew to 13 MB with the panel open and to 20 MB with the list of apps, and went back a few
+seconds after use. The pictures that it shares with tapwm come on top: 1 MB each for the bar, 6 MB with
+previews, and 9 MB for the list of apps, at most three at a time. They are gone when these close.
 
-## What is missing
-
-A launcher of its own.
+While nothing happens it does not run at all, except once a minute while a clock shows. None of this has been
+measured on a tablet.
