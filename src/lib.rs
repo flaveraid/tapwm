@@ -27,6 +27,7 @@ pub mod overview;
 mod panels;
 pub mod pip;
 pub mod pip_shell;
+mod problems;
 pub mod render;
 pub mod rotation;
 mod sandbox;

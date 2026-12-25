@@ -320,12 +320,14 @@ impl App {
     fn take_button(&mut self, pressed: bool, at: Point<f64, Logical>) -> bool {
         let mouse = Holder::Mouse;
         if pressed {
-            self.press_overview(mouse, at)
+            self.press_problems(mouse, at)
+                || self.press_overview(mouse, at)
                 || self.grab_pip(mouse, at)
                 || self.grab_float(mouse, at)
                 || self.grab_separator(mouse, at)
         } else {
-            self.release_overview(mouse)
+            self.release_problems(mouse)
+                || self.release_overview(mouse)
                 || self.release_separator(mouse)
                 // If the app asked for this, it knows about the button.
                 || ((self.release_pip(mouse) || self.release_float(mouse))
@@ -424,6 +426,9 @@ impl App {
         }
         self.show_cursor(false);
         self.show_touch(slot, pos);
+        if self.press_problems(Holder::Finger(slot), pos) {
+            return;
+        }
         // The bar has gestures of its own.
         if self.starts_typing(pos) || (!self.recognizer.is_captured() && self.is_on_bar(pos)) {
             self.typing_fingers.push((slot, pos));
@@ -452,6 +457,9 @@ impl App {
 
     fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.move_shown_touch(slot, pos);
+        if self.is_on_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
             finger.1 = pos;
             self.forward_motion(slot, pos, time);
@@ -469,6 +477,9 @@ impl App {
 
     fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
         self.fade_shown_touch(slot);
+        if self.release_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
             self.typing_fingers.swap_remove(index);
             self.forward_up(slot, time);

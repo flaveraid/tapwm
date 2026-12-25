@@ -15,6 +15,7 @@
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | Where windows go when all are shown at once |
 | `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
+| `src/problems.rs` | Shows mistakes in the settings on the screen |
 | `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
 | `src/memory.rs` | Keeps the use of memory low |
 | `src/animation.rs` | Settings for animations, and their curves |

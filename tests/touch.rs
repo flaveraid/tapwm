@@ -1701,6 +1701,34 @@ fn edge_swipe_runs_a_command_and_changes_apply_live() {
 }
 
 #[test]
+fn a_mistake_in_the_settings_shows_until_it_is_tapped_or_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    let fine = "[colors]\nbackground = '#101112'\n";
+    std::fs::write(&settings, format!("{fine}{fine}")).unwrap();
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.app.watch_config(settings.clone());
+    let shows = |rig: &mut Rig| rig.pixels().contains(&0xffffff);
+    rig.until("the message", shows);
+
+    // A tap hides it, and is not for the window below.
+    rig.tap((f64::from(WIDTH) / 2.0, 40.0));
+    rig.until("the message to go", |rig| rig.all(RED));
+    rig.settle();
+    assert_eq!(red.events(), Vec::<String>::new());
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&settings, format!("{fine}no-such-setting = 1\n")).unwrap();
+    rig.until("the next message", shows);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&settings, fine).unwrap();
+    rig.until("the message to go again", |rig| rig.all(RED));
+    rig.tap((f64::from(WIDTH) / 2.0, 40.0));
+    rig.until("the tap", |_| !red.events().is_empty());
+}
+
+#[test]
 fn a_color_file_changes_the_colors_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let settings = dir.path().join("config.toml");

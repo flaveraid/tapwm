@@ -17,7 +17,8 @@
 # that something else starts, such as a portal, add started-by-anyone = true. Then any app
 # can start it too and have it do these things.
 #
-# swaylock and tapboard are always in the list, unless you list them with something else.
+# swaylock, tapboard and tap-shell are always in the list, unless you list them with something
+# else.
 
 # Dux (Dank Material Shell). Which of these it really needs has not been worked out, so this
 # is generous.
@@ -29,11 +30,6 @@ may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "displ
 [[program]]
 path = "/usr/bin/noctalia"
 may = ["panels", "windows", "screenshots", "clipboard", "typing", "lock", "display"]
-
-# The gesture bar of tap-shell. If you built it yourself, it is in /usr/local/bin.
-[[program]]
-path = "/usr/bin/tap-shell"
-may = ["panels", "windows"]
 
 # Separate programs
 [[program]]

@@ -143,6 +143,7 @@ where
             .map(|before| RescaleRenderElement::from_element(before, Point::default(), shrink));
         elements.extend(before.ok().map(Drawable::Before));
     }
+    problems(app, renderer, scale, &mut elements);
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {
             let origin = origin.to_f64().to_physical_precise_round(scale);
@@ -946,6 +947,31 @@ where
         );
         elements.extend(dot.ok().map(Drawable::Pointer));
     }
+}
+
+/// What is wrong with the settings.
+fn problems<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some((picture, place)) = app.problem_card() else {
+        return;
+    };
+    let corner = place
+        .loc
+        .to_f64()
+        .to_physical_precise_round::<_, i32>(scale);
+    let card = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        corner.to_f64(),
+        picture,
+        None,
+        None,
+        None,
+        ElementKind::Unspecified,
+    );
+    elements.extend(card.ok().map(Drawable::Pointer));
 }
 
 /// The mouse pointer, hidden while the screen is being touched.

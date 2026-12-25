@@ -84,6 +84,7 @@ use crate::{
     panels::Panels,
     pip::Pips,
     pip_shell::{self, XdgSurfaces},
+    problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
@@ -193,6 +194,7 @@ pub struct App {
 
     pub overview_parts: OverviewParts,
     pub labels: Labels,
+    pub problems: Problems,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -372,6 +374,7 @@ impl App {
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
             labels: Labels::default(),
+            problems: Problems::default(),
             panels: Panels::default(),
             bar: Bar::default(),
             unmapped: Vec::new(),
@@ -532,10 +535,13 @@ impl App {
     }
 
     fn use_settings(&mut self, text: &str) {
-        let path = self.config_file.as_ref().map(ConfigFile::path);
+        let path = self.config_file.as_ref().map(|file| file.path().to_owned());
         let (config, problems) = Config::parse(text);
-        for problem in problems {
+        for problem in &problems {
             warn!(?path, "problem in settings: {problem}");
+        }
+        if let Some(path) = &path {
+            self.show_problems(path, problems);
         }
         info!(?path, "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
@@ -1040,6 +1046,7 @@ impl App {
         }
         self.arrange_overview(now);
         self.update_labels();
+        self.update_problems();
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);

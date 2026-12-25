@@ -30,14 +30,8 @@ It leaves the lock screen, the wallpaper and so on to [other programs](programs.
 [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. tap-shell only works in tapwm, and in the version of tapwm that it was built with.
 
-If you use [limits](limits.md), it does not run from a terminal, only from `startup`. Add it to
-`/etc/tapwm/programs.toml` with the path where you installed it, then log out and in again:
-
-```toml
-[[program]]
-path = "/usr/local/bin/tap-shell"
-may = ["panels", "windows"]
-```
+If you use [limits](limits.md), it does not run from a terminal, only from `startup`. It has to be
+in `/usr/bin` or `/usr/local/bin`. For another place, add it to `/etc/tapwm/programs.toml`.
 
 ## With fingers
 
