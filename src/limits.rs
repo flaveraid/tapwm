@@ -38,10 +38,11 @@ pub const LIST: &str = "/etc/tapwm/programs.toml";
 const LONGEST_CHAIN: usize = 16;
 
 /// These are in the list unless it says something else about them. Without them, a mistake in
-/// the list could leave nothing to unlock the screen or to type with.
-const ALWAYS: [(&str, &[Feature]); 2] = [
+/// the list could leave nothing to unlock the screen, to type with or to start apps with.
+const ALWAYS: [(&str, &[Feature]); 3] = [
     ("swaylock", &[Feature::Lock]),
     ("tapboard", &[Feature::Panels, Feature::Typing]),
+    ("tap-shell", &[Feature::Panels, Feature::Windows]),
 ];
 const ALWAYS_IN: [&str; 2] = ["/usr/local/bin", "/usr/bin"];
 
@@ -463,7 +464,7 @@ mod tests {
             (limits.programs.unwrap(), problems.len())
         };
         let (always, _) = limits("");
-        assert_eq!(always.len(), 4);
+        assert_eq!(always.len(), 6);
         assert_eq!(limits("[[program]"), (always.clone(), 1));
         assert_eq!(limits("[[programs]]"), (always.clone(), 1));
         let (programs, problems) = limits(
@@ -484,7 +485,7 @@ mod tests {
             "#,
         );
         assert_eq!(problems, 3);
-        assert_eq!(programs.len(), 3);
+        assert_eq!(programs.len(), 5);
         assert_eq!(programs[0].may, []);
         assert_eq!(programs[1..], always[2..]);
     }

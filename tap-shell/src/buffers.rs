@@ -81,8 +81,17 @@ impl Buffers {
         canvas: &Canvas,
         changed: Rows,
     ) -> Result<WlBuffer, Box<dyn Error>> {
+        let size = self.0[index].size;
         for buffer in &mut self.0 {
-            buffer.stale = Some(buffer.stale.map_or(changed, |stale| stale.and(changed)));
+            buffer.stale = Some(if buffer.size == size {
+                buffer.stale.map_or(changed, |stale| stale.and(changed))
+            } else {
+                // These rows are not about this one, which can come back into use.
+                Rows {
+                    start: 0,
+                    end: buffer.size.1,
+                }
+            });
         }
         let buffer = &mut self.0[index];
         if let Some(rows) = buffer.stale.take() {

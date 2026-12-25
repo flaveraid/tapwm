@@ -143,6 +143,7 @@ where
             .map(|before| RescaleRenderElement::from_element(before, Point::default(), shrink));
         elements.extend(before.ok().map(Drawable::Before));
     }
+    problems(app, renderer, scale, &mut elements);
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {
             let origin = origin.to_f64().to_physical_precise_round(scale);
@@ -442,6 +443,21 @@ fn small_window<R>(
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
+    small_window_in(renderer, window, (place, place), pose, scale, elements);
+}
+
+/// The same, where only what is in a second area shows.
+fn small_window_in<R>(
+    renderer: &mut R,
+    window: &Window,
+    (place, clip): (Rectangle<f64, Logical>, Rectangle<f64, Logical>),
+    pose: Pose,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
     let Some(surface) = window.wl_surface() else {
         return;
     };
@@ -449,7 +465,7 @@ fn small_window<R>(
     let corner = place.loc.to_physical_precise_round(scale);
     let origin = place.loc - window.geometry().loc.to_f64();
     let origin = origin.to_physical_precise_round(scale);
-    let place = place.to_physical_precise_round(scale);
+    let place = clip.to_physical_precise_round(scale);
     let parts = surfaces(renderer, &surface, origin, scale, pose.alpha)
         .map(|part| RescaleRenderElement::from_element(part, corner, pose.zoom))
         .filter_map(|part| CropRenderElement::from_element(part, scale, place))
@@ -678,27 +694,28 @@ where
     let now = app.now();
     let shade = app.overview.shade(now) as f32;
     let focused = app.focused_window();
+    let screen = Rectangle::from_size(app.output_size().to_f64());
     for shown in app.overview.placed(now) {
         let (window, place) = (shown.item, shown.place);
-        if focused == Some(window) {
+        // Most of a long row is somewhere else.
+        let Some(clip) = place.intersection(shown.clip.unwrap_or(screen)) else {
+            continue;
+        };
+        let is_whole = shown.clip.is_none() || clip == place;
+        if focused == Some(window) && is_whole {
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
         }
         let below = place.loc.y + place.size.h + labels::GAP;
         let named = Named::Window(window.clone());
-        name(
-            app,
-            renderer,
-            &named,
-            (place, below),
-            shade,
-            scale,
-            elements,
-        );
+        if is_whole {
+            let at = (place, below);
+            name(app, renderer, &named, at, shade, scale, elements);
+        }
         let mut pose = Pose::NORMAL;
         pose.zoom = shown.zoom;
         pose.alpha = shown.alpha as f32;
-        small_window(renderer, window, place, pose, scale, elements);
+        small_window_in(renderer, window, (place, clip), pose, scale, elements);
     }
     for (monitor, place, wanted) in app.overview.zones() {
         let top = place.loc.y + labels::GAP;
@@ -713,7 +730,6 @@ where
         let color = app.colors.frame * (light * shade);
         elements.push(area(place, background, color, scale).into());
     }
-    let screen = Rectangle::from_size(app.output_size().to_f64());
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
     elements.push(area(screen, &app.overview_parts.shade, color, scale).into());
 }
@@ -946,6 +962,31 @@ where
         );
         elements.extend(dot.ok().map(Drawable::Pointer));
     }
+}
+
+/// What is wrong with the settings.
+fn problems<R>(app: &App, renderer: &mut R, scale: Scale<f64>, elements: &mut Vec<Drawable<R>>)
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some((picture, place)) = app.problem_card() else {
+        return;
+    };
+    let corner = place
+        .loc
+        .to_f64()
+        .to_physical_precise_round::<_, i32>(scale);
+    let card = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        corner.to_f64(),
+        picture,
+        None,
+        None,
+        None,
+        ElementKind::Unspecified,
+    );
+    elements.extend(card.ok().map(Drawable::Pointer));
 }
 
 /// The mouse pointer, hidden while the screen is being touched.

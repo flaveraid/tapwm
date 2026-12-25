@@ -216,7 +216,7 @@ impl State {
             } else {
                 view.new_page().unwrap_or_default()
             };
-            page.place(middle, lift);
+            page.place(middle, view.strip.below + lift);
             page.draw(now, &mut self.labels, &self.globals, qh)?;
         }
         Ok(())

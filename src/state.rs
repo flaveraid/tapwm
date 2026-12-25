@@ -84,6 +84,7 @@ use crate::{
     panels::Panels,
     pip::Pips,
     pip_shell::{self, XdgSurfaces},
+    problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
@@ -193,6 +194,7 @@ pub struct App {
 
     pub overview_parts: OverviewParts,
     pub labels: Labels,
+    pub problems: Problems,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -372,6 +374,7 @@ impl App {
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
             labels: Labels::default(),
+            problems: Problems::default(),
             panels: Panels::default(),
             bar: Bar::default(),
             unmapped: Vec::new(),
@@ -532,10 +535,13 @@ impl App {
     }
 
     fn use_settings(&mut self, text: &str) {
-        let path = self.config_file.as_ref().map(ConfigFile::path);
+        let path = self.config_file.as_ref().map(|file| file.path().to_owned());
         let (config, problems) = Config::parse(text);
-        for problem in problems {
+        for problem in &problems {
             warn!(?path, "problem in settings: {problem}");
+        }
+        if let Some(path) = &path {
+            self.show_problems(path, problems);
         }
         info!(?path, "settings loaded");
         self.recognizer.set_gestures(config.gestures.clone());
@@ -715,9 +721,17 @@ impl App {
 
     pub fn toggle_overview(&mut self) {
         if self.overview.is_open() {
-            self.leave_overview();
+            self.go_back_from_overview();
         } else {
             self.open_overview();
+        }
+    }
+
+    /// Leave it for the window in the middle if the user moved there, or for where it was opened.
+    pub fn go_back_from_overview(&mut self) {
+        match self.overview.chosen().cloned() {
+            Some(window) => self.go_to(&window),
+            None => self.leave_overview(),
         }
     }
 
@@ -744,7 +758,7 @@ impl App {
                 // Spreading the fingers over a window goes to that one.
                 match self.window_between_fingers() {
                     Some(window) => self.go_to(&window),
-                    None => self.leave_overview(),
+                    None => self.go_back_from_overview(),
                 }
             }
             _ => return,
@@ -838,7 +852,9 @@ impl App {
             .filter_map(|id| {
                 self.on(id, |app| {
                     let side = Side::between(from, place(app));
-                    (id, side, app.overview_pages(), app.usable.size.to_f64())
+                    let current = app.strip.focused_page();
+                    let size = app.usable.size.to_f64();
+                    (id, side, app.overview_pages(), size, current)
                 })
             })
             .collect();
@@ -850,14 +866,16 @@ impl App {
             size: self.usable.size.to_f64(),
             area,
             header: 0.0,
+            current: self.strip.focused_page(),
         }];
-        for ((monitor, _, pages, size), area) in others.into_iter().zip(zones) {
+        for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
             groups.push(Group {
                 monitor,
                 pages,
                 size,
                 area,
                 header: self.name_room(),
+                current,
             });
         }
         groups
@@ -1040,6 +1058,7 @@ impl App {
         }
         self.arrange_overview(now);
         self.update_labels();
+        self.update_problems();
         self.separator
             .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);

@@ -132,6 +132,9 @@ impl App {
             }
             InputEvent::PointerAxis { event } => {
                 self.refresh_pointer_focus();
+                if self.scroll_overview::<B>(&event) {
+                    return;
+                }
                 let speed = match event.source() {
                     AxisSource::Finger => self.config.touchpad.scroll_speed,
                     _ => 1.0,
@@ -320,12 +323,14 @@ impl App {
     fn take_button(&mut self, pressed: bool, at: Point<f64, Logical>) -> bool {
         let mouse = Holder::Mouse;
         if pressed {
-            self.press_overview(mouse, at)
+            self.press_problems(mouse, at)
+                || self.press_overview(mouse, at)
                 || self.grab_pip(mouse, at)
                 || self.grab_float(mouse, at)
                 || self.grab_separator(mouse, at)
         } else {
-            self.release_overview(mouse)
+            self.release_problems(mouse)
+                || self.release_overview(mouse)
                 || self.release_separator(mouse)
                 // If the app asked for this, it knows about the button.
                 || ((self.release_pip(mouse) || self.release_float(mouse))
@@ -424,6 +429,9 @@ impl App {
         }
         self.show_cursor(false);
         self.show_touch(slot, pos);
+        if self.press_problems(Holder::Finger(slot), pos) {
+            return;
+        }
         // The bar has gestures of its own.
         if self.starts_typing(pos) || (!self.recognizer.is_captured() && self.is_on_bar(pos)) {
             self.typing_fingers.push((slot, pos));
@@ -452,6 +460,9 @@ impl App {
 
     fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.move_shown_touch(slot, pos);
+        if self.is_on_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
             finger.1 = pos;
             self.forward_motion(slot, pos, time);
@@ -469,6 +480,9 @@ impl App {
 
     fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
         self.fade_shown_touch(slot);
+        if self.release_problems(Holder::Finger(slot)) {
+            return;
+        }
         if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
             self.typing_fingers.swap_remove(index);
             self.forward_up(slot, time);
@@ -593,6 +607,38 @@ impl App {
         held
     }
 
+    /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
+    /// there is none under the mouse.
+    fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
+        let at = self.pointer.current_location();
+        let speed = self.config.touchpad.scroll_speed;
+        self.on(self.pointer_on, |app| {
+            if !app.overview.is_open()
+                || app.layer_surface_under(&ABOVE, at - app.origin()).is_some()
+            {
+                return false;
+            }
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                if event.source() == AxisSource::Finger {
+                    match event.amount(axis) {
+                        Some(0.0) => app.overview.settle(),
+                        Some(amount) => app.overview.scroll(amount * speed),
+                        None => {}
+                    }
+                } else {
+                    let steps = event.amount_v120(axis).or(event.amount(axis));
+                    let steps = steps.filter(|steps| *steps != 0.0);
+                    if let Some(steps) = steps {
+                        app.overview.step(steps.signum());
+                    }
+                }
+            }
+            app.needs_redraw = true;
+            true
+        })
+        .unwrap_or_default()
+    }
+
     fn release_overview(&mut self, holder: Holder) -> bool {
         let now = self.now();
         let Some(outcome) = self.overview.release(holder, now) else {
@@ -602,7 +648,7 @@ impl App {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Leave(Some(window)) => self.go_to(&window),
-            Outcome::Leave(None) => self.leave_overview(),
+            Outcome::Leave(None) => self.go_back_from_overview(),
             Outcome::Visit(monitor) => {
                 self.leave_overview();
                 self.use_monitor(monitor);
@@ -973,7 +1019,7 @@ impl App {
                     }
                 }
             }
-            Shortcut::Pick => self.leave_overview(),
+            Shortcut::Pick => self.go_back_from_overview(),
             Shortcut::Nothing => {}
         }
     }

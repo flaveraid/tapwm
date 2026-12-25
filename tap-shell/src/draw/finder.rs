@@ -122,7 +122,8 @@ impl Canvas {
             if let Some(icon) = labels.icon(app_id, size, self.scale, false) {
                 self.put(&icon, (x + size / 2.0, middle), Some(size), 1.0);
             }
-            if let Some(patience) = patience {
+            // Icons that are there already do not count, or a slow computer would never finish.
+            if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
                 // There is at least one more each time, however long it takes.
                 *patience = patience.saturating_sub(started.elapsed());
             }

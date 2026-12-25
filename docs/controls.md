@@ -80,12 +80,15 @@ when you move back.
 The windows follow your fingers when you pinch. Let go early and all goes back to how it was. If
 you spread your fingers over a window, you go to that one.
 
-In the overview of all windows, tap one to go to it, or swipe it up to close it. A tap
-beside the windows, or the swipe that opened it, goes back. The left and right
+The overview is the strip from further away. Slide it sideways, with a finger, the mouse wheel or a
+touchpad, and it comes to rest with a window in the middle. Tap a window to go to it, or swipe it up
+to close it. A tap beside the windows, or the swipe that opened it, goes to the one in the middle if
+you moved the strip, or else back. The left and right
 arrow keys choose a window, and Return or Escape goes to it.
 
-To rearrange windows, drag one sideways or down to its new place, and the others make room. To
-drag it up, hold it for a moment first, until it gets a little larger. Two windows side by side
+To rearrange windows, hold one for a moment until it gets a little larger, or pull it down. Then drag
+it to its new place, and the others make room. At the left or right side, the strip moves along. Two
+windows side by side
 move together, and dialogs come along with their window. All of this works with the mouse too.
 
 An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.

@@ -18,10 +18,10 @@ There are four ways to move a window to another screen:
   always takes the window on the tablet. On a touchpad it takes the window in use, so another
   swipe brings it back.
 - **In the overview:** swipe in from the left edge, or down with three fingers. The monitor has a part of it, at
-  the side where the monitor is, with its windows in it. Drag a window there, or drag one
-  back. A tap on a window goes to it, and a tap beside them goes to the monitor.
+  the side where the monitor is, with its windows in it. Hold a window for a moment to
+  drag it there, or drag one back. A tap on a window goes to it, and a tap beside them goes to the monitor.
 - **With the keyboard:** Super+Shift+M does the same as swiping on a touchpad.
-- **With the mouse:** in the overview, drag a window to that same part, or across the edge of
+- **With the mouse:** in the overview, hold a window and drag it to that same part, or across the edge of
   the screen.
 
 Two windows side by side move together in the overview, while the swipe and Super+Shift+M take only

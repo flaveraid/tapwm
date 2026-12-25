@@ -149,6 +149,7 @@
       <arg name="active" type="uint" summary="the window with focus, or 0"/>
       <arg name="page_width" type="int" summary="from one page to the next, in logical pixels"/>
       <arg name="height" type="int" summary="of the windows, in logical pixels"/>
+      <arg name="below" type="int" summary="the space below the windows, in logical pixels"/>
       <arg name="keyboard" type="uint" summary="1 if a keyboard is attached, or else 0"/>
       <arg name="rotation_locked" type="uint" summary="1 if the screen does not turn by itself"/>
     </event>

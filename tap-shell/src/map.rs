@@ -48,6 +48,8 @@ pub struct Strip {
     pub active: u32,
     pub page_width: f64,
     pub height: f64,
+    /// Space below them, in logical pixels.
+    pub below: f64,
     pub keyboard: bool,
     pub rotation_locked: bool,
     /// In pages.
@@ -106,6 +108,30 @@ pub struct Look {
     pub shift: f64,
     /// Width of the clock in the corner, or 0 without one.
     pub clock: f64,
+    /// How many pieces there are, from `units`. With few, the bar is short. 0 is for no limit.
+    pub units: f64,
+    /// The width of a piece that all names fit on, in desktop mode.
+    pub need: f64,
+}
+
+/// The most that a piece takes of the width: at rest, for fingers that slide, with previews,
+/// and in desktop mode.
+const WIDEST: f64 = 76.0;
+const WIDEST_GROWN: f64 = 116.0;
+const WIDEST_OPEN: f64 = 230.0;
+const WIDEST_DESKTOP: (f64, f64) = (130.0, 260.0);
+
+/// How many pieces a bar has room for, where that of the active window counts for more.
+pub fn units(strip: &Strip) -> f64 {
+    let count: f64 = (0..=strip.pages).map(|page| strip.count(page)).sum();
+    count + EXTRA
+}
+
+/// The width of a piece on which each of these names fits, also next to another on its page.
+pub fn widest_need(strip: &Strip, needs: &[f64]) -> f64 {
+    let has_pair = (0..strip.pages).any(|page| strip.count(page) > 1.0);
+    let part = if has_pair { 2.0 * SHARES.0 } else { 1.0 };
+    needs.iter().copied().fold(0.0, f64::max) / part
 }
 
 /// The piece for a window, or for the empty screen at the end.
@@ -130,21 +156,34 @@ fn mix(a: f64, b: f64, part: f64) -> f64 {
 /// Where the whole map goes.
 pub fn frame(look: &Look) -> Rect {
     let most = (look.width - 2.0 * SIDE).max(1.0);
+    let up_to = |piece: f64| {
+        if look.units > 0.0 {
+            look.units * (piece + GAP)
+        } else {
+            f64::INFINITY
+        }
+    };
     let (rest, grown) = if look.desktop {
         let beside = if look.clock > 0.0 {
             look.clock + GAP
         } else {
             0.0
         };
-        let same = ((most - beside).clamp(1.0, 1100.0), 34.0, 5.0);
+        let piece = look.need.clamp(WIDEST_DESKTOP.0, WIDEST_DESKTOP.1);
+        let width = (most - beside).clamp(1.0, 1100.0).min(up_to(piece));
+        let same = (width, 34.0, 5.0);
         (same, same)
     } else {
         (
-            ((0.84 * look.width).min(460.0), 24.0, 10.0),
-            (most.min(640.0), 54.0, 10.0),
+            (
+                (0.84 * look.width).min(460.0).min(up_to(WIDEST)),
+                24.0,
+                10.0,
+            ),
+            (most.min(640.0).min(up_to(WIDEST_GROWN)), 54.0, 10.0),
         )
     };
-    let open = (most.min(900.0), CARD, 10.0);
+    let open = (most.min(900.0).min(up_to(WIDEST_OPEN)), CARD, 10.0);
     let part = |a: f64, b: f64, c: f64| mix(mix(a, b, look.grown), c, look.open);
     let w = part(rest.0, grown.0, open.0);
     let h = part(rest.1, grown.1, open.1);
@@ -498,6 +537,29 @@ pub mod tests {
             assert!(map.x >= SIDE - 0.01 && map.right() <= 1368.0 - SIDE + 0.01);
             assert!((map.x - x).abs() < 20.0 || (map.right() - x).abs() < 20.0);
         }
+    }
+
+    #[test]
+    fn a_few_windows_get_a_short_bar_that_still_has_their_names() {
+        let width = |count: usize, desktop: bool| {
+            let strip = strip(&(0..count).collect::<Vec<_>>());
+            let mut needs = vec![110.0; count];
+            needs.push(170.0);
+            let look = Look {
+                desktop,
+                units: units(&strip),
+                need: widest_need(&strip, &needs),
+                ..look()
+            };
+            let pieces = pieces(&strip, &needs, &look);
+            assert!(!desktop || count > 4 || pieces.iter().all(|piece| piece.name == 1.0));
+            frame(&look).w
+        };
+        for desktop in [false, true] {
+            assert!(width(1, desktop) < width(2, desktop));
+            assert!(width(1, desktop) < 0.6 * width(20, desktop));
+        }
+        assert_eq!((width(20, false), width(20, true)), (460.0, 1100.0));
     }
 
     #[test]

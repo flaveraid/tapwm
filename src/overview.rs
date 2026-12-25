@@ -3,8 +3,9 @@
 //! Like the strip, this is plain arithmetic that does not know about Wayland. It works
 //! out where each window goes and how it gets there. Time is always passed in.
 //!
-//! With several screens, it shows on one of them. The windows of the others are in a part of
-//! their own at the side, so that windows can be dragged there and back.
+//! It is the strip from further away: one row that slides sideways. With several screens, it
+//! shows on one of them. The windows of the others are in a part of their own at the side, so
+//! that windows can be dragged there and back.
 
 use std::time::Duration;
 
@@ -33,8 +34,29 @@ pub const HOLD_TIME: Duration = Duration::from_millis(400);
 const LIFT_ZOOM: f64 = 0.06;
 /// Room around the screenfuls, as a fraction of the width.
 const MARGIN: f64 = 0.03;
-/// Largest size of a screenful, for when there are few.
+/// Largest size of a screenful from another screen, for when there are few.
 const MAX_ZOOM: f64 = 0.6;
+/// Size of a screenful in the row. Those next to the one in the middle show in part.
+const ROW_ZOOM: f64 = 0.58;
+/// The spring that brings the row to rest, a little too far and back.
+const STIFFNESS: f64 = 200.0;
+const DAMPING: f64 = 22.0;
+/// It is worked out in steps no longer than this, in seconds.
+const STEP: f64 = 0.004;
+/// A pause between frames counts as no more than this.
+const LONGEST_FRAME: Duration = Duration::from_millis(40);
+/// How far the row goes on after a finger lets go, in seconds at that speed.
+const COAST: f64 = 0.25;
+/// A finger this fast goes to the next screenful, however short its way, in pages per second.
+const FLICK: f64 = 0.35;
+const FASTEST: f64 = 10.0;
+/// The speed at the end is measured over this time.
+const TRAIL: Duration = Duration::from_millis(80);
+/// How much the row follows a finger beyond its ends.
+const RESISTANCE: f64 = 0.35;
+/// A window that is held this close to a side moves the row, at this speed in pages per second.
+const EDGE: f64 = 48.0;
+const EDGE_SPEED: f64 = 1.6;
 /// How much of the screen goes to the other screens on one side.
 const ZONE: f64 = 0.24;
 /// Room around these parts, in logical pixels.
@@ -52,6 +74,8 @@ pub struct Group<T> {
     pub area: Rect,
     /// Room above them for a name.
     pub header: f64,
+    /// The screenful that shows outside the overview.
+    pub current: usize,
 }
 
 /// A position among the screenfuls of a screen.
@@ -126,6 +150,8 @@ pub struct Shown<'a, T> {
     /// How large it is, where 1 is its normal size.
     pub zoom: f64,
     pub alpha: f64,
+    /// Only what is in here shows.
+    pub clip: Option<Rect>,
 }
 
 impl<T> Cell<T> {
@@ -149,8 +175,20 @@ impl<T> Cell<T> {
         )
     }
 
+    /// Move it along with the row.
+    fn shift(&mut self, by: f64) {
+        self.from.loc.x += by;
+        self.to.loc.x += by;
+    }
+
     fn send_to(&mut self, to: Rect, clock: Clock) {
-        if self.to != to {
+        let corner = to.loc - self.to.loc;
+        let size = to.size - self.to.size;
+        let changes = [corner.x, corner.y, size.w, size.h];
+        if changes.iter().all(|change| change.abs() < 0.01) {
+            // Sliding the row adds up to tiny differences.
+            self.to = to;
+        } else {
             self.from = self.at(clock);
             self.to = to;
             self.start = clock.now;
@@ -169,6 +207,12 @@ struct Press<T> {
     pulled: f64,
     /// It strayed too far to be a tap.
     moved: bool,
+    /// Where it is now.
+    last: Point<f64, Logical>,
+    /// It moves the row, which was here before.
+    slides: Option<f64>,
+    /// Recent positions with their times.
+    trail: Vec<(Duration, f64)>,
     lifted: Option<Lifted<T>>,
 }
 
@@ -251,6 +295,14 @@ enum Phase {
     },
 }
 
+/// The row on its way to a screenful.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    to: f64,
+    /// In pages per second.
+    velocity: f64,
+}
+
 #[derive(Debug)]
 pub struct Overview<T> {
     phase: Phase,
@@ -259,6 +311,15 @@ pub struct Overview<T> {
     /// overview first.
     places: Vec<(MonitorId, Rect, Vec<Rect>)>,
     press: Option<Press<T>>,
+    /// Which screenful is in the middle of the row.
+    view: f64,
+    glide: Option<Glide>,
+    /// From one screenful in the row to the next, in logical pixels.
+    pitch: f64,
+    /// The user moved the row, so what is in the middle was chosen.
+    is_chosen: bool,
+    /// The first window of the screenful that shows outside the overview.
+    current: Option<T>,
     /// Fingers that pinch it open or closed, and how far along that is.
     pinch: Option<(Pinch, f64)>,
     /// Room below each screenful, for the names of the windows.
@@ -276,6 +337,11 @@ impl<T: PartialEq + Clone> Overview<T> {
             cells: Vec::new(),
             places: Vec::new(),
             press: None,
+            view: 0.0,
+            glide: None,
+            pitch: 1.0,
+            is_chosen: false,
+            current: None,
             pinch: None,
             footer: 0.0,
             timing: Timing::default(),
@@ -298,6 +364,8 @@ impl<T: PartialEq + Clone> Overview<T> {
         self.is_showing()
             && self.pinch.is_none()
             && (self.shade(self.now) < 1.0
+                || self.glide.is_some()
+                || self.edge_speed() != 0.0
                 || self
                     .lifting()
                     .is_some_and(|l| !self.timing.is_over(l.since, self.now))
@@ -380,6 +448,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             .collect();
         self.phase = Phase::Open { since: now, shade };
         self.press = None;
+        (self.glide, self.is_chosen, self.current) = (None, false, None);
         self.pinch = None;
     }
 
@@ -430,9 +499,138 @@ impl<T: PartialEq + Clone> Overview<T> {
         };
     }
 
+    // ---- The row ----
+
+    /// The number of the last screenful in the row.
+    fn last(&self) -> f64 {
+        let count = self.places.first().map_or(0, |(.., places)| places.len());
+        count.saturating_sub(1) as f64
+    }
+
+    fn set_view(&mut self, view: f64) {
+        let by = (self.view - view) * self.pitch;
+        self.view = view;
+        let own = self.places.first().map(|(monitor, ..)| *monitor);
+        for cell in &mut self.cells {
+            if Some(cell.page.0) == own {
+                cell.shift(by);
+            }
+        }
+    }
+
+    fn glide_to(&mut self, page: f64, velocity: f64) {
+        let to = page.clamp(0.0, self.last());
+        let is_there = to == self.view && velocity == 0.0;
+        self.glide = (!is_there).then_some(Glide { to, velocity });
+    }
+
+    /// Go on by some screenfuls.
+    pub fn step(&mut self, pages: f64) {
+        // Some wheels send many events for one step.
+        let is_on_the_way = |glide: Glide| (glide.to - self.view).abs() > 0.6;
+        if self.glide.is_some_and(is_on_the_way) {
+            return;
+        }
+        let from = self.glide.map_or(self.view, |glide| glide.to).round();
+        let velocity = self.glide.map_or(0.0, |glide| glide.velocity);
+        self.is_chosen = true;
+        self.glide_to(from + pages, velocity);
+    }
+
+    /// Move the row by this many logical pixels, without any hurry to come to rest.
+    pub fn scroll(&mut self, by: f64) {
+        self.glide = None;
+        self.is_chosen = true;
+        self.set_view((self.view + by / self.pitch).clamp(0.0, self.last()));
+    }
+
+    /// Bring the nearest screenful to the middle.
+    pub fn settle(&mut self) {
+        if self.glide.is_none() {
+            self.glide_to(self.view.round(), 0.0);
+        }
+    }
+
+    /// The window to go to if none was tapped, after the user moved the row.
+    pub fn chosen(&self) -> Option<&T> {
+        let page = (self.places.first()?.0, self.view.round().max(0.0) as usize);
+        let cell = self.cells.iter().find(|cell| cell.page == page);
+        cell.filter(|_| self.is_chosen).map(|cell| &cell.item)
+    }
+
+    /// Where the row is, in pages, while it shows instead of the strip.
+    pub fn position(&self) -> Option<f64> {
+        (self.is_open() && self.is_chosen).then_some(self.view.clamp(0.0, self.last()))
+    }
+
+    /// How fast a window that is held at a side moves the row.
+    fn edge_speed(&self) -> f64 {
+        let (Some(press), Some((_, area, _))) = (&self.press, self.places.first()) else {
+            return 0.0;
+        };
+        if press.lifted.is_none() || !area.contains(press.last) {
+            return 0.0;
+        }
+        let x = press.last.x - area.loc.x;
+        if x < EDGE && self.view > 0.0 {
+            -EDGE_SPEED
+        } else if x > area.size.w - EDGE && self.view < self.last() {
+            EDGE_SPEED
+        } else {
+            0.0
+        }
+    }
+
+    /// Move the row for the time that has passed.
+    fn tick(&mut self, passed: Duration) {
+        let passed = passed.min(LONGEST_FRAME).as_secs_f64();
+        let speed = self.edge_speed();
+        if speed != 0.0 {
+            self.glide = None;
+            let view = self.view + speed * passed;
+            return self.set_view(view.clamp(0.0, self.last()));
+        }
+        let Some(mut glide) = self.glide else { return };
+        let mut view = self.view;
+        let steps = (passed / STEP).ceil();
+        for _ in 0..steps as usize {
+            let step = passed / steps;
+            glide.velocity += ((glide.to - view) * STIFFNESS - glide.velocity * DAMPING) * step;
+            view += glide.velocity * step;
+        }
+        let is_there = self.timing.is_instant()
+            || (glide.to - view).abs() < 0.001 && glide.velocity.abs() < 0.01;
+        self.glide = (!is_there).then_some(glide);
+        self.set_view(if is_there { glide.to } else { view });
+    }
+
+    /// Where the screenful goes that is being moved.
+    fn aim(&mut self) {
+        let Some(press) = &mut self.press else { return };
+        let (point, Some(lifted)) = (press.last, &mut press.lifted) else {
+            return;
+        };
+        let mut areas = self.places.iter();
+        if let Some((monitor, _, places)) = areas.find(|(_, area, _)| area.contains(point)) {
+            if let Some(over) = places.iter().position(|p| p.contains(point)) {
+                lifted.to = (*monitor, over);
+            } else if lifted.to.0 != *monitor {
+                // At the end, unless it is back where it came from.
+                lifted.to = if lifted.from.0 == *monitor {
+                    lifted.from
+                } else {
+                    (*monitor, places.len())
+                };
+            }
+        }
+    }
+
+    // ---- Everything together ----
+
     /// While it is open, bring it up to date with the strips. The first group is the screen
     /// that shows the overview.
     pub fn arrange(&mut self, groups: &[Group<T>], now: Duration) {
+        let passed = now.saturating_sub(self.now);
         self.now = now;
         let windows = || groups.iter().flat_map(|g| g.pages.iter().flatten());
         if let Phase::Leaving { since, .. } = self.phase {
@@ -473,6 +671,25 @@ impl<T: PartialEq + Clone> Overview<T> {
                 orders[to].insert(lifted.to.1.min(end), page);
             }
         }
+        self.tick(passed);
+        if let Some(own) = groups.first() {
+            let last = orders[0].len().saturating_sub(1);
+            let page = own.current.min(last);
+            let current = own.pages.get(page).and_then(|page| page.first());
+            let current = current.map(|(item, _)| item.clone());
+            if self.current.is_none() {
+                self.view = page as f64;
+            } else if current != self.current {
+                self.glide_to(page as f64, 0.0);
+                self.is_chosen = false;
+            }
+            self.current = current.or(self.current.take());
+            let is_beyond = self.glide.map_or(self.view, |glide| glide.to) > last as f64;
+            if is_beyond && self.press.is_none() {
+                let to = last as f64;
+                self.glide = Some(Glide { to, velocity: 0.0 });
+            }
+        }
         self.places.clear();
         let mut windows = Vec::new();
         let mut numbers = Vec::new();
@@ -480,7 +697,13 @@ impl<T: PartialEq + Clone> Overview<T> {
             let mut area = group.area;
             area.loc.y += group.header;
             area.size.h -= group.header;
-            let places = grid(order.len(), area, group.size, self.footer);
+            let places = if self.places.is_empty() {
+                let row = row(order.len(), area, group.size, self.footer, self.view);
+                self.pitch = row.1;
+                row.0
+            } else {
+                grid(order.len(), area, group.size, self.footer)
+            };
             for (number, (page, place)) in order.iter().zip(&places).enumerate() {
                 let zoom = place.size.w / group.size.w;
                 for (item, slot) in *page {
@@ -502,7 +725,9 @@ impl<T: PartialEq + Clone> Overview<T> {
         };
         if self.press.as_ref().is_some_and(gone) {
             self.press = None;
+            self.settle();
         }
+        self.aim();
     }
 
     /// Send windows to these places. The last number is how wide each is normally.
@@ -534,6 +759,9 @@ impl<T: PartialEq + Clone> Overview<T> {
     /// Every window and where it is now, topmost first.
     pub fn placed(&self, now: Duration) -> Vec<Shown<'_, T>> {
         let (clock, shade) = (self.clock(now), self.shade(now));
+        // The row goes on behind the parts for other screens.
+        let area = self.places.first().map(|(_, area, _)| *area);
+        let area = area.filter(|_| self.places.len() > 1 && self.is_open());
         let mut placed: Vec<_> = self
             .cells
             .iter()
@@ -547,6 +775,7 @@ impl<T: PartialEq + Clone> Overview<T> {
                     zoom: place.size.w / cell.full.max(1.0),
                     // These have nowhere to come from.
                     alpha: if self.is_guest(cell) { shade } else { 1.0 },
+                    clip: area.filter(|_| held.is_none() && !self.is_guest(cell)),
                 };
                 (held.is_none(), shown)
             })
@@ -565,20 +794,33 @@ impl<T: PartialEq + Clone> Overview<T> {
     pub fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
         self.placed(now)
             .into_iter()
-            .find(|shown| shown.place.contains(point))
+            .find(|shown| {
+                shown.place.contains(point) && shown.clip.is_none_or(|clip| clip.contains(point))
+            })
             .map(|shown| shown.item.clone())
     }
 
     /// A finger or mouse button went down.
     pub fn press(&mut self, holder: Holder, point: Point<f64, Logical>, now: Duration) {
         if self.press.is_none() {
+            // On a row that still moves, it only stops that.
+            let catches = self
+                .glide
+                .take()
+                .is_some_and(|glide| (glide.to - self.view).abs() > 0.1);
+            if !catches {
+                self.set_view(self.view.round());
+            }
             self.press = Some(Press {
                 holder,
                 item: self.item_at(point, now),
                 began: point,
                 since: now,
                 pulled: 0.0,
-                moved: false,
+                moved: catches,
+                last: point,
+                slides: catches.then_some(self.view),
+                trail: vec![(now, point.x)],
                 lifted: None,
             });
         }
@@ -604,28 +846,34 @@ impl<T: PartialEq + Clone> Overview<T> {
             return false;
         };
         let moved = point - press.began;
+        let own = self.places.first().map(|(monitor, ..)| *monitor);
+        let is_guest = |cell: &Cell<T>| Some(cell.page.0) != own;
+        press.last = point;
         if !press.moved && moved.x.hypot(moved.y) > SLOP {
             press.moved = true;
-            // Up is to close it. Everything else is to move it.
-            if -moved.y < moved.x.abs() {
+            // Up is to close it, and down to move it. Sideways is for the row, if it is on that.
+            let cell = self
+                .cells
+                .iter()
+                .find(|cell| Some(&cell.item) == press.item.as_ref());
+            if moved.x.abs() > moved.y.abs() && cell.is_some_and(is_guest) {
+                press.lift(&self.cells, now);
+            } else if moved.x.abs() > moved.y.abs() {
+                press.slides = Some(self.view);
+            } else if moved.y > 0.0 {
                 press.lift(&self.cells, now);
             }
         }
         if let Some(lifted) = &mut press.lifted {
             lifted.by = moved;
-            let mut areas = self.places.iter();
-            if let Some((monitor, _, places)) = areas.find(|(_, area, _)| area.contains(point)) {
-                if let Some(over) = places.iter().position(|p| p.contains(point)) {
-                    lifted.to = (*monitor, over);
-                } else if lifted.to.0 != *monitor {
-                    // At the end, unless it is back where it came from.
-                    lifted.to = if lifted.from.0 == *monitor {
-                        lifted.from
-                    } else {
-                        (*monitor, places.len())
-                    };
-                }
-            }
+            self.aim();
+        } else if let Some(from) = press.slides {
+            press.trail.retain(|(time, _)| *time + TRAIL >= now);
+            press.trail.push((now, point.x));
+            let view = from - moved.x / self.pitch;
+            let inside = view.clamp(0.0, self.last());
+            self.is_chosen = true;
+            self.set_view(inside + (view - inside) * RESISTANCE);
         } else if press.moved {
             // There is nothing to do below, so it resists.
             press.pulled = (-moved.y).max(-moved.y * 0.2);
@@ -644,7 +892,14 @@ impl<T: PartialEq + Clone> Overview<T> {
                 (item, _) => Outcome::Leave(item),
             });
         }
+        if let Some(from) = press.slides {
+            self.fling(&press, from, now);
+            return Some(Outcome::Nothing);
+        }
         let height = self.let_go(&press, now);
+        if press.lifted.is_some() {
+            self.settle();
+        }
         match press.item {
             Some(item) if press.lifted.is_some() => {
                 let (monitor, index) = press.lifted.map_or((0, 0), |lifted| lifted.to);
@@ -656,6 +911,21 @@ impl<T: PartialEq + Clone> Overview<T> {
             }
             _ => Some(Outcome::Nothing),
         }
+    }
+
+    /// A finger lets go of the row, which was at `from` before.
+    fn fling(&mut self, press: &Press<T>, from: f64, now: Duration) {
+        let trail = press.trail.iter().find(|(time, _)| *time + TRAIL >= now);
+        let speed = trail.map_or(0.0, |(time, x)| {
+            let passed = now.saturating_sub(*time).as_secs_f64();
+            let speed = (x - press.last.x) / passed.max(0.008) / self.pitch;
+            speed.clamp(-FASTEST, FASTEST)
+        });
+        let mut page = (self.view + speed * COAST).round();
+        if speed.abs() > FLICK && page == from.round() {
+            page += speed.signum();
+        }
+        self.glide_to(page, speed);
     }
 
     /// Let windows go on from where they were pulled to. Returns the height of the one that
@@ -678,7 +948,10 @@ impl<T: PartialEq + Clone> Overview<T> {
     /// Forget a press, because it became something else.
     pub fn cancel(&mut self, holder: Holder, now: Duration) {
         if let Some(press) = self.press.take_if(|press| press.holder == holder) {
-            self.let_go(&press, now);
+            if press.slides.is_none() {
+                self.let_go(&press, now);
+            }
+            self.settle();
         }
     }
 
@@ -698,6 +971,31 @@ impl<T: PartialEq + Clone> Default for Overview<T> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Places in one row with the shape of a `screen`, for `count` screenfuls, where number `view`
+/// is in the middle. Also returns how far it is from one to the next.
+fn row(
+    count: usize,
+    area: Rect,
+    screen: Size<f64, Logical>,
+    footer: f64,
+    view: f64,
+) -> (Vec<Rect>, f64) {
+    let Size { w, h, .. } = area.size;
+    let margin = w * MARGIN;
+    let below = margin.max(footer);
+    let across = w * ROW_ZOOM / screen.w;
+    let down = (h - margin - below) / screen.h;
+    let size = screen.upscale(across.min(down).clamp(0.01, ROW_ZOOM));
+    let pitch = size.w + margin;
+    // It looks centred if what is below it counts, but only beyond the usual margin.
+    let top = (h - size.h - (below - margin)) / 2.0;
+    let place = |index: usize| {
+        let left = (w - size.w) / 2.0 + (index as f64 - view) * pitch;
+        Rectangle::new(area.loc + Point::from((left, top)), size)
+    };
+    ((0..count).map(place).collect(), pitch)
 }
 
 /// Rows of places with the shape of a `screen`, as large as fits, for `count` screenfuls. Each
@@ -766,6 +1064,7 @@ mod tests {
             size: area().size,
             area: area(),
             header: 0.0,
+            current: 0,
         }]
     }
 
@@ -830,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_move_from_the_strip_to_the_grid_and_back() {
+    fn windows_move_from_the_strip_to_the_row_and_back() {
         let mut overview = open();
         assert_eq!(place(&overview, 0, T0), rect(0.0, 40.0, 1000.0, 600.0));
         assert!(overview.is_moving());
@@ -925,10 +1224,10 @@ mod tests {
 
         let mut pages = pages();
         let first = place(&overview, 0, back);
-        pages.pop();
+        pages.remove(0);
         overview.arrange(&alone(&pages), back);
-        assert_eq!(place(&overview, 0, back), first);
-        assert_ne!(place(&overview, 0, back + MOVE_TIME), first);
+        assert_ne!(place(&overview, 1, back + MOVE_TIME), first);
+        assert_eq!(place(&overview, 1, back + MOVE_TIME).loc, first.loc);
         overview.arrange(&alone(&[]), back);
         assert!(!overview.is_showing());
     }
@@ -948,97 +1247,164 @@ mod tests {
         order.map(|index| pages()[index].clone()).into()
     }
 
-    #[test]
-    fn dragging_a_window_moves_its_screenful() {
-        let mut overview = open();
-        overview.arrange(&alone(&pages()), LATER);
-        let home = |item| place(&open(), item, LATER);
-        let at = centre(home(2));
-        overview.press(MOUSE, at, LATER);
-        overview.drag(MOUSE, at - Point::from((20.0, 0.0)), LATER);
-        // Both windows of the screenful come along, over the others.
-        let held: Vec<_> = overview.placed(LATER)[..2]
-            .iter()
-            .map(|s| *s.item)
-            .collect();
-        assert_eq!(held, [1, 2]);
-        let x = place(&overview, 1, LATER).loc.x;
-        assert!((x - (home(1).loc.x - 20.0)).abs() < 1e-6);
-        assert!(overview.is_moving());
+    /// Frames until nothing moves. Returns the time then, and how far the row went.
+    fn rest(
+        overview: &mut Overview<u32>,
+        groups: &[Group<u32>],
+        from: Duration,
+    ) -> (Duration, f64) {
+        let (mut now, mut farthest) = (from, overview.view);
+        loop {
+            now += Duration::from_millis(16);
+            overview.arrange(groups, now);
+            farthest = farthest.max(overview.view);
+            if !overview.is_moving() {
+                return (now, farthest);
+            }
+            assert!(now < from + Duration::from_secs(5), "it never rests");
+        }
+    }
 
-        // The others make room before it is let go.
-        overview.drag(MOUSE, centre(home(0)), LATER);
-        overview.arrange(&alone(&pages()), LATER);
-        let settled = LATER + MOVE_TIME;
-        overview.arrange(&alone(&pages()), settled);
-        assert!(!overview.is_moving());
-        let second = place(&overview, 0, settled);
-        assert!(second.loc.x > home(0).loc.x + home(0).size.w);
-        assert!(place(&overview, 1, settled).size.w > home(1).size.w);
-        // In between nothing changes.
-        overview.drag(MOUSE, (1.0, 41.0).into(), settled);
-        assert_eq!(
-            overview.release(MOUSE, settled),
-            Some(Outcome::Move(2, 0, 0))
-        );
-
-        // It goes on from the finger, and the others are in place already.
-        let new = ordered([1, 0, 2]);
-        overview.arrange(&alone(&new), settled);
-        assert_eq!(place(&overview, 0, settled), second);
-        assert!(place(&overview, 1, settled).loc.x < 0.0);
-        let end = settled + MOVE_TIME;
-        overview.arrange(&alone(&new), end);
-        assert_eq!(place(&overview, 1, end).loc, home(0).loc);
+    /// Slide the row by so much in a tenth of a second.
+    fn slide(overview: &mut Overview<u32>, by: f64, now: Duration) -> Duration {
+        let from = Point::from((500.0, 300.0));
+        overview.press(MOUSE, from, now);
+        let mut then = now;
+        for step in 1..=10 {
+            then = now + Duration::from_millis(10 * step);
+            let way = by * step as f64 / 10.0;
+            overview.drag(MOUSE, from + Point::from((way, 0.0)), then);
+        }
+        then
     }
 
     #[test]
-    fn holding_a_window_lets_it_move_up() {
+    fn the_row_shows_the_current_screenful_and_parts_of_its_neighbours() {
         let mut overview = open();
-        overview.arrange(&alone(&pages()), LATER);
-        let (top, bottom) = (place(&overview, 0, LATER), place(&overview, 3, LATER));
-        overview.press(MOUSE, centre(bottom), LATER);
-        overview.hold(MOUSE, LATER + HOLD_TIME / 2);
-        assert_eq!(overview.placed(LATER)[0].place, bottom);
-        assert!(!overview.is_moving());
+        let (now, _) = rest(&mut overview, &alone(&pages()), T0);
+        assert_eq!(centre(place(&overview, 0, now)).x, 500.0);
+        let next = place(&overview, 1, now);
+        assert!(next.loc.x < 1000.0 && next.loc.x + next.size.w > 1000.0);
+        assert_eq!(overview.position(), None);
 
-        let held = LATER + HOLD_TIME;
-        overview.hold(MOUSE, held);
+        // The focus went on, by a key for example.
+        let mut groups = alone(&pages());
+        groups[0].current = 2;
+        let (now, _) = rest(&mut overview, &groups, now);
+        assert_eq!(centre(place(&overview, 3, now)).x, 500.0);
+        assert_eq!(overview.chosen(), None);
+    }
+
+    #[test]
+    fn a_finger_slides_the_row_and_it_snaps() {
+        let mut overview = open();
+        let (now, _) = rest(&mut overview, &alone(&pages()), T0);
+        let before = place(&overview, 0, now);
+        let then = slide(&mut overview, -60.0, now);
+        assert_eq!(place(&overview, 0, then).loc.x, before.loc.x - 60.0);
+        // A short flick is enough for the next one. It goes a little too far and back.
+        assert_eq!(overview.release(MOUSE, then), Some(Outcome::Nothing));
+        let (now, farthest) = rest(&mut overview, &alone(&pages()), then);
+        assert_eq!(overview.view, 1.0);
+        assert!((1.002..1.06).contains(&farthest), "{farthest}");
+        assert_eq!(overview.chosen(), Some(&1));
+
+        // After a pause at the end, it goes to the nearest.
+        let then = slide(&mut overview, 60.0, now) + TRAIL * 2;
+        overview.release(MOUSE, then);
+        let (now, _) = rest(&mut overview, &alone(&pages()), then);
+        assert_eq!(overview.view, 1.0);
+
+        // The ends resist.
+        let then = slide(&mut overview, -5000.0, now);
+        assert!(overview.view > 2.0 && overview.view < 5.0);
+        overview.release(MOUSE, then);
+        let (now, _) = rest(&mut overview, &alone(&pages()), then);
+        assert_eq!(overview.view, 2.0);
+
+        // A press on a row that moves stops it, and picks nothing.
+        overview.step(-2.0);
+        overview.arrange(&alone(&pages()), now + Duration::from_millis(30));
+        let at = overview.view;
+        overview.press(
+            MOUSE,
+            (500.0, 300.0).into(),
+            now + Duration::from_millis(30),
+        );
+        overview.arrange(&alone(&pages()), now + Duration::from_millis(60));
+        assert_eq!(overview.view, at);
+        let up = overview.release(MOUSE, now + Duration::from_millis(300));
+        assert_eq!(up, Some(Outcome::Nothing));
+    }
+
+    #[test]
+    fn a_window_that_is_held_moves_with_its_screenful() {
+        let mut overview = open();
+        let mut groups = alone(&pages());
+        groups[0].current = 1;
+        let (now, _) = rest(&mut overview, &groups, T0);
+        let (now, _) = rest(&mut overview, &groups, now);
+        let (first, second) = (place(&overview, 1, now), place(&overview, 2, now));
+        let at = centre(second);
+        overview.press(MOUSE, at, now);
+        overview.hold(MOUSE, now + HOLD_TIME / 2);
+        assert_eq!(place(&overview, 2, now), second);
+        let now = now + HOLD_TIME;
+        overview.hold(MOUSE, now);
+        overview.drag(MOUSE, at - Point::from((20.0, 30.0)), now);
+        // Both windows of the screenful come along, over the others.
+        let held: Vec<_> = overview.placed(now)[..2].iter().map(|s| *s.item).collect();
+        assert_eq!(held, [1, 2]);
+        let corner = place(&overview, 1, now).loc - first.loc;
+        assert!((corner.x + 20.0).abs() < 1e-6 && (corner.y + 30.0).abs() < 1e-6);
         assert!(overview.is_moving());
-        assert!(place(&overview, 3, held + MOVE_TIME).size.w > bottom.size.w);
-        overview.drag(MOUSE, centre(top), held);
-        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 0, 0)));
 
-        // Held and let go without moving, it stays, and is not picked.
-        let mut overview = open();
-        overview.arrange(&alone(&pages()), LATER);
-        overview.press(MOUSE, centre(bottom), LATER);
-        overview.hold(MOUSE, held);
-        assert_eq!(overview.release(MOUSE, held), Some(Outcome::Move(3, 0, 2)));
+        // The others make room before it is let go.
+        let to = Point::from((100.0, 300.0));
+        overview.drag(MOUSE, to, now);
+        let (now, _) = rest(&mut overview, &groups, now);
+        assert_eq!(centre(place(&overview, 0, now)).x, 500.0);
+        assert_eq!(overview.release(MOUSE, now), Some(Outcome::Move(2, 0, 0)));
+        let mut new = alone(&ordered([1, 0, 2]));
+        overview.arrange(&new, now);
+        let (now, _) = rest(&mut overview, &new, now);
+        // The row stays where it is.
+        assert_eq!(centre(place(&overview, 0, now)).x, 500.0);
+        assert!(place(&overview, 2, now).loc.x < 500.0);
+
+        // At the side, the row moves along.
+        new[0].current = 0;
+        overview.press(MOUSE, centre(place(&overview, 0, now)), now);
+        let now = now + HOLD_TIME;
+        overview.hold(MOUSE, now);
+        overview.drag(MOUSE, (990.0, 300.0).into(), now);
+        let (now, _) = rest(&mut overview, &new, now);
+        assert_eq!(overview.view, 2.0);
+        assert_eq!(overview.release(MOUSE, now), Some(Outcome::Move(0, 0, 2)));
     }
 
     #[test]
     fn a_window_that_was_picked_up_goes_back_if_something_else_happens() {
         let mut overview = open();
-        overview.arrange(&alone(&pages()), LATER);
-        let home = place(&overview, 0, LATER);
-        overview.press(MOUSE, centre(home), LATER);
-        overview.drag(MOUSE, centre(place(&overview, 3, LATER)), LATER);
-        overview.arrange(&alone(&pages()), LATER);
-        overview.cancel(MOUSE, LATER);
-        overview.arrange(&alone(&pages()), LATER);
-        overview.arrange(&alone(&pages()), LATER + MOVE_TIME);
-        assert_eq!(place(&overview, 0, LATER + MOVE_TIME), home);
+        let groups = alone(&pages());
+        let (now, _) = rest(&mut overview, &groups, T0);
+        let home = place(&overview, 0, now);
+        // Down picks it up at once.
+        let pick_up = |overview: &mut Overview<u32>, now| {
+            overview.press(MOUSE, centre(home), now);
+            overview.drag(MOUSE, centre(home) + Point::from((0.0, 50.0)), now);
+            overview.drag(MOUSE, (900.0, 300.0).into(), now);
+            overview.arrange(&groups, now);
+        };
+        pick_up(&mut overview, now);
+        overview.cancel(MOUSE, now);
+        let (now, _) = rest(&mut overview, &groups, now);
+        assert_eq!(place(&overview, 0, now), home);
 
         // The window closes while it is held.
-        overview.press(MOUSE, centre(home), LATER + MOVE_TIME);
-        overview.drag(
-            MOUSE,
-            centre(home) + Point::from((50.0, 0.0)),
-            LATER + MOVE_TIME,
-        );
-        overview.arrange(&alone(&pages()[1..]), LATER + MOVE_TIME);
-        assert_eq!(overview.release(MOUSE, LATER + MOVE_TIME), None);
+        pick_up(&mut overview, now);
+        overview.arrange(&alone(&pages()[1..]), now);
+        assert_eq!(overview.release(MOUSE, now), None);
     }
 
     /// The same with another screen on the right, which has windows 10 and up.
@@ -1057,6 +1423,7 @@ mod tests {
                 size,
                 area: zones[0],
                 header: 20.0,
+                current: 0,
             },
         ]
     }
@@ -1080,12 +1447,15 @@ mod tests {
         overview.arrange(&groups, LATER);
         let end = LATER + MOVE_TIME;
         overview.arrange(&groups, end);
-        for (item, group) in [(0, 0), (3, 0), (10, 1), (11, 1)] {
+        for (item, group) in [(0, 0), (10, 1), (11, 1)] {
             assert!(groups[group]
                 .area
                 .contains_rect(place(&overview, item, end)));
         }
         let shown = overview.placed(end);
+        // What reaches over to the other part does not show there.
+        let next = shown.iter().find(|s| *s.item == 1).unwrap();
+        assert_eq!(next.clip, Some(groups[0].area));
         let other = shown.iter().find(|s| *s.item == 10).unwrap();
         assert!((other.zoom - other.place.size.w / 2000.0).abs() < 1e-9);
 
@@ -1107,6 +1477,8 @@ mod tests {
         let zone = groups[1].area;
         let start = centre(place(&overview, 0, now));
         overview.press(MOUSE, start, now);
+        overview.hold(MOUSE, now + HOLD_TIME);
+        let now = now + HOLD_TIME;
         overview.drag(MOUSE, centre(zone), now);
         assert_eq!(overview.zones().collect::<Vec<_>>(), [(1, zone, true)]);
         // Back again, it goes where it was.
@@ -1125,6 +1497,7 @@ mod tests {
         assert!(overview.is_open());
         let over = place(&overview, 10, later);
         overview.press(MOUSE, centre(over), later);
+        overview.hold(MOUSE, later + HOLD_TIME);
         overview.drag(MOUSE, (300.0, 300.0).into(), later);
         let back = Some(Outcome::Move(10, 0, 0));
         assert_eq!(overview.release(MOUSE, later), back);
