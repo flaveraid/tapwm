@@ -4,7 +4,8 @@ When the keyboard is detached or folded back, tapwm starts the on-screen keyboar
 stops it when the keyboard returns. The default is
 [tapboard](../tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
-it only with the gesture. tapboard follows the desktop between dark and light.
+it only with the gesture. tapboard follows the desktop between dark and light. Its height and
+style are in [the settings app](settings-app.md), too.
 
 ## With more than one keyboard
 

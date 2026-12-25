@@ -11,7 +11,7 @@ Summary:        Touch-first scrolling Wayland compositor for tablets
 
 # tapwm itself is MIT, and the wallpaper CC0-1.0. The rest is what the Rust libraries that
 # are built into it use; LICENSE.dependencies lists them one by one.
-%global libraries_license Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND Unicode-3.0 AND Zlib AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Unlicense) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND (MIT OR Apache-2.0 OR Zlib) AND (MIT OR Unlicense)
+%global libraries_license Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND Unicode-3.0 AND Zlib AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Unlicense) AND (BSD-3-Clause OR Apache-2.0) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND (MIT OR Apache-2.0 OR Zlib) AND (MIT OR Unlicense)
 License:        %{libraries_license} AND CC0-1.0
 URL:            https://github.com/flaveraid/tapwm
 Source0:        %{name}-%{version}.tar.gz
@@ -52,6 +52,7 @@ Requires:       /usr/bin/dbus-update-activation-environment
 
 # The programs in the default settings. tapwm runs without them.
 Recommends:     tapboard
+Recommends:     tap-settings
 Recommends:     foot
 Recommends:     fuzzel
 Recommends:     swaylock
@@ -92,6 +93,18 @@ Recommends:     default-fonts-core-sans
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
 windows, to slide along, and shows previews of them.
 
+%package -n tap-settings
+Summary:        Settings app for tapwm
+# It knows the settings of this version
+Requires:       tapwm%{?_isa} = %{version}-%{release}
+Recommends:     default-fonts-core-sans
+# Shows the wallpaper that is chosen in it
+Recommends:     swaybg
+
+%description -n tap-settings
+tap-settings changes the settings of tapwm, tap-shell and tapboard, and the
+wallpaper. It is made for touch.
+
 %prep
 %autosetup -a1
 %cargo_prep -v vendor
@@ -105,8 +118,10 @@ sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
+install -Dpm644 assets/tap-settings.desktop -t %{buildroot}%{_datadir}/applications
+install -Dpm644 assets/tap-settings.svg -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
 # programs.toml is not in /etc/tapwm because it would turn the limits on
 install -Dpm644 assets/wallpaper.jpg assets/programs.toml -t %{buildroot}%{_datadir}/tapwm
@@ -136,3 +151,9 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tap-shell
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %{_bindir}/tap-shell
+
+%files -n tap-settings
+%license LICENSE LICENSE.dependencies cargo-vendor.txt
+%{_bindir}/tap-settings
+%{_datadir}/applications/tap-settings.desktop
+%{_datadir}/icons/hicolor/scalable/apps/tap-settings.svg

@@ -17,6 +17,7 @@
 | `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
 | `src/problems.rs` | Shows mistakes in the settings on the screen |
 | `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
+| `src/wallpaper.rs` | Has swaybg show the wallpaper |
 | `src/memory.rs` | Keeps the use of memory low |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
@@ -43,7 +44,8 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
-| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints what is on the keys of tapboard, too |
+| `tap-settings/` | The settings app, a program of its own |
+| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
@@ -80,6 +82,22 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
+
+### The settings app
+
+| File in `tap-settings/src/` | What it does |
+|---|---|
+| `pages.rs` | What is on each page. A new setting goes here |
+| `files.rs` | Changes the settings files and leaves the rest of them alone |
+| `gestures.rs` | The gestures and what they can do |
+| `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
+| `theme.rs` | Has matugen make the colors |
+| `view.rs` | Where things are, and what fingers and keys do there |
+| `draw.rs` | Paints it |
+| `wayland.rs` | The window |
+
+A test fills the settings files with everything that the app can write, and checks that tapwm, tap-shell
+and tapboard accept it.
 
 ### Several screens
 

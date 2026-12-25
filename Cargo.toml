@@ -1,6 +1,6 @@
 [workspace]
-members = ["tapboard", "tapdraw", "tap-shell"]
-default-members = [".", "tapboard", "tapdraw", "tap-shell"]
+members = ["tapboard", "tapdraw", "tap-shell", "tap-settings"]
+default-members = [".", "tapboard", "tapdraw", "tap-shell", "tap-settings"]
 
 [package]
 name = "tapwm"
@@ -41,6 +41,7 @@ features = [
 ]
 
 [dev-dependencies]
+tap-settings = { path = "tap-settings" }
 tap-shell = { path = "tap-shell" }
 tapboard = { path = "tapboard" }
 tempfile = "3"

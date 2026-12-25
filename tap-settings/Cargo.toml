@@ -1,0 +1,24 @@
+[package]
+name = "tap-settings"
+version = "0.4.0"
+edition = "2021"
+rust-version = "1.87"
+description = "The settings of tapwm, tap-shell and tapboard, made for touch"
+repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
+tapdraw = { path = "../tapdraw" }
+tap-shell = { path = "../tap-shell" }
+toml_edit = "0.25"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

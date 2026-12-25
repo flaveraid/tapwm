@@ -162,7 +162,9 @@ To turn it off, set `tray = false` in the settings and start tap-shell again.
 
 ## Settings
 
-They are in `~/.config/tap-shell/config.toml`, and changes show at once. Start from the defaults,
+[The settings app](settings-app.md) has them on the page "Bar and panel".
+
+They are in `~/.config/tap-shell/config.toml`, and most changes show at once. Start from the defaults,
 which explain each setting:
 
 ```sh

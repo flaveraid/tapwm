@@ -1,0 +1,12 @@
+//! tap-settings changes the settings files of tapwm, tap-shell and tapboard, with fingers.
+
+mod draw;
+pub mod files;
+pub mod gestures;
+pub mod pages;
+pub mod pictures;
+pub mod theme;
+pub mod view;
+mod wayland;
+
+pub use wayland::run;

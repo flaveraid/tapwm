@@ -11,6 +11,11 @@ They can also follow the wallpaper, and so can the on-screen keyboard and the ba
 `assets/matugen`. These go on top of the settings files, and changes show at once. Delete them to
 go back.
 
+## With the settings app
+
+[The settings app](settings-app.md#colors-from-the-wallpaper) can do this with one switch, if matugen
+is installed. The rest of this page is for doing it yourself, or with a desktop shell.
+
 ## With matugen or Dux
 
 For matugen and for Dux, which runs it, copy the templates from the folder with

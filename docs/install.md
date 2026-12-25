@@ -11,7 +11,7 @@ Install Rust 1.87 or newer and the development libraries. On Fedora:
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel swaylock
+    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel swaylock swaybg
 ```
 
 `systemd-devel` is only there for `libudev`. tapwm does not need systemd; see
@@ -21,8 +21,9 @@ sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
 cargo build --release
 ```
 
-This builds `target/release/tapwm`, `target/release/tapboard`, the on-screen keyboard, and
-`target/release/tap-shell`, an optional [gesture bar](tap-shell.md).
+This builds `target/release/tapwm`, `target/release/tapboard`, the on-screen keyboard,
+`target/release/tap-shell`, an optional [gesture bar](tap-shell.md), and `target/release/tap-settings`,
+the [settings app](settings-app.md).
 It can take several minutes, and needs 2 to 3 GB of free memory near the end, because it optimizes
 each program as a whole. `cargo build` is quicker, for trying out changes to the code.
 
@@ -60,15 +61,19 @@ build:
 
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
-    assets/tapwm-session -t /usr/local/bin
+    target/release/tap-settings assets/tapwm-session -t /usr/local/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
+sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
+sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
 ```
 
 To undo it, for example before you install a package:
 
 ```sh
 sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
-    /usr/local/bin/tapwm-session /usr/share/wayland-sessions/tapwm.desktop
+    /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
+    /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
+    /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg
 ```
 
 This has been tried with GDM and SDDM. The [log](troubleshooting.md#get-a-log) goes to a file

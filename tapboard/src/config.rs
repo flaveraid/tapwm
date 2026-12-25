@@ -282,6 +282,11 @@ impl Watch {
         Self { paths, versions }
     }
 
+    /// The one in the settings file.
+    pub fn height(&self) -> u32 {
+        Config::load(Some(&self.paths[0])).0.height
+    }
+
     /// The new settings, if a file changed since the last call.
     pub fn poll(&mut self) -> Option<(Config, Vec<String>)> {
         let versions = versions(&self.paths);

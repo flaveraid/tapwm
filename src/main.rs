@@ -176,6 +176,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         x11::listen(&mut app, Path::new("/tmp"));
     }
 
+    app.start_wallpaper();
     for command in app.config.startup.iter().chain(&args.exec) {
         app.spawn(command);
     }

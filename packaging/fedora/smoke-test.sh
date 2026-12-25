@@ -4,6 +4,7 @@
 set -eu
 
 tapwm --version
+tap-settings --version
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR
 cat >"$XDG_RUNTIME_DIR/sway" <<END

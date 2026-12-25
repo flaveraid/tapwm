@@ -115,6 +115,7 @@ use crate::{
     sandbox::is_trusted,
     sleep::Sleep,
     virtual_keyboard::VirtualKeys,
+    wallpaper::Wallpaper,
     x11::X11,
 };
 
@@ -137,6 +138,7 @@ pub struct App {
     pub config: Config,
     /// Which programs may do more than others.
     pub limits: Limits,
+    pub wallpaper: Wallpaper,
     config_file: Option<ConfigFile>,
     color_file: Option<ConfigFile>,
     /// What the color file says.
@@ -324,6 +326,7 @@ impl App {
             hold_timer: None,
             config,
             limits: Limits::default(),
+            wallpaper: Wallpaper::default(),
             config_file: None,
             color_file: None,
             color_text: String::new(),
@@ -539,7 +542,8 @@ impl App {
 
     fn use_settings(&mut self, text: &str) {
         let path = self.config_file.as_ref().map(|file| file.path().to_owned());
-        let (config, problems) = Config::parse(text);
+        let (config, mut problems) = Config::parse(text);
+        problems.extend(self.wallpaper_problem(&config));
         for problem in &problems {
             warn!(?path, "problem in settings: {problem}");
         }
@@ -559,6 +563,7 @@ impl App {
             app.needs_redraw = true;
         });
         self.use_monitor_settings(&before);
+        self.update_wallpaper();
         if let Some(Backend::Tty(tty)) = &mut self.backend {
             tty.configure_touchpads(&self.config.touchpad);
         }

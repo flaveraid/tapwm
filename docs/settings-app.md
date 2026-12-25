@@ -1,0 +1,82 @@
+# The settings app
+
+tap-settings changes the [settings](settings.md) of tapwm, the [on-screen keyboard](keyboards.md) and
+[tap-shell](tap-shell.md) with a finger, a mouse or a keyboard, so that you do not have to edit the
+files. It also sets the wallpaper.
+
+It is new. It has been tried in a window on another desktop and with simulated fingers, but not on a
+tablet yet.
+
+## Open it
+
+It comes with [the Fedora package](packaging.md), and is in the launcher as "tapwm Settings". If you
+build tapwm yourself, [install it](install.md#starting-from-the-login-screen), or start it in a terminal
+in tapwm, from the folder with the source:
+
+```sh
+./target/release/tap-settings
+```
+
+You can name a page to begin with, such as `tap-settings gestures`. `tap-settings --help` lists them.
+
+## What it can change
+
+| Page | What is on it |
+|---|---|
+| Wallpaper and colors | The picture, whether the colors follow it, dark or light |
+| Bar and panel | "Start anywhere", "short slides", icons, the clock, and which parts of tap-shell to use |
+| Gestures | What each swipe, pinch and tap does |
+| Windows | The lines between and above windows, icons and names in the overview |
+| Animations | Their speed, and how each looks |
+| Screen | Size, turning along, external monitors, locking before sleep, showing touches |
+| Touchpad | Tapping, scrolling and speeds |
+| On-screen keyboard | Height, style, and when it shows |
+| Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
+
+Most changes show at once. Where one has to wait for the next login, it says so.
+
+## Your files stay yours
+
+The app writes to the same files that you would edit, and only the line that you change. Comments and
+everything else stay as they are, and you can go on editing them by hand. If a file has a mistake that
+keeps it from being read, the app says so and does not touch it.
+
+## Wallpaper
+
+The app shows the pictures in your folder for pictures, and those that come with tapwm or your
+distribution. It has no button to look elsewhere. For another place, put the path in the settings
+file:
+
+```toml
+wallpaper = "~/Downloads/beach.jpg"
+```
+
+tapwm has `swaybg` show the picture, so install that. When you choose a picture in the app and there is a
+`swaybg` command in your `startup` list, the app takes that out, as both would show one. If
+a desktop shell such as Dux shows your wallpaper, keep choosing it there.
+
+## Colors from the wallpaper
+
+With [matugen](https://github.com/InioX/matugen) installed, the app can take the colors from the
+picture, for tapwm, tap-shell, the on-screen keyboard and itself. It was tested with matugen 4.2. It
+brings its own templates, so it needs none of the steps in [Colors from the wallpaper](colors.md), and it
+does not run or change your own matugen settings. For the colors of other apps, keep using those.
+
+This writes the three `colors.toml` files described there. When you turn it off, they are renamed to
+`colors.toml.off`. Dark and light also asks apps to follow, with `gsettings`.
+
+## What it cannot do
+
+- These are only in the files: regions with their own gestures, apps that always float, commands for
+  when the keyboard is attached or detached, X11 apps, the layouts of the on-screen
+  keyboard, single colors, and the length and curve of each animation.
+- Wi-Fi, Bluetooth, sound and brightness are in [the panel](tap-shell.md#the-panel) or up to other
+  programs. So are users, printers, the time zone and the like.
+- The field for commands knows only the letters of a US keyboard, and you cannot paste into it.
+- It is not made for screen readers.
+
+## What it uses
+
+On a pretend screen as large as that of a Surface it used about 8 MB while it was just open, and up to
+about 50 MB for a moment with many pictures. It does not run at all while nothing happens, and
+tapwm does not need it to be open. This has not been measured on a tablet.

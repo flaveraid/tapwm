@@ -38,7 +38,7 @@ To use it on a tablet, see [Install and run](docs/install.md#run-it-on-the-table
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 
 There are [more gestures and shortcuts](docs/controls.md), and you can
-[change the gestures](docs/settings.md).
+[change the gestures](docs/settings-app.md).
 
 ## Documentation
 
@@ -61,7 +61,8 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 **Making it yours**
 
-- [Settings](docs/settings.md)
+- [The settings app](docs/settings-app.md): settings, gestures and the wallpaper, without editing files
+- [Settings](docs/settings.md): the files behind it
 - [Colors from the wallpaper](docs/colors.md)
 - [Animations](docs/animations.md)
 - [Desktop shells](docs/desktop-shells.md): Noctalia and Dux
@@ -86,10 +87,6 @@ In no particular order:
   pull down, notifications, tray menus and a list of apps with a search. It still needs a lot of use on
   real tablets
 - Blurring what is behind see-through panels
-
-To consider:
-
-- An app with a graphical interface for the settings of tapwm and tapboard
 
 ## License
 
