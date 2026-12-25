@@ -20,6 +20,7 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_output::{self, WlOutput},
         wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -66,11 +67,14 @@ struct Buffer {
     file: File,
     buffer: WlBuffer,
     size: (u32, u32),
+    /// The rows of pixels that changed since it was last written, first and end.
+    stale: (u32, u32),
     /// The compositor may still be reading it.
     busy: bool,
 }
 
 struct State {
+    compositor: WlCompositor,
     shm: WlShm,
     seat: WlSeat,
     surface: WlSurface,
@@ -166,6 +170,7 @@ pub fn run(
     }
 
     let mut state = State {
+        compositor,
         shm,
         seat,
         surface,
@@ -344,26 +349,54 @@ impl State {
             None => return Ok(()),
         };
         self.needs_draw = false;
-        let damage = self.canvas.draw(&self.board, size, scale);
-        if damage.is_empty() {
+        let damage = self
+            .canvas
+            .draw(&self.board, size, scale, self.started.elapsed());
+        if !damage.is_empty() {
+            for part in &damage {
+                let rows = (part.y as u32, (part.y + part.height) as u32);
+                for buffer in &mut self.buffers {
+                    let (start, end) = buffer.stale;
+                    buffer.stale = (start.min(rows.0), end.max(rows.1));
+                }
+                self.surface
+                    .damage_buffer(part.x, part.y, part.width, part.height);
+            }
+            let buffer = &mut self.buffers[index];
+            let row = wanted.0 as usize * 4;
+            // A buffer of another size is about to go, and its rows mean nothing here.
+            let start = buffer.stale.0.min(wanted.1) as usize * row;
+            let end = buffer.stale.1.min(wanted.1) as usize * row;
+            let rows = &self.canvas.pixels()[start..end];
+            buffer.file.write_all_at(rows, start as u64)?;
+            buffer.stale = FRESH;
+            buffer.busy = true;
+            self.surface.set_buffer_scale(scale as i32);
+            self.surface.attach(Some(&buffer.buffer), 0, 0);
+            self.say_what_is_solid(size, qh);
+        } else if !self.canvas.is_fading() {
             return Ok(());
-        }
-
-        let buffer = &mut self.buffers[index];
-        buffer.file.write_all_at(self.canvas.pixels(), 0)?;
-        buffer.busy = true;
-        self.surface.set_buffer_scale(scale as i32);
-        self.surface.attach(Some(&buffer.buffer), 0, 0);
-        for part in damage {
-            self.surface
-                .damage_buffer(part.x, part.y, part.width, part.height);
         }
         self.surface.frame(qh, ());
         self.surface.commit();
         self.frame_pending = true;
         Ok(())
     }
+
+    /// Spare the compositor from drawing what is behind the keyboard, except at its round corners.
+    fn say_what_is_solid(&self, (width, height): (u32, u32), qh: &QueueHandle<Self>) {
+        let (width, height) = (width as i32, height as i32);
+        let corner = self.canvas.corner().ceil() as i32;
+        let region = self.compositor.create_region(qh, ());
+        region.add(0, corner, width, height - 2 * corner);
+        region.add(corner, 0, width - 2 * corner, height);
+        self.surface.set_opaque_region(Some(&region));
+        region.destroy();
+    }
 }
+
+/// A buffer that has everything.
+const FRESH: (u32, u32) = (u32::MAX, 0);
 
 fn new_buffer(
     shm: &WlShm,
@@ -375,12 +408,13 @@ fn new_buffer(
     file.set_len(bytes)?;
     let pool = shm.create_pool(file.as_fd(), i32::try_from(bytes)?, qh, ());
     let (w, h) = (width as i32, height as i32);
-    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, qh, ());
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
     Ok(Buffer {
         file,
         buffer,
         size: (width, height),
+        stale: (0, height),
         busy: false,
     })
 }
@@ -597,6 +631,7 @@ impl Dispatch<WlCallback, ()> for State {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.frame_pending = false;
+            state.needs_draw |= state.canvas.is_fading();
         }
     }
 }
@@ -614,6 +649,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 }
 
 delegate_noop!(State: WlCompositor);
+delegate_noop!(State: WlRegion);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ZwlrLayerShellV1);

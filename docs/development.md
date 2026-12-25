@@ -43,7 +43,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
-| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell |
+| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints what is on the keys of tapboard, too |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |

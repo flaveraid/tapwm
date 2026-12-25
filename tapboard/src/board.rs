@@ -73,6 +73,15 @@ impl<P: Copy + PartialEq> Board<P> {
         }
     }
 
+    pub fn shows_symbols(&self) -> bool {
+        self.showing_symbols
+    }
+
+    /// Letters and symbols.
+    pub fn layouts(&self) -> [&Layout; 2] {
+        [&self.letters, &self.symbols]
+    }
+
     /// The keys on show.
     pub fn layout(&self) -> &Layout {
         self.side(self.showing_symbols)

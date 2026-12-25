@@ -38,6 +38,7 @@ pub struct Painter {
     /// By app, theme and size.
     icons: HashMap<(String, String, u32), Option<Pixmap>>,
     has_fonts: bool,
+    spare_font: Option<&'static [u8]>,
 }
 
 impl Painter {
@@ -57,7 +58,15 @@ impl Painter {
             entries: HashMap::new(),
             icons: HashMap::new(),
             has_fonts: false,
+            spare_font: None,
         }
+    }
+
+    /// Use the font in this file for what the fonts of the system do not have, or if there are
+    /// none.
+    pub fn with_spare_font(mut self, file: &'static [u8]) -> Self {
+        self.spare_font = Some(file);
+        self
     }
 
     /// What an app calls itself.
@@ -81,6 +90,9 @@ impl Painter {
         let start = Instant::now();
         let mut fonts = fontdb::Database::new();
         fonts.load_system_fonts();
+        if let Some(file) = self.spare_font {
+            fonts.load_font_data(file.to_vec());
+        }
         let found = |fonts: &fontdb::Database, family| {
             let query = fontdb::Query {
                 families: &[family],

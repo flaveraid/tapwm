@@ -17,12 +17,13 @@ pub type Color = [u8; 4];
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Colors {
-    pub background: Color,
     pub key: Color,
-    pub special: Color,
-    pub pressed: Color,
     pub active: Color,
     pub text: Color,
+    /// These are made from the ones above if they are not set.
+    pub background: Option<Color>,
+    pub special: Option<Color>,
+    pub pressed: Option<Color>,
     /// On keys with these colors, if it is not the same.
     pub special_text: Option<Color>,
     pub pressed_text: Option<Color>,
@@ -191,7 +192,38 @@ impl Config {
     }
 }
 
+/// `part` is how much of `b` there is, from 0 to 1.
+pub(crate) fn mix(a: Color, b: Color, part: f64) -> Color {
+    std::array::from_fn(|i| {
+        let (a, b) = (f64::from(a[i]), f64::from(b[i]));
+        (a + (b - a) * part.clamp(0.0, 1.0)).round() as u8
+    })
+}
+
+/// The colors that are not set are made in the same way as in tap-shell, so that both look alike.
 impl Colors {
+    /// Further away from the text than the keys are.
+    pub fn background(&self) -> Color {
+        let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
+        let (away, part) = if sum(self.text) > sum(self.key) {
+            ([0, 0, 0, 255], 0.35)
+        } else {
+            // Light keys are close to white, so they need more to stand out.
+            ([255; 4], 0.7)
+        };
+        self.background.unwrap_or_else(|| mix(self.key, away, part))
+    }
+
+    pub fn special(&self) -> Color {
+        self.special
+            .unwrap_or_else(|| mix(self.background(), self.key, 0.5))
+    }
+
+    pub fn pressed(&self) -> Color {
+        self.pressed
+            .unwrap_or_else(|| mix(self.key, self.active, 0.32))
+    }
+
     fn apply(&mut self, raw: RawColors, problems: &mut Vec<String>) {
         let mut read = |text: Option<String>| {
             let text = text?;
@@ -201,23 +233,27 @@ impl Colors {
             }
             color
         };
+        if raw.active.is_some() {
+            // The text that goes with the old one may not be readable on this one.
+            self.active_text = None;
+        }
         let colors = [
-            (&mut self.background, raw.background),
             (&mut self.key, raw.key),
-            (&mut self.special, raw.special),
-            (&mut self.pressed, raw.pressed),
             (&mut self.active, raw.active),
             (&mut self.text, raw.text),
         ];
         for (color, text) in colors {
             *color = read(text).unwrap_or(*color);
         }
-        let texts = [
+        let others = [
+            (&mut self.background, raw.background),
+            (&mut self.special, raw.special),
+            (&mut self.pressed, raw.pressed),
             (&mut self.special_text, raw.special_text),
             (&mut self.pressed_text, raw.pressed_text),
             (&mut self.active_text, raw.active_text),
         ];
-        for (color, text) in texts {
+        for (color, text) in others {
             *color = read(text).or(*color);
         }
     }
@@ -313,6 +349,22 @@ mod tests {
     }
 
     #[test]
+    fn colors_that_are_not_set_go_with_the_others() {
+        let colors = |text: &str| Config::parse(text).0.colors;
+        // As the panel of tap-shell has it.
+        assert_eq!(colors("").background(), [0x25, 0x21, 0x25, 255]);
+        let light = Config::default().light_colors;
+        assert!(light.background()[0] > light.key[0]);
+        assert_eq!(
+            colors("colors.special = '#010203'").special(),
+            [3, 2, 1, 255]
+        );
+        // Text that was made for another color could be unreadable.
+        assert!(colors("").active_text.is_some());
+        assert_eq!(colors("colors.active = '#010203'").active_text, None);
+    }
+
+    #[test]
     fn mistakes_are_explained_and_the_rest_still_works() {
         let (config, problems) = Config::parse(
             "height = 5\ncolors.key = 'red'\ncolors.text = '#010203'\nlayout.letters = ['a bb']",
@@ -355,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn the_matugen_template_sets_every_color() {
+    fn the_matugen_template_leaves_no_color_from_elsewhere() {
         let text: String = include_str!("../../assets/matugen/tapboard.toml")
             .split("{{")
             .map(|part| {
@@ -367,15 +419,11 @@ mod tests {
         assert_eq!(config.apply_colors(&text), Vec::<String>::new());
         let one = [1, 1, 1, 255];
         let all = Colors {
-            background: one,
             key: one,
-            special: one,
-            pressed: one,
             active: one,
             text: one,
-            special_text: Some(one),
-            pressed_text: Some(one),
             active_text: Some(one),
+            ..Colors::default()
         };
         assert_eq!((&config.colors, &config.light_colors), (&all, &all));
     }

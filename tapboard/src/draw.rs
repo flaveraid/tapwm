@@ -1,25 +1,92 @@
-//! Draws the keyboard into memory.
+//! Draws the keyboard into memory. Shapes, sizes and symbols are like those of tap-shell.
 
-use ab_glyph::{point, Font, FontRef, GlyphId, PxScale, ScaleFont};
+use std::{collections::HashMap, time::Duration};
+
+use tapdraw::{tiny_skia::Pixmap, Font, Library, Painter};
 
 use crate::{
     board::Board,
-    config::{Color, Colors},
+    config::{mix, Color, Colors},
     layout::{Action, Area, Key, Modifier},
 };
 
-/// Space around each key and roundness of its corners, in logical pixels.
-const MARGIN: f64 = 2.5;
-const RADIUS: f64 = 6.0;
+/// For systems without fonts, and for what theirs do not have.
+const SPARE_FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+
+/// Space around each key, in logical pixels, and at most this part of its height.
+const MARGIN: f64 = 4.0;
+const MOST_MARGIN: f64 = 0.08;
+/// Corners of the keys as a part of their height. They are rounder while they are on.
+const CORNER: f64 = 0.28;
+const CORNER_ON: f64 = 0.5;
+/// Sizes as a part of the height of a key.
+const CHARACTER: f64 = 0.42;
+const WORD: f64 = 0.28;
+const SYMBOL: f64 = 0.46;
+/// Words get smaller if they would take more than this part of the width.
+const ROOM: f64 = 0.86;
+/// How long the light on a key takes to go away after the finger left.
+const FADE: Duration = Duration::from_millis(180);
+
+/// Symbols are lines on a square with sides of 24.
+const BACKSPACE: &str = "M9 5h11a1 1 0 011 1v12a1 1 0 01-1 1H9l-6-7zM12 9.5l5 5M17 9.5l-5 5";
+const ENTER: &str = "M20 6v4a3 3 0 01-3 3H5M9 8.5L4.5 13 9 17.5";
+const SHIFT: &str = "M12 4l8 9h-4.5v6h-7v-6H4z";
+const SHIFT_LOCKED: &str = "M12 3l8 8.5h-4.5V16h-7v-4.5H4zM8.5 20.5h7";
+const LEFT: &str = "M19 12H5M11 6l-6 6 6 6";
+const RIGHT: &str = "M5 12h14M13 6l6 6-6 6";
+const UP: &str = "M12 19V5M6 11l6-6 6 6";
+const DOWN: &str = "M12 5v14M6 13l6 6 6-6";
+const HIDE: &str = "M5 9l7 7 7-7";
+
+/// What is on a key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Face {
+    Symbol(&'static str),
+    Text(String),
+}
+
+impl Face {
+    fn of(key: &Key, shift: bool, locked: bool) -> Self {
+        Self::Symbol(match key.name.as_str() {
+            "backspace" => BACKSPACE,
+            "enter" => ENTER,
+            "shift" if locked => SHIFT_LOCKED,
+            "shift" => SHIFT,
+            "left" => LEFT,
+            "right" => RIGHT,
+            "up" => UP,
+            "down" => DOWN,
+            "hide" => HIDE,
+            _ => return Self::Text(key.label(shift).to_string()),
+        })
+    }
+}
+
+/// How much of each pixel something covers. The color comes when it is drawn.
+#[derive(Debug)]
+struct Shape {
+    width: i32,
+    cover: Vec<u8>,
+}
 
 /// Everything about a key that can change how it looks.
 #[derive(Debug, Clone, PartialEq)]
 struct Look {
     area: Area,
-    label: String,
+    face: Face,
     fill: Color,
     text: Color,
-    underlined: bool,
+    corner: f64,
+}
+
+/// The light on a key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Light {
+    Off,
+    On,
+    /// Since then.
+    Fading(Duration),
 }
 
 /// A rectangle in physical pixels.
@@ -32,7 +99,6 @@ pub struct Damage {
 }
 
 pub struct Canvas {
-    font: FontRef<'static>,
     colors: Colors,
     /// Logical size.
     size: (u32, u32),
@@ -40,19 +106,24 @@ pub struct Canvas {
     pixels: Vec<u8>,
     /// How each key was last drawn.
     looks: Vec<Look>,
+    lights: Vec<Light>,
+    /// The keys that `lights` are about.
+    symbols: bool,
+    /// All that can be on the keys, by its size in physical pixels.
+    shapes: HashMap<(Face, u32), Shape>,
 }
 
 impl Canvas {
     pub fn new(colors: Colors) -> Self {
-        let font = FontRef::try_from_slice(include_bytes!("../assets/DejaVuSans.ttf"))
-            .expect("the built-in font is valid");
         Self {
-            font,
             colors,
             size: (0, 0),
             scale: 1,
             pixels: Vec::new(),
             looks: Vec::new(),
+            lights: Vec::new(),
+            symbols: false,
+            shapes: HashMap::new(),
         }
     }
 
@@ -70,41 +141,59 @@ impl Canvas {
         (self.size.0 * self.scale, self.size.1 * self.scale)
     }
 
-    /// Rows of blue, green, red, unused bytes.
+    /// Rows of blue, green, red and alpha.
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 
-    /// Bring the picture up to date. Returns the parts that changed.
+    /// Whether it has to be drawn again soon although nothing happens.
+    pub fn is_fading(&self) -> bool {
+        self.lights
+            .iter()
+            .any(|light| matches!(light, Light::Fading(_)))
+    }
+
+    /// The corners of the keyboard, in logical pixels. They go around those of the keys.
+    pub fn corner(&self) -> f64 {
+        self.looks.first().map_or(0.0, |look| {
+            let key = inside(look.area);
+            key.height * CORNER + key.y
+        })
+    }
+
+    /// Bring the picture up to date. Returns the parts that changed. `now` is the time since
+    /// any moment that stays the same.
     pub fn draw<P: Copy + PartialEq>(
         &mut self,
         board: &Board<P>,
         size: (u32, u32),
         scale: u32,
+        now: Duration,
     ) -> Vec<Damage> {
+        let is_new_size = (self.size, self.scale) != (size, scale);
+        if is_new_size {
+            (self.size, self.scale) = (size, scale);
+            self.paint_shapes(board);
+        }
+        self.update_lights(board, now);
         let keys = &board.layout().keys;
         let looks: Vec<_> = keys
             .iter()
-            .enumerate()
-            .map(|(index, key)| self.look(board, index, key, size))
+            .zip(&self.lights)
+            .map(|(key, light)| self.look(board, key, *light, now))
             .collect();
-        let everything = (self.size, self.scale) != (size, scale)
+        let everything = is_new_size
             || looks.len() != self.looks.len()
             || looks.iter().zip(&self.looks).any(|(a, b)| a.area != b.area);
+        let before = std::mem::replace(&mut self.looks, looks.clone());
         if everything {
-            self.size = size;
-            self.scale = scale;
-            let (width, height) = self.physical_size();
-            self.pixels = self
-                .colors
-                .background
-                .repeat(width as usize * height as usize);
+            self.draw_card();
         }
 
         let mut damage = Vec::new();
         for (index, look) in looks.iter().enumerate() {
-            if everything || self.looks[index] != *look {
-                damage.push(self.draw_key(look.area, look));
+            if everything || before[index] != *look {
+                damage.push(self.draw_key(look));
             }
         }
         if everything {
@@ -116,145 +205,173 @@ impl Canvas {
                 height: height as i32,
             }];
         }
-        self.looks = looks;
         damage
+    }
+
+    fn update_lights<P: Copy + PartialEq>(&mut self, board: &Board<P>, now: Duration) {
+        let count = board.layout().keys.len();
+        if self.symbols != board.shows_symbols() || self.lights.len() != count {
+            self.symbols = board.shows_symbols();
+            self.lights = vec![Light::Off; count];
+        }
+        for (index, light) in self.lights.iter_mut().enumerate() {
+            *light = match *light {
+                _ if board.is_pressed(index) => Light::On,
+                Light::On => Light::Fading(now),
+                Light::Fading(since) if now.saturating_sub(since) >= FADE => Light::Off,
+                same => same,
+            };
+        }
     }
 
     fn look<P: Copy + PartialEq>(
         &self,
         board: &Board<P>,
-        index: usize,
         key: &Key,
-        size: (u32, u32),
+        light: Light,
+        now: Duration,
     ) -> Look {
-        let on = match key.action {
-            Action::Modifier(modifier) => board.is_on(modifier),
-            _ => false,
+        let (on, locked) = match key.action {
+            Action::Modifier(modifier) => (board.is_on(modifier), board.is_locked(modifier)),
+            _ => (false, false),
         };
         let colors = &self.colors;
-        let (fill, text) = if board.is_pressed(index) {
-            (colors.pressed, colors.pressed_text)
-        } else if on {
+        let (fill, text) = if on {
             (colors.active, colors.active_text)
         } else if key.is_character() {
             (colors.key, None)
         } else {
-            (colors.special, colors.special_text)
+            (colors.special(), colors.special_text)
+        };
+        let text = text.unwrap_or(colors.text);
+        let light = match light {
+            // The color of keys that are on is light enough.
+            _ if on => 0.0,
+            Light::Off => 0.0,
+            Light::On => 1.0,
+            Light::Fading(since) => {
+                let passed = now.saturating_sub(since).as_secs_f64();
+                // Fast at first.
+                (1.0 - passed / FADE.as_secs_f64()).max(0.0).powi(2)
+            }
         };
         Look {
-            area: key.area(f64::from(size.0), f64::from(size.1)),
-            label: key.label(board.is_on(Modifier::Shift)).to_string(),
-            fill,
-            text: text.unwrap_or(colors.text),
-            underlined: matches!(key.action, Action::Modifier(m) if board.is_locked(m)),
+            area: key.area(f64::from(self.size.0), f64::from(self.size.1)),
+            face: Face::of(key, board.is_on(Modifier::Shift), locked),
+            fill: mix(fill, colors.pressed(), light),
+            text: mix(text, colors.pressed_text.unwrap_or(colors.text), light),
+            corner: if on { CORNER_ON } else { CORNER },
         }
     }
 
-    /// Repaint a key and the space around it.
-    fn draw_key(&mut self, area: Area, look: &Look) -> Damage {
-        let scale = f64::from(self.scale);
-        let left = (area.x * scale).round() as i32;
-        let top = (area.y * scale).round() as i32;
-        let right = ((area.x + area.width) * scale).round() as i32;
-        let bottom = ((area.y + area.height) * scale).round() as i32;
-        let cell = Damage {
-            x: left,
-            y: top,
-            width: right - left,
-            height: bottom - top,
-        };
-        for y in top..bottom {
-            for x in left..right {
-                self.blend(x, y, self.colors.background, 1.0);
+    /// Paint all that can be on the keys. The fonts are only needed for this, and their memory is
+    /// free afterwards.
+    fn paint_shapes<P: Copy + PartialEq>(&mut self, board: &Board<P>) {
+        self.shapes.clear();
+        let mut painter = Painter::new(Library::system()).with_spare_font(SPARE_FONT);
+        for key in board.layouts().into_iter().flat_map(|layout| &layout.keys) {
+            let area = key.area(f64::from(self.size.0), f64::from(self.size.1));
+            for shift in [false, true] {
+                let face = Face::of(key, shift, shift);
+                let size = self.face_size(&face, area);
+                if self.shapes.contains_key(&(face.clone(), size)) {
+                    continue;
+                }
+                let shape = match &face {
+                    Face::Symbol(path) => tapdraw::symbol(path, size, [255; 3]).map(Shape::from),
+                    Face::Text(text) => {
+                        let room = inside(area).width * ROOM * f64::from(self.scale);
+                        paint_text(&mut painter, text, size, room)
+                    }
+                };
+                if let Some(shape) = shape {
+                    self.shapes.insert((face, size), shape);
+                }
             }
         }
-        let margin = (MARGIN * scale).round() as i32;
-        let key = Damage {
-            x: left + margin,
-            y: top + margin,
-            width: cell.width - 2 * margin,
-            height: cell.height - 2 * margin,
+    }
+
+    /// In physical pixels.
+    fn face_size(&self, face: &Face, area: Area) -> u32 {
+        let share = match face {
+            Face::Symbol(_) => SYMBOL,
+            Face::Text(text) if text.chars().count() > 1 => WORD,
+            Face::Text(_) => CHARACTER,
         };
-        self.fill_rounded(key, RADIUS * scale, look.fill);
-        self.draw_label(key, &look.label, look.text);
-        if look.underlined {
-            let thickness = (2.0 * scale) as i32;
-            let line = Damage {
-                x: key.x + key.width / 3,
-                y: key.y + key.height - 4 * thickness,
-                width: key.width / 3,
-                height: thickness,
-            };
-            self.fill_rounded(line, scale, look.text);
+        let key = inside(area);
+        let mut size = key.height * share;
+        if let Face::Symbol(_) = face {
+            size = size.min(key.width * ROOM);
         }
-        cell
+        (size * f64::from(self.scale)).round().max(1.0) as u32
+    }
+
+    /// The keyboard without its keys.
+    fn draw_card(&mut self) {
+        let (width, height) = self.physical_size();
+        self.pixels = vec![0; width as usize * height as usize * 4];
+        let radius = self.corner() * f64::from(self.scale);
+        let card = Damage {
+            x: 0,
+            y: 0,
+            width: width as i32,
+            height: height as i32,
+        };
+        self.fill_rounded(card, radius, self.colors.background());
+    }
+
+    fn draw_key(&mut self, look: &Look) -> Damage {
+        let scale = f64::from(self.scale);
+        let area = inside(look.area);
+        let left = (area.x * scale).round() as i32;
+        let top = (area.y * scale).round() as i32;
+        let key = Damage {
+            x: left,
+            y: top,
+            width: ((area.x + area.width) * scale).round() as i32 - left,
+            height: ((area.y + area.height) * scale).round() as i32 - top,
+        };
+        // Its corners may have been less round before.
+        self.fill_rounded(key, 0.0, self.colors.background());
+        self.fill_rounded(key, look.corner * f64::from(key.height), look.fill);
+        let size = self.face_size(&look.face, look.area);
+        // Out of `self` for a moment, because drawing it changes the pixels.
+        if let Some(shape) = self.shapes.remove(&(look.face.clone(), size)) {
+            let height = shape.cover.len() as i32 / shape.width;
+            let x = key.x + (key.width - shape.width) / 2;
+            let y = key.y + (key.height - height) / 2;
+            for (index, cover) in shape.cover.iter().enumerate() {
+                if *cover > 0 {
+                    let (column, row) = (index as i32 % shape.width, index as i32 / shape.width);
+                    let cover = f32::from(*cover) / 255.0;
+                    self.blend(x + column, y + row, look.text, cover);
+                }
+            }
+            self.shapes.insert((look.face.clone(), size), shape);
+        }
+        key
     }
 
     fn fill_rounded(&mut self, r: Damage, radius: f64, color: Color) {
         let radius = radius.min(f64::from(r.width.min(r.height)) / 2.0).max(0.0);
+        // Distance into the corner square, if in one.
+        let inset = |at: i32, length: i32| {
+            let at = f64::from(at) + 0.5;
+            (radius - at)
+                .max(at - (f64::from(length) - radius))
+                .max(0.0)
+        };
         for y in 0..r.height {
+            let down = inset(y, r.height);
             for x in 0..r.width {
-                // Distance into the corner square, if in one.
-                let inset = |at: i32, length: i32| {
-                    let at = f64::from(at) + 0.5;
-                    (radius - at)
-                        .max(at - (f64::from(length) - radius))
-                        .max(0.0)
+                let across = inset(x, r.width);
+                let cover = if down == 0.0 || across == 0.0 {
+                    1.0
+                } else {
+                    (radius - across.hypot(down) + 0.5).clamp(0.0, 1.0)
                 };
-                let distance = inset(x, r.width).hypot(inset(y, r.height));
-                let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
                 self.blend(r.x + x, r.y + y, color, cover as f32);
             }
-        }
-    }
-
-    fn draw_label(&mut self, key: Damage, label: &str, color: Color) {
-        // Words are smaller than characters, and have to fit.
-        let share = if label.chars().count() > 1 {
-            0.32
-        } else {
-            0.46
-        };
-        let mut size = key.height as f32 * share;
-        let width = |size: f32| {
-            let font = self.font.as_scaled(PxScale::from(size));
-            label
-                .chars()
-                .map(|c| font.h_advance(font.glyph_id(c)))
-                .sum::<f32>()
-        };
-        let room = key.width as f32 * 0.9;
-        if width(size) > room {
-            size *= room / width(size);
-        }
-        let font = self.font.as_scaled(PxScale::from(size));
-        let mut x = key.x as f32 + (key.width as f32 - width(size)) / 2.0;
-        // Centre on the height of a capital letter, so that all labels in a row
-        // line up.
-        let capital = font.glyph_id('H').with_scale(size);
-        let capital = self
-            .font
-            .outline_glyph(capital)
-            .map_or(size * 0.7, |outline| -outline.px_bounds().min.y);
-        let baseline = key.y as f32 + (key.height as f32 + capital) / 2.0;
-        let mut dots = Vec::new();
-        for c in label.chars() {
-            let id: GlyphId = font.glyph_id(c);
-            let glyph = id.with_scale_and_position(size, point(x, baseline));
-            x += font.h_advance(id);
-            if let Some(outline) = self.font.outline_glyph(glyph) {
-                let bounds = outline.px_bounds();
-                outline.draw(|dx, dy, cover| {
-                    dots.push((
-                        bounds.min.x as i32 + dx as i32,
-                        bounds.min.y as i32 + dy as i32,
-                        cover,
-                    ));
-                });
-            }
-        }
-        for (x, y, cover) in dots {
-            self.blend(x, y, color, cover);
         }
     }
 
@@ -264,11 +381,62 @@ impl Canvas {
             return;
         }
         let start = (y as usize * width as usize + x as usize) * 4;
-        for (old, new) in self.pixels[start..start + 4].iter_mut().zip(color) {
+        let pixel = &mut self.pixels[start..start + 4];
+        if cover >= 1.0 {
+            pixel.copy_from_slice(&color);
+            return;
+        }
+        for (old, new) in pixel.iter_mut().zip(color) {
             let mixed = f32::from(*old) * (1.0 - cover) + f32::from(new) * cover;
             *old = mixed.round() as u8;
         }
     }
+}
+
+/// The box that is drawn for a key.
+fn inside(area: Area) -> Area {
+    let margin = MARGIN.min(area.height * MOST_MARGIN);
+    Area {
+        x: area.x + margin,
+        y: area.y + margin,
+        width: area.width - 2.0 * margin,
+        height: area.height - 2.0 * margin,
+    }
+}
+
+impl From<Pixmap> for Shape {
+    fn from(picture: Pixmap) -> Self {
+        Self {
+            width: picture.width() as i32,
+            cover: picture.pixels().iter().map(|pixel| pixel.alpha()).collect(),
+        }
+    }
+}
+
+/// Everything is in physical pixels.
+fn paint_text(painter: &mut Painter, text: &str, size: u32, room: f64) -> Option<Shape> {
+    let weight = if text.chars().count() > 1 { 600 } else { 500 };
+    let mut lay_out = |size| {
+        let font = Font {
+            size,
+            weight,
+            color: [255; 3],
+        };
+        painter.fit(text, font, f64::INFINITY)
+    };
+    let mut label = lay_out(size)?;
+    let mut size = f64::from(size);
+    if label.width > room {
+        size = (size * room / label.width).floor().max(1.0);
+        label = lay_out(size as u32)?;
+    }
+    // Letters can reach a little outside.
+    let height = size * 1.6;
+    let mut picture = Pixmap::new((label.width + 2.0).ceil() as u32, height.ceil() as u32)?;
+    // In the middle of the height of a capital letter, so that all labels in a row line up.
+    let line = height / 2.0 + size * 0.35;
+    label.draw(&mut picture.as_mut(), 1.0, line, 1.0);
+    Some(picture.into())
 }
 
 #[cfg(test)]
@@ -276,33 +444,76 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
+    const START: Duration = Duration::ZERO;
+
+    fn find(board: &Board<u32>, name: &str) -> usize {
+        let mut keys = board.layout().keys.iter();
+        keys.position(|k| k.name == name).unwrap()
+    }
+
     #[test]
     fn only_changed_keys_are_redrawn() {
         let config = Config::default();
         let mut board: Board<u32> = Board::new(config.letters, config.symbols);
         let mut canvas = Canvas::new(config.colors.clone());
         let size = (1250, 300);
-        let all = canvas.draw(&board, size, 2);
+        let all = canvas.draw(&board, size, 2, START);
         assert_eq!((all.len(), all[0].width, all[0].height), (1, 2500, 600));
         assert_eq!(canvas.pixels().len(), 2500 * 600 * 4);
-        assert_eq!(canvas.draw(&board, size, 2), []);
+        assert_eq!(canvas.draw(&board, size, 2, START), []);
 
-        let q = board.layout().keys.iter().position(|k| k.name == "q");
-        board.press(0, q.unwrap());
-        let changed = canvas.draw(&board, size, 2);
+        board.press(0, find(&board, "q"));
+        let changed = canvas.draw(&board, size, 2, START);
         assert_eq!(changed.len(), 1);
-        let start = ((changed[0].y + 60) * 2500 + changed[0].x + 20) as usize * 4;
-        assert_eq!(canvas.pixels()[start..start + 4], config.colors.pressed);
+        let start = ((changed[0].y + 50) * 2500 + changed[0].x + 20) as usize * 4;
+        let at = |canvas: &Canvas| canvas.pixels()[start..start + 4].to_vec();
+        assert_eq!(at(&canvas), config.colors.pressed());
 
         canvas.set_colors(config.light_colors.clone());
-        assert_eq!(canvas.draw(&board, size, 2), all);
-        assert_eq!(canvas.pixels()[..4], config.light_colors.background);
-        assert_eq!(
-            canvas.pixels()[start..start + 4],
-            config.light_colors.pressed
-        );
+        assert_eq!(canvas.draw(&board, size, 2, START), all);
+        assert_eq!(at(&canvas), config.light_colors.pressed());
         canvas.set_colors(config.light_colors);
-        assert_eq!(canvas.draw(&board, size, 2), []);
+        assert_eq!(canvas.draw(&board, size, 2, START), []);
+    }
+
+    #[test]
+    fn the_light_on_a_key_fades_and_then_everything_rests() {
+        let config = Config::default();
+        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
+        let mut canvas = Canvas::new(config.colors.clone());
+        let q = find(&board, "q");
+        let mut draw = |board: &Board<u32>, now: u64| {
+            let changed = canvas.draw(board, (1250, 300), 1, Duration::from_millis(now));
+            (changed.len(), canvas.is_fading(), canvas.looks[q].fill)
+        };
+        draw(&board, 0);
+        board.press(0, q);
+        assert_eq!(draw(&board, 5000), (1, false, config.colors.pressed()));
+        board.release(0);
+        // The first picture after that is the same, but there have to be more.
+        assert_eq!(draw(&board, 9000), (0, true, config.colors.pressed()));
+        let (changed, fading, fill) = draw(&board, 9050);
+        assert_eq!((changed, fading), (1, true));
+        assert!(![config.colors.pressed(), config.colors.key].contains(&fill));
+        assert_eq!(draw(&board, 9200), (1, false, config.colors.key));
+        assert_eq!(draw(&board, 9300).0, 0);
+    }
+
+    #[test]
+    fn the_corners_are_round() {
+        let config = Config::default();
+        let board: Board<u32> = Board::new(config.letters, config.symbols);
+        let mut canvas = Canvas::new(config.colors.clone());
+        canvas.draw(&board, (1250, 300), 1, START);
+        let at = |x: usize, y: usize| canvas.pixels()[(y * 1250 + x) * 4..][..4].to_vec();
+        for x in [0, 1249] {
+            assert_eq!(at(x, 0), [0; 4]);
+            assert_eq!(at(x, 299), [0; 4]);
+        }
+        assert_eq!(at(625, 0), config.colors.background());
+        // What the compositor is told to be solid has to be.
+        let corner = canvas.corner().ceil() as usize;
+        assert_eq!((at(corner, 0)[3], at(0, corner)[3]), (255, 255));
     }
 
     #[test]
@@ -312,28 +523,40 @@ mod tests {
         config.colors.special_text = Some(red);
         let mut board: Board<u32> = Board::new(config.letters, config.symbols);
         let mut canvas = Canvas::new(config.colors.clone());
-        let find = |board: &Board<u32>, name: &str| {
-            let mut keys = board.layout().keys.iter();
-            keys.position(|k| k.name == name).unwrap()
-        };
         let (q, tab) = (find(&board, "q"), find(&board, "tab"));
-        canvas.draw(&board, (1250, 300), 1);
+        canvas.draw(&board, (1250, 300), 1, START);
         assert_eq!(canvas.looks[tab].text, red);
         assert_eq!(canvas.looks[q].text, config.colors.text);
         assert!(canvas.pixels().chunks(4).any(|pixel| pixel == red));
         // While pressed, a key has the text of pressed keys.
         board.press(0, tab);
-        canvas.draw(&board, (1250, 300), 1);
+        canvas.draw(&board, (1250, 300), 1, START);
         assert_eq!(canvas.looks[tab].text, config.colors.text);
     }
 
     #[test]
-    fn labels_have_glyphs() {
+    fn everything_on_the_keys_can_be_drawn() {
         let config = Config::default();
-        let canvas = Canvas::new(config.colors);
-        for key in config.letters.keys.iter().chain(&config.symbols.keys) {
-            for c in key.label(false).chars().chain(key.label(true).chars()) {
-                assert_ne!(canvas.font.glyph_id(c), GlyphId(0), "{c}");
+        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
+        // Narrow keys as well, where words have to shrink.
+        for size in [(1250, 300), (400, 300), (1250, 100)] {
+            let mut canvas = Canvas::new(config.colors.clone());
+            for _side in 0..2 {
+                canvas.draw(&board, size, 1, START);
+                for (key, look) in board.layout().keys.iter().zip(&canvas.looks) {
+                    for shift in [false, true] {
+                        let face = Face::of(key, shift, shift);
+                        let shape = (face.clone(), canvas.face_size(&face, look.area));
+                        let Some(shape) = canvas.shapes.get(&shape) else {
+                            assert_eq!(key.name, "space");
+                            continue;
+                        };
+                        assert!(shape.cover.iter().any(|cover| *cover > 30), "{face:?}");
+                        assert!(f64::from(shape.width) <= inside(look.area).width);
+                    }
+                }
+                board.press(0, find(&board, "symbols"));
+                board.release(0);
             }
         }
     }

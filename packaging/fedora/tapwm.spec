@@ -74,6 +74,8 @@ Summary:        On-screen keyboard for Wayland compositors
 # The font that is built into it is DejaVu Sans
 License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain
 Requires:       xkeyboard-config
+# What is on its keys looks better than in the built-in one
+Recommends:     default-fonts-core-sans
 
 %description -n tapboard
 tapboard is an on-screen keyboard for Wayland compositors that have the

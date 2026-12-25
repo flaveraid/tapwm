@@ -2235,8 +2235,14 @@ fn start_tapboard_watching(
         let _ = tapboard::run(&connection, for_thread, watch);
     });
     rig.until("tapboard", |rig| rig.app.usable.size.h == before - 200);
-    rig.until("tapboard to draw", |rig| rig.color_at(300, 398) == 0x161616);
+    rig.until("tapboard to draw", shows_tapboard);
     config
+}
+
+/// Whether its dark background is at the bottom of the screen.
+fn shows_tapboard(rig: &mut Rig) -> bool {
+    let [blue, green, red, _] = tapboard::config::Config::default().colors.background();
+    rig.color_at(300, 398) == u32::from_be_bytes([0, red, green, blue])
 }
 
 /// Where a key is on the screen.
@@ -3266,7 +3272,7 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     rig.app.toggle_on_screen_keyboard();
     // The password field may be at the bottom, so it has to move up.
     rig.until("the keyboard", |rig| {
-        rig.color_at(300, 398) == 0x161616 && locker.size() == (WIDTH, HEIGHT - 200)
+        shows_tapboard(rig) && locker.size() == (WIDTH, HEIGHT - 200)
     });
     // An input method that asks for the keys does not get the password.
     nosy.run(|state, qh| {
@@ -4888,7 +4894,7 @@ fn the_on_screen_keyboard_types_into_windows_on_a_monitor() {
     // The one in use is the monitor, but the keyboard is where it can be touched.
     let before = green.size();
     rig.app.toggle_on_screen_keyboard();
-    rig.until("the keyboard", |rig| rig.color_at(300, 398) == 0x161616);
+    rig.until("the keyboard", shows_tapboard);
     let at = key(&tapboard::config::Config::default(), "a");
     rig.tap(at);
     rig.until("the typing", |_| {
@@ -5420,10 +5426,13 @@ fn touches_do_not_show_what_is_typed() {
     let _red = rig.open(RED);
     rig.app.config.show_touches = true;
     let config = start_tapboard(&mut rig);
+    rig.settle();
+    let at_rest = rig.pixels();
     let (x, y) = key(&config, "g");
     // Letters have the color of the ring as well, so compare with how a key normally looks.
     let press = |rig: &mut Rig, show| {
         rig.app.config.show_touches = show;
+        rig.until("the keys at rest", |rig| rig.pixels() == at_rest);
         rig.down(0, x, y);
         rig.settle();
         let pressed = rig.pixels();
@@ -5441,11 +5450,13 @@ fn touches_do_not_show_what_is_typed() {
     assert!(press(&mut rig, true) == normal);
 
     // And one that comes from elsewhere loses its dot there.
-    let before = rig.pixels();
+    rig.until("the light on the key to fade", |rig| {
+        rig.pixels() == at_rest
+    });
     rig.down(0, 300.0, 80.0);
     rig.until("the dot", |rig| dot_at(rig, 300, 80, RED));
     rig.motion(0, x, y);
-    rig.until("the dot to go", |rig| rig.pixels() == before);
+    rig.until("the dot to go", |rig| rig.pixels() == at_rest);
     rig.up(0);
 }
 
