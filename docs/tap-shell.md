@@ -118,7 +118,8 @@ devices. Use the settings app of your choice for that.
 Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
 open it, or hold it for its menu. At the end are the [notifications](#notifications).
 
-This has been tested with pretend hardware and services only, not with a real screen, sound or radio.
+Brightness, volume and Wi-Fi have been tried on a Surface. Bluetooth has only been tested with a
+pretend service.
 
 ## Notifications
 
