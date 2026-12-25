@@ -2,8 +2,10 @@
 
 There are three packages: `tapwm`, `tapboard`, the on-screen keyboard, and `tap-shell`, a
 [gesture bar](tap-shell.md) that is not installed unless you ask for it. tapboard does not need tapwm.
-The build that is there now is older than tap-shell. They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
-where anyone can offer packages, not from Fedora itself. There is one build so far, for Fedora 45
+tap-shell is there from version 0.4.0 on.
+
+They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
+where anyone can offer packages, not from Fedora itself. So far they are only built for Fedora 45
 on 64-bit Intel and AMD processors.
 
 ## Install
@@ -16,6 +18,8 @@ sudo dnf install tapwm
 dnf also installs tapboard and the programs in the default settings, such as `foot`, `fuzzel` and
 `swaylock`. Add `--setopt=install_weak_deps=False` if you use others, but keep `swaylock`, see
 [Lock screen](lock-screen.md), and add `tapboard` if you want it.
+
+For the gesture bar, run `sudo dnf install tap-shell` and [add it to your settings](tap-shell.md#try-it).
 
 Updates come along with those of the system. Log out and in again after one.
 

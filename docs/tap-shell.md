@@ -1,8 +1,8 @@
 # tap-shell
 
 tap-shell is going to be a desktop shell made for touch, to go with tapwm. So far it is a gesture bar
-at the bottom of the screen and a control panel that comes down from the top. It is a program of its own, and you do not need it to use
-tapwm.
+at the bottom of the screen and a control panel that comes down from the top. It is a program of its
+own, and you do not need it to use tapwm.
 
 The bar is a map of the strip. There is a piece with an icon for each window, a wider one for the
 window that you see, and one with a plus for the empty screen at the end. Two windows side by side
@@ -13,23 +13,28 @@ few real apps.
 
 ## Try it
 
-`cargo build --release` builds it along with tapwm. Start it in a terminal in tapwm, from the folder
-with the source:
+On Fedora 45, install [the package](packaging.md) with `sudo dnf install tap-shell`, and add it to
+`startup` as below.
+
+Elsewhere, `cargo build --release` builds it along with tapwm. Start it in a terminal in tapwm, from
+the folder with the source:
 
 ```sh
 ./target/release/tap-shell
 ```
 
-To keep it, [install it](install.md#starting-from-the-login-screen) and add it to `startup` in the
+To keep it, [install that](install.md#starting-from-the-login-screen) and add it to `startup` in the
 [settings of tapwm](settings.md), next to what is there already:
 
 ```toml
-startup = ["dms run", "tap-shell"]
+startup = ["tap-shell"]
 ```
 
 It leaves the lock screen, the wallpaper and so on to [other programs](programs.md) or to the
 [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
-that off. tap-shell only works in tapwm, and in the version of tapwm that it was built with.
+that off. On a tablet, tap-shell has only been tried without another desktop shell so far.
+
+tap-shell only works in tapwm, and in the version of tapwm that it was built with.
 
 If you use [limits](limits.md), it does not run from a terminal, only from `startup`. It has to be
 in `/usr/bin` or `/usr/local/bin`. For another place, add it to `/etc/tapwm/programs.toml`.
@@ -113,7 +118,8 @@ devices. Use the settings app of your choice for that.
 Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
 open it, or hold it for its menu. At the end are the [notifications](#notifications).
 
-This has been tested with pretend hardware and services only, not with a real screen, sound or radio.
+Brightness, volume and Wi-Fi have been tried on a Surface. Bluetooth has only been tested with a
+pretend service.
 
 ## Notifications
 
