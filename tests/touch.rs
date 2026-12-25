@@ -5842,7 +5842,9 @@ fn clicks_on_the_bar_count_without_leaving_it() {
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
-    let _bar = Bar::with_tray(&mut rig, "mode = 'desktop'", Some(&bus));
+    // With a clock, the bar could change at any time.
+    let settings = "mode = 'desktop'\nclock = false";
+    let _bar = Bar::with_tray(&mut rig, settings, Some(&bus));
     let app = pretend::App::start(&bus);
     let red = rig.open(RED);
     let bare = rig.pixels();
@@ -6039,7 +6041,13 @@ fn the_clock_opens_the_control_panel() {
     rig.wait(Duration::from_millis(200));
     rig.mouse_to(300.0, 100.0);
     rig.wait(Duration::from_millis(50));
-    let bare = rig.pixels();
+    // Without the bar, as the clock can go on to the next minute at any time.
+    let above_bar = |rig: &mut Rig| {
+        let mut pixels = rig.pixels();
+        pixels.truncate(((HEIGHT - 44) * WIDTH) as usize);
+        pixels
+    };
+    let bare = above_bar(&mut rig);
     let at_clock = (WIDTH as f64 - 30.0, ON_BAR);
     let click = |rig: &mut Rig| {
         rig.mouse_to(at_clock.0, at_clock.1);
@@ -6054,12 +6062,12 @@ fn the_clock_opens_the_control_panel() {
         // It is over the rest, so this is a click beside it.
         rig.wait(Duration::from_millis(100));
         click(&mut rig);
-        rig.until("no panel", |rig| rig.pixels() == bare);
+        rig.until("no panel", |rig| above_bar(rig) == bare);
     }
     rig.command(Command::ControlPanel);
     rig.until("the panel", is_open);
     rig.command(Command::ControlPanel);
-    rig.until("no panel", |rig| rig.pixels() == bare);
+    rig.until("no panel", |rig| above_bar(rig) == bare);
 }
 
 #[test]
