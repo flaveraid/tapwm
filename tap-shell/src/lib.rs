@@ -1,17 +1,17 @@
 //! tap-shell, a gesture bar for tapwm: a map of the windows on the strip.
 
 mod bubble;
-mod buffers;
+pub mod buffers;
 mod bus;
 mod card;
 pub mod clock;
 pub mod config;
 pub mod draw;
 pub mod finder;
-mod keys;
+pub mod keys;
 mod launch;
 pub mod map;
-mod memory;
+pub mod memory;
 pub mod motion;
 pub mod notices;
 mod page;

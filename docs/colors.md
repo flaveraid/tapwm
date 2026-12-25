@@ -4,8 +4,8 @@ tapwm draws the line between windows with its handle, a line at the top of the a
 windows, which has the color of the handle, the frame in the overview and the background without
 a wallpaper. Their colors are in the table `[colors]` of the settings file.
 
-They can also follow the wallpaper, and so can the on-screen keyboard and the bar of
-[tap-shell](tap-shell.md). Their colors then come from `colors.toml` in `~/.config/tapwm`,
+They can also follow the wallpaper, and so can the on-screen keyboard, the bar of
+[tap-shell](tap-shell.md) and its lock screen. Their colors then come from `colors.toml` in `~/.config/tapwm`,
 `~/.config/tapboard` and `~/.config/tap-shell`, which
 [matugen](https://github.com/InioX/matugen) or a desktop shell writes from the templates in
 `assets/matugen`. These go on top of the settings files, and changes show at once. Delete them to

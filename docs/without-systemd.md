@@ -14,7 +14,7 @@ It needs three things that systemd would otherwise take care of:
 
 ```sh
 apk add cargo gcc musl-dev pkgconf wayland-dev libinput-dev libseat-dev eudev-dev \
-    mesa-dev libxkbcommon-dev libdrm-dev pixman-dev \
+    mesa-dev libxkbcommon-dev libdrm-dev pixman-dev linux-pam-dev \
     eudev udev-init-scripts-openrc seatd seatd-openrc dbus \
     mesa-dri-gallium mesa-egl mesa-gbm font-dejavu foot fuzzel swaylock
 for service in udev udev-trigger udev-settle; do rc-update add $service sysinit; done
@@ -37,7 +37,7 @@ fi
 ```sh
 xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel \
     eudev-libudev-devel libgbm-devel MesaLib-devel libxkbcommon-devel libdrm-devel \
-    pixman-devel eudev elogind dbus mesa-dri dejavu-fonts-ttf foot fuzzel swaylock
+    pixman-devel pam-devel eudev elogind dbus mesa-dri dejavu-fonts-ttf foot fuzzel swaylock
 ln -s /etc/sv/dbus /etc/sv/elogind /var/service/
 ```
 

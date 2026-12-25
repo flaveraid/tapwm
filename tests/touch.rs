@@ -3293,6 +3293,128 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     assert_eq!(locker.size(), (WIDTH, HEIGHT));
 }
 
+/// The lock screen of tap-shell, with "ab" as the password. Returns the passwords that it had
+/// checked.
+fn start_tap_lock(rig: &Rig) -> (JoinHandle<bool>, Arc<Mutex<Vec<String>>>) {
+    use tap_lock::checker::{serve, Checker};
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let log = tried.clone();
+    let start = move || {
+        let log = log.clone();
+        let (own, other) = UnixStream::pair()?;
+        std::thread::spawn(move || {
+            serve(other, |password, _| {
+                let password = String::from_utf8_lossy(password).into_owned();
+                log.lock().unwrap().push(password.clone());
+                password == "ab"
+            })
+        });
+        Ok(own)
+    };
+    let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
+    let thread = std::thread::spawn(move || {
+        let connection = Connection::from_socket(stream).unwrap();
+        let checker = Checker::new(Box::new(start)).unwrap();
+        tap_lock::run(&connection, None, checker).is_ok()
+    });
+    (thread, tried)
+}
+
+#[test]
+fn tap_lock_brings_a_keyboard_and_unlocks_with_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    let red = rig.open(RED);
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard", shows_tapboard);
+
+    let (thread, tried) = start_tap_lock(&rig);
+    rig.until("the lock", |rig| rig.app.lock.is_locked());
+    // The wallpaper shines through, and the keyboard makes way for the clock.
+    let is_wallpaper = |color: u32| {
+        let [_, red, green, blue] = color.to_be_bytes();
+        color != BLUE && blue > red.max(green).saturating_add(30)
+    };
+    rig.until("the wallpaper", |rig| {
+        rig.app.lock.is_covered() && is_wallpaper(rig.color_at(5, 200))
+    });
+    rig.until("the keyboard to go", |rig| {
+        is_wallpaper(rig.color_at(5, 398))
+    });
+    rig.settle();
+    assert!(rig.pixels().iter().all(|color| *color != RED));
+
+    // A swipe up opens it.
+    rig.down(0, 300.0, 350.0);
+    for step in 1..=10 {
+        rig.motion(0, 300.0, 350.0 - 12.0 * f64::from(step));
+    }
+    assert!(!shows_tapboard(&mut rig));
+    rig.up(0);
+    rig.until("the keyboard for the password", shows_tapboard);
+    rig.settle();
+    let config = tapboard::config::Config {
+        height: 200,
+        ..Default::default()
+    };
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+        rig.settle();
+    };
+    tap(&mut rig, "a");
+    tap(&mut rig, "enter");
+    rig.until("the first try", |_| *tried.lock().unwrap() == ["a"]);
+    rig.settle();
+    assert!(rig.app.lock.is_locked() && !red.focused());
+
+    tap(&mut rig, "a");
+    tap(&mut rig, "b");
+    // The button at the right end of the field.
+    rig.down(0, 450.0, 82.0);
+    rig.up(0);
+    rig.until("the screen to unlock", |rig| !rig.app.lock.is_locked());
+    assert_eq!(*tried.lock().unwrap(), ["a", "ab"]);
+    rig.until("the window", |rig| rig.color_at(300, 20) == RED);
+    // It was there before.
+    rig.settle();
+    assert!(shows_tapboard(&mut rig));
+    rig.until("the program to end", |_| thread.is_finished());
+    assert!(thread.join().unwrap());
+}
+
+#[test]
+fn only_the_wallpaper_shows_behind_a_lock_screen() {
+    let mut rig = Rig::new(1);
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.all(BLUE));
+    // Such as the files on a desktop.
+    let _files = Client::start_as(&rig.app, GREEN, Kind::Wallpaper);
+    rig.until("the files", |rig| rig.all(GREEN));
+    let mut locker = Client::start_as(&rig.app, 0, Kind::Locker);
+    rig.until("the lock", |_| locker.events() == ["locked"]);
+    let (thread, _) = start_tap_lock(&rig);
+    // There can only be one.
+    rig.until("the refusal", |_| thread.is_finished());
+    assert!(!thread.join().unwrap());
+
+    // Without a lock screen there is nothing.
+    locker.kill();
+    rig.until("an empty screen", |rig| rig.all(BACKGROUND));
+    let _ = start_tap_lock(&rig);
+    rig.until("the wallpaper to shine through", |rig| {
+        let color = rig.color_at(5, 200);
+        let [_, _, green, blue] = color.to_be_bytes();
+        assert_ne!(color, GREEN);
+        blue > green.saturating_add(30)
+    });
+}
+
 /// Distinct colours along a row that belong to windows.
 fn windows_on(rig: &mut Rig, y: i32, colors: &[u32]) -> Vec<u32> {
     let mut row = rig.row_at(y);
@@ -4168,6 +4290,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "ext_session_lock_manager_v1",
             "ext_workspace_manager_v1",
             "tapwm_bar_manager_v1",
+            "tapwm_lock_v1",
             "wp_security_context_manager_v1",
             "zwlr_data_control_manager_v1",
             "zwlr_foreign_toplevel_manager_v1",
@@ -4363,7 +4486,10 @@ fn programs_get_only_the_features_in_the_list() {
         ),
         (Feature::Typing, &["zwp_virtual_keyboard_manager_v1"]),
         (Feature::InputMethod, &["zwp_input_method_manager_v2"]),
-        (Feature::Lock, &["ext_session_lock_manager_v1"]),
+        (
+            Feature::Lock,
+            &["ext_session_lock_manager_v1", "tapwm_lock_v1"],
+        ),
         (
             Feature::Display,
             &[
@@ -4393,9 +4519,13 @@ fn programs_get_only_the_features_in_the_list() {
 #[test]
 fn without_a_program_that_may_lock_the_screen_unlocks_again() {
     let mut rig = Rig::new(1);
-    let list = "[[program]]\npath = \"/usr/bin/swaylock\"\nmay = []\n\
-                [[program]]\npath = \"/usr/local/bin/swaylock\"\nmay = []\n";
-    rig.app.limits = Limits::parse(list).0;
+    // They can be installed where this runs.
+    let deny = |name| {
+        let dirs = ["/usr/bin", "/usr/local/bin"];
+        dirs.map(|dir| format!("[[program]]\npath = '{dir}/{name}'\nmay = []\n"))
+    };
+    let list = ["swaylock", "tap-lock"].map(deny).concat().concat();
+    rig.app.limits = Limits::parse(&list).0;
     rig.app.config.lock_command = "true".into();
     rig.app.lock.fallback = "true".into();
     rig.app.lock_now();

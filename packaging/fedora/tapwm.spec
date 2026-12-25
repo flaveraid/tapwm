@@ -27,6 +27,7 @@ BuildRequires:  default-fonts-core-sans
 # And some talk to apps with a tray icon
 BuildRequires:  dbus-daemon
 BuildRequires:  gcc
+BuildRequires:  pam-devel
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
 BuildRequires:  pkgconfig(egl)
@@ -82,15 +83,19 @@ tapboard is an on-screen keyboard for Wayland compositors that have the
 layer-shell and virtual-keyboard protocols, such as tapwm and Sway.
 
 %package -n tap-shell
-Summary:        Gesture bar for tapwm
+Summary:        Gesture bar and lock screen for tapwm
 # They talk in a way that can change with each version
 Requires:       tapwm%{?_isa} = %{version}-%{release}
+# For /etc/pam.d/login, which is how tap-lock checks passwords
+Requires:       pam
+Requires:       util-linux
 # The names on the bar
 Recommends:     default-fonts-core-sans
 
 %description -n tap-shell
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
-windows, to slide along, and shows previews of them.
+windows, to slide along, and shows previews of them. tap-lock is a lock screen
+with the same look.
 
 %prep
 %autosetup -a1
@@ -105,8 +110,9 @@ sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-lock assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
+install -Dpm644 tap-lock/assets/pam.conf %{buildroot}%{_sysconfdir}/pam.d/tap-lock
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
 # programs.toml is not in /etc/tapwm because it would turn the limits on
 install -Dpm644 assets/wallpaper.jpg assets/programs.toml -t %{buildroot}%{_datadir}/tapwm
@@ -136,3 +142,5 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tap-shell
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %{_bindir}/tap-shell
+%{_bindir}/tap-lock
+%config(noreplace) %{_sysconfdir}/pam.d/tap-lock

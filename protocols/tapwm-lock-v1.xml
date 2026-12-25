@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tapwm_lock_v1">
+  <copyright>
+    Copyright © 2026 The tapwm authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="lets a lock screen say when it needs a keyboard">
+    This belongs to tapwm and its lock screen. It can change in any way from
+    one version of tapwm to the next, and nothing else should use it. The
+    screen is locked and unlocked with ext-session-lock.
+  </description>
+
+  <interface name="tapwm_lock_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="this does not change anything"/>
+    </request>
+
+    <request name="set_typing">
+      <description summary="say whether there is a field to type in">
+        Without a real keyboard, tapwm shows the on-screen keyboard while there
+        is, and hides it while there is not. Unlocking the screen, or the end of
+        the program that locked it, puts things back to how they were.
+
+        Does nothing for a program that has not locked the screen.
+      </description>
+      <arg name="typing" type="uint" summary="0 for no"/>
+    </request>
+  </interface>
+</protocol>

@@ -19,6 +19,7 @@ pub mod labels;
 mod layers;
 pub mod limits;
 mod lock;
+mod lock_keys;
 mod lock_surface;
 pub mod memory;
 pub mod monitors;

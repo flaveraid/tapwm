@@ -91,7 +91,7 @@ impl Cover {
             return Ok(());
         }
         let (Some(index), Some(mut canvas)) = (
-            self.buffers.free((1, 1), self.id, globals, qh)?,
+            self.buffers.free((1, 1), self.id, &globals.shm, qh)?,
             Canvas::new(1.0, 1.0, 1),
         ) else {
             return Ok(());
@@ -255,7 +255,10 @@ impl Card {
             let Some(canvas) = &mut self.canvas else {
                 return Ok(());
             };
-            let Some(index) = self.buffers.free(canvas.size(), self.id, globals, qh)? else {
+            let Some(index) = self
+                .buffers
+                .free(canvas.size(), self.id, &globals.shm, qh)?
+            else {
                 // Try again when the compositor returns one.
                 return Ok(());
             };

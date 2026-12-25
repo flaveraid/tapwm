@@ -216,10 +216,11 @@ impl App {
             "Keyboard detached"
         });
         if attached {
+            self.keys_on_lock_screen(false);
             self.hide_on_screen_keyboard();
             self.spawn_unless_empty(&self.config.keyboard_attached);
         } else {
-            if self.config.on_screen_keyboard_auto {
+            if self.keys_on_lock_screen(self.config.on_screen_keyboard_auto) {
                 self.show_on_screen_keyboard();
             }
             self.spawn_unless_empty(&self.config.keyboard_detached);
@@ -234,11 +235,16 @@ impl App {
     }
 
     pub fn toggle_on_screen_keyboard(&mut self) {
-        if self.on_screen_keyboard_running() && !self.keyboards.hiding {
+        if self.is_on_screen_keyboard_wanted() {
             self.hide_on_screen_keyboard();
         } else {
             self.show_on_screen_keyboard();
         }
+    }
+
+    /// Whether it shows and is not on its way out.
+    pub fn is_on_screen_keyboard_wanted(&mut self) -> bool {
+        self.on_screen_keyboard_running() && !self.keyboards.hiding
     }
 
     fn on_screen_keyboard_running(&mut self) -> bool {

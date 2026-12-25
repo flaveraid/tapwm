@@ -1029,7 +1029,7 @@ impl View {
         let Some(size) = self.canvas.as_ref().map(Canvas::size) else {
             return Ok(());
         };
-        let Some(index) = self.buffers.free(size, self.id, globals, qh)? else {
+        let Some(index) = self.buffers.free(size, self.id, &globals.shm, qh)? else {
             // Try again when the compositor returns one.
             self.needs_draw = true;
             return Ok(());

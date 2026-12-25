@@ -1,8 +1,9 @@
 # Fedora package
 
-There are three packages: `tapwm`, `tapboard`, the on-screen keyboard, and `tap-shell`, a
-[gesture bar](tap-shell.md) that is not installed unless you ask for it. tapboard does not need tapwm.
-tap-shell is there from version 0.4.0 on.
+There are three packages: `tapwm`, `tapboard`, the on-screen keyboard, and `tap-shell`. The last one
+is a [gesture bar](tap-shell.md) and its [lock screen](lock-screen.md#tap-lock), and is not installed
+unless you ask for it. tapboard does not need tapwm. tap-shell is there from version 0.4.0 on, and
+its lock screen from the version after that.
 
 They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
 where anyone can offer packages, not from Fedora itself. So far they are only built for Fedora 45
@@ -60,6 +61,7 @@ Add `/tmp/tapwm/*/tap-shell-[0-9]*.rpm` for the gesture bar.
 | Which portal does what | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
 | Wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
 | matugen templates | `/usr/share/tapwm/matugen/` |
+| What lets tap-lock check passwords | `/etc/pam.d/tap-lock` |
 | Example of the [limits](limits.md), which are off | `/usr/share/tapwm/programs.toml` |
 
 Where the other pages say `assets/`, use `/usr/share/tapwm/`.
