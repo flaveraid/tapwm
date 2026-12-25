@@ -195,6 +195,8 @@ struct Work<'a> {
     /// Those that something is done with.
     busy: HashSet<u32>,
     pairing: Option<u32>,
+    /// To be paired once that has ended, which takes a moment after someone refuses it.
+    next: Option<u32>,
     failures: HashSet<u32>,
     asked: Option<Asked>,
     looks: bool,
@@ -226,6 +228,7 @@ pub async fn run(
         devices: Vec::new(),
         busy: HashSet::new(),
         pairing: None,
+        next: None,
         failures: HashSet::new(),
         asked: None,
         looks: false,
@@ -257,6 +260,10 @@ pub async fn run(
             }
             (id, result) = attempts.select_next_some() => {
                 work.finished(id, result);
+                if let Some(next) = work.next.take_if(|_| work.pairing.is_none()) {
+                    let connect = Command::Connect(next);
+                    attempts.extend(work.perform(connect, connection).await);
+                }
                 read_at = Some(Instant::now());
             }
             _ = rest => {}
@@ -306,7 +313,7 @@ impl<'a> Work<'a> {
         for (path, device) in &mut found {
             device.id = self.numbers.of(path);
             // While pairing, BlueZ already calls it connected.
-            if self.busy.contains(&device.id) {
+            if self.busy.contains(&device.id) || self.next == Some(device.id) {
                 device.link = Link::Joining;
             } else if device.link == Link::On {
                 self.failures.remove(&device.id);
@@ -372,7 +379,11 @@ impl<'a> Work<'a> {
                 let known = self.devices.iter().find(|(_, device)| device.id == id);
                 let (path, is_paired) =
                     known.map(|(path, device)| (path.clone(), device.paired))?;
-                if self.busy.contains(&id) || (!is_paired && self.pairing.is_some()) {
+                if self.busy.contains(&id) {
+                    return None;
+                }
+                if !is_paired && self.pairing.is_some() {
+                    self.next = Some(id);
                     return None;
                 }
                 self.failures.remove(&id);
