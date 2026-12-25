@@ -12,6 +12,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::{
     animation::Timing,
+    config::Pinch,
     input::Holder,
     monitors::{MonitorId, Side},
 };
@@ -85,6 +86,22 @@ pub fn divide(area: Rect, sides: &[Side]) -> (Rect, Vec<Rect>) {
     (rest, zones.collect())
 }
 
+/// How far along movements are.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    timing: Timing,
+    now: Duration,
+    /// While fingers pinch, this is how far along everything is instead, from 0 to 1.
+    pinched: Option<f64>,
+}
+
+impl Clock {
+    fn progress(&self, start: Duration) -> f64 {
+        let timed = || self.timing.progress(start, self.now);
+        self.pinched.unwrap_or_else(timed)
+    }
+}
+
 /// A window on its way to its place, or there.
 #[derive(Debug, Clone)]
 struct Cell<T> {
@@ -112,8 +129,8 @@ pub struct Shown<'a, T> {
 }
 
 impl<T> Cell<T> {
-    fn at(&self, timing: Timing, now: Duration) -> Rect {
-        let done = timing.progress(self.start, now);
+    fn at(&self, clock: Clock) -> Rect {
+        let done = clock.progress(self.start);
         if done >= 1.0 {
             return self.to;
         }
@@ -132,11 +149,11 @@ impl<T> Cell<T> {
         )
     }
 
-    fn send_to(&mut self, to: Rect, timing: Timing, now: Duration) {
+    fn send_to(&mut self, to: Rect, clock: Clock) {
         if self.to != to {
-            self.from = self.at(timing, now);
+            self.from = self.at(clock);
             self.to = to;
-            self.start = now;
+            self.start = clock.now;
         }
     }
 }
@@ -188,19 +205,19 @@ impl<T: PartialEq + Clone> Press<T> {
     }
 
     /// Where a window that is held shows, if this is one.
-    fn place(&self, cell: &Cell<T>, timing: Timing, now: Duration) -> Option<Rect> {
+    fn place(&self, cell: &Cell<T>, clock: Clock) -> Option<Rect> {
         if let Some(lifted) = &self.lifted {
             let cell = lifted.cells.iter().find(|held| held.item == cell.item)?;
-            let place = cell.at(timing, now);
+            let place = cell.at(clock);
             // It grows around the finger.
-            let zoom = 1.0 + LIFT_ZOOM * timing.progress(lifted.since, now);
+            let zoom = 1.0 + LIFT_ZOOM * clock.progress(lifted.since);
             let corner = self.began + (place.loc - self.began).upscale(zoom) + lifted.by;
             return Some(Rectangle::new(corner, place.size.upscale(zoom)));
         }
         if self.item.as_ref() != Some(&cell.item) {
             return None;
         }
-        let mut place = cell.at(timing, now);
+        let mut place = cell.at(clock);
         place.loc.y -= self.pulled;
         Some(place)
     }
@@ -222,12 +239,15 @@ pub enum Outcome<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
     Closed,
+    /// `shade` is how dark the wallpaper was at first.
     Open {
         since: Duration,
+        shade: f64,
     },
     /// The windows are on their way back to the strip.
     Leaving {
         since: Duration,
+        shade: f64,
     },
 }
 
@@ -239,6 +259,8 @@ pub struct Overview<T> {
     /// overview first.
     places: Vec<(MonitorId, Rect, Vec<Rect>)>,
     press: Option<Press<T>>,
+    /// Fingers that pinch it open or closed, and how far along that is.
+    pinch: Option<(Pinch, f64)>,
     /// Room below each screenful, for the names of the windows.
     pub footer: f64,
     /// How long windows take to get to a new place.
@@ -254,6 +276,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             cells: Vec::new(),
             places: Vec::new(),
             press: None,
+            pinch: None,
             footer: 0.0,
             timing: Timing::default(),
             now: Duration::ZERO,
@@ -273,6 +296,7 @@ impl<T: PartialEq + Clone> Overview<T> {
     /// Whether the next frame will differ even if nothing else happens.
     pub fn is_moving(&self) -> bool {
         self.is_showing()
+            && self.pinch.is_none()
             && (self.shade(self.now) < 1.0
                 || self
                     .lifting()
@@ -282,29 +306,67 @@ impl<T: PartialEq + Clone> Overview<T> {
                 }))
     }
 
+    fn clock(&self, now: Duration) -> Clock {
+        Clock {
+            timing: self.timing,
+            now,
+            pinched: self.pinch.map(|(_, part)| part),
+        }
+    }
+
+    /// Let it follow a pinch from here on, right after it was opened or left.
+    pub fn begin_pinch(&mut self, pinch: Pinch) {
+        if self.is_showing() {
+            self.pinch = Some((pinch, 0.0));
+        }
+    }
+
+    /// `part` is how far along it is, from 0 to 1.
+    pub fn pinch_to(&mut self, part: f64) {
+        if let Some((_, pinched)) = &mut self.pinch {
+            *pinched = part;
+        }
+    }
+
+    /// Go on without the fingers from where things are. Returns the pinch, unless something
+    /// else ended the overview in the meantime.
+    pub fn end_pinch(&mut self, now: Duration) -> Option<Pinch> {
+        let (clock, before) = (self.clock(now), self.shade(now));
+        let (pinch, _) = self.pinch.take()?;
+        for cell in &mut self.cells {
+            cell.from = cell.at(clock);
+            cell.start = now;
+        }
+        if let Phase::Open { since, shade } | Phase::Leaving { since, shade } = &mut self.phase {
+            (*since, *shade) = (now, before);
+        }
+        Some(pinch)
+    }
+
     fn lifting(&self) -> Option<&Lifted<T>> {
         self.press.as_ref()?.lifted.as_ref()
     }
 
     /// How dark to make the wallpaper, from 0 to 1.
     pub fn shade(&self, now: Duration) -> f64 {
-        let part = |since| self.timing.progress(since, now);
+        let clock = self.clock(now);
+        let between = |from: f64, to: f64, since| from + (to - from) * clock.progress(since);
         match self.phase {
             Phase::Closed => 0.0,
-            Phase::Open { since } => part(since),
-            Phase::Leaving { since } => 1.0 - part(since),
+            Phase::Open { since, shade } => between(shade, 1.0, since),
+            Phase::Leaving { since, shade } => between(shade, 0.0, since),
         }
     }
 
     /// Open it. `windows` are the places on the strip that they start from.
     pub fn open(&mut self, windows: impl Iterator<Item = (T, Rect)>, now: Duration) {
         // It may still be closing, so start from there.
+        let (clock, shade) = (self.clock(now), self.shade(now));
         let before = std::mem::take(&mut self.cells);
-        let timing = self.timing;
         self.cells = windows
             .map(|(item, slot)| {
                 let from = before.iter().find(|cell| cell.item == item);
-                let from = from.map_or(slot, |cell| cell.at(timing, now));
+                let from = from.map_or(slot, |cell| cell.at(clock));
                 Cell {
                     item,
                     from,
@@ -316,8 +378,9 @@ impl<T: PartialEq + Clone> Overview<T> {
                 }
             })
             .collect();
-        self.phase = Phase::Open { since: now };
+        self.phase = Phase::Open { since: now, shade };
         self.press = None;
+        self.pinch = None;
     }
 
     /// Let the windows go back to these places on the strip.
@@ -325,7 +388,8 @@ impl<T: PartialEq + Clone> Overview<T> {
         if !self.is_open() {
             return;
         }
-        self.phase = Phase::Leaving { since: now };
+        let shade = self.shade(now);
+        self.phase = Phase::Leaving { since: now, shade };
         self.press = None;
         let mut windows: Vec<_> = windows
             .map(|(item, place)| (item, place, place.size.w))
@@ -371,9 +435,10 @@ impl<T: PartialEq + Clone> Overview<T> {
     pub fn arrange(&mut self, groups: &[Group<T>], now: Duration) {
         self.now = now;
         let windows = || groups.iter().flat_map(|g| g.pages.iter().flatten());
-        if let Phase::Leaving { since } = self.phase {
+        if let Phase::Leaving { since, .. } = self.phase {
             let same = windows().count() == self.cells.len();
-            if !same || self.timing.is_over(since, now) {
+            let is_over = self.pinch.is_none() && self.timing.is_over(since, now);
+            if !same || is_over {
                 self.end();
             }
         }
@@ -442,6 +507,7 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Send windows to these places. The last number is how wide each is normally.
     fn follow(&mut self, windows: impl Iterator<Item = (T, Rect, f64)>, now: Duration) {
+        let clock = self.clock(now);
         let mut before = std::mem::take(&mut self.cells);
         for (item, to, full) in windows {
             let known = before.iter().position(|cell| cell.item == item);
@@ -459,7 +525,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             };
             cell.full = full;
             if cell.dismissed.is_none() {
-                cell.send_to(to, self.timing, now);
+                cell.send_to(to, clock);
             }
             self.cells.push(cell);
         }
@@ -467,14 +533,14 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Every window and where it is now, topmost first.
     pub fn placed(&self, now: Duration) -> Vec<Shown<'_, T>> {
-        let shade = self.shade(now);
+        let (clock, shade) = (self.clock(now), self.shade(now));
         let mut placed: Vec<_> = self
             .cells
             .iter()
             .map(|cell| {
                 let held = self.press.as_ref();
-                let held = held.and_then(|press| press.place(cell, self.timing, now));
-                let place = held.unwrap_or_else(|| cell.at(self.timing, now));
+                let held = held.and_then(|press| press.place(cell, clock));
+                let place = held.unwrap_or_else(|| cell.at(clock));
                 let shown = Shown {
                     item: &cell.item,
                     place,
@@ -496,7 +562,7 @@ impl<T: PartialEq + Clone> Overview<T> {
         Some(cell.to.size.w)
     }
 
-    fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
+    pub fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
         self.placed(now)
             .into_iter()
             .find(|shown| shown.place.contains(point))
@@ -595,10 +661,10 @@ impl<T: PartialEq + Clone> Overview<T> {
     /// Let windows go on from where they were pulled to. Returns the height of the one that
     /// was pressed.
     fn let_go(&mut self, press: &Press<T>, now: Duration) -> f64 {
-        let timing = self.timing;
+        let clock = self.clock(now);
         let mut height = 0.0;
         for cell in &mut self.cells {
-            if let Some(place) = press.place(cell, timing, now) {
+            if let Some(place) = press.place(cell, clock) {
                 cell.from = place;
                 cell.start = now;
             }
@@ -618,11 +684,11 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// Move a window off the screen while its app closes it.
     pub fn dismiss(&mut self, item: &T, now: Duration) {
-        let timing = self.timing;
+        let clock = self.clock(now);
         if let Some(cell) = self.cells.iter_mut().find(|cell| cell.item == *item) {
             let mut away = cell.to;
             away.loc.y = -away.size.h - 1.0;
-            cell.send_to(away, timing, now);
+            cell.send_to(away, clock);
             cell.dismissed = Some(now);
         }
     }
@@ -779,6 +845,48 @@ mod tests {
         assert_eq!(place(&overview, 1, LATER), left);
         overview.arrange(&alone(&pages()), LATER + MOVE_TIME);
         assert!(!overview.is_showing());
+    }
+
+    #[test]
+    fn a_pinch_moves_the_windows_by_hand() {
+        let halfway = |a: Rect, b: Rect| (a.loc + b.loc).downscale(2.0);
+        let slot = rect(0.0, 40.0, 1000.0, 600.0);
+        let mut overview = open();
+        let home = place(&overview, 0, LATER);
+        overview.begin_pinch(Pinch::In);
+        // Time does not matter.
+        assert_eq!(place(&overview, 0, LATER), slot);
+        overview.pinch_to(0.5);
+        overview.arrange(&alone(&pages()), LATER);
+        assert_eq!(place(&overview, 0, LATER).loc, halfway(slot, home));
+        assert_eq!(overview.shade(LATER), 0.5);
+        assert!(!overview.is_moving());
+
+        // It goes on from there.
+        assert_eq!(overview.end_pinch(LATER), Some(Pinch::In));
+        assert_eq!(place(&overview, 0, LATER).loc, halfway(slot, home));
+        assert_eq!(overview.shade(LATER), 0.5);
+        let end = LATER + MOVE_TIME;
+        overview.arrange(&alone(&pages()), end);
+        assert_eq!(place(&overview, 0, end), home);
+        assert_eq!(overview.shade(end), 1.0);
+
+        // Back out, but not far enough.
+        overview.leave(strip(), end);
+        overview.begin_pinch(Pinch::Out);
+        overview.pinch_to(0.25);
+        let later = end + LATER;
+        overview.arrange(&alone(&pages()), later);
+        assert!(overview.is_showing());
+        assert_eq!(overview.shade(later), 0.75);
+        let before = place(&overview, 0, later);
+        assert_eq!(overview.end_pinch(later), Some(Pinch::Out));
+        overview.open(strip(), later);
+        overview.arrange(&alone(&pages()), later);
+        assert_eq!(place(&overview, 0, later), before);
+        assert_eq!(overview.shade(later), 0.75);
+        assert_eq!(place(&overview, 0, later + MOVE_TIME), home);
+        assert_eq!(overview.end_pinch(later), None);
     }
 
     #[test]

@@ -6,9 +6,9 @@ use smithay::{
     backend::{
         input::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-            GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
-            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
-            TouchSlot,
+            GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
+            InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+            PointerMotionEvent, TouchEvent, TouchSlot,
         },
         session::Session,
     },
@@ -80,7 +80,8 @@ fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
         InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
         InputEvent::PointerMotion { .. }
         | InputEvent::PointerAxis { .. }
-        | InputEvent::GestureSwipeBegin { .. } => true,
+        | InputEvent::GestureSwipeBegin { .. }
+        | InputEvent::GesturePinchBegin { .. } => true,
         _ => false,
     }
 }
@@ -185,6 +186,15 @@ impl App {
             InputEvent::GestureSwipeEnd { event } => {
                 self.touchpad_end(event.cancelled(), micros(event.time()));
             }
+            InputEvent::GesturePinchBegin { event } => {
+                self.touchpad_begin(event.fingers(), true, micros(event.time()));
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                self.touchpad_pinch(event.scale(), micros(event.time()));
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                self.touchpad_end(event.cancelled(), micros(event.time()));
+            }
             InputEvent::GestureHoldBegin { event } => {
                 self.touchpad_begin(event.fingers(), false, micros(event.time()));
             }
@@ -208,7 +218,7 @@ impl App {
     pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
         // Fewer fingers move the pointer and scroll.
         if fingers >= 3 {
-            // The swipe is for the screen that the user looks at.
+            // The gesture is for the screen that the user looks at.
             self.touchpad_on = if self.cursor.visible {
                 self.pointer_on
             } else {
@@ -222,6 +232,12 @@ impl App {
         let speed = self.config.touchpad.swipe_speed;
         let delta = (delta.x * speed, delta.y * speed);
         let action = self.touchpad.touchpad_motion(delta, time);
+        self.touchpad_gesture(action, time);
+    }
+
+    /// `zoom` is how large the pinch is, compared to when it began.
+    pub fn touchpad_pinch(&mut self, zoom: f64, time: Duration) {
+        let action = self.touchpad.touchpad_pinch(zoom, time);
         self.touchpad_gesture(action, time);
     }
 
@@ -503,7 +519,8 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.grab_pip(Holder::Finger(slot), pos)
+        } else if self.pinch_pip(slot, pos, time)
+            || self.grab_pip(Holder::Finger(slot), pos)
             || self.grab_float(Holder::Finger(slot), pos)
             || self.grab_separator(Holder::Finger(slot), pos)
         {
@@ -713,7 +730,7 @@ impl App {
 
     /// The compositor took over, so the app must forget its touches. Without
     /// this, a button under the first finger would count as pressed.
-    fn cancel_app_touches(&mut self, newest: TouchSlot, time: Duration) {
+    pub fn cancel_app_touches(&mut self, newest: TouchSlot, time: Duration) {
         self.nudge_app_touches(Some(newest), time);
         let touch = self.touch.clone();
         touch.cancel(self);
@@ -754,7 +771,7 @@ impl App {
         let now = self.now();
         let is_for_this = match &action {
             Action::Trigger(command) => !leaves_monitor(command),
-            Action::ScrollBegin => true,
+            Action::ScrollBegin | Action::PinchBegin(_) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
@@ -782,6 +799,9 @@ impl App {
             Action::ScrollUpdate(dx) => self.strip.drag_to(dx),
             Action::ScrollEnd(velocity) => self.strip.drag_end(velocity, now),
             Action::ScrollCancel => self.strip.drag_cancel(now),
+            Action::PinchBegin(pinch) => self.begin_overview_pinch(pinch),
+            Action::PinchUpdate(part) => self.overview.pinch_to(part),
+            Action::PinchEnd(enough) => self.end_overview_pinch(enough),
             Action::Swallow | Action::Forward | Action::TakeOver => return,
         }
         self.needs_redraw = true;

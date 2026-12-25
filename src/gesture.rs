@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use crate::config::{Command, Direction, Gestures, Place, Trigger};
+use crate::config::{Command, Direction, Gestures, Pinch, Place, Trigger};
 
 /// Fingers needed for the compositor to take over anywhere on the screen.
 const FINGERS: usize = 3;
@@ -26,6 +26,17 @@ const SLOP: f64 = 8.0;
 const HOLD_SLOP: f64 = 16.0;
 /// Distance a swipe has to cover, unless it scrolls.
 const SWIPE_DISTANCE: f64 = 60.0;
+/// How much closer to their middle, or further from it, fingers have to get on average before
+/// they pinch.
+const PINCH_SLOP: f64 = 20.0;
+/// In a swipe, no finger goes less than this part of the way that all go on average.
+const LAG: f64 = 0.4;
+/// Fingers on a touchpad count as this far from their middle, which it does not tell.
+const TOUCHPAD_REACH: f64 = 100.0;
+/// Pinching to this size, or spreading by as much, goes all the way to the overview or back.
+const PINCH_SIZE: f64 = 0.5;
+/// Part of that way after which it goes on by itself.
+const PINCH_ENOUGH: f64 = 0.3;
 /// A tap is shorter than this, and no finger strays further than this.
 const TAP_TIME: Duration = Duration::from_millis(300);
 const TAP_WANDER: f64 = 24.0;
@@ -60,6 +71,12 @@ pub enum Action {
     /// Fingers lifted, with this horizontal speed in pixels per second.
     ScrollEnd(f64),
     ScrollCancel,
+    /// A pinch for the overview, which follows the fingers.
+    PinchBegin(Pinch),
+    /// How far along it is, from 0 to 1.
+    PinchUpdate(f64),
+    /// Whether it went far enough.
+    PinchEnd(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,8 +90,24 @@ enum Phase {
     Scrolling {
         origin: f64,
     },
+    /// The same for a pinch and how large it was.
+    Pinching {
+        pinch: Pinch,
+        origin: f64,
+    },
+    /// A pinch that does something once the fingers have lifted.
+    Pinched(Pinch),
     /// Not a gesture we know. Waiting for the fingers to lift.
     Draining,
+}
+
+/// A finger that is down.
+#[derive(Debug, Clone, Copy)]
+struct Finger {
+    pos: Position,
+    /// Where it was when it began to count, and the average movement up to then.
+    began: Position,
+    travel: Position,
 }
 
 /// A finger that was held back from the app.
@@ -91,8 +124,7 @@ pub struct Recognizer<S> {
     gestures: Gestures,
     screen: Position,
     phase: Phase,
-    /// Where each finger on the screen is.
-    fingers: HashMap<S, Position>,
+    fingers: HashMap<S, Finger>,
 
     // The rest describes the touches since the screen was last clear.
     started: Duration,
@@ -107,6 +139,14 @@ pub struct Recognizer<S> {
     /// Average finger movement. Built up from small steps, so it does not jump
     /// when a finger lifts or lands.
     travel: Position,
+    /// How much further from their middle the fingers got on average, and how many times as far.
+    /// Built up in the same way.
+    spread: f64,
+    zoom: f64,
+    /// The time of the last movement, and whether the fingers went different ways before it.
+    /// Fingers that move at the same time are still reported one after the other.
+    moved_at: Duration,
+    was_apart: bool,
     /// Description of the last gesture, until someone asks for it.
     report: Option<String>,
     /// Recent average horizontal positions, for the release velocity.
@@ -126,6 +166,10 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             most: 0,
             wander: 0.0,
             travel: (0.0, 0.0),
+            spread: 0.0,
+            zoom: 1.0,
+            moved_at: Duration::ZERO,
+            was_apart: false,
             report: None,
             history: VecDeque::new(),
         }
@@ -147,15 +191,23 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             self.places.clear();
             self.most = 0;
             self.wander = 0.0;
-            self.travel = (0.0, 0.0);
+            self.start_measuring();
         }
-        self.fingers.insert(slot, pos);
+        let finger = Finger {
+            pos,
+            began: pos,
+            travel: self.travel,
+        };
+        self.fingers.insert(slot, finger);
         self.landed.retain(|(s, _)| *s != slot);
         self.landed.push((slot, pos));
         let count = self.fingers.len();
-        // Once scrolling, an extra touch is more likely a palm or a lost finger
+        // Once under way, an extra touch is more likely a palm or a lost finger
         // coming back, so it just joins in.
-        if !matches!(self.phase, Phase::Scrolling { .. }) {
+        if !matches!(
+            self.phase,
+            Phase::Scrolling { .. } | Phase::Pinching { .. } | Phase::Pinched(_)
+        ) {
             self.most = self.most.max(count);
             for place in self.gestures.places(pos, self.screen) {
                 if !self.places.contains(&place) {
@@ -188,11 +240,21 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
     }
 
     pub fn motion(&mut self, slot: S, pos: Position, time: Duration) -> Action {
+        if time != self.moved_at {
+            self.moved_at = time;
+            self.was_apart = self.is_apart();
+        }
         let count = self.fingers.len() as f64;
+        let before = self.reach();
         if let Some(finger) = self.fingers.get_mut(&slot) {
-            self.travel.0 += (pos.0 - finger.0) / count;
-            self.travel.1 += (pos.1 - finger.1) / count;
-            *finger = pos;
+            self.travel.0 += (pos.0 - finger.pos.0) / count;
+            self.travel.1 += (pos.1 - finger.pos.1) / count;
+            finger.pos = pos;
+        }
+        let after = self.reach();
+        self.spread += after - before;
+        if before >= 1.0 && after >= 1.0 {
+            self.zoom *= after / before;
         }
         if let Some((_, landed)) = self.landed.iter().find(|(s, _)| *s == slot) {
             let distance = (pos.0 - landed.0).hypot(pos.1 - landed.1);
@@ -208,7 +270,16 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         match self.phase {
             Phase::Forwarding => Action::Forward,
             Phase::Draining => Action::Swallow,
+            Phase::Pinched(_) => Action::Swallow,
+            Phase::Held if self.is_pinch(HOLD_SLOP) => {
+                let Some(command) = self.pinch_command().cloned() else {
+                    return self.release();
+                };
+                self.begin_pinch(&command)
+            }
             Phase::Held if dx.hypot(dy) < HOLD_SLOP => Action::Swallow,
+            // The others may be about to follow.
+            Phase::Held if self.is_apart() && !self.was_apart => Action::Swallow,
             Phase::Held => {
                 let swipe = Trigger::Swipe(self.direction());
                 let gesture =
@@ -219,7 +290,10 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
                 self.phase = Phase::Captured;
                 self.try_scroll(time)
             }
-            Phase::Captured => self.try_scroll(time),
+            Phase::Captured => self.try_pinch().unwrap_or_else(|| self.try_scroll(time)),
+            Phase::Pinching { pinch, origin } => {
+                Action::PinchUpdate(self.pinch_progress(pinch, origin))
+            }
             Phase::Scrolling { origin } => {
                 let dx = dx - origin;
                 self.history.push_back((time, dx));
@@ -250,6 +324,8 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
         match std::mem::replace(&mut self.phase, Phase::Forwarding) {
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
+            Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
+            Phase::Pinched(pinch) => self.pinched(pinch),
             Phase::Held => self.finished(time).unwrap_or(Action::ReleaseTap),
             Phase::Captured => self.finished(time).unwrap_or(Action::Swallow),
             Phase::Forwarding | Phase::Draining => Action::Swallow,
@@ -269,6 +345,19 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         self.capture();
     }
 
+    /// How large a pinch on a touchpad is, compared to when the fingers landed. The touchpad
+    /// tells swipes and pinches apart by itself.
+    pub fn touchpad_pinch(&mut self, zoom: f64, time: Duration) -> Action {
+        self.zoom = zoom.max(0.01);
+        self.spread = (self.zoom - 1.0) * TOUCHPAD_REACH;
+        self.was_apart = true;
+        match self.phase {
+            Phase::Captured => self.try_pinch().unwrap_or(Action::Swallow),
+            Phase::Pinching { .. } => self.moved(time),
+            _ => Action::Swallow,
+        }
+    }
+
     pub fn touchpad_motion(&mut self, delta: Position, time: Duration) -> Action {
         self.travel.0 += delta.0;
         self.travel.1 += delta.1;
@@ -284,6 +373,8 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             // Lifting the fingers unevenly counts as cancelled too, so let the
             // windows go on from where they are.
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
+            Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
+            Phase::Pinched(pinch) if !cancelled => self.pinched(pinch),
             Phase::Captured if !cancelled => self.finished(time).unwrap_or(Action::Swallow),
             _ => Action::Swallow,
         }
@@ -314,6 +405,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         self.fingers.clear();
         match std::mem::replace(&mut self.phase, Phase::Forwarding) {
             Phase::Scrolling { .. } => Action::ScrollCancel,
+            Phase::Pinching { .. } => Action::PinchEnd(false),
             _ => Action::Swallow,
         }
     }
@@ -344,7 +436,9 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
 
     /// Fingers currently on the screen and where they are.
     pub fn fingers(&self) -> impl Iterator<Item = (S, Position)> + '_ {
-        self.fingers.iter().map(|(slot, pos)| (*slot, *pos))
+        self.fingers
+            .iter()
+            .map(|(slot, finger)| (*slot, finger.pos))
     }
 
     /// Fingers to hand to the app after `Release` or `ReleaseTap`. For a tap
@@ -355,7 +449,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             .iter()
             .filter_map(|(slot, landed)| {
                 let current = match self.fingers.get(slot) {
-                    Some(pos) => *pos,
+                    Some(finger) => finger.pos,
                     None if lifted => *landed,
                     None => return None,
                 };
@@ -370,7 +464,103 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
 
     fn capture(&mut self) {
         self.phase = Phase::Captured;
+        self.start_measuring();
+    }
+
+    /// Count movement from here on.
+    fn start_measuring(&mut self) {
         self.travel = (0.0, 0.0);
+        self.spread = 0.0;
+        self.zoom = 1.0;
+        self.was_apart = false;
+        for finger in self.fingers.values_mut() {
+            finger.began = finger.pos;
+            finger.travel = (0.0, 0.0);
+        }
+    }
+
+    /// How far the fingers are from their middle on average.
+    fn reach(&self) -> f64 {
+        let count = self.fingers.len().max(1) as f64;
+        let positions = || self.fingers.values().map(|finger| finger.pos);
+        let x = positions().map(|pos| pos.0).sum::<f64>() / count;
+        let y = positions().map(|pos| pos.1).sum::<f64>() / count;
+        let distances = positions().map(|pos| (pos.0 - x).hypot(pos.1 - y));
+        distances.sum::<f64>() / count
+    }
+
+    /// Whether the fingers go different ways. In a pinch, the thumb often stays where it is
+    /// while the others move as in a swipe.
+    fn is_apart(&self) -> bool {
+        let (dx, dy) = self.travel;
+        let lags = |finger: &Finger| {
+            // A finger may have landed later than the others.
+            let (x, y) = (dx - finger.travel.0, dy - finger.travel.1);
+            let own = (finger.pos.0 - finger.began.0, finger.pos.1 - finger.began.1);
+            x.hypot(y) >= SLOP && own.0 * x + own.1 * y < LAG * (x * x + y * y)
+        };
+        self.spread.abs() > dx.hypot(dy) || self.fingers.values().any(lags)
+    }
+
+    fn is_pinch(&self, slop: f64) -> bool {
+        self.spread.abs() >= slop && self.was_apart && self.is_apart()
+    }
+
+    fn pinch(&self) -> Pinch {
+        if self.spread < 0.0 {
+            Pinch::In
+        } else {
+            Pinch::Out
+        }
+    }
+
+    fn pinch_command(&self) -> Option<&Command> {
+        let pinch = Trigger::Pinch(self.pinch());
+        self.gestures.find(self.most, pinch, &self.places)
+    }
+
+    /// Start a pinch if the fingers clearly make one that does something.
+    fn try_pinch(&mut self) -> Option<Action> {
+        if !self.is_pinch(PINCH_SLOP) {
+            return None;
+        }
+        let command = self.pinch_command()?.clone();
+        Some(self.begin_pinch(&command))
+    }
+
+    fn begin_pinch(&mut self, command: &Command) -> Action {
+        let pinch = self.pinch();
+        self.report = Some(self.describe(pinch_name(pinch), Some(command)));
+        if *command != Command::Overview {
+            self.phase = Phase::Pinched(pinch);
+            return Action::Swallow;
+        }
+        // Measure from here so that nothing jumps.
+        let origin = self.zoom;
+        self.phase = Phase::Pinching { pinch, origin };
+        Action::PinchBegin(pinch)
+    }
+
+    fn pinch_progress(&self, pinch: Pinch, origin: f64) -> f64 {
+        let part = (self.zoom / origin).ln() / PINCH_SIZE.ln();
+        let part = match pinch {
+            Pinch::In => part,
+            Pinch::Out => -part,
+        };
+        part.clamp(0.0, 1.0)
+    }
+
+    fn end_pinch(&self, pinch: Pinch, origin: f64) -> Action {
+        Action::PinchEnd(self.pinch_progress(pinch, origin) >= PINCH_ENOUGH)
+    }
+
+    /// The fingers lifted after a pinch, unless they took it back before.
+    fn pinched(&self, pinch: Pinch) -> Action {
+        if self.spread.abs() < PINCH_SLOP || self.pinch() != pinch {
+            return Action::Swallow;
+        }
+        let command = self.pinch_command();
+        command.map_or(Action::Swallow, |c| Action::Trigger(c.clone()))
     }
 
     fn release(&mut self) -> Action {
@@ -419,7 +609,12 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             Trigger::Swipe(self.direction())
         } else {
             if self.most >= FINGERS {
-                self.report = Some(self.describe("neither a tap nor a swipe", None));
+                let movement = if self.spread.abs() >= PINCH_SLOP {
+                    pinch_name(self.pinch())
+                } else {
+                    "neither a tap, a swipe nor a pinch"
+                };
+                self.report = Some(self.describe(movement, None));
             }
             return None;
         };
@@ -429,6 +624,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             let movement = match trigger {
                 Trigger::Tap => "tap".to_string(),
                 Trigger::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
+                Trigger::Pinch(pinch) => pinch_name(pinch).to_string(),
             };
             self.report = Some(self.describe(&movement, found));
         }
@@ -447,6 +643,13 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             // Held still before lifting.
             _ => 0.0,
         }
+    }
+}
+
+fn pinch_name(pinch: Pinch) -> &'static str {
+    match pinch {
+        Pinch::In => "pinch in",
+        Pinch::Out => "pinch out",
     }
 }
 
@@ -516,8 +719,8 @@ mod tests {
             r.touchpad_motion((0.0, distance), ms(50));
             r.touchpad_end(cancelled, ms(60))
         };
-        let close = Action::Trigger(Command::CloseWindow);
-        assert_eq!(swipe_down(&mut r, 80.0, false), close);
+        let done = Action::Trigger(Command::Overview);
+        assert_eq!(swipe_down(&mut r, 80.0, false), done);
         assert_eq!(swipe_down(&mut r, 80.0, true), Action::Swallow);
         assert_eq!(swipe_down(&mut r, 5.0, false), Action::Swallow);
     }
@@ -604,11 +807,11 @@ mod tests {
     }
 
     #[test]
-    fn swipe_down_closes_unless_taken_back() {
+    fn swipe_down_counts_unless_taken_back() {
         let mut r = three_down();
         assert_eq!(drag(&mut r, 5.0, 60.0, 10), Action::Swallow);
         assert_eq!(drag(&mut r, 40.0, 300.0, 400), Action::Swallow);
-        assert_eq!(lift(&mut r, 410), Action::Trigger(Command::CloseWindow));
+        assert_eq!(lift(&mut r, 410), Action::Trigger(Command::Overview));
 
         let mut r = three_down();
         drag(&mut r, 5.0, 200.0, 10);
@@ -636,6 +839,10 @@ mod tests {
     fn four_fingers_do_not_scroll() {
         let mut r = four_down();
         assert_eq!(drag(&mut r, 200.0, 0.0, 20), Action::Swallow);
+        assert_eq!(r.motion(3, (600.0, 100.0), ms(20)), Action::Swallow);
+        lift(&mut r, 400);
+        let done = Action::Trigger(Command::MoveToMonitor);
+        assert_eq!(r.up(3, ms(400)), done);
     }
 
     #[test]
@@ -729,6 +936,186 @@ mod tests {
             r.motion(1, (250.0, 500.0), ms(20)),
             Action::ScrollUpdate(_)
         ));
+    }
+
+    /// Four fingers around the middle of the screen, with the first as the thumb.
+    const HAND: [Position; 4] = [
+        (400.0, 400.0),
+        (450.0, 200.0),
+        (520.0, 190.0),
+        (590.0, 220.0),
+    ];
+
+    fn hand(config: &str) -> Recognizer<u32> {
+        let mut r = with(config);
+        for (i, at) in (0..).zip(HAND) {
+            r.down(i, at, ms(0));
+        }
+        r
+    }
+
+    /// Move each finger this far from where it landed, in steps. Returns all that came of it.
+    fn spread(r: &mut Recognizer<u32>, by: [Position; 4]) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for step in 1..=20 {
+            let part = f64::from(step) / 20.0;
+            for (i, (at, by)) in (0..).zip(HAND.into_iter().zip(by)) {
+                let pos = (at.0 + by.0 * part, at.1 + by.1 * part);
+                actions.push(r.motion(i, pos, ms(20 * step as u64)));
+            }
+        }
+        actions.retain(|action| *action != Action::Swallow);
+        actions
+    }
+
+    fn lift_hand(r: &mut Recognizer<u32>) -> Action {
+        (0..4).map(|i| r.up(i, ms(500))).last().unwrap()
+    }
+
+    const PINCH_IN: [Position; 4] = [(60.0, -70.0), (20.0, 70.0), (-20.0, 75.0), (-50.0, 60.0)];
+
+    #[test]
+    fn four_finger_pinches_follow_the_fingers() {
+        let mut r = hand("");
+        let actions = spread(&mut r, PINCH_IN);
+        assert_eq!(actions[0], Action::PinchBegin(Pinch::In));
+        let parts: Vec<_> = actions[1..]
+            .iter()
+            .map(|action| match action {
+                Action::PinchUpdate(part) => *part,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(parts[0] < 0.1, "it jumped to {}", parts[0]);
+        assert!(*parts.last().unwrap() > 0.9);
+        assert_eq!(lift_hand(&mut r), Action::PinchEnd(true));
+
+        // A thumb that stays where it is does not make it a swipe.
+        let mut r = hand("");
+        let still = [(0.0, 0.0), (-30.0, 130.0), (-60.0, 135.0), (-90.0, 120.0)];
+        assert_eq!(spread(&mut r, still)[0], Action::PinchBegin(Pinch::In));
+        assert_eq!(lift_hand(&mut r), Action::PinchEnd(true));
+
+        let mut r = hand("");
+        let out = PINCH_IN.map(|(x, y)| (-x, -y));
+        assert_eq!(spread(&mut r, out)[0], Action::PinchBegin(Pinch::Out));
+        // Taken back.
+        spread(&mut r, [(0.0, 0.0); 4]);
+        r.motion(0, HAND[0], ms(450));
+        assert_eq!(lift_hand(&mut r), Action::PinchEnd(false));
+    }
+
+    #[test]
+    fn uneven_swipes_are_not_pinches() {
+        let launcher = Action::Trigger(Command::Launcher);
+        // Fingers curl on the way, and the thumb does not go as far.
+        let mut r = hand("");
+        let up = [
+            (20.0, -90.0),
+            (10.0, -180.0),
+            (0.0, -190.0),
+            (-20.0, -170.0),
+        ];
+        assert_eq!(spread(&mut r, up), []);
+        assert_eq!(lift_hand(&mut r), launcher);
+
+        // Very fast, with one finger reported after the other.
+        let mut r = hand("");
+        for step in 1..=3 {
+            for (i, at) in (0..).zip(HAND) {
+                let pos = (at.0, at.1 - 100.0 * f64::from(step));
+                assert_eq!(r.motion(i, pos, ms(8 * step as u64)), Action::Swallow);
+            }
+        }
+        assert_eq!(lift_hand(&mut r), launcher);
+        let mut r = recognizer();
+        r.down(0, (500.0, 595.0), ms(0));
+        r.down(1, (520.0, 595.0), ms(0));
+        for step in 1..=3 {
+            for i in 0..2 {
+                let pos = (500.0 + 20.0 * f64::from(i), 595.0 - 100.0 * f64::from(step));
+                assert_eq!(r.motion(i, pos, ms(8 * step as u64)), Action::Swallow);
+            }
+        }
+        r.up(0, ms(40));
+        let keyboard = Action::Trigger(Command::OnScreenKeyboard);
+        assert_eq!(r.up(1, ms(40)), keyboard);
+
+        // One finger drops out and comes back.
+        let mut r = hand("");
+        for i in 0..4 {
+            let at = HAND[i as usize];
+            r.motion(i, (at.0, at.1 - 60.0), ms(50));
+        }
+        r.up(1, ms(60));
+        for i in [0, 2, 3] {
+            let at = HAND[i as usize];
+            r.motion(i, (at.0, at.1 - 100.0), ms(70));
+        }
+        assert_eq!(r.down(1, (450.0, 100.0), ms(80)), Action::Swallow);
+        for i in 0..4 {
+            let at = HAND[i as usize];
+            assert_eq!(r.motion(i, (at.0, at.1 - 150.0), ms(90)), Action::Swallow);
+        }
+        assert_eq!(lift_hand(&mut r), launcher);
+    }
+
+    #[test]
+    fn pinches_can_do_other_things_or_nothing() {
+        let quit = "[[gesture]]\nfingers = 4\npinch = 'in'\naction = 'quit'";
+        let mut r = hand(quit);
+        assert_eq!(spread(&mut r, PINCH_IN), []);
+        assert_eq!(lift_hand(&mut r), Action::Trigger(Command::Quit));
+        let mut r = hand(quit);
+        spread(&mut r, PINCH_IN);
+        for (i, at) in (0..).zip(HAND) {
+            r.motion(i, at, ms(450));
+        }
+        assert_eq!(lift_hand(&mut r), Action::Swallow);
+
+        let mut r = hand("[[gesture]]\nfingers = 4\npinch = 'in'\naction = 'none'");
+        assert_eq!(spread(&mut r, PINCH_IN), []);
+        assert_eq!(lift_hand(&mut r), Action::Swallow);
+        assert_eq!(r.take_report().unwrap(), "4 fingers, pinch in: no action");
+    }
+
+    #[test]
+    fn two_finger_pinches_need_a_region_and_go_to_the_app_otherwise() {
+        let region = "[[region]]\nname = 'r'\nx = 0\ny = 0\nwidth = 50\nheight = 100
+            [[gesture]]\nfingers = 2\npinch = 'out'\nregion = 'r'\naction = 'float'";
+        let pinch = |r: &mut Recognizer<u32>, y: f64, by: f64| {
+            r.down(0, (200.0, y), ms(0));
+            r.down(1, (300.0, y), ms(10));
+            r.motion(0, (200.0 - by, y), ms(20));
+            r.motion(1, (300.0 + by, y), ms(30))
+        };
+        let mut r = with(region);
+        assert_eq!(pinch(&mut r, 300.0, 40.0), Action::Swallow);
+        r.up(0, ms(40));
+        assert_eq!(r.up(1, ms(50)), Action::Trigger(Command::Float));
+        assert_eq!(pinch(&mut with(region), 300.0, -40.0), Action::Release);
+        // At an edge with other gestures, the app gets it as soon as it is a pinch.
+        assert_eq!(pinch(&mut with(""), 595.0, 40.0), Action::Release);
+        assert_eq!(pinch(&mut with(""), 300.0, 40.0), Action::Forward);
+    }
+
+    #[test]
+    fn touchpad_pinches() {
+        let mut r = recognizer();
+        r.touchpad_begin(4, true, ms(0));
+        assert_eq!(r.touchpad_pinch(0.9, ms(10)), Action::Swallow);
+        let begin = Action::PinchBegin(Pinch::In);
+        assert_eq!(r.touchpad_pinch(0.75, ms(20)), begin);
+        assert_eq!(r.touchpad_pinch(0.3, ms(30)), Action::PinchUpdate(1.0));
+        assert_eq!(r.touchpad_end(false, ms(40)), Action::PinchEnd(true));
+
+        r.touchpad_begin(4, true, ms(100));
+        r.touchpad_pinch(1.5, ms(110));
+        assert_eq!(r.reset(), Action::PinchEnd(false));
+        // Three fingers have no pinch.
+        r.touchpad_begin(3, true, ms(200));
+        assert_eq!(r.touchpad_pinch(0.5, ms(210)), Action::Swallow);
+        assert_eq!(r.touchpad_end(false, ms(220)), Action::Swallow);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use smithay::{
-    backend::renderer::element::Id,
+    backend::{input::TouchSlot, renderer::element::Id},
     desktop::{
         utils::{bbox_from_surface_tree, under_from_surface_tree, with_surfaces_surface_tree},
         PopupManager, WindowSurfaceType,
@@ -34,6 +34,8 @@ use crate::{
 const MARGIN: i32 = 16;
 /// They cannot be made smaller than this.
 const SMALLEST: (f64, f64) = (120.0, 68.0);
+/// How far beside one a finger may land to pinch it.
+const REACH: f64 = 40.0;
 
 /// Where on the screen it stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -106,24 +108,21 @@ impl Edges {
     /// The size after dragging them this far. Corners keep the shape of the window.
     fn resize(
         self,
-        from: Size<i32, Logical>,
+        size: Size<i32, Logical>,
         moved: Point<f64, Logical>,
-        most: Size<i32, Logical>,
+        room: Size<i32, Logical>,
     ) -> Size<i32, Logical> {
         let grown = |low: bool, high: bool, moved: f64| match (low, high) {
             (true, _) => -moved,
             (_, true) => moved,
             _ => 0.0,
         };
-        let from = from.to_f64();
+        let from = size.to_f64();
         let w = from.w + grown(self.left, self.right, moved.x);
         let h = from.h + grown(self.top, self.bottom, moved.y);
-        let (least, most) = (Size::<f64, Logical>::from(SMALLEST), most.to_f64());
+        let (least, most) = (Size::<f64, Logical>::from(SMALLEST), room.to_f64());
         if (self.left || self.right) && (self.top || self.bottom) {
-            let least = (least.w / from.w).max(least.h / from.h);
-            let most = (most.w / from.w).min(most.h / from.h);
-            let zoom = (w / from.w).max(h / from.h).max(least).min(most);
-            return from.upscale(zoom).to_i32_round();
+            return zoomed(size, (w / from.w).max(h / from.h), room);
         }
         let size =
             Size::<f64, Logical>::from((w.max(least.w).min(most.w), h.max(least.h).min(most.h)));
@@ -251,6 +250,40 @@ enum Holding {
     Move(Point<f64, Logical>),
     /// Where it was held first, and where the window was then.
     Resize(Edges, Point<f64, Logical>, Rectangle<f64, Logical>),
+    Pinch(PinchedPip),
+}
+
+/// Two fingers resize one while it stays in its corner.
+#[derive(Debug)]
+struct PinchedPip {
+    fingers: [(TouchSlot, Point<f64, Logical>); 2],
+    /// How far apart the fingers were at first, and how large the window was then.
+    apart: f64,
+    before: Size<i32, Logical>,
+}
+
+impl PinchedPip {
+    fn apart(&self) -> f64 {
+        let [(_, a), (_, b)] = self.fingers;
+        distance(a, b)
+    }
+
+    /// How large the window should be now.
+    fn size(&self, most: Size<i32, Logical>) -> Size<i32, Logical> {
+        zoomed(self.before, self.apart() / self.apart, most)
+    }
+}
+
+fn distance(a: Point<f64, Logical>, b: Point<f64, Logical>) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+/// A size that many times as large, as far as that is allowed, with the same shape.
+fn zoomed(from: Size<i32, Logical>, zoom: f64, most: Size<i32, Logical>) -> Size<i32, Logical> {
+    let (from, most) = (from.to_f64(), most.to_f64());
+    let least = (SMALLEST.0 / from.w).max(SMALLEST.1 / from.h);
+    let most = (most.w / from.w).min(most.h / from.h);
+    from.upscale(zoom.max(least).min(most)).to_i32_round()
 }
 
 #[derive(Debug)]
@@ -260,6 +293,15 @@ struct Drag {
     holding: Holding,
     /// Where the finger or mouse is.
     pos: Point<f64, Logical>,
+}
+
+impl Drag {
+    fn is_held_by(&self, holder: Holder) -> bool {
+        match &self.holding {
+            Holding::Pinch(pinch) => pinch.fingers.iter().any(|f| Holder::Finger(f.0) == holder),
+            _ => self.holder == holder,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -529,24 +571,24 @@ impl App {
     fn pip_place(&self, pip: &Pip) -> Rectangle<f64, Logical> {
         let size = pip.geometry.size;
         let drag = self.pips.drag.as_ref();
-        let corner = match drag.filter(|drag| drag.surface == pip.surface) {
-            Some(drag) => match &drag.holding {
-                Holding::Move(held_at) => {
-                    let area = self.usable.to_f64();
-                    let corner = drag.pos - *held_at - area.loc;
-                    let most = (self.usable.size - size).to_f64();
-                    let x = corner.x.min(most.w).max(0.0);
-                    let y = corner.y.min(most.h).max(0.0);
-                    area.loc + Point::from((x, y))
-                }
-                Holding::Resize(edges, _, before) => edges.place(*before, size.to_f64()),
-            },
-            None => {
-                let timing = self.config.animations.timing(Kind::Slide);
-                let left = 1.0 - timing.progress(pip.since, self.pips.now);
-                let rest = pip.corner.place(size, self.pips.area);
-                rest.to_f64() + pip.away.upscale(left)
+        let drag = drag.filter(|drag| drag.surface == pip.surface);
+        let at_rest = || {
+            let timing = self.config.animations.timing(Kind::Slide);
+            let left = 1.0 - timing.progress(pip.since, self.pips.now);
+            let rest = pip.corner.place(size, self.pips.area);
+            rest.to_f64() + pip.away.upscale(left)
+        };
+        let corner = match drag.map(|drag| (&drag.holding, drag.pos)) {
+            Some((Holding::Move(held_at), pos)) => {
+                let area = self.usable.to_f64();
+                let corner = pos - *held_at - area.loc;
+                let most = (self.usable.size - size).to_f64();
+                let x = corner.x.min(most.w).max(0.0);
+                let y = corner.y.min(most.h).max(0.0);
+                area.loc + Point::from((x, y))
             }
+            Some((Holding::Resize(edges, _, before), _)) => edges.place(*before, size.to_f64()),
+            Some((Holding::Pinch(_), _)) | None => at_rest(),
         };
         Rectangle::new(corner, size.to_f64())
     }
@@ -636,6 +678,64 @@ impl App {
         true
     }
 
+    /// A second finger landed. If the two are for a picture-in-picture window, they resize it.
+    pub fn pinch_pip(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) -> bool {
+        let finger = Holder::Finger(slot);
+        if let Some(Drag {
+            holding: Holding::Pinch(pinch),
+            ..
+        }) = &mut self.pips.drag
+        {
+            // If both were held back at the edge of the screen until now, this is where the
+            // second one landed. It may be further by now.
+            let mut fingers = pinch.fingers.iter_mut();
+            let Some(landed) = fingers.find(|(held, _)| *held == slot) else {
+                return false;
+            };
+            landed.1 = pos;
+            pinch.apart = pinch.apart().max(1.0);
+            return true;
+        }
+        let mut others = self
+            .recognizer
+            .fingers()
+            .filter(|(other, _)| *other != slot);
+        let (Some((other, other_pos)), None) = (others.next(), others.next()) else {
+            return false;
+        };
+        drop(others);
+        let fingers = [(other, other_pos.into()), (slot, pos)];
+        let is_covered = |pos| self.layer_surface_under(&ABOVE, pos).is_some();
+        if self.lock.is_locked() || fingers.iter().any(|(_, pos)| is_covered(*pos)) {
+            return false;
+        }
+        // It is small, so one of them may be a little beside it.
+        let found = self.visible_pips().find(|pip| {
+            let mut around = pip.place;
+            around.loc -= Point::from((REACH, REACH));
+            around.size += Size::from((2.0 * REACH, 2.0 * REACH));
+            fingers.iter().any(|(_, pos)| pip.place.contains(*pos))
+                && fingers.iter().all(|(_, pos)| around.contains(*pos))
+        });
+        let Some(surface) = found.map(|pip| pip.surface.clone()) else {
+            return false;
+        };
+        // The first finger is no longer the app's, and does not drag it by its handle.
+        self.cancel_app_touches(slot, time);
+        self.focus_touched_pip(&surface);
+        let Some(pip) = self.pips.get(&surface) else {
+            return false;
+        };
+        let size = pip.natural.unwrap_or(pip.geometry.size);
+        let pinch = PinchedPip {
+            fingers,
+            apart: distance(fingers[0].1, fingers[1].1).max(1.0),
+            before: fit(size, room(self.usable.size)),
+        };
+        self.start_pip_drag(finger, surface, Holding::Pinch(pinch), pos);
+        true
+    }
+
     fn start_pip_drag(
         &mut self,
         holder: Holder,
@@ -694,12 +794,24 @@ impl App {
     /// Returns false if this is not what holds one.
     pub fn drag_pip(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         let most = room(self.usable.size);
-        let Some(drag) = self.pips.drag.as_mut().filter(|d| d.holder == holder) else {
+        let Some(drag) = self.pips.drag.as_mut().filter(|d| d.is_held_by(holder)) else {
             return false;
         };
         drag.pos = pos;
-        if let Holding::Resize(edges, start, before) = drag.holding {
-            let size = edges.resize(before.size.to_i32_round(), pos - start, most);
+        let size = match &mut drag.holding {
+            Holding::Move(_) => None,
+            Holding::Resize(edges, start, before) => {
+                Some(edges.resize(before.size.to_i32_round(), pos - *start, most))
+            }
+            Holding::Pinch(pinch) => {
+                let mut fingers = pinch.fingers.iter_mut();
+                if let Some(finger) = fingers.find(|f| Holder::Finger(f.0) == holder) {
+                    finger.1 = pos;
+                }
+                Some(pinch.size(most))
+            }
+        };
+        if let Some(size) = size {
             let surface = drag.surface.clone();
             if let Some(pip) = self.pips.get_mut(&surface) {
                 pip.natural = Some(size);
@@ -711,7 +823,7 @@ impl App {
 
     /// Let it go to the nearest corner. One that is there already takes its old place.
     pub fn release_pip(&mut self, holder: Holder) -> bool {
-        let Some(drag) = self.pips.drag.as_ref().filter(|d| d.holder == holder) else {
+        let Some(drag) = self.pips.drag.as_ref().filter(|d| d.is_held_by(holder)) else {
             return false;
         };
         let surface = drag.surface.clone();

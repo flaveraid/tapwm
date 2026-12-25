@@ -67,7 +67,7 @@ use crate::{
     backend::Backend,
     capture::Capture,
     colors::{self, Colors},
-    config::{Config, ConfigFile},
+    config::{Config, ConfigFile, Pinch},
     floating::Floats,
     foreign::Foreign,
     gesture::Recognizer,
@@ -701,8 +701,12 @@ impl App {
     pub fn toggle_overview(&mut self) {
         if self.overview.is_open() {
             self.leave_overview();
-            return;
+        } else {
+            self.open_overview();
         }
+    }
+
+    fn open_overview(&mut self) {
         self.on_each(Self::leave_overview);
         self.dismiss_popups();
         self.separator_drag = None;
@@ -715,6 +719,46 @@ impl App {
             self.report("Overview opened");
         }
         self.needs_redraw = true;
+    }
+
+    /// Fingers begin to pinch in to open the overview, or out to go back.
+    pub fn begin_overview_pinch(&mut self, pinch: Pinch) {
+        match pinch {
+            Pinch::In if !self.overview.is_open() => self.open_overview(),
+            Pinch::Out if self.overview.is_open() => {
+                // Spreading the fingers over a window goes to that one.
+                match self.window_between_fingers() {
+                    Some(window) => self.go_to(&window),
+                    None => self.leave_overview(),
+                }
+            }
+            _ => return,
+        }
+        self.overview.begin_pinch(pinch);
+    }
+
+    /// In the overview, the window of this screen in the middle of the fingers.
+    fn window_between_fingers(&self) -> Option<Window> {
+        let (mut sum, mut count) = (Point::<f64, Logical>::default(), 0);
+        for (_, pos) in self.recognizer.fingers() {
+            sum += pos.into();
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let middle = sum.downscale(f64::from(count));
+        let window = self.overview.item_at(middle, self.now())?;
+        (self.monitor_of(&window) == Some(self.here)).then_some(window)
+    }
+
+    /// The fingers lifted. If they did not get far `enough`, all goes back to how it was.
+    pub fn end_overview_pinch(&mut self, enough: bool) {
+        match (self.overview.end_pinch(self.now()), enough) {
+            (Some(Pinch::In), false) => self.leave_overview(),
+            (Some(Pinch::Out), false) => self.open_overview(),
+            _ => {}
+        }
     }
 
     /// Let the windows move back, with the focused one on screen.

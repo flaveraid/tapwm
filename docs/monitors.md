@@ -11,18 +11,23 @@ one real monitor on a Surface. The rest has only been tried in tests and in a vi
 One screen at a time is in use: the one that you last touched or clicked. It has the keyboard,
 and new windows open there. Super+M goes to the next screen.
 
-There are three ways to move a window to another screen:
+There are four ways to move a window to another screen:
 
-- **By touch:** swipe in from the left edge for the overview. The monitor has a part of it, at
+- **With a gesture:** swipe left or right with four fingers to move the window to the next screen
+  and go there too. Both directions do the same, wherever the monitor is. On the touchscreen this
+  always takes the window on the tablet. On a touchpad it takes the window in use, so another
+  swipe brings it back.
+- **In the overview:** swipe in from the left edge, or down with three fingers. The monitor has a part of it, at
   the side where the monitor is, with its windows in it. Drag a window there, or drag one
   back. A tap on a window goes to it, and a tap beside them goes to the monitor.
-- **With the keyboard:** Super+Shift+M moves the window to the next screen and goes there too.
+- **With the keyboard:** Super+Shift+M does the same as swiping on a touchpad.
 - **With the mouse:** in the overview, drag a window to that same part, or across the edge of
   the screen.
 
-Two windows side by side move together in the overview, while Super+Shift+M takes only the one in
-use. Dialogs come along with their window. A [picture-in-picture](picture-in-picture.md) video
-that you touched last goes instead of a window with Super+Shift+M. It is not in the overview.
+Two windows side by side move together in the overview, while the swipe and Super+Shift+M take only
+the one in use. Dialogs come along with their window. A [picture-in-picture](picture-in-picture.md) video
+that you touched last goes instead of a window with the swipe and Super+Shift+M. It is not in the
+overview.
 
 When you unplug a monitor, its windows go to the end of the tablet's strip. They return when you
 plug it in again, for as long as tapwm runs. Monitors are told apart by the name that they
@@ -48,13 +53,14 @@ scale = 1.5           # leave it out to have it chosen to suit each monitor
 `position` decides where the mouse crosses over, and the side for the monitor in the overview.
 With more than one monitor, they go one after the other on that side.
 
-For gestures, there are the actions `next-monitor`, `move-to-monitor` and `mirror`:
+For gestures, there are the actions `next-monitor`, `move-to-monitor` and `mirror`. For example,
+this makes four fingers to the left go to the next screen without taking a window along:
 
 ```toml
 [[gesture]]
 fingers = 4
-swipe = "right"
-action = "move-to-monitor"
+swipe = "left"
+action = "next-monitor"
 ```
 
 ## What does not work yet

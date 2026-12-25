@@ -36,11 +36,20 @@ pub enum Edge {
     Bottom,
 }
 
+/// Fingers that move together or apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pinch {
+    In,
+    Out,
+}
+
 /// The movement that sets off a gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
     Tap,
     Swipe(Direction),
+    Pinch(Pinch),
 }
 
 impl Command {
@@ -345,6 +354,7 @@ struct File {
 struct RawGesture {
     fingers: usize,
     swipe: Option<Direction>,
+    pinch: Option<Pinch>,
     #[serde(default)]
     tap: bool,
     edge: Option<Edge>,
@@ -563,10 +573,14 @@ impl RawGesture {
         if !(1..=4).contains(&self.fingers) {
             return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
         }
-        let trigger = match (self.swipe, self.tap) {
-            (Some(direction), false) => Trigger::Swipe(direction),
-            (None, true) => Trigger::Tap,
-            _ => return Err("needs either a swipe direction or tap = true".into()),
+        let trigger = match (self.swipe, self.pinch, self.tap) {
+            (Some(direction), None, false) => Trigger::Swipe(direction),
+            (None, Some(_), false) if self.fingers < 2 => {
+                return Err("a pinch needs two fingers or more".into())
+            }
+            (None, Some(pinch), false) => Trigger::Pinch(pinch),
+            (None, None, true) => Trigger::Tap,
+            _ => return Err("needs one of a swipe direction, a pinch or tap = true".into()),
         };
         let place = match (self.edge, self.region) {
             (Some(_), Some(_)) => return Err("can have an edge or a region, not both".into()),
@@ -677,7 +691,7 @@ mod tests {
     fn defaults_apply_and_can_be_replaced_or_turned_off() {
         let down = Trigger::Swipe(Direction::Down);
         let middle = (500.0, 250.0);
-        assert_eq!(find("", 3, down, middle), Some(Command::CloseWindow));
+        assert_eq!(find("", 3, down, middle), Some(Command::Overview));
         let changed = "[[gesture]]\nfingers = 3\nswipe = 'down'\nrun = 'grim'";
         assert_eq!(
             find(changed, 3, down, middle),
@@ -685,6 +699,9 @@ mod tests {
         );
         let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
         assert_eq!(find(off, 3, down, middle), None);
+        let pinch = Trigger::Pinch(Pinch::In);
+        assert_eq!(find("", 4, pinch, middle), Some(Command::Overview));
+        assert_eq!(find("", 3, pinch, middle), None);
         assert_eq!(find(off, 4, Trigger::Tap, middle), Some(Command::Terminal));
     }
 
@@ -731,7 +748,15 @@ mod tests {
             ),
             (
                 "[[gesture]]\nfingers = 3\naction = 'quit'",
-                "swipe direction or tap",
+                "swipe direction, a pinch or tap",
+            ),
+            (
+                "[[gesture]]\nfingers = 1\npinch = 'in'\nedge = 'left'\naction = 'quit'",
+                "two fingers or more",
+            ),
+            (
+                "[[gesture]]\nfingers = 2\npinch = 'in'\naction = 'quit'",
+                "need an edge or a region",
             ),
             (
                 "[[gesture]]\nfingers = 3\ntap = true",
