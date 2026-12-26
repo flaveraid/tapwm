@@ -35,6 +35,11 @@ fingers, not on a tablet yet:
 Use the gesture where it does not come up. If you closed the keyboard while the cursor is in a text
 field, tapping a button that leaves the cursor there brings it back.
 
+## Caps Lock
+
+Caps Lock turns off when the keyboard is detached or folded back. It is not for the on-screen keyboard,
+which has a Shift key of its own to lock.
+
 ## With more than one keyboard
 
 Some tablets report a second keyboard that does not exist. So when one keyboard is
@@ -42,9 +47,6 @@ detached, tapwm ignores any others until you type a letter on them. If you use a
 external keyboard as well, press a letter on it to close the on-screen one.
 
 ## After waking up
-
-Caps Lock turns off when the keyboard is detached or folded back. It is not for the on-screen keyboard,
-which has a Shift key of its own to lock.
 
 After waking up, a keyboard cover often does not say whether it is folded back. So tapwm
 waits for what you do first: if you touch the screen, it takes the cover as folded back, and
