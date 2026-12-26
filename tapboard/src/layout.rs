@@ -1,8 +1,10 @@
 //! Which keys there are, what they do, and where they go.
 
+use crate::characters::Characters;
+
 /// Key codes from linux/input-event-codes.h with what they type on a US
 /// keyboard, without and with Shift.
-const CHARACTERS: [(u32, char, char); 47] = [
+pub const CHARACTERS: [(u32, char, char); 47] = [
     (2, '1', '!'),
     (3, '2', '@'),
     (4, '3', '#'),
@@ -84,6 +86,13 @@ const NAMED: [(&str, u32, &str); 27] = [
     ("delete", 111, "Del"),
 ];
 
+/// Whether a key of this name types a visible character.
+pub fn is_character(name: &str) -> bool {
+    let mut characters = name.chars();
+    let first = characters.next().filter(|_| characters.next().is_none());
+    first.is_some_and(|c| CHARACTERS.iter().any(|(_, a, b)| c == *a || c == *b))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
     Shift,
@@ -96,7 +105,7 @@ impl Modifier {
     pub const ALL: [Self; 4] = [Self::Shift, Self::Ctrl, Self::Alt, Self::Super];
 
     /// Its bit in the modifier mask of the keymap in `assets/us.xkb`.
-    pub fn mask(self) -> u32 {
+    pub const fn mask(self) -> u32 {
         match self {
             Self::Shift => 1 << 0,
             Self::Ctrl => 1 << 2,
@@ -212,7 +221,7 @@ impl Area {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
         (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
     }
 }
@@ -224,6 +233,8 @@ pub struct Key {
     pub action: Action,
     label: String,
     shift_label: String,
+    /// What else it types if it is held. The first is on the key.
+    pub more: Vec<char>,
     /// Position within the row and row number, from 0 to 1.
     share: Area,
     part: Part,
@@ -294,6 +305,7 @@ impl Key {
             action,
             label,
             shift_label,
+            more: Vec::new(),
             share: Area {
                 x: 0.0,
                 y: 0.0,
@@ -313,9 +325,13 @@ impl Key {
         }
     }
 
-    /// Whether it types a visible character.
+    /// Whether it types a character.
     pub fn is_character(&self) -> bool {
-        self.name == "space" || self.name.chars().count() == 1
+        self.is_space() || is_character(&self.name)
+    }
+
+    pub fn is_space(&self) -> bool {
+        self.name == "space"
     }
 
     /// Where it goes on a keyboard of this size.
@@ -343,6 +359,7 @@ pub struct Layouts {
     pub symbols: Layout,
     pub split_letters: Layout,
     pub split_symbols: Layout,
+    pub characters: Characters,
 }
 
 /// What it shows of them.
@@ -353,6 +370,15 @@ pub struct Page {
 }
 
 impl Layouts {
+    pub fn all_mut(&mut self) -> [&mut Layout; 4] {
+        [
+            &mut self.letters,
+            &mut self.symbols,
+            &mut self.split_letters,
+            &mut self.split_symbols,
+        ]
+    }
+
     pub fn get(&self, page: Page) -> &Layout {
         match (page.split, page.symbols) {
             (false, false) => &self.letters,

@@ -20,6 +20,8 @@ Files from older versions keep working: `true` is `"auto"`, `false` is `"never"`
 The default is [tapboard](../tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one. tapboard follows the desktop between dark and light. Its
 height, side margins and style are in [the settings app](settings-app.md), too, and so is when it shows.
+Hold a letter for accents and symbols, and slide on Space to move the text cursor. [Its own
+page](../tapboard/README.md#keys) has more on that, and on how to choose the characters.
 The key with two boxes [splits it](../tapboard/README.md#keys) into two halves for your thumbs.
 
 ### Which apps report their text fields

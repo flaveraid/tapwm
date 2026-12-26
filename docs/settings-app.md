@@ -32,7 +32,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Display | Rotation, scale, external monitors, showing touches |
 | Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |
 | Touchpad | Tapping, scrolling and speeds |
-| On-screen keyboard | Height, side margins, split keyboard, style, and when it shows |
+| On-screen keyboard | Height, side margins, split keyboard, holding keys, sliding on Space, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
 
 Most changes show at once. Those that wait for the next login say "Requires a new login".
@@ -103,7 +103,7 @@ page says so.
 ## What it cannot do
 
 - These are only in the files: commands for when the keyboard is attached or detached, X11 apps, the layouts of the on-screen
-  keyboard, single colors, and the length and curve of each animation.
+  keyboard and what its held keys offer, single colors, and the length and curve of each animation.
 - Wi-Fi, Bluetooth, sound and brightness are in [the panel](tap-shell.md#the-panel) or up to other
   programs. So are users, printers, the time zone and the like.
 - The field for commands knows only the letters of a US keyboard, and you cannot paste into it.

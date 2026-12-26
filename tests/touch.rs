@@ -2430,6 +2430,59 @@ fn tapboard_types_into_the_focused_window() {
 }
 
 #[test]
+fn holding_a_key_of_tapboard_offers_other_characters() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    assert_eq!(config.layouts.letters.find("q").unwrap().more, ['%']);
+    let [blue, green, red_part, _] = config.colors.active;
+    let lit = u32::from_be_bytes([0, red_part, green, blue]);
+    let (x, y) = key(&config, "q");
+    // The rows are 38 pixels high, and the character itself is in the middle.
+    let on_menu = |rig: &mut Rig| rig.color_at(x as i32 - 10, y as i32 - 38 - 10) == lit;
+    rig.settle();
+    assert!(!on_menu(&mut rig));
+    rig.down(0, x, y);
+    rig.until("the menu", on_menu);
+    assert_eq!(keys(&red), Vec::<String>::new());
+    rig.up(0);
+    rig.until("the character", |_| keys(&red) == ["1 +6", "1 -6"]);
+    rig.until("the menu to go", |rig| !on_menu(rig));
+
+    // Sliding down is the way out.
+    red.log.lock().unwrap().keys.clear();
+    rig.down(0, x, y);
+    rig.until("the menu", on_menu);
+    rig.motion(0, x, y + 80.0);
+    rig.until("nothing to be chosen", |rig| !on_menu(rig));
+    rig.up(0);
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the letter", |_| keys(&red) == ["0 +16", "0 -16"]);
+}
+
+#[test]
+fn sliding_on_space_of_tapboard_moves_the_cursor() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let (x, y) = key(&config, "space");
+    rig.down(0, x, y);
+    rig.motion(0, x - 20.0, y);
+    // Beyond the key as well.
+    rig.motion(0, x - 20.0 - 12.0 * 9.0, y - 30.0);
+    rig.up(0);
+    let left = ["0 +105", "0 -105"];
+    rig.until("the arrows", |_| keys(&red).len() == 20);
+    assert_eq!(keys(&red), left.repeat(10));
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("a space", |_| keys(&red)[20..] == ["0 +57", "0 -57"]);
+}
+
+#[test]
 fn caps_lock_of_the_physical_keyboard_is_not_for_tapboard() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -4171,16 +4224,14 @@ fn input_methods_get_what_is_typed_on_tapboard() {
     drop(green);
     rig.until("the text field", |rig| rig.pixels().contains(&BLUE));
 
-    // No key stays pressed when the input method goes away.
-    let (x, y) = place("b");
+    // No key stays pressed when the input method goes away. Letters would wait for the finger to lift.
+    let (x, y) = place("1");
     rig.down(0, x, y);
     rig.until("the press", |_| keys(&method).len() == 11);
     method.kill();
     rig.settle();
     rig.up(0);
-    rig.until("the release", |_| {
-        keys(&writer).ends_with(&["0 -48".into()])
-    });
+    rig.until("the release", |_| keys(&writer).ends_with(&["0 -2".into()]));
     tap(&mut rig, "a");
     rig.until("the typing", |_| keys(&writer).ends_with(&["0 -30".into()]));
 }
@@ -4191,9 +4242,9 @@ fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
     rig.until("the window", |rig| rig.all(RED));
     let config = start_tapboard(&mut rig);
-    let (x, y) = key(&config, "a");
+    let (x, y) = key(&config, "1");
     rig.down(0, x, y);
-    rig.until("the press", |_| keys(&writer) == ["0 +30"]);
+    rig.until("the press", |_| keys(&writer) == ["0 +2"]);
     let method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
     rig.settle();
     writer.run(|state, _| {
@@ -4205,7 +4256,7 @@ fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
     });
     rig.until("the text field", |rig| rig.pixels().contains(&BLUE));
     rig.up(0);
-    rig.until("the release", |_| keys(&writer) == ["0 +30", "0 -30"]);
+    rig.until("the release", |_| keys(&writer) == ["0 +2", "0 -2"]);
     rig.settle();
     assert_eq!(keys(&method), Vec::<String>::new());
 }

@@ -1,13 +1,17 @@
 //! The settings file.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
 
-use crate::layout::{Action, Layout, Layouts};
+use crate::{
+    characters::{capital, Characters},
+    layout::{is_character, Action, Layout, Layouts},
+};
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
@@ -51,6 +55,12 @@ pub struct Config {
     pub split_width: u32,
     /// Windows reach behind and between the halves.
     pub split_over_windows: bool,
+    /// Holding a key offers other characters.
+    pub hold_keys: bool,
+    /// For how long to hold it.
+    pub hold_delay: Duration,
+    /// Sliding on Space moves the cursor.
+    pub slide_on_space: bool,
     pub theme: Theme,
     /// The dark ones.
     pub colors: Colors,
@@ -66,6 +76,9 @@ struct File {
     split: Option<bool>,
     split_width: Option<u32>,
     split_over_windows: Option<bool>,
+    hold_keys: Option<bool>,
+    hold_delay: Option<u32>,
+    slide_on_space: Option<bool>,
     theme: Option<Theme>,
     #[serde(default)]
     colors: RawColors,
@@ -73,6 +86,9 @@ struct File {
     light_colors: RawColors,
     #[serde(default)]
     layout: RawLayout,
+    /// By key, with spaces between the characters.
+    #[serde(default)]
+    hold: BTreeMap<String, String>,
 }
 
 /// What a program such as matugen writes.
@@ -146,6 +162,13 @@ impl Config {
             }
             width => width.or(defaults.split_width),
         };
+        let hold_delay = match file.hold_delay {
+            Some(delay) if !(150..=2000).contains(&delay) => {
+                problems.push(format!("hold-delay must be from 150 to 2000, not {delay}"));
+                defaults.hold_delay
+            }
+            delay => delay.or(defaults.hold_delay),
+        };
         let mut all = |defaults: RawColors, user: RawColors| {
             let mut colors = Colors::default();
             colors.apply(defaults, &mut problems);
@@ -163,7 +186,7 @@ impl Config {
                 })
         };
         let (default, user) = (defaults.layout, file.layout);
-        let layouts = Layouts {
+        let mut layouts = Layouts {
             letters: layout(Layout::parse, default.letters, user.letters),
             symbols: layout(Layout::parse, default.symbols, user.symbols),
             split_letters: layout(
@@ -176,7 +199,11 @@ impl Config {
                 default.split_symbols,
                 user.split_symbols,
             ),
+            characters: Characters::new([]),
         };
+        let mut more = parse_hold(defaults.hold, &mut problems);
+        more.extend(parse_hold(file.hold, &mut problems));
+        add_more(&mut layouts, more, &mut problems);
         let switches = |layout: &Layout| layout.keys.iter().any(|k| k.action == Action::Symbols);
         for (letters, symbols) in [
             (&layouts.letters, &layouts.symbols),
@@ -194,6 +221,12 @@ impl Config {
             split_over_windows: file
                 .split_over_windows
                 .or(defaults.split_over_windows)
+                .unwrap_or_default(),
+            hold_keys: file.hold_keys.or(defaults.hold_keys).unwrap_or_default(),
+            hold_delay: Duration::from_millis(hold_delay.unwrap_or(400).into()),
+            slide_on_space: file
+                .slide_on_space
+                .or(defaults.slide_on_space)
                 .unwrap_or_default(),
             theme: file.theme.or(defaults.theme).unwrap_or_default(),
             colors,
@@ -241,6 +274,59 @@ impl Config {
         add(&color_path, config.apply_colors(&colors));
         (config, problems)
     }
+}
+
+type More = BTreeMap<String, Vec<char>>;
+
+/// What holding each key offers, without the entries that are wrong.
+fn parse_hold(raw: BTreeMap<String, String>, problems: &mut Vec<String>) -> More {
+    let mut more = More::new();
+    for (key, text) in raw {
+        if !is_character(&key) {
+            problems.push(format!("hold: {key:?} is not a character on a key"));
+            continue;
+        }
+        let single = |word: &str| {
+            let mut characters = word.chars();
+            let first = characters.next().filter(|c| !c.is_control());
+            first.filter(|_| characters.next().is_none())
+        };
+        match text.split_whitespace().map(single).collect() {
+            Some(characters) => {
+                more.insert(key, characters);
+            }
+            None => problems.push(format!(
+                "hold: {text:?} needs a space between all characters"
+            )),
+        }
+    }
+    more
+}
+
+/// Give the keys what they offer, and those characters a place in the keymap.
+fn add_more(layouts: &mut Layouts, mut more: More, problems: &mut Vec<String>) {
+    let both = |c: &char| [*c, capital(*c)];
+    let characters = Characters::new(more.values().flatten().flat_map(both));
+    let mut left_out = Vec::new();
+    for offered in more.values_mut() {
+        offered.retain(|c| {
+            let is_there = both(c).iter().all(|c| characters.stroke(*c).is_some());
+            if !is_there {
+                left_out.push(c.to_string());
+            }
+            is_there
+        });
+    }
+    if !left_out.is_empty() {
+        let left_out = left_out.join(" ");
+        problems.push(format!(
+            "hold: that is too much for one keyboard, so these are left out: {left_out}"
+        ));
+    }
+    for key in layouts.all_mut().into_iter().flat_map(|l| &mut l.keys) {
+        key.more = more.get(&key.name).cloned().unwrap_or_default();
+    }
+    layouts.characters = characters;
 }
 
 /// `part` is how much of `b` there is, from 0 to 1.
@@ -457,7 +543,40 @@ mod tests {
         let (config, problems) = Config::parse("side-margin = 1001");
         assert_eq!((config.side_margin, problems.len()), (30, 1));
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
+        let (config, problems) = Config::parse("hold-delay = 1");
+        assert_eq!((config.hold_delay.as_millis(), problems.len()), (400, 1));
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
+    }
+
+    #[test]
+    fn keys_can_offer_other_characters() {
+        let more = |config: &Config, name: &str| -> String {
+            let key = config.layouts.letters.find(name).unwrap();
+            key.more.iter().collect()
+        };
+        let defaults = Config::default();
+        assert!(more(&defaults, "e").contains('é'));
+        let (config, problems) = Config::parse("[hold]\na = ''\ns = 'ш $'\n'1' = '¹'");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(["a", "s", "1"].map(|k| more(&config, k)), ["", "ш$", "¹"]);
+        assert_eq!(more(&config, "e"), more(&defaults, "e"));
+        let characters = &config.layouts.characters;
+        assert!(['ш', 'Ш'].iter().all(|c| characters.stroke(*c).is_some()));
+
+        let many: Vec<_> = ('一'..='龥').take(200).map(String::from).collect();
+        for (wrong, about) in [
+            ("a = 'àá'", "space"),
+            ("enter = 'x'", "enter"),
+            (&format!("a = '{}'", many.join(" ")), "left out"),
+        ] {
+            let (config, problems) = Config::parse(&format!("[hold]\n{wrong}"));
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].contains(about), "{problems:?}");
+            // Whatever is offered can be typed.
+            let characters = &config.layouts.characters;
+            let mut offered = config.layouts.letters.keys.iter().flat_map(|k| &k.more);
+            assert!(offered.all(|c| characters.stroke(*c).is_some()));
+        }
     }
 
     #[test]

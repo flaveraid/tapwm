@@ -113,6 +113,7 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy)]
 pub enum Unit {
     Pixels,
+    Milliseconds,
     Times,
     Plain,
 }
@@ -121,6 +122,7 @@ impl Unit {
     pub fn write(self, value: f64) -> String {
         match self {
             Self::Pixels => format!("{value} px"),
+            Self::Milliseconds => format!("{value} ms"),
             Self::Times => format!("{value}×"),
             Self::Plain => format!("{value}"),
         }
@@ -235,7 +237,7 @@ const fn slider(from: f64, to: f64, step: f64, unit: Unit) -> Kind {
 
 use Fixed::{Number, Text, Unset};
 use Kind::{Choice, Switch};
-use Unit::{Pixels, Plain, Times};
+use Unit::{Milliseconds, Pixels, Plain, Times};
 use Which::{Keyboard, Shell, Tapwm};
 
 const TOUCH: (Page, &str) = (Page::Bar, "Touch");
@@ -317,6 +319,9 @@ pub static SETTINGS: &[Setting] = &[
     setting(KEYS, (Keyboard, "split"), ("Split keyboard", "Two halves at the screen edges. The split key also switches this."), Switch),
     setting(KEYS, (Keyboard, "split-width"), ("Split half width", "Width of the keys on each half."), slider(300.0, 600.0, 10.0, Pixels)),
     setting(KEYS, (Keyboard, "split-over-windows"), ("Split keyboard overlaps windows", "Off: windows shrink to make room."), Switch),
+    setting(KEYS, (Keyboard, "hold-keys"), ("Hold keys for more characters", "Accents and symbols. Off: letters repeat while they are held."), Switch),
+    setting(KEYS, (Keyboard, "hold-delay"), ("Hold time", ""), slider(200.0, 1000.0, 50.0, Milliseconds)),
+    setting(KEYS, (Keyboard, "slide-on-space"), ("Slide on Space to move the cursor", "Off: Space repeats while it is held."), Switch),
     setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),
