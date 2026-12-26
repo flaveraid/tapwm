@@ -28,7 +28,7 @@
     one version of tapwm to the next, and nothing else should use it.
 
     tapwm shows windows on a strip, in pages as wide as the screen. A page has
-    one window, or two side by side. After the last page there is an empty one
+    one window, or two side by side or one above the other. After the last page there is an empty one
     for the next window. Pages are numbered from 0, from the left.
   </description>
 
@@ -130,13 +130,14 @@
     </request>
 
     <event name="window">
-      <description summary="a window on the strip, from left to right">
+      <description summary="a window on the strip, from left to right and top to bottom">
         When anything about the strip changes, there is one such event for each
         window that is on it then, followed by strip.
       </description>
       <arg name="window" type="uint" summary="a number that stays the same"/>
       <arg name="page" type="uint"/>
       <arg name="width" type="int" summary="in logical pixels"/>
+      <arg name="height" type="int" summary="in logical pixels"/>
       <arg name="process" type="uint" summary="the process that it is from, or 0"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>

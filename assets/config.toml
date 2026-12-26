@@ -81,6 +81,10 @@ floating-apps = []
 # you can still drag the handle in the middle.
 separator-width = 2
 
+# While the screen is in portrait mode, split it vertically: two windows that share it are one
+# above the other. With false they are side by side, as in landscape mode.
+vertical-split-in-portrait = true
+
 # When two windows share the screen, a line at the top of one shows that it is the active
 # one, which gets what you type. This is how thick it is, in logical pixels. It has the color
 # of the handle between the windows. With 0 there is none.
@@ -150,7 +154,7 @@ enabled = true
 duration = 400
 curve = "spring"
 
-# Putting two windows side by side, and back.
+# Letting two windows share the screen, and back.
 [animations.split]
 enabled = true
 duration = 250
@@ -211,7 +215,7 @@ curve = "ease-in-out"
 #              "focus-left"    go to the window on the left
 #              "focus-right"   go to the window on the right
 #              "close-window"
-#              "split"         put the window next to its neighbour, or back on its own
+#              "split"         let the window share the screen with its neighbour, or stop that
 #              "float"         let the window float over the others, or stop that
 #              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back; with a pinch, in

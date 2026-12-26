@@ -750,17 +750,17 @@ impl View {
                 DragAct::Grab => self.bar.grab(),
                 DragAct::Move(distance) => self.bar.drag(distance),
                 DragAct::Fling(speed) => self.bar.fling(speed),
-                DragAct::Tap(x, _) => {
+                DragAct::Tap(x, y) => {
                     let look = self.look(config);
-                    self.tap_window(x, &look);
+                    self.tap_window((x, y), &look);
                     self.close();
                 }
             }
         }
     }
 
-    /// Go to the small window at `x`.
-    fn tap_window(&mut self, x: f64, look: &Look) {
+    /// Go to the small window at this place.
+    fn tap_window(&mut self, (x, y): (f64, f64), look: &Look) {
         let strip = &self.strip;
         let zoom = 1.0 - f64::from(map::ROOM_OPEN) / strip.height.max(1.0);
         let pitch = (strip.page_width * zoom.max(0.1)).max(1.0);
@@ -768,10 +768,15 @@ impl View {
         let page = at.round().clamp(0.0, strip.pages as f64);
         let windows: Vec<_> = strip.on_page(page as usize).collect();
         match windows[..] {
-            [left, right] => {
-                let split = f64::from(left.width) / f64::from(left.width + right.width).max(1.0);
-                let on_left = at - page + 0.5 < split;
-                let window = if on_left { left } else { right };
+            [first, second] => {
+                let part = |a: i32, b: i32| f64::from(a) / f64::from(a + b).max(1.0);
+                // Side by side, both have the whole height.
+                let is_first = if f64::from(first.height) < strip.height {
+                    y / (strip.height * zoom).max(1.0) < part(first.height, second.height)
+                } else {
+                    at - page + 0.5 < part(first.width, second.width)
+                };
+                let window = if is_first { first } else { second };
                 self.bar.go_to_window(window.id);
             }
             _ => self.bar.go_to_page(page as u32),

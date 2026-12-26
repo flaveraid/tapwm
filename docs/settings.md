@@ -9,6 +9,7 @@ Those of tapwm are in `~/.config/tapwm/config.toml`:
 - whether the screen turns along with the tablet
 - what [external monitors](monitors.md) show, and where they are
 - touchpad options, such as natural scrolling, tapping and speeds
+- whether a portrait screen is [split vertically](controls.md#two-windows-on-the-screen)
 - the width of the line between two windows, and of the one that marks the active window
 - apps whose windows always [float](floating-windows.md)
 - a dot below every finger, [to show touches](controls.md#show-touches) in a recording

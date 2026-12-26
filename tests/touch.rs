@@ -2169,6 +2169,107 @@ fn a_line_marks_the_active_one_of_two_windows() {
 }
 
 #[test]
+fn a_portrait_screen_is_split_vertically() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| red.size() == (299, HEIGHT));
+    let sizes = || (red.size(), green.size());
+    rig.app.tablet_turned("left-up");
+    rig.until("one above the other", |_| {
+        sizes() == ((HEIGHT, 299), (HEIGHT, 299))
+    });
+    rig.settle();
+    // From the top down, a little left of the middle. The line between them is above the one
+    // that marks the active window.
+    let column = rig.row_at(HEIGHT / 2 + 60);
+    assert!(column[..299].iter().all(|color| *color == RED));
+    assert!(column[303..].iter().all(|color| *color == GREEN));
+    let (line, mark) = (column[300], column[301]);
+    assert!(![RED, GREEN, mark].contains(&line) && ![RED, GREEN].contains(&mark));
+    // The handle lies on its side.
+    assert_eq!(rig.color_at(298, 200 - 30), mark);
+
+    // It is dragged down, from slightly off its centre.
+    rig.down(0, 170.0, 305.0);
+    for step in 1..=10 {
+        rig.motion(0, 170.0, 305.0 + 10.0 * f64::from(step));
+    }
+    rig.up(0);
+    rig.until("the new sizes", |_| {
+        sizes() == ((HEIGHT, 399), (HEIGHT, 199))
+    });
+    assert_eq!(red.events(), Vec::<String>::new(), "it saw the drag");
+    rig.settle();
+    rig.down(0, 100.0, 50.0);
+    rig.up(0);
+    rig.until("the tap", |_| red.events() == ["down 0 100 50", "up 0"]);
+    assert!(red.focused());
+    let before = green.events().len();
+    rig.down(0, 100.0, 451.0);
+    rig.up(0);
+    rig.until("the other tap", |_| {
+        green.events()[before..] == ["down 0 100 50", "up 0"]
+    });
+    assert!(green.focused());
+
+    // An on-screen keyboard leaves a part that is wide, but the screen is not.
+    rig.app.usable.size.h = 300;
+    rig.app.resize_windows();
+    assert!(rig.app.strip.is_stacked());
+
+    rig.app.tablet_turned("normal");
+    rig.until("side by side again", |_| {
+        sizes() == ((399, HEIGHT), (199, HEIGHT))
+    });
+}
+
+#[test]
+fn the_vertical_split_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.app.tablet_turned("left-up");
+    rig.until("one above the other", |_| red.size() == (HEIGHT, 299));
+    std::fs::write(&path, "vertical-split-in-portrait = false").unwrap();
+    rig.until("side by side", |_| red.size() == (199, WIDTH));
+}
+
+#[test]
+fn stacked_windows_slide_apart_without_a_hole() {
+    let mut rig = Rig::new(1);
+    rig.animate("[animations.split]\nduration = 400");
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.app.tablet_turned("left-up");
+    rig.until("the turned screen", |_| green.size() == (HEIGHT, WIDTH));
+    rig.settle();
+    for wanted in [299, WIDTH] {
+        rig.command(Command::Split);
+        let mut places = Vec::new();
+        rig.until("the new places", |rig| {
+            let column = rig.row_at(9);
+            let hole = column.iter().filter(|c| mix(**c)[2] > 25).count();
+            // One line between them and one that marks the active window.
+            assert!(hole <= 4, "{hole} pixels of wallpaper");
+            places.push(column.iter().filter(|c| **c == RED).count());
+            let sizes = (red.size().1, green.size().1) == (wanted, wanted);
+            sizes && !rig.app.is_moving()
+        });
+        let between = |red: &usize| (50..250).contains(red);
+        assert!(places.iter().filter(|p| between(p)).count() > 3);
+        assert_eq!(*places.last().unwrap(), if wanted == 299 { 299 } else { 0 });
+    }
+}
+
+#[test]
 fn separator_drag_ends_when_more_fingers_land() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -5824,6 +5925,31 @@ fn holding_the_bar_shows_previews() {
     });
     assert_eq!(red.events(), Vec::<String>::new());
     assert_eq!(green.events(), Vec::<String>::new());
+}
+
+#[test]
+fn a_tap_on_one_of_two_small_windows_in_a_stack_goes_there() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.app.tablet_turned("left-up");
+    rig.command(Command::Split);
+    rig.until("the split", |_| red.size().1 == green.size().1);
+    rig.settle();
+    for (wanted, y) in [(&red, 60.0), (&green, 300.0), (&red, 60.0)] {
+        rig.down(0, 200.0, f64::from(WIDTH) - 15.0);
+        rig.until("the small windows", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.8) && !rig.app.is_moving()
+        });
+        rig.up(0);
+        rig.wait(Duration::from_millis(300));
+        rig.tap((200.0, y));
+        rig.until("the window", |rig| {
+            wanted.focused() && rig.app.shrunk().is_none()
+        });
+        rig.settle();
+    }
 }
 
 #[test]

@@ -28,6 +28,7 @@ pub struct Window {
     pub id: u32,
     pub page: usize,
     pub width: i32,
+    pub height: i32,
     /// Which one it is from.
     pub process: Option<u32>,
     pub app_id: String,
@@ -264,11 +265,13 @@ struct Shares {
 /// The part of its page that a window gets, in pieces.
 fn half(strip: &Strip, window: usize) -> f64 {
     let this = &strip.windows[window];
-    let all: i32 = strip.on_page(this.page).map(|w| w.width).sum();
-    if strip.count(this.page) < 2.0 || all <= 0 {
+    // They have the same width or the same height.
+    let size = |window: &Window| f64::from(window.width) * f64::from(window.height);
+    let all: f64 = strip.on_page(this.page).map(size).sum();
+    if strip.count(this.page) < 2.0 || all <= 0.0 {
         return 1.0;
     }
-    2.0 * (f64::from(this.width) / f64::from(all)).clamp(SHARES.0, SHARES.1)
+    2.0 * (size(this) / all).clamp(SHARES.0, SHARES.1)
 }
 
 /// The window that counts on a page.
@@ -421,6 +424,7 @@ pub mod tests {
             id: index as u32 + 1,
             page: *page,
             width: 600,
+            height: 868,
             ..Window::default()
         });
         Strip {

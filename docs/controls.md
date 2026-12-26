@@ -36,6 +36,24 @@ swipe = "down"
 action = "close-window"
 ```
 
+## Two windows on the screen
+
+Swipe up with three fingers to split the screen between a window and its neighbour, and again to undo
+it. Drag the handle between them to resize them.
+
+In landscape mode, they are side by side. In portrait mode, the split is vertical: one is above the
+other. They change over when the screen turns, and keep their shares of it. To have them side by side
+in portrait mode too, turn off "Vertical split in portrait mode" in
+[the settings app](settings-app.md), or put this in the [settings](settings.md), above the first
+line in square brackets:
+
+```toml
+vertical-split-in-portrait = false
+```
+
+The same goes for an [external monitor](monitors.md) in portrait mode. This is new, and has not been tried on
+a tablet yet.
+
 ## On a keyboard
 
 | Shortcut | Action |
@@ -45,7 +63,7 @@ action = "close-window"
 | Super+Return | Open a terminal |
 | Super+D | Open the launcher, or the [search](tap-shell.md#apps-and-search) of tap-shell if you set that |
 | Super+C | Show or hide the [panel](tap-shell.md#the-panel) of tap-shell |
-| Super+S | Put two windows side by side, or undo it |
+| Super+S | [Split the screen](#two-windows-on-the-screen) between two windows, or undo it |
 | Super+F | Let the window float, or put it on the strip |
 | Super+V | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |
 | Super+K | Show or hide the on-screen keyboard |
@@ -88,7 +106,7 @@ arrow keys choose a window, and Return or Escape goes to it.
 
 To rearrange windows, hold one for a moment until it gets a little larger, or pull it down. Then drag
 it to its new place, and the others make room. At the left or right side, the strip moves along. Two
-windows side by side
+windows that share the screen
 move together, and dialogs come along with their window. All of this works with the mouse too.
 
 An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.

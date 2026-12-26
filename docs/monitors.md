@@ -24,7 +24,7 @@ There are four ways to move a window to another screen:
 - **With the mouse:** in the overview, hold a window and drag it to that same part, or across the edge of
   the screen.
 
-Two windows side by side move together in the overview, while the swipe and Super+Shift+M take only
+Two windows that share the screen move together in the overview, while the swipe and Super+Shift+M take only
 the one in use. Dialogs come along with their window. A [picture-in-picture](picture-in-picture.md) video
 that you touched last goes instead of a window with the swipe and Super+Shift+M. It is not in the
 overview.

@@ -247,6 +247,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
     setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
     setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)),
+    setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch),
     setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)),
     setting(SPLIT, (Tapwm, "active-line-width"), ("Active window line width", "Line at the top edge of the active window. 0 px hides it."), slider(0.0, 10.0, 1.0, Pixels)),
     setting(OVERVIEW, (Tapwm, "overview.icons"), ("App icons", ""), Switch),
