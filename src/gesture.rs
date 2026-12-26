@@ -475,7 +475,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         self.phase = Phase::Previewing { origin: dx };
         let count = self.fingers.len() as f64;
         let sum: f64 = self.fingers.values().map(|finger| finger.pos.0).sum();
-        Action::PreviewsBegin((count > 0.0).then(|| sum / count))
+        Action::PreviewsBegin((count > 0.0).then_some(sum / count))
     }
 
     /// Whether the app is not getting the current touches.
