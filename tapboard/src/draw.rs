@@ -1,6 +1,6 @@
 //! Draws the keyboard into memory. Shapes, sizes and symbols are like those of tap-shell.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, ops::Range, time::Duration};
 
 use tapdraw::{tiny_skia::Pixmap, Font, Library, Painter};
 
@@ -395,15 +395,32 @@ impl Canvas {
         };
         for y in 0..r.height {
             let down = inset(y, r.height);
-            for x in 0..r.width {
-                let across = inset(x, r.width);
-                let cover = if down == 0.0 || across == 0.0 {
-                    1.0
-                } else {
-                    (radius - across.hypot(down) + 0.5).clamp(0.0, 1.0)
-                };
+            // How far a circle with the center of the corner is from the side in this row.
+            let gap = |of: f64| match down {
+                0.0 => 0.0,
+                _ => radius - (of * of - down * down).max(0.0).sqrt(),
+            };
+            // Only pixels on the curve are covered in part, so only those need a closer look.
+            let start = (gap(radius + 0.5) - 1.0).max(0.0) as i32;
+            let end = (gap((radius - 0.5).max(0.0)).ceil() as i32).min(r.width / 2);
+            self.fill_row(r.y + y, r.x + end..r.x + r.width - end, color);
+            for x in (start..end).chain(r.width - end..r.width - start) {
+                let distance = inset(x, r.width).hypot(down);
+                let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
                 self.blend(r.x + x, r.y + y, color, cover as f32);
             }
+        }
+    }
+
+    fn fill_row(&mut self, y: i32, columns: Range<i32>, color: Color) {
+        let (width, height) = self.physical_size();
+        if !(0..height as i32).contains(&y) {
+            return;
+        }
+        let row = y as usize * width as usize;
+        let at = |x: i32| (row + x.clamp(0, width as i32) as usize) * 4;
+        for pixel in self.pixels[at(columns.start)..at(columns.end)].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color);
         }
     }
 
