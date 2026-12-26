@@ -41,7 +41,8 @@ pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// Layers drawn below the windows, topmost first.
 pub const BELOW: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
-/// The list of apps of tap-shell on the empty page.
+/// Home of tap-shell, which is on the empty page. It is placed as if that page filled the screen,
+/// and moves along with the strip here. If the shell moved it, it would trail behind the windows.
 pub const LIST_OF_APPS: &str = "tap-shell-new";
 
 /// Marks a surface that was a layer surface and is no longer.
@@ -142,10 +143,18 @@ delegate_layer_shell!(App);
 impl App {
     /// Layer surfaces of this screen on the given layers with their positions, in the order
     /// given and newest first within a layer.
-    pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<i32, Logical>)> {
-        self.output
-            .as_ref()
-            .map_or(Vec::new(), |output| layers_of(output, wanted))
+    pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<f64, Logical>)> {
+        let Some(output) = &self.output else {
+            return Vec::new();
+        };
+        let placed = |(layer, origin): (LayerSurface, Point<i32, Logical>)| {
+            let mut origin = origin.to_f64();
+            if layer.namespace() == LIST_OF_APPS {
+                origin += self.empty_page_offset();
+            }
+            (layer, origin)
+        };
+        layers_of(output, wanted).into_iter().map(placed).collect()
     }
 
     /// The same for all screens, without their positions. This screen comes first.
@@ -164,9 +173,8 @@ impl App {
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         self.layers(wanted).into_iter().find_map(|(layer, origin)| {
-            let (surface, offset) =
-                layer.surface_under(point - origin.to_f64(), WindowSurfaceType::ALL)?;
-            Some((surface, (origin + offset).to_f64()))
+            let (surface, offset) = layer.surface_under(point - origin, WindowSurfaceType::ALL)?;
+            Some((surface, origin + offset.to_f64()))
         })
     }
 

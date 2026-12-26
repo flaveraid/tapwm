@@ -316,9 +316,10 @@ The colors can [follow the wallpaper](colors.md). Icons are painted in the same 
 With three windows on a pretend screen as large as that of a Surface, and everything turned on, the program
 used about 9 MB, and 13 MB with the panel open. Home with 80 apps took 41 MB while its list was moving, and 14 MB
 a few seconds later. The pictures that it shares with tapwm come on top: 1 MB each for the bar, 6 MB with
-previews, 9 MB for the search, and 19 MB for Home, which fills the screen. There are at most three at a time, and
-they are gone when these close. The icons of the apps stay, so that the list is whole at once the next time. That
-is part of the 14 MB.
+previews, 9 MB for the search, and about 30 MB for Home, which fills the screen and has its lists on
+surfaces of their own. While something changes, there can be up to three of each. Those of Home are
+there from the last window on, so that it is ready for a swipe, and gone further to the left. The icons
+of the apps stay, so that the list is whole at once the next time. That is part of the 14 MB.
 
 While nothing happens it does not run at all, except once a minute while a clock shows. None of this has been
 measured on a tablet.

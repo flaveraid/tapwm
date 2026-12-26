@@ -170,8 +170,8 @@ impl App {
                 if hiding && is_keyboard {
                     lingering.push(surface);
                 } else if has_content(surface.wl_surface()) {
-                    let size = surface.bbox().size;
-                    let place = Rectangle::new(corner, size).to_f64();
+                    let size = surface.bbox().size.to_f64();
+                    let place = Rectangle::new(corner, size);
                     found.push((surface, layer, place, is_keyboard));
                 }
             }

@@ -25,8 +25,10 @@ struct Buffer {
     file: File,
     buffer: WlBuffer,
     size: (u32, u32),
-    /// The compositor may still be reading it.
-    busy: bool,
+    /// How often the compositor has it. It may still be reading then.
+    busy: usize,
+    /// It has the newest picture.
+    is_last: bool,
     /// What changed since it was last written.
     stale: Option<Rows>,
 }
@@ -59,7 +61,7 @@ impl Buffers {
     pub fn released(&mut self, buffer: &WlBuffer) {
         for known in &mut self.0 {
             if known.buffer == *buffer {
-                known.busy = false;
+                known.busy = known.busy.saturating_sub(1);
             }
         }
     }
@@ -77,13 +79,13 @@ impl Buffers {
     {
         // Those of an old size are no use once they are free.
         self.0.retain(|buffer| {
-            let keep = buffer.busy || buffer.size == size;
+            let keep = buffer.busy > 0 || buffer.size == size;
             if !keep {
                 buffer.buffer.destroy();
             }
             keep
         });
-        let is_free = |b: &Buffer| !b.busy && b.size == size;
+        let is_free = |b: &Buffer| b.busy == 0 && b.size == size;
         if let Some(index) = self.0.iter().position(is_free) {
             return Ok(Some(index));
         }
@@ -96,7 +98,8 @@ impl Buffers {
             file,
             buffer,
             size,
-            busy: false,
+            busy: 0,
+            is_last: false,
             stale: Some(Rows {
                 start: 0,
                 end: size.1,
@@ -113,8 +116,21 @@ impl Buffers {
         canvas: &Canvas,
         changed: Rows,
     ) -> Result<WlBuffer, Box<dyn Error>> {
+        self.prepare(index, canvas, changed)?;
+        self.0[index].busy += 1;
+        Ok(self.0[index].buffer.clone())
+    }
+
+    /// The same for one that goes to the compositor later, with `last`.
+    pub fn prepare(
+        &mut self,
+        index: usize,
+        canvas: &Canvas,
+        changed: Rows,
+    ) -> Result<(), Box<dyn Error>> {
         let size = self.0[index].size;
         for buffer in &mut self.0 {
+            buffer.is_last = false;
             buffer.stale = Some(if buffer.size == size {
                 buffer.stale.map_or(changed, |stale| stale.and(changed))
             } else {
@@ -132,8 +148,26 @@ impl Buffers {
             let pixels = &canvas.pixels()[start..end];
             buffer.file.write_all_at(pixels, start as u64)?;
         }
-        buffer.busy = true;
-        Ok(buffer.buffer.clone())
+        buffer.is_last = true;
+        Ok(())
+    }
+
+    /// The one with the newest picture, which has to go to the compositor then.
+    pub fn last(&mut self) -> Option<WlBuffer> {
+        let last = self.0.iter_mut().find(|buffer| buffer.is_last)?;
+        last.busy += 1;
+        Some(last.buffer.clone())
+    }
+
+    /// Free the memory of all others that the compositor does not need.
+    pub fn keep_last(&mut self) {
+        self.0.retain(|buffer| {
+            let keep = buffer.busy > 0 || buffer.is_last;
+            if !keep {
+                buffer.buffer.destroy();
+            }
+            keep
+        });
     }
 
     pub fn destroy(&self) {

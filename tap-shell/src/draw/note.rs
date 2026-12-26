@@ -1,5 +1,7 @@
 //! Draws notifications, in a bubble and in the control panel.
 
+use std::rc::Rc;
+
 use tapdraw::{
     tiny_skia::{PathBuilder, Pixmap},
     Font,
@@ -79,7 +81,7 @@ impl Labels {
     }
 
     /// The picture that an app sent, or its icon.
-    fn note_icon(&mut self, note: &Note, size: f64, scale: u32) -> Option<Pixmap> {
+    fn note_icon(&mut self, note: &Note, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
         // Photos and the like keep their colors.
         let is_photo = note.icon.picture.is_some() || note.icon.name.starts_with('/');
         let icons = self.icons;

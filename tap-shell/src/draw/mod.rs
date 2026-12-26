@@ -1,6 +1,10 @@
 //! Draws the bar into memory.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use tapdraw::{
     tidy,
@@ -26,6 +30,7 @@ mod note;
 mod panel;
 mod radios;
 
+pub use finder::PATIENCE;
 pub use lock::{Field, FIELD, LOCK_CLOCK};
 pub use note::BubbleText;
 
@@ -141,7 +146,7 @@ pub struct Scene<'a> {
 /// A name as a picture.
 #[derive(Clone)]
 struct Label {
-    picture: Pixmap,
+    picture: Rc<Pixmap>,
     /// In logical pixels.
     width: f64,
 }
@@ -171,16 +176,16 @@ pub struct Labels {
     texts: HashMap<(LabelKey, Style), Option<Label>>,
     /// The part of it that fits into a room.
     fitting: HashMap<(String, Style, i32), Option<String>>,
-    symbols: HashMap<(&'static str, u32, Color), Option<Pixmap>>,
+    symbols: HashMap<(&'static str, u32, Color), Option<Rc<Pixmap>>>,
     /// Icons from the tray, by size.
-    others: HashMap<(Icon, u32), Option<Pixmap>>,
+    others: HashMap<(Icon, u32), Option<Rc<Pixmap>>>,
     /// Longest names that fit, by name and room.
     cut: HashMap<(String, i32), Option<String>>,
     /// The icons in the list of apps, by app and size. These stay, so that the list is whole at
     /// once when it shows again.
-    listed: HashMap<(String, u32), Option<Pixmap>>,
+    listed: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     /// By app, size and whether it is the active one.
-    pictures: HashMap<(String, u32, bool), Option<Pixmap>>,
+    pictures: HashMap<(String, u32, bool), Option<Rc<Pixmap>>>,
 }
 
 /// The canvas has red and blue the other way around, as screens want it.
@@ -316,19 +321,19 @@ impl Labels {
         size: f64,
         color: Color,
         scale: u32,
-    ) -> Option<Pixmap> {
+    ) -> Option<Rc<Pixmap>> {
         let size = (size * f64::from(scale)).round() as u32;
         let new = || {
             let mut symbol = tapdraw::symbol(path, size, color);
             symbol.iter_mut().for_each(swap);
-            symbol
+            symbol.map(Rc::new)
         };
         let known = self.symbols.entry((path, size, color));
         known.or_insert_with(new).clone()
     }
 
     /// The icon of an app in the tray.
-    fn tray_icon(&mut self, item: &Item, size: f64, scale: u32) -> Option<Pixmap> {
+    fn tray_icon(&mut self, item: &Item, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
         let owner = &item.owner;
         let names = [owner.sandbox.as_deref(), owner.program.as_deref()];
         let app = names.into_iter().flatten().next().unwrap_or(&owner.id);
@@ -336,7 +341,7 @@ impl Labels {
             .or_else(|| self.icon(app, size, scale, false))
     }
 
-    fn loose_icon(&mut self, icon: &Icon, size: f64, scale: u32) -> Option<Pixmap> {
+    fn loose_icon(&mut self, icon: &Icon, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
         let size = (size * f64::from(scale)).round() as u32;
         let key = (icon.clone(), size);
         if let Some(known) = self.others.get(&key) {
@@ -359,6 +364,7 @@ impl Labels {
             }
             swap(painted);
         }
+        let painted = painted.map(Rc::new);
         self.others.insert(key, painted.clone());
         painted
     }
@@ -525,7 +531,7 @@ impl Labels {
         text.draw(&mut picture.as_mut(), 1.0, line, factor);
         swap(&mut picture);
         Some(Label {
-            picture,
+            picture: Rc::new(picture),
             width: text.width,
         })
     }
@@ -629,14 +635,35 @@ impl Labels {
     }
 
     /// An icon for the list of apps.
-    fn listed_icon(&mut self, app_id: &str, size: f64, scale: u32) -> Option<Pixmap> {
+    fn listed_icon(&mut self, app_id: &str, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
         let key = (app_id.to_string(), (size * f64::from(scale)).round() as u32);
         if let Some(icon) = self.listed.get(&key) {
             return icon.clone();
         }
-        let icon = self.paint_icon(app_id, key.1, false);
+        let icon = self.paint_icon(app_id, key.1, false).map(Rc::new);
         self.listed.insert(key, icon.clone());
         icon
+    }
+
+    /// Have the icons of these apps ready, for as long as `patience` lasts. Returns whether all
+    /// are there.
+    pub fn prepare_listed(
+        &mut self,
+        apps: &[App],
+        size: f64,
+        scale: u32,
+        patience: Duration,
+    ) -> bool {
+        let started = Instant::now();
+        for app in apps {
+            if !self.has_listed_icon(&app.id, size, scale) {
+                if started.elapsed() >= patience {
+                    return false;
+                }
+                self.listed_icon(&app.id, size, scale);
+            }
+        }
+        true
     }
 
     pub fn forget_listed(&mut self) {
@@ -652,13 +679,13 @@ impl Labels {
             .retain(|(app, of), _| sizes.contains(of) && apps.contains(app.as_str()));
     }
 
-    fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Pixmap> {
+    fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Rc<Pixmap>> {
         let size = (size * f64::from(scale)).round() as u32;
         let key = (app_id.to_string(), size, active);
         if let Some(icon) = self.pictures.get(&key) {
             return icon.clone();
         }
-        let icon = self.paint_icon(app_id, size, active);
+        let icon = self.paint_icon(app_id, size, active).map(Rc::new);
         self.pictures.insert(key, icon.clone());
         icon
     }
@@ -757,6 +784,16 @@ impl Canvas {
         let row = self.pixels.width() as usize * 4;
         let (start, end) = (rows.start as usize * row, rows.end as usize * row);
         self.pixels.data_mut()[start..end].fill(0);
+    }
+
+    /// Make all of it empty, and return which rows that is.
+    pub fn start_over(&mut self) -> Rows {
+        let all = Rows {
+            start: 0,
+            end: self.pixels.height(),
+        };
+        self.clear(all);
+        all
     }
 
     /// Draw everything anew. Returns what changed.

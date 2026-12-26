@@ -1,7 +1,7 @@
 //! Where everything goes on Home. All lengths are in logical pixels.
 
 use super::{category::Category, pins::Pin, Home, Popup, Thing};
-use crate::map::Rect;
+use crate::{bands::Row, map::Rect};
 
 /// It is no wider than this, although fingers can use more for the fan.
 const WIDEST: f64 = 1080.0;
@@ -78,6 +78,23 @@ pub struct Places {
     pub popup_things: Vec<(Thing, Rect)>,
 }
 
+/// What is in one of the lists.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum What {
+    Title(Title),
+    Thing(Thing),
+}
+
+/// All of the pins and apps, from where they begin.
+#[derive(Default)]
+struct Main {
+    titles: Vec<(Title, Rect)>,
+    things: Vec<(Thing, Rect)>,
+    pinned_end: f64,
+    apps_top: f64,
+    height: f64,
+}
+
 /// Puts things in rows from the left to the right, where some are twice as wide.
 struct Grid {
     left: f64,
@@ -139,7 +156,7 @@ impl Home {
             clock: if is_low {
                 0.0
             } else {
-                (height * 0.09).clamp(40.0, 84.0) + 34.0
+                (height * 0.09).round().clamp(40.0, 84.0) + 34.0
             },
             side,
         }
@@ -149,7 +166,8 @@ impl Home {
         let sizes = self.sizes();
         let (width, height) = self.size();
         let whole = (width - 2.0 * sizes.side).min(WIDEST);
-        let left = (width - whole) / 2.0;
+        // Lists begin at whole pixels, because they are surfaces of their own.
+        let left = ((width - whole) / 2.0).round();
         let wide = whole - sizes.recents - GAP;
         let right = left + wide + GAP;
         let clock = (sizes.clock > 0.0).then_some(Rect {
@@ -205,28 +223,26 @@ impl Home {
         places
     }
 
-    fn place_main(&self, places: &mut Places, sizes: Sizes) {
-        let main = places.main;
-        let start = main.y - self.scroll;
+    /// The pins and apps, for a list of this width.
+    fn main_list(&self, width: f64, sizes: Sizes) -> Main {
+        let mut main = Main::default();
         let title = |y: f64, h: f64| Rect {
-            x: main.x + PAD,
+            x: PAD,
             y,
-            w: main.w - 2.0 * PAD,
+            w: width - 2.0 * PAD,
             h,
         };
         let mut things = Vec::new();
         let grid = |top: f64| Grid {
-            left: main.x + PAD,
+            left: PAD,
             top,
-            width: main.w - 2.0 * PAD,
+            width: width - 2.0 * PAD,
             columns: sizes.columns,
             cell: sizes.cell,
             next: 0,
         };
-        places
-            .titles
-            .push((Title::Pinned, title(start + PAD, TITLE)));
-        let mut pins = grid(start + PAD + TITLE);
+        main.titles.push((Title::Pinned, title(PAD, TITLE)));
+        let mut pins = grid(PAD + TITLE);
         for (index, pin) in self.pins.iter().enumerate() {
             // Apps that are not installed at the moment keep their place.
             if self.shows(pin) {
@@ -235,14 +251,14 @@ impl Home {
             }
         }
         if things.is_empty() {
-            places.titles.push((Title::Hint, title(pins.top, HINT)));
+            main.titles.push((Title::Hint, title(pins.top, HINT)));
             pins.top += HINT;
         }
-        places.pinned_end = pins.end();
-        let mut y = places.pinned_end + BREAK;
-        places.apps_top = y - start;
+        main.pinned_end = pins.end();
+        let mut y = main.pinned_end + BREAK;
+        main.apps_top = y;
         let mut section = |what: Title, apps: &[usize]| {
-            places.titles.push((what, title(y, SECTION)));
+            main.titles.push((what, title(y, SECTION)));
             if let Title::Category(category) = what {
                 let row = title(y, SECTION);
                 let button = Rect {
@@ -266,22 +282,72 @@ impl Home {
             let all: Vec<usize> = (0..self.apps.len()).collect();
             section(Title::AllApps, &all);
         }
-        places.main_height = y - start + PAD - BREAK;
+        main.height = y + PAD - BREAK;
+        main.things = things;
+        main
+    }
+
+    fn place_main(&self, places: &mut Places, sizes: Sizes) {
+        let main = places.main;
+        let start = main.y - self.scroll;
+        let list = self.main_list(main.w, sizes);
+        places.pinned_end = start + list.pinned_end;
+        places.apps_top = list.apps_top;
+        places.main_height = list.height;
+        let placed = |place: Rect| Rect {
+            x: main.x + place.x,
+            y: start + place.y,
+            ..place
+        };
         let shows = |place: &Rect| place.y + place.h > main.y && place.y < main.y + main.h;
-        places.titles.retain(|(_, place)| shows(place));
-        things.retain(|(_, place)| shows(place));
-        places.things = things;
+        let titles = list
+            .titles
+            .into_iter()
+            .map(|(it, place)| (it, placed(place)));
+        places.titles = titles.filter(|(_, place)| shows(place)).collect();
+        let things = list
+            .things
+            .into_iter()
+            .map(|(it, place)| (it, placed(place)));
+        places.things = things.filter(|(_, place)| shows(place)).collect();
+    }
+
+    /// Everything on the large list, and on Recents.
+    pub fn rows(&self, places: &Places) -> [Vec<Row<What>>; 2] {
+        let row = |(what, place)| Row {
+            what,
+            place,
+            is_lit: matches!(what, What::Thing(thing) if self.is_lit(thing)),
+        };
+        let main = self.main_list(places.main.w, self.sizes());
+        let titles = main
+            .titles
+            .into_iter()
+            .map(|(it, at)| (What::Title(it), at));
+        let things = main
+            .things
+            .into_iter()
+            .map(|(it, at)| (What::Thing(it), at));
+        let width = places.recents_list.w;
+        let recents = (0..self.recents.len()).map(|index| {
+            let what = What::Thing(Thing::Recent(index));
+            (what, recents_row(width, index))
+        });
+        [
+            titles.chain(things).map(row).collect(),
+            recents.map(row).collect(),
+        ]
     }
 
     fn place_recents(&self, places: &mut Places) {
         let list = places.recents_list;
-        let is_narrow = list.w < 100.0;
-        let side = if is_narrow { 6.0 } else { PAD };
-        let row = |index: usize| Rect {
-            x: list.x + side,
-            y: list.y - self.recents_scroll + index as f64 * ROW,
-            w: list.w - 2.0 * side,
-            h: ROW,
+        let row = |index: usize| {
+            let row = recents_row(list.w, index);
+            Rect {
+                x: list.x + row.x,
+                y: list.y - self.recents_scroll + row.y,
+                ..row
+            }
         };
         let rows = (0..self.recents.len()).map(|index| (Thing::Recent(index), row(index)));
         let shows = |place: &Rect| place.y + place.h > list.y && place.y < list.y + list.h;
@@ -349,5 +415,16 @@ impl Home {
                 things.extend((0..count).map(|index| (Thing::Member(index), grid.place(1))));
             }
         }
+    }
+}
+
+/// A row of Recents, from where the list begins.
+fn recents_row(width: f64, index: usize) -> Rect {
+    let side = if width < 100.0 { 6.0 } else { PAD };
+    Rect {
+        x: side,
+        y: index as f64 * ROW,
+        w: width - 2.0 * side,
+        h: ROW,
     }
 }

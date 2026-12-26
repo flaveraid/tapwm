@@ -63,6 +63,11 @@ draws itself, follows the fingers on it and says where the strip should be. tapw
 shrinks windows, so that they never wait for another program, and draws the previews in holes that the
 bar leaves for them. If the bar crashes, tapwm puts all windows back.
 
+Home belongs to tap-shell as well, but tapwm moves it along with the windows. It is there from the last
+window on, so that it does not have to be painted during the swipe that leads to it. Lists are cut into
+bands, each with a surface of its own. tapwm shows these in another place when a list scrolls, and
+tap-shell only paints the ones that come next.
+
 | File in `tap-shell/src/` | What it does |
 |---|---|
 | `map.rs` | Where each piece of the bar goes |
@@ -75,6 +80,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages, `choices.rs` for choosing monitors, audio outputs and SIM cards, airplane mode and the power menu, `mod.rs` moves it |
 | `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
+| `bands.rs` | Lists that scroll without being painted anew |
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |

@@ -241,6 +241,19 @@ impl App {
         })
     }
 
+    /// How far the empty page is from where it fills the screen.
+    pub fn empty_page_offset(&self) -> Point<f64, Logical> {
+        let page = self.strip.empty_page();
+        match self.shrunk() {
+            Some(shrunk) => {
+                let lift = shrunk.area.size.h * (1.0 - shrunk.zoom);
+                let away = (page as f64 - shrunk.position) * shrunk.pitch();
+                (away, -lift).into()
+            }
+            None => (self.strip.offset(page), 0.0).into(),
+        }
+    }
+
     /// Whether a finger that lands here is for the bar.
     pub fn is_on_bar(&self, pos: Point<f64, Logical>) -> bool {
         let Some(link) = &self.bar.link else {

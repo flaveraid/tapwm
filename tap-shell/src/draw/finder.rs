@@ -8,6 +8,7 @@ use super::{
     add_rounded, ink, mix, panel::behind, Canvas, Labels, Rows, Style, BETWEEN, HIGHLIGHT,
 };
 use crate::{
+    bands::Row,
     config::Color,
     finder::{Finder, Found, Places, Thing},
     map::Rect,
@@ -19,47 +20,46 @@ const CARD_CORNER: f64 = 30.0;
 /// How much of the color of the active window the first match has.
 const CHOSEN: f64 = 0.32;
 /// Icons take a while to read, so the rest of them comes with the next frames.
-pub(super) const PATIENCE: Duration = Duration::from_millis(5);
+pub const PATIENCE: Duration = Duration::from_millis(5);
 /// For a window among the apps.
 const FRAME: &str = "M4 6h16v12H4zM4 10h16";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
 
 impl Canvas {
-    /// Draw it on the whole canvas. Returns whether that is all there is to draw.
-    pub fn finder(
+    /// Draw found things on a canvas that begins `top` down their list. `patience` is how long
+    /// new icons may take. Returns whether that was enough.
+    pub fn found_rows(
         &mut self,
         labels: &mut Labels,
         finder: &Finder,
-        places: &Places,
-    ) -> (Rows, bool) {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
+        (rows, top): (&[Row<Found>], f64),
+        patience: &mut Option<Duration>,
+    ) -> bool {
+        let colors = labels.colors;
+        for row in rows {
+            let place = Rect {
+                y: row.place.y - top,
+                ..row.place
+            };
+            let color = if row.is_lit {
+                mix(colors.piece, colors.active, CHOSEN)
+            } else {
+                colors.piece
+            };
+            self.block(place, [place.h * 0.28; 4], color);
+            self.found(labels, finder, row.what, place, patience);
+        }
+        patience.is_some()
+    }
+
+    /// Draw it on the whole canvas, without what is on the list.
+    pub fn finder(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) -> Rows {
+        let all = self.start_over();
         let colors = labels.colors;
         let card = finder.is_over.then(|| behind(labels));
         if let Some(color) = card {
             self.block(places.list, [0.0; 4], color);
         }
-        let mut patience = Some(PATIENCE);
-        for (found, place) in &places.found {
-            let color = if finder.is_lit(*found) {
-                mix(colors.piece, colors.active, CHOSEN)
-            } else {
-                colors.piece
-            };
-            self.block(*place, [place.h * 0.28; 4], color);
-            self.found(labels, finder, *found, *place, &mut patience);
-        }
-        // Cut off what sticks out of the list.
-        let row = |y: f64| ((y * f64::from(self.scale)).round().max(0.0) as u32).min(all.end);
-        let (top, end) = (row(places.list.y), row(places.list.y + places.list.h));
-        self.clear(Rows { start: 0, end: top });
-        self.clear(Rows {
-            start: end,
-            end: all.end,
-        });
         if let Some(color) = card {
             let mut path = PathBuilder::new();
             add_rounded(&mut path, places.card, [CARD_CORNER; 4]);
@@ -93,7 +93,7 @@ impl Canvas {
             self.write(labels, (&now.date, (17, 500)), (left, lower), 0.8);
         }
         self.field(labels, finder, places);
-        (all, patience.is_some())
+        all
     }
 
     /// The icon and the name of an app, or the title of a window. `patience` is how long to

@@ -6983,6 +6983,96 @@ fn the_empty_screen_has_apps_to_start() {
 }
 
 #[test]
+fn home_keeps_up_with_the_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let red = rig.open(RED);
+    // It gets ready while nobody sees it.
+    rig.wait(Duration::from_millis(500));
+    rig.animate("[animations.slide]\nenabled = true");
+    for command in [Command::FocusRight, Command::FocusLeft] {
+        rig.command(command);
+        let mut frames = 0;
+        while rig.app.is_moving() {
+            let position = rig.app.strip.position();
+            rig.step();
+            if rig.app.strip.position() == position {
+                continue;
+            }
+            let row = rig.row_at(200);
+            let window = row.iter().rposition(|color| *color == RED);
+            let home = row.iter().position(|c| *c != RED && *c != BACKGROUND);
+            if let Some(window) = window.filter(|window| window + 40 < row.len()) {
+                // Its lists begin 12 pixels from the edge of its page.
+                let gap = home.expect("Home to be there at once") - window;
+                assert!((11..=15).contains(&gap), "{gap} at {position}");
+                frames += 1;
+            }
+        }
+        assert!(frames > 2);
+    }
+    // Keys go to the window again.
+    rig.until("focus", |_| red.focused());
+}
+
+#[test]
+fn lists_scroll_with_the_finger() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let names: Vec<String> = (10..70).map(|number| format!("App{number}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let sources = some_apps(dir.path(), &names);
+    let _bar = Bar::with_sources(&mut rig, &format!("{ONLY_SEARCH}\nclock = false"), sources);
+    let has_apps = |rig: &mut Rig| rig.color_at(300, 200) != BACKGROUND;
+    // Part of the list, without its rounded corners.
+    let part = |rig: &mut Rig, x: std::ops::Range<usize>, y: std::ops::Range<i32>| {
+        let rows = y.flat_map(|y| rig.row_at(y)[x.clone()].to_vec());
+        rows.collect::<Vec<_>>()
+    };
+    let check = |rig: &mut Rig, x: std::ops::Range<usize>, (top, end): (i32, i32)| {
+        let from = (200.0, f64::from(end) - 10.0);
+        rig.down(0, from.0, from.1);
+        // The first part only tells what the finger wants.
+        rig.slide(from, (from.0, from.1 - 20.0));
+        rig.wait(Duration::from_millis(200));
+        // Far enough for some that have not been painted yet.
+        for step in 1..12 {
+            let before = part(rig, x.clone(), top + 9..end);
+            let y = from.1 - 20.0 - f64::from(step) * 9.0;
+            rig.motion(0, from.0, y);
+            rig.wait(Duration::from_millis(60));
+            assert!(part(rig, x.clone(), top..end - 9) == before, "step {step}");
+        }
+        // Held still first, so that it does not go on by itself.
+        rig.time += Duration::from_millis(500);
+        rig.up(0);
+    };
+    rig.until("Home", has_apps);
+    rig.wait(Duration::from_millis(300));
+    for _ in 0..4 {
+        check(&mut rig, 40..360, (100, 250));
+    }
+    // What is there can be tapped.
+    let name = |dir: &Path| {
+        let mut names = names.iter();
+        names.find(|name| dir.join(name).exists()).copied()
+    };
+    rig.wait(Duration::from_millis(100));
+    rig.tap((148.0, 180.0));
+    rig.until("an app", |_| name(dir.path()).is_some());
+    assert!(name(dir.path()) > Some("App20"));
+
+    rig.wait(Duration::from_millis(200));
+    rig.tap(TO_SEARCH);
+    rig.wait(Duration::from_millis(500));
+    for _ in 0..2 {
+        check(&mut rig, 40..560, (100, 260));
+    }
+}
+
+#[test]
 fn home_makes_way_for_the_search() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);
