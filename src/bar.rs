@@ -445,7 +445,7 @@ impl App {
                     Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
                     Ok(tapwm_bar_v1::Command::Lock) => Command::Lock,
                     Ok(tapwm_bar_v1::Command::LogOut) => Command::Quit,
-                    Ok(tapwm_bar_v1::Command::Type) => return self.show_on_screen_keyboard(),
+                    Ok(tapwm_bar_v1::Command::Type) => return self.show_keys_by_request(),
                     Ok(tapwm_bar_v1::Command::StopTyping) => {
                         return self.hide_on_screen_keyboard();
                     }

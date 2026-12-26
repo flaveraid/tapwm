@@ -2496,7 +2496,8 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
     let path = dir.path().join("config.toml");
     let pid_file = dir.path().join("pid");
     let command = format!("echo $$ > {}; sleep 100; true", pid_file.display());
-    std::fs::write(&path, format!("on-screen-keyboard = '{command}'")).unwrap();
+    let text = format!("on-screen-keyboard = '{command}'\non-screen-keyboard-auto = true");
+    std::fs::write(&path, text).unwrap();
     let running = || {
         let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
         !pid.trim().is_empty() && Path::new("/proc").join(pid.trim()).exists()
@@ -2524,6 +2525,84 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
     rig.until("the on-screen keyboard when folded", |_| running());
     rig.app.toggle_on_screen_keyboard();
     rig.until("it to stop", |_| !running());
+}
+
+#[test]
+fn on_screen_keyboard_comes_with_text_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    let wait = |rig: &mut Rig| {
+        std::thread::sleep(Duration::from_millis(600));
+        rig.settle();
+    };
+    let tap = |rig: &mut Rig| {
+        rig.down(0, 300.0, 100.0);
+        rig.up(0);
+    };
+    let turn = |client: &Client, on: bool| {
+        client.run(move |state, _| {
+            let text = state.shell.text.as_ref().unwrap();
+            if on {
+                text.enable();
+            } else {
+                text.disable();
+            }
+            text.commit();
+        });
+    };
+
+    // This has a text field from the start, but there is a keyboard.
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(!rig.app.is_on_screen_keyboard_wanted());
+
+    // Taking the keyboard off while there is a text field.
+    rig.app.keyboard_removed("cover");
+    rig.until("the keyboard", shows_tapboard);
+    turn(&writer, false);
+    rig.until("it to go", |rig| rig.all(RED));
+
+    // The app chose the field by itself.
+    turn(&writer, true);
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    // Dragging over it is not tapping it.
+    rig.down(0, 300.0, 100.0);
+    rig.motion(0, 300.0, 200.0);
+    rig.up(0);
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    // Some apps say nothing new when the field is tapped that is in use already.
+    tap(&mut rig);
+    rig.until("the keyboard after a tap", shows_tapboard);
+
+    // Another window has no text field, and the gesture works without one.
+    let green = rig.open(GREEN);
+    rig.until("the keyboard to go", |rig| {
+        green.focused() && rig.all(GREEN)
+    });
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(rig.all(GREEN));
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard by hand", shows_tapboard);
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(shows_tapboard(&mut rig));
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("it to go by hand", |rig| rig.all(GREEN));
+
+    // A new setting counts at once.
+    let always = format!("{}\non-screen-keyboard-auto = true", own_tapboard());
+    std::fs::write(&path, always).unwrap();
+    rig.until("the keyboard for good", shows_tapboard);
 }
 
 #[test]

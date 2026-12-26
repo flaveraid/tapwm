@@ -533,12 +533,16 @@ impl App {
         }
         let touch = self.touch.clone();
         touch.cancel(self);
+        self.text_fields.tap.cancel();
         let action = self.recognizer.reset();
         self.gesture(action, time);
     }
 
     fn forward_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         let mut under = self.surface_under(pos);
+        let client = under.as_ref().and_then(|(surface, _)| surface.client());
+        let client = client.map(|client| client.id());
+        self.text_fields.tap.down(slot, pos, time, client);
         if self.lock.is_locked() {
             self.send_down(slot, under, pos, time);
             return;
@@ -768,6 +772,7 @@ impl App {
     }
 
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
+        let tapped = self.text_fields.tap.up(slot, time);
         if self.release_overview(Holder::Finger(slot))
             || self.release_separator(Holder::Finger(slot))
             || self.release_pip(Holder::Finger(slot))
@@ -784,9 +789,13 @@ impl App {
                 time: millis(time),
             },
         );
+        if let Some(client) = tapped {
+            self.tapped_app(client);
+        }
     }
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        self.text_fields.tap.moved(slot, pos);
         if self.drag_overview(Holder::Finger(slot), pos)
             || self.drag_separator(Holder::Finger(slot), pos)
             || self.drag_pip(Holder::Finger(slot), pos)
@@ -813,6 +822,7 @@ impl App {
         self.nudge_app_touches(Some(newest), time);
         let touch = self.touch.clone();
         touch.cancel(self);
+        self.text_fields.tap.cancel();
     }
 
     /// The same for all fingers that are down.
@@ -821,6 +831,7 @@ impl App {
         self.on(self.tablet, |app| app.nudge_app_touches(None, now));
         let touch = self.touch.clone();
         touch.cancel(self);
+        self.text_fields.tap.cancel();
     }
 
     /// Repeat each finger's last position to the app.

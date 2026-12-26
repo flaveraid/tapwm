@@ -1,11 +1,38 @@
 # Keyboards
 
-When the keyboard is detached or folded back, tapwm starts the on-screen keyboard, and
-stops it when the keyboard returns. The default is
-[tapboard](../tapboard/README.md), which is built along with tapwm. Set
-`on-screen-keyboard` to use another one, or `on-screen-keyboard-auto = false` to show
-it only with the gesture. tapboard follows the desktop between dark and light. Its height, side
-margins and style are in [the settings app](settings-app.md), too.
+When the keyboard is detached or folded back, tapwm shows the on-screen keyboard while you are in a
+text field, and hides it when you leave that. Swiping up from the bottom edge with two fingers shows
+or hides it at any time. If you open it that way, it stays until you close it.
+
+`on-screen-keyboard-auto` sets when it shows by itself:
+
+| Value | While the keyboard is detached |
+|---|---|
+| `"text-fields"` | When you tap a text field, until you leave that. This is the default |
+| `true` | All the time |
+| `false` | Never, only with the gesture |
+
+The default is [tapboard](../tapboard/README.md), which is built along with tapwm. Set
+`on-screen-keyboard` to use another one. tapboard follows the desktop between dark and light. Its
+height, side margins and style are in [the settings app](settings-app.md), too, and so is when it shows.
+
+### Which apps report their text fields
+
+The keyboard can only come for text fields that the app tells tapwm about. This was tried with simulated
+fingers, not on a tablet yet:
+
+| App | Does it come up? |
+|---|---|
+| Firefox 162, Chromium 159 | Yes |
+| GTK 3 and 4 apps, such as GNOME Text Editor | Yes |
+| Qt 6 apps, tried with a recent Kate | Yes. Not with Qt 5.15 and 6.4 |
+| The foot terminal | Yes, wherever you tap |
+| Electron 38, 41, 43 and 45 | Yes |
+| Electron 36 | Yes, but also when you tap something else |
+| X11 apps | No |
+
+Use the gesture where it does not come up. If you closed the keyboard while the cursor is in a text
+field, tapping a button that leaves the cursor there brings it back.
 
 ## With more than one keyboard
 
@@ -16,9 +43,9 @@ external keyboard as well, press a letter on it to close the on-screen one.
 ## After waking up
 
 After waking up, a keyboard cover often does not say whether it is folded back. So tapwm
-waits for what you do first: if you touch the screen, the on-screen keyboard comes up, and
-if you type a letter or use the touchpad of the cover, it does not. If it came up although
-the cover is open, type a letter to close it.
+waits for what you do first: if you touch the screen, it takes the cover as folded back, and
+if you type a letter or use the touchpad of the cover, it does not. If the on-screen keyboard
+comes up although the cover is open, type a letter to close it.
 
 ## Chinese, Japanese and other input methods
 

@@ -81,7 +81,8 @@ colors as well, until you take its color tables out.
 
 - Layouts other than US
 - Word suggestions, autocorrect and swipe typing
-- Showing up by itself when a text field gets focus
+
+Showing up by itself for text fields is up to the compositor. tapwm [does that](../docs/keyboards.md).
 
 ## License of the font
 

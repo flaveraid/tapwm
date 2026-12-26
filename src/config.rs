@@ -223,6 +223,39 @@ pub enum RightClick {
     TwoFingers,
 }
 
+/// When the on-screen keyboard comes up by itself while the physical one is detached. The
+/// gesture for it always works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawShowKeys")]
+pub enum ShowKeys {
+    /// When a text field is tapped, until it is left.
+    TextFields,
+    Always,
+    Never,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawShowKeys {
+    Switch(bool),
+    Text(String),
+}
+
+impl TryFrom<RawShowKeys> for ShowKeys {
+    type Error = String;
+
+    fn try_from(raw: RawShowKeys) -> Result<Self, String> {
+        match raw {
+            RawShowKeys::Switch(true) => Ok(Self::Always),
+            RawShowKeys::Switch(false) => Ok(Self::Never),
+            RawShowKeys::Text(text) if text == "text-fields" => Ok(Self::TextFields),
+            RawShowKeys::Text(text) => Err(format!(
+                "on-screen-keyboard-auto must be \"text-fields\", true or false, not {text:?}"
+            )),
+        }
+    }
+}
+
 /// What a short press of the power button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -321,8 +354,7 @@ pub struct Config {
     pub wallpaper: String,
     /// Program that shows a keyboard for as long as it runs. May be empty.
     pub on_screen_keyboard: String,
-    /// Show it whenever the physical keyboard is detached.
-    pub on_screen_keyboard_auto: bool,
+    pub on_screen_keyboard_auto: ShowKeys,
     /// Names of devices that look like a keyboard but are not one.
     pub ignore_keyboards: Vec<String>,
     /// Command to run for everything that happens, for testing. May be empty.
@@ -363,7 +395,7 @@ struct File {
     auto_rotate: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
-    on_screen_keyboard_auto: Option<bool>,
+    on_screen_keyboard_auto: Option<ShowKeys>,
     ignore_keyboards: Option<Vec<String>>,
     event_command: Option<String>,
     x11_command: Option<String>,
@@ -442,7 +474,7 @@ impl Default for Config {
             startup: Vec::new(),
             wallpaper: String::new(),
             on_screen_keyboard: String::new(),
-            on_screen_keyboard_auto: false,
+            on_screen_keyboard_auto: ShowKeys::Never,
             ignore_keyboards: Vec::new(),
             event_command: String::new(),
             x11_command: String::new(),
@@ -749,6 +781,21 @@ mod tests {
         assert_eq!(problems, Vec::<String>::new());
         let places = config.gestures.places(at, SCREEN);
         config.gestures.find(fingers, trigger, &places).cloned()
+    }
+
+    #[test]
+    fn on_screen_keyboard_has_three_modes() {
+        let auto = |text: &str| {
+            let text = format!("on-screen-keyboard-auto = {text}");
+            let (config, problems) = Config::parse(&text);
+            (config.on_screen_keyboard_auto, problems.len())
+        };
+        assert_eq!(auto("true"), (ShowKeys::Always, 0));
+        assert_eq!(auto("false"), (ShowKeys::Never, 0));
+        assert_eq!(auto("'text-fields'"), (ShowKeys::TextFields, 0));
+        assert_eq!(auto("'x'"), (Config::default().on_screen_keyboard_auto, 1));
+        let (_, problems) = Config::parse("on-screen-keyboard-auto = 'x'");
+        assert!(problems[0].contains("text-fields"), "{problems:?}");
     }
 
     #[test]

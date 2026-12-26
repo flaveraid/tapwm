@@ -53,10 +53,14 @@ wallpaper = ""
 x11-command = "xwayland-satellite"
 
 # The on-screen keyboard, which is a separate program. tapwm starts it to show it and
-# stops it to hide it. With auto on, that happens whenever the physical keyboard is
-# detached or folded back, and again when it returns.
+# stops it to hide it. The gesture for it always works.
 on-screen-keyboard = "tapboard"
-on-screen-keyboard-auto = true
+
+# When it shows by itself while the physical keyboard is detached or folded back:
+#   "text-fields"  when a text field is tapped, until it is left. Not all apps report theirs.
+#   true           all the time
+#   false          never
+on-screen-keyboard-auto = "text-fields"
 
 # Some tablets report a keyboard that is not really there. tapwm ignores those once the
 # real one is detached. To have one ignored from the start, list its name here, as the log
