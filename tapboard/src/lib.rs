@@ -2,9 +2,12 @@
 //! virtual-keyboard protocols.
 
 mod board;
+mod characters;
 pub mod config;
 mod draw;
 pub mod layout;
+mod menu;
+mod picture;
 mod theme;
 mod wayland;
 

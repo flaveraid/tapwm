@@ -29,7 +29,11 @@ bindsym $mod+k exec tapboard --toggle
 
 - Tap Shift for one capital, or twice to lock it, which adds a line below its arrow. Tap Ctrl, Alt or Super to combine it
   with the next key. All of them can also be held while you type with another finger.
-- Hold a key to repeat it.
+- Hold a letter or punctuation mark for accents and symbols. They show above the key: slide to one and
+  let go. Without sliding you get the one in the corner of the key. Slide down below the key to
+  type nothing.
+- Slide sideways on Space to move the text cursor. With Shift on, this selects text.
+- Hold any other key, such as Backspace, to repeat it.
 - `{&=` switches between letters and symbols.
 - The key with two boxes splits the keyboard into two halves at the edges, for typing with your thumbs,
   and brings the whole one back. It is remembered in the settings file.
@@ -39,7 +43,7 @@ The keys use the sans-serif font of your system.
 
 ## Settings
 
-The height, side margins, split keyboard, theme, colors and layouts are set in `~/.config/tapboard/config.toml`. Start
+The height, side margins, split keyboard, held keys, theme, colors and layouts are set in `~/.config/tapboard/config.toml`. Start
 from the defaults, which explain every setting:
 
 ```sh
@@ -54,8 +58,9 @@ keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 Four colors are enough: `key`, `text`, `active` and `active-text`. The others are made from them, in
 the same way as in tap-shell, unless you set them.
 
-A new height, margin, theme, colors or split show at once. New layouts wait until the next start. With tapwm, the
-[settings app](../docs/settings-app.md) can change the height, the side margins and the theme.
+New layouts and new characters for held keys wait until the next start. All else changes at once. With
+tapwm, the [settings app](../docs/settings-app.md) can change everything but the layouts, the
+characters and the single colors.
 
 The side margins are empty space at the left and at the right of the keys. Touches there do nothing,
 so you can hold the tablet by its sides.
@@ -64,6 +69,28 @@ The split keyboard lies over the window, which shows between the halves. That ca
 write if it is at the bottom of the window. Set `split-over-windows = false` to have windows make room
 instead. `split-width` is how wide the keys of each half are. If you have layouts of your own from
 before, add the `split` key to them, or use the settings app.
+
+### Held keys
+
+The table `[hold]` says what each key offers. Any character will do, also from other alphabets:
+
+```toml
+[hold]
+s = "ß # ś š"
+"1" = "! ¡ ¹"
+j = ""
+```
+
+The first one goes in the corner of the key. A key with `""` offers nothing.
+
+Keys that offer something type when the finger lifts, or as soon as another one lands. So they no
+longer repeat while they are held, except together with Ctrl, Alt or Super. To have them type at
+once and repeat, as in version 0.5.0 and older, set `hold-keys = false`. For Space, that is
+`slide-on-space = false`. `hold-delay` is for how long to hold a key, in milliseconds.
+
+Characters that are not on a US keyboard are typed with AltGr or keys such as F13, on a keyboard
+that apps think you have. This was tried in a terminal, in the search of tap-shell and in an X11
+terminal.
 
 ### Colors from the wallpaper
 

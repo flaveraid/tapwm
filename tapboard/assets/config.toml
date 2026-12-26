@@ -1,8 +1,8 @@
 # tapboard settings. These are the defaults.
 #
 # Copy this file to ~/.config/tapboard/config.toml and change what you like. Anything
-# you leave out keeps its default. New layouts apply the next time tapboard starts, and
-# everything else at once.
+# you leave out keeps its default. New layouts and characters for held keys apply the next
+# time tapboard starts, and everything else at once.
 
 # Height in logical pixels.
 height = 300
@@ -17,6 +17,15 @@ split = false
 split-width = 470
 # Windows keep their size, and show between the halves. If false, they make room.
 split-over-windows = true
+
+# Holding a key offers the characters in [hold] below. Such keys type when the finger lifts,
+# or when the next one lands. If false, they type at once and repeat while they are held.
+hold-keys = true
+# For how long to hold a key, in milliseconds.
+hold-delay = 400
+# Sliding sideways on Space moves the text cursor, and with Shift it selects. If false, Space
+# repeats while it is held.
+slide-on-space = true
 
 # "dark", "light", or "auto" to follow the desktop. That needs xdg-desktop-portal; without
 # it, auto is dark.
@@ -86,3 +95,42 @@ split-symbols = [
     "shift ; \" ' < > gap ^ & - , . ?",
     "ctrl super alt / space:2 gap space:2 up down split hide",
 ]
+
+# What keys offer while they are held, with spaces in between. The first one is shown on the
+# key, and is what you get without sliding. With Shift, letters are capital ones. Set a key to ""
+# to have it repeat instead.
+#
+# Any character will do. Those that are not on a US keyboard share about 140 places, and
+# letters take two of them, one for the capital.
+[hold]
+q = "%"
+w = "\\"
+e = "é è ê ë ē ę €"
+r = "= ®"
+t = "[ þ ™"
+y = "] ý ÿ ¥"
+u = "< ú ù û ü ū"
+i = "> í ì î ï ī"
+o = "{ ó ò ô ö õ ø ō œ"
+p = "} § ¶"
+a = "@ á à â ä ã å ā æ"
+s = "# ß ś š"
+d = "$ ð € £ ¢"
+f = "_"
+g = "& ğ"
+h = "-"
+j = "+ ± × ÷"
+k = "("
+l = ") ł"
+z = "* ž ź ż"
+x = "\""
+c = "' ç č ć ©"
+v = ":"
+b = ";"
+n = "! ñ ń ¡"
+m = "? ¿"
+"'" = "\" “ ” ‘ ’ « »"
+"," = "; „"
+"." = "… · •"
+"/" = "\\ |"
+"-" = "_ – —"

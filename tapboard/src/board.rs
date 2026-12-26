@@ -1,7 +1,19 @@
 //! What pressing and releasing keys does. No Wayland in here, so it can be
 //! tested on its own.
 
-use crate::layout::{Action, Layout, Layouts, Modifier, Page};
+use crate::{
+    characters::capital,
+    layout::{Action, Key, Layout, Layouts, Modifier, Page, Size},
+    menu::Menu,
+};
+
+/// How far to slide on Space before the cursor moves, in logical pixels, and how far for each
+/// character after that.
+const SLIDE_START: f64 = 20.0;
+const SLIDE_STEP: f64 = 12.0;
+/// Key codes of the arrow keys.
+const LEFT: u32 = 105;
+const RIGHT: u32 = 106;
 
 /// What to tell the compositor, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +47,30 @@ struct Press<P> {
     by: P,
     page: Page,
     key: usize,
-    /// The key code to release. Not set if another finger took the key over.
-    code: Option<u32>,
+    doing: Doing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Doing {
+    /// It is not on a key that types, or that has typed already.
+    Nothing,
+    /// This key code is pressed.
+    Typing(u32),
+    /// The key types when the finger lifts, unless more comes of it.
+    Waiting(Waiting),
+    /// The finger is choosing from the menu.
+    Choosing,
+    /// It moves the cursor. It was here at the last step.
+    Sliding { modifiers: u32, x: f64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Waiting {
+    code: u32,
+    /// As they were when the finger landed.
+    modifiers: u32,
+    /// Where it landed.
+    x: f64,
 }
 
 /// The keyboard. `P` identifies a finger.
@@ -46,6 +80,12 @@ pub struct Board<P> {
     page: Page,
     modifiers: [ModifierKey; 4],
     presses: Vec<Press<P>>,
+    /// Above the key that this finger holds.
+    menu: Option<(P, Menu)>,
+    /// Keys have more to offer while they are held.
+    holds: bool,
+    /// Space moves the cursor.
+    slides: bool,
     /// The mask the compositor was last told.
     sent: u32,
     hide: bool,
@@ -61,6 +101,9 @@ impl<P: Copy + PartialEq> Board<P> {
             },
             modifiers: Default::default(),
             presses: Vec::new(),
+            menu: None,
+            holds: true,
+            slides: true,
             sent: 0,
             hide: false,
         }
@@ -72,6 +115,24 @@ impl<P: Copy + PartialEq> Board<P> {
 
     pub fn set_split(&mut self, split: bool) {
         self.page.split = split;
+    }
+
+    /// Whether held keys offer more, and whether sliding on Space moves the cursor.
+    pub fn set_extras(&mut self, holds: bool, slides: bool) {
+        (self.holds, self.slides) = (holds, slides);
+    }
+
+    /// What a key offers while it is held.
+    pub fn more<'a>(&self, key: &'a Key) -> &'a [char] {
+        if self.holds {
+            &key.more
+        } else {
+            &[]
+        }
+    }
+
+    pub fn menu(&self) -> Option<&Menu> {
+        self.menu.as_ref().map(|(_, menu)| menu)
     }
 
     /// Letters and symbols, of the halves if it is split.
@@ -99,6 +160,24 @@ impl<P: Copy + PartialEq> Board<P> {
             .any(|p| p.key == key && p.page == self.page)
     }
 
+    /// A finger on the key moves the cursor.
+    pub fn is_sliding(&self, key: usize) -> bool {
+        self.presses.iter().any(|p| {
+            p.key == key && p.page == self.page && matches!(p.doing, Doing::Sliding { .. })
+        })
+    }
+
+    /// Whether [`Board::hold`] will do something if this finger stays.
+    pub fn can_hold(&self, by: P) -> bool {
+        self.presses.iter().any(|p| {
+            p.by == by && matches!(p.doing, Doing::Waiting(_)) && !self.more(self.key(p)).is_empty()
+        })
+    }
+
+    fn key(&self, press: &Press<P>) -> &Key {
+        &self.layouts.get(press.page).keys[press.key]
+    }
+
     /// The hide key was pressed and let go.
     pub fn wants_to_hide(&self) -> bool {
         self.hide
@@ -119,44 +198,77 @@ impl<P: Copy + PartialEq> Board<P> {
         }
     }
 
-    /// A finger landed on the key with this index.
-    pub fn press(&mut self, by: P, key: usize) -> Vec<Output> {
+    /// Press a key code, and release it if another finger has it, so that it types again.
+    fn key_down(&mut self, code: u32, modifiers: u32, out: &mut Vec<Output>) {
+        for other in &mut self.presses {
+            if other.doing == Doing::Typing(code) {
+                other.doing = Doing::Nothing;
+                let pressed = false;
+                out.push(Output::Key { code, pressed });
+            }
+        }
+        self.send_modifiers(modifiers, out);
+        let pressed = true;
+        out.push(Output::Key { code, pressed });
+    }
+
+    fn tap(&mut self, code: u32, modifiers: u32, out: &mut Vec<Output>) {
+        self.key_down(code, modifiers, out);
+        let pressed = false;
+        out.push(Output::Key { code, pressed });
+    }
+
+    /// The modifiers for the next key, which uses them up.
+    fn use_modifiers(&mut self) -> u32 {
+        let mask = self.mask();
+        for modifier in &mut self.modifiers {
+            if modifier.held {
+                modifier.used = true;
+            } else if modifier.latch == Latch::Once {
+                modifier.latch = Latch::Off;
+            }
+        }
+        mask
+    }
+
+    /// Type the keys that wait for their finger to lift, because something else comes after them.
+    fn type_waiting(&mut self, out: &mut Vec<Output>) {
+        for index in 0..self.presses.len() {
+            if let Doing::Waiting(key) = self.presses[index].doing {
+                self.presses[index].doing = Doing::Nothing;
+                self.tap(key.code, key.modifiers, out);
+            }
+        }
+    }
+
+    /// A finger landed on the key with this index, `x` pixels from the left.
+    pub fn press(&mut self, by: P, key: usize, x: f64) -> Vec<Output> {
         let mut out = self.release(by);
-        let Some(action) = self.layout().keys.get(key).map(|key| key.action) else {
+        let Some(pressed) = self.layout().keys.get(key) else {
             return out;
         };
+        let action = pressed.action;
+        let slides = self.slides && pressed.is_space();
+        let has_more = !self.more(pressed).is_empty();
+        self.type_waiting(&mut out);
         let mut press = Press {
             by,
             page: self.page,
             key,
-            code: None,
+            doing: Doing::Nothing,
         };
         match action {
             Action::Type { code, shifted } => {
-                // A second finger on the same key types it again.
-                for other in &mut self.presses {
-                    if other.code == Some(code) {
-                        other.code = None;
-                        out.push(Output::Key {
-                            code,
-                            pressed: false,
-                        });
-                    }
-                }
-                let shift = if shifted { Modifier::Shift.mask() } else { 0 };
-                self.send_modifiers(self.mask() | shift, &mut out);
-                out.push(Output::Key {
-                    code,
-                    pressed: true,
-                });
-                press.code = Some(code);
-                for modifier in &mut self.modifiers {
-                    if modifier.held {
-                        modifier.used = true;
-                    } else if modifier.latch == Latch::Once {
-                        modifier.latch = Latch::Off;
-                    }
-                }
+                let shift = Modifier::Shift.mask();
+                let held = self.use_modifiers();
+                let modifiers = if shifted { held | shift } else { held };
+                // Shortcuts have no use for other characters.
+                press.doing = if slides || (has_more && held & !shift == 0) {
+                    Doing::Waiting(Waiting { code, modifiers, x })
+                } else {
+                    self.key_down(code, modifiers, &mut out);
+                    Doing::Typing(code)
+                };
             }
             Action::Modifier(which) => {
                 let modifier = &mut self.modifiers[which as usize];
@@ -188,13 +300,23 @@ impl<P: Copy + PartialEq> Board<P> {
             return out;
         };
         let press = self.presses.remove(index);
-        if let Some(code) = press.code {
-            out.push(Output::Key {
-                code,
-                pressed: false,
-            });
+        match press.doing {
+            Doing::Typing(code) => {
+                let pressed = false;
+                out.push(Output::Key { code, pressed });
+            }
+            Doing::Waiting(key) if on_purpose => self.tap(key.code, key.modifiers, &mut out),
+            Doing::Choosing => {
+                let menu = self.menu.take().filter(|_| on_purpose);
+                let chosen = menu.and_then(|(_, menu)| Some(menu.characters[menu.chosen?]));
+                let stroke = chosen.and_then(|c| self.layouts.characters.stroke(c));
+                if let Some(stroke) = stroke {
+                    self.tap(stroke.code, stroke.modifiers, &mut out);
+                }
+            }
+            Doing::Nothing | Doing::Waiting(_) | Doing::Sliding { .. } => {}
         }
-        match self.layouts.get(press.page).keys[press.key].action {
+        match self.key(&press).action {
             Action::Modifier(which) => {
                 let modifier = &mut self.modifiers[which as usize];
                 modifier.held = false;
@@ -206,6 +328,63 @@ impl<P: Copy + PartialEq> Board<P> {
             _ => {}
         }
         self.update_idle_modifiers(&mut out);
+        out
+    }
+
+    /// A finger has stayed on its key for a while.
+    pub fn hold(&mut self, by: P, size: Size) {
+        // One menu is enough.
+        if self.menu.is_some() || !self.can_hold(by) {
+            return;
+        }
+        let Some(index) = self.presses.iter().position(|p| p.by == by) else {
+            return;
+        };
+        let press = self.presses[index];
+        let Doing::Waiting(waiting) = press.doing else {
+            return;
+        };
+        let key = self.key(&press);
+        let mut characters = key.more.clone();
+        if waiting.modifiers & Modifier::Shift.mask() != 0 {
+            characters.iter_mut().for_each(|c| *c = capital(*c));
+        }
+        self.menu = Some((by, Menu::new(key.area(size), &characters, size)));
+        self.presses[index].doing = Doing::Choosing;
+    }
+
+    /// A finger that is down is here now.
+    pub fn slide(&mut self, by: P, at: (f64, f64)) -> Vec<Output> {
+        let mut out = Vec::new();
+        let Some(index) = self.presses.iter().position(|p| p.by == by) else {
+            return out;
+        };
+        let press = self.presses[index];
+        let (modifiers, mut x) = match press.doing {
+            Doing::Choosing => {
+                if let Some((_, menu)) = &mut self.menu {
+                    menu.choose(at);
+                }
+                return out;
+            }
+            Doing::Waiting(waiting) if self.slides && self.key(&press).is_space() => {
+                let moved = at.0 - waiting.x;
+                if moved.abs() < SLIDE_START {
+                    return out;
+                }
+                // The first step is due now.
+                (waiting.modifiers, at.0 - SLIDE_STEP.copysign(moved))
+            }
+            Doing::Sliding { modifiers, x } => (modifiers, x),
+            _ => return out,
+        };
+        let steps = ((at.0 - x) / SLIDE_STEP).trunc();
+        x += steps * SLIDE_STEP;
+        let arrow = if steps < 0.0 { LEFT } else { RIGHT };
+        for _ in 0..steps.abs() as usize {
+            self.tap(arrow, modifiers, &mut out);
+        }
+        self.presses[index].doing = Doing::Sliding { modifiers, x };
         out
     }
 
@@ -222,7 +401,7 @@ impl<P: Copy + PartialEq> Board<P> {
     /// example to open a link with Ctrl and a tap. While a key is down they
     /// have to stay as they were, or a repeating key would change.
     fn update_idle_modifiers(&mut self, out: &mut Vec<Output>) {
-        if self.presses.iter().all(|p| p.code.is_none()) {
+        if self.presses.iter().all(|p| p.doing == Doing::Nothing) {
             self.send_modifiers(self.mask(), out);
         }
     }
@@ -231,24 +410,29 @@ impl<P: Copy + PartialEq> Board<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{characters::Characters, layout::Area};
 
     const SHIFT: u32 = 1;
     const CTRL: u32 = 4;
 
     fn board() -> Board<u32> {
         let parse = |rows: &str| Layout::parse(&[rows.to_string()]).unwrap();
+        let mut letters = parse("a b 1 shift ctrl symbols split hide e space");
+        let e = letters.keys.iter_mut().find(|key| key.name == "e");
+        e.unwrap().more = vec!['é', '%', 'è'];
         let layouts = Layouts {
-            letters: parse("a b 1 shift ctrl symbols split hide"),
+            letters,
             symbols: parse("{ [ symbols"),
             split_letters: parse("b split a"),
             split_symbols: parse("symbols"),
+            characters: Characters::new(['é', 'è', 'É', 'È']),
         };
         Board::new(layouts, false)
     }
 
     fn press(b: &mut Board<u32>, by: u32, name: &str) -> Vec<Output> {
         let key = b.layout().keys.iter().position(|k| k.name == name);
-        b.press(by, key.unwrap())
+        b.press(by, key.unwrap(), 100.0)
     }
 
     fn tap(b: &mut Board<u32>, name: &str) -> Vec<Output> {
@@ -359,5 +543,125 @@ mod tests {
         assert!(!b.wants_to_hide());
         tap(&mut b, "hide");
         assert!(b.wants_to_hide());
+    }
+
+    const E: u32 = 18;
+    const SPACE: u32 = 57;
+    const SIZE: Size = Size {
+        width: 1000.0,
+        height: 48.0,
+        side_margin: 0.0,
+        half: 0.0,
+    };
+
+    fn stroke(b: &Board<u32>, character: char) -> (u32, u32) {
+        let stroke = b.layouts.characters.stroke(character).unwrap();
+        (stroke.code, stroke.modifiers)
+    }
+
+    /// Hold a key and slide to this column of its menu.
+    fn choose(b: &mut Board<u32>, name: &str, column: usize) -> Vec<Output> {
+        let mut out = press(b, 0, name);
+        b.hold(0, SIZE);
+        let menu = b.menu().unwrap();
+        let Area { x, y, width, .. } = menu.area;
+        let width = width / menu.characters.len() as f64;
+        out.extend(b.slide(0, (x + (column as f64 + 0.5) * width, y + 1.0)));
+        out.extend(b.release(0));
+        assert!(b.menu().is_none());
+        out
+    }
+
+    #[test]
+    fn a_key_that_has_more_types_when_let_go() {
+        let mut b = board();
+        assert_eq!(press(&mut b, 0, "e"), []);
+        assert!(b.is_pressed(b.presses[0].key) && b.can_hold(0));
+        assert_eq!(b.release(0), [down(E), up(E)]);
+        // The next key comes after it, whichever finger lifts first.
+        press(&mut b, 0, "e");
+        assert_eq!(press(&mut b, 1, "a"), [down(E), up(E), down(30)]);
+        assert!(!b.can_hold(0) && !b.can_hold(1));
+        assert_eq!(b.release(1), [up(30)]);
+        assert_eq!(b.release(0), []);
+        // Shift counts as it was when the finger landed.
+        press(&mut b, 1, "shift");
+        press(&mut b, 0, "e");
+        assert_eq!(b.release(1), []);
+        assert_eq!(b.release(0), [down(E), up(E), Mods(0)]);
+        // A gesture of several fingers types nothing.
+        press(&mut b, 0, "e");
+        assert_eq!(b.cancel(), []);
+    }
+
+    #[test]
+    fn holding_offers_more() {
+        let mut b = board();
+        let (code, mods) = stroke(&b, 'é');
+        let typed = [Mods(mods), down(code), up(code), Mods(0)];
+        assert_eq!(choose(&mut b, "e", 1), typed);
+        // What is on the US keyboard is typed there.
+        assert_eq!(
+            choose(&mut b, "e", 0),
+            [Mods(SHIFT), down(6), up(6), Mods(0)]
+        );
+        tap(&mut b, "shift");
+        let (code, mods) = stroke(&b, 'È');
+        let out = choose(&mut b, "e", 2);
+        assert_eq!(out, [Mods(mods), down(code), up(code), Mods(0)]);
+
+        // Sliding down is the way out.
+        press(&mut b, 0, "e");
+        b.hold(0, SIZE);
+        b.slide(0, (500.0, 2000.0));
+        assert_eq!(b.release(0), []);
+        // Another key can be typed meanwhile.
+        press(&mut b, 0, "e");
+        b.hold(0, SIZE);
+        assert_eq!(tap(&mut b, "a"), [down(30), up(30)]);
+        assert!(b.menu().is_some());
+        assert_eq!(b.cancel(), []);
+        assert!(b.menu().is_none());
+    }
+
+    #[test]
+    fn shortcuts_and_repeating_keys_do_not_wait() {
+        let mut b = board();
+        tap(&mut b, "ctrl");
+        assert_eq!(press(&mut b, 0, "e"), [down(E)]);
+        b.hold(0, SIZE);
+        assert!(b.menu().is_none());
+        b.release(0);
+        b.set_extras(false, false);
+        assert_eq!(press(&mut b, 0, "e"), [down(E)]);
+        assert_eq!(press(&mut b, 1, "space"), [down(SPACE)]);
+        assert_eq!(b.slide(1, (900.0, 0.0)), []);
+    }
+
+    #[test]
+    fn sliding_on_space_moves_the_cursor() {
+        let step = |code| [down(code), up(code)];
+        let mut b = board();
+        assert_eq!(press(&mut b, 0, "space"), []);
+        // Fingers are never quite still.
+        assert_eq!(b.slide(0, (110.0, 5.0)), []);
+        assert_eq!(b.release(0), step(SPACE));
+
+        press(&mut b, 0, "space");
+        assert_eq!(b.slide(0, (120.0, 5.0)), step(RIGHT));
+        assert!(b.is_sliding(b.presses[0].key));
+        assert_eq!(b.slide(0, (131.0, 5.0)), []);
+        assert_eq!(b.slide(0, (145.0, 5.0)), step(RIGHT).repeat(2));
+        // Back takes a full step as well, so that it does not tremble.
+        assert_eq!(b.slide(0, (133.0, 5.0)), []);
+        assert_eq!(b.slide(0, (131.0, 5.0)), step(LEFT));
+        assert_eq!(b.release(0), []);
+
+        // With Shift it selects, all the way.
+        tap(&mut b, "shift");
+        press(&mut b, 0, "space");
+        assert_eq!(b.slide(0, (80.0, 5.0)), step(LEFT));
+        assert_eq!(b.slide(0, (68.0, 5.0)), step(LEFT));
+        assert_eq!(b.release(0), [Mods(0)]);
     }
 }

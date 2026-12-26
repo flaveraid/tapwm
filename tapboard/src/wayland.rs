@@ -4,6 +4,7 @@
 use std::{
     error::Error,
     fs::File,
+    io::ErrorKind,
     os::{fd::AsFd, unix::fs::FileExt},
     path::PathBuf,
     sync::mpsc,
@@ -11,8 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::fs::{memfd_create, MemfdFlags};
+use rustix::{
+    event::{poll, PollFd, PollFlags, Timespec},
+    fs::{memfd_create, MemfdFlags},
+    io::Errno,
+};
 use wayland_client::{
+    backend::WaylandError,
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -26,10 +32,12 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::{self, WlSurface},
         wl_touch::{self, WlTouch},
     },
-    Connection, Dispatch, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
@@ -43,12 +51,11 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     board::{Board, Output},
     config::{Colors, Config, Theme, Watch},
-    draw::Canvas,
+    draw::{Canvas, MenuPainter},
+    menu::Menu,
     theme,
 };
 
-/// A complete US keymap, from `xkbcli compile-keymap --layout us`.
-const KEYMAP: &str = include_str!("../assets/us.xkb");
 /// One on screen, one on its way there and one to draw in.
 const BUFFERS: usize = 3;
 const HIDE_DELAY: Duration = Duration::from_millis(150);
@@ -74,8 +81,30 @@ struct Buffer {
     busy: bool,
 }
 
+/// The menu of a held key. It is a surface of its own, because it can reach above the keyboard.
+struct MenuSurface {
+    surface: WlSurface,
+    subsurface: WlSubsurface,
+    painter: MenuPainter,
+    /// As it is on the screen.
+    shown: Menu,
+    /// Those that the compositor may still be reading.
+    buffers: Vec<WlBuffer>,
+}
+
+impl MenuSurface {
+    fn destroy(self) {
+        self.subsurface.destroy();
+        self.surface.destroy();
+        for buffer in self.buffers {
+            buffer.destroy();
+        }
+    }
+}
+
 struct State {
     compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
     shm: WlShm,
     seat: WlSeat,
     surface: WlSurface,
@@ -89,6 +118,10 @@ struct State {
     shown_on: Option<WlOutput>,
 
     board: Board<Touch>,
+    /// Fingers on keys that offer more, and when they were there for long enough.
+    holds: Vec<(Touch, Instant)>,
+    hold_delay: Duration,
+    menu: Option<MenuSurface>,
     canvas: Canvas,
     height: u32,
     split_over_windows: bool,
@@ -123,6 +156,9 @@ pub fn run(
     let missing =
         |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
     let compositor: WlCompositor = globals.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?;
+    let subcompositor: WlSubcompositor = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(missing("surfaces on others"))?;
     let shm: WlShm = globals
         .bind(&qh, 1..=1, ())
         .map_err(missing("shared memory"))?;
@@ -145,7 +181,7 @@ pub fn run(
 
     let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
     let keymap = File::from(memfd_create("tapboard-keymap", MemfdFlags::CLOEXEC)?);
-    let text = [KEYMAP.as_bytes(), &[0]].concat();
+    let text = [config.layouts.characters.keymap().as_bytes(), &[0]].concat();
     keymap.write_all_at(&text, 0)?;
     let format = wayland_client::protocol::wl_keyboard::KeymapFormat::XkbV1;
     keyboard.keymap(format.into(), keymap.as_fd(), text.len() as u32);
@@ -181,8 +217,11 @@ pub fn run(
         follow_files(watch, connection, &qh);
     }
 
+    let mut board = Board::new(config.layouts, config.split);
+    board.set_extras(config.hold_keys, config.slide_on_space);
     let mut state = State {
         compositor,
+        subcompositor,
         shm,
         seat,
         surface,
@@ -192,7 +231,10 @@ pub fn run(
         pointer_at: (0.0, 0.0),
         outputs,
         shown_on: None,
-        board: Board::new(config.layouts, config.split),
+        board,
+        holds: Vec::new(),
+        hold_delay: config.hold_delay,
+        menu: None,
         canvas: Canvas::new(colors.clone(), config.side_margin, config.split_width),
         height: config.height,
         split_over_windows: config.split_over_windows,
@@ -212,8 +254,11 @@ pub fn run(
         done: false,
     };
     while !state.done {
-        queue.blocking_dispatch(&mut state)?;
+        let next_hold = state.holds.iter().map(|(_, until)| *until).min();
+        dispatch(&mut queue, &mut state, next_hold)?;
+        state.open_menus();
         state.draw(&qh)?;
+        state.draw_menu(&qh)?;
         if state.board.wants_to_hide() {
             state.done = true;
         }
@@ -221,6 +266,7 @@ pub fn run(
     // Leave no key pressed.
     let released = state.board.cancel();
     state.send(&released);
+    state.draw_menu(&qh)?;
     if state.board.wants_to_hide() {
         // Let windows grow behind the keyboard first, so that there is no hole
         // where it was.
@@ -234,6 +280,51 @@ pub fn run(
     state.keyboard.destroy();
     queue.roundtrip(&mut state)?;
     Ok(())
+}
+
+/// Wait for something to happen, but not longer than `until`.
+fn dispatch(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    until: Option<Instant>,
+) -> Result<(), Box<dyn Error>> {
+    if queue.dispatch_pending(state)? > 0 {
+        return Ok(());
+    }
+    let is_sent = is_done(queue.flush())?;
+    let Some(reading) = queue.prepare_read() else {
+        return Ok(());
+    };
+    let connection = reading.connection_fd();
+    let mut news = PollFlags::IN;
+    news.set(PollFlags::OUT, !is_sent);
+    let mut waiting = [PollFd::new(&connection, news)];
+    let timeout = until.map(|until| {
+        let time = until.saturating_duration_since(Instant::now());
+        Timespec {
+            tv_sec: time.as_secs() as i64,
+            tv_nsec: i64::from(time.subsec_nanos()),
+        }
+    });
+    match poll(&mut waiting, timeout.as_ref()) {
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(err) => return Err(err.into()),
+    }
+    let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
+    if is_there {
+        is_done(reading.read().map(drop))?;
+        queue.dispatch_pending(state)?;
+    }
+    Ok(())
+}
+
+/// Whether something was sent or received. `false` means that this has to wait.
+fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// How much of the screen windows have to leave free.
@@ -265,7 +356,8 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
     first.recv_timeout(THEME_WAIT).unwrap_or(false)
 }
 
-/// The settings after a change. The layouts in them wait for the next start.
+/// The settings after a change. The layouts in them, and what held keys offer, wait for the next
+/// start.
 struct NewSettings {
     /// Only if this is what changed, as the command line can have another one.
     height: Option<u32>,
@@ -274,6 +366,9 @@ struct NewSettings {
     split_width: u32,
     split_over_windows: bool,
     side_margin: u32,
+    hold_keys: bool,
+    hold_delay: Duration,
+    slide_on_space: bool,
     theme: Theme,
     colors: [Colors; 2],
 }
@@ -297,6 +392,9 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
             split_width: config.split_width,
             split_over_windows: config.split_over_windows,
             side_margin: config.side_margin,
+            hold_keys: config.hold_keys,
+            hold_delay: config.hold_delay,
+            slide_on_space: config.slide_on_space,
             theme: config.theme,
             colors: [config.colors, config.light_colors],
         };
@@ -382,8 +480,12 @@ impl State {
         let size = self.canvas.key_space((width, height));
         if let Some(key) = self.board.layout().at(at, size) {
             let was_split = self.board.page().split;
-            let keys = self.board.press(by, key);
+            let keys = self.board.press(by, key, at.0);
             self.send(&keys);
+            self.holds.retain(|(finger, _)| *finger != by);
+            if self.board.can_hold(by) {
+                self.holds.push((by, Instant::now() + self.hold_delay));
+            }
             if self.board.page().split != was_split {
                 self.update_size();
                 self.remember_split();
@@ -392,13 +494,34 @@ impl State {
         }
     }
 
+    fn slide(&mut self, by: Touch, at: (f64, f64)) {
+        let keys = self.board.slide(by, at);
+        self.send(&keys);
+        self.needs_draw |= !keys.is_empty();
+    }
+
+    /// See which fingers have been on their key for long enough.
+    fn open_menus(&mut self) {
+        let now = Instant::now();
+        let is_due = |(_, until): &mut (Touch, Instant)| *until <= now;
+        let due: Vec<_> = self.holds.extract_if(.., is_due).collect();
+        if let Some(size) = self.size {
+            let size = self.canvas.key_space(size);
+            for (finger, _) in due {
+                self.board.hold(finger, size);
+            }
+        }
+    }
+
     fn release(&mut self, by: Touch) {
+        self.holds.retain(|(finger, _)| *finger != by);
         let keys = self.board.release(by);
         self.send(&keys);
         self.needs_draw = true;
     }
 
     fn cancel(&mut self) {
+        self.holds.clear();
         let keys = self.board.cancel();
         self.send(&keys);
         self.needs_draw = true;
@@ -468,6 +591,57 @@ impl State {
         Ok(())
     }
 
+    /// Have the menu of a held key on the screen, or not, as the board says.
+    fn draw_menu(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
+        let Some(menu) = self.board.menu() else {
+            if let Some(gone) = self.menu.take() {
+                gone.destroy();
+            }
+            return Ok(());
+        };
+        if self.menu.as_ref().is_some_and(|on| on.shown == *menu) {
+            return Ok(());
+        }
+        let scale = self.scale();
+        if let Some(on) = &mut self.menu {
+            on.shown = menu.clone();
+        } else {
+            let surface = self.compositor.create_surface(qh, ());
+            let subsurface = self
+                .subcompositor
+                .get_subsurface(&surface, &self.surface, qh, ());
+            let (x, y) = (menu.area.x.round() as i32, menu.area.y.round() as i32);
+            subsurface.set_position(x, y);
+            subsurface.set_desync();
+            // The finger stays on its key, and others may type.
+            let nothing = self.compositor.create_region(qh, ());
+            surface.set_input_region(Some(&nothing));
+            nothing.destroy();
+            surface.set_buffer_scale(scale as i32);
+            // This is what puts it in its place.
+            self.surface.commit();
+            self.menu = Some(MenuSurface {
+                surface,
+                subsurface,
+                painter: MenuPainter::new(menu, scale),
+                shown: menu.clone(),
+                buffers: Vec::new(),
+            });
+        }
+        let Some(on) = &mut self.menu else {
+            return Ok(());
+        };
+        let picture = on.painter.draw(&on.shown, self.canvas.colors());
+        let (width, height) = picture.size();
+        let buffer = new_buffer(&self.shm, (width, height), qh)?;
+        buffer.file.write_all_at(picture.pixels(), 0)?;
+        on.surface.attach(Some(&buffer.buffer), 0, 0);
+        on.surface.damage_buffer(0, 0, width as i32, height as i32);
+        on.surface.commit();
+        on.buffers.push(buffer.buffer);
+        Ok(())
+    }
+
     /// Spare the compositor from drawing what is behind the keyboard, except at its round corners,
     /// and let touches between the halves go to the window there.
     fn say_what_is_solid(&self, size: (u32, u32), qh: &QueueHandle<Self>) {
@@ -526,7 +700,7 @@ impl Dispatch<WlTouch, ()> for State {
             wl_touch::Event::Down { id, x, y, .. } => state.press(Touch::Finger(id), (x, y)),
             wl_touch::Event::Up { id, .. } => state.release(Touch::Finger(id)),
             wl_touch::Event::Cancel => state.cancel(),
-            // A finger that slides keeps the key it landed on.
+            wl_touch::Event::Motion { id, x, y, .. } => state.slide(Touch::Finger(id), (x, y)),
             _ => {}
         }
     }
@@ -553,7 +727,10 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_x,
                 surface_y,
                 ..
-            } => state.pointer_at = (surface_x, surface_y),
+            } => {
+                state.pointer_at = (surface_x, surface_y);
+                state.slide(Touch::Mouse, state.pointer_at);
+            }
             wl_pointer::Event::Leave { .. } => state.release(Touch::Mouse),
             wl_pointer::Event::Button {
                 button: LEFT_BUTTON,
@@ -682,6 +859,11 @@ impl Dispatch<WlBuffer, ()> for State {
                     known.busy = false;
                 }
             }
+            if let Some(menu) = &mut state.menu {
+                if let Some(index) = menu.buffers.iter().position(|known| known == buffer) {
+                    menu.buffers.swap_remove(index).destroy();
+                }
+            }
         }
     }
 }
@@ -720,6 +902,9 @@ impl Dispatch<WlCallback, NewSettings> for State {
         if let Some(split) = settings.split {
             state.board.set_split(split);
         }
+        let (holds, slides) = (settings.hold_keys, settings.slide_on_space);
+        state.board.set_extras(holds, slides);
+        state.hold_delay = settings.hold_delay;
         state.split_over_windows = settings.split_over_windows;
         state.update_size();
         state
@@ -760,6 +945,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: WlShmPool);
+delegate_noop!(State: WlSubcompositor);
+delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
