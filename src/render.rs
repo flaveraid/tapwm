@@ -145,7 +145,7 @@ where
     problems(app, renderer, scale, &mut elements);
     if app.lock.is_covered() {
         for (layer, origin) in app.layers_over_lock() {
-            let origin = origin.to_f64().to_physical_precise_round(scale);
+            let origin = origin.to_physical_precise_round(scale);
             elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
         }
         let wallpaper = app.wallpaper_below_lock();
@@ -312,7 +312,6 @@ fn layers<R>(
             // It would show between the windows.
             continue;
         }
-        let origin = origin.to_f64();
         match app.panels.look(&layer, &app.config.animations) {
             Look::Normal => {
                 let origin = origin.to_physical_precise_round(scale);
@@ -333,7 +332,7 @@ fn layers<R>(
         for preview in app.bar.previews_on(layer.wl_surface()) {
             let size = preview.window.geometry().size.to_f64();
             let mut place = preview.place;
-            place.loc += origin.to_f64();
+            place.loc += origin;
             let mut pose = Pose::NORMAL;
             pose.zoom = (place.size.w / size.w.max(1.0)).max(place.size.h / size.h.max(1.0));
             small_window(renderer, &preview.window, place, pose, scale, elements);

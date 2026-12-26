@@ -18,7 +18,7 @@ mod tests;
 pub use category::Category;
 pub use fan::Fan;
 pub use pins::{Drop, From, Pin, Pins};
-pub use places::{Places, Title};
+pub use places::{Places, Title, What};
 
 use crate::{clock::Now, finder::Act, finder::Key, map::Rect};
 
@@ -142,6 +142,8 @@ pub struct Home {
     room: (f64, f64),
     scroll: f64,
     recents_scroll: f64,
+    /// These change with what the rows of the list and of Recents do not tell.
+    versions: [u64; 2],
     /// Of the list, or of Recents.
     speed: (f64, f64),
     /// Where the list goes by itself.
@@ -181,6 +183,7 @@ impl Home {
         let is_new = self.pins != *pins;
         if is_new {
             self.pins = pins.clone();
+            self.versions[0] += 1;
             // Places may mean something else now.
             self.close_popup();
             self.carried = None;
@@ -190,12 +193,25 @@ impl Home {
 
     pub fn set_recents(&mut self, recents: Vec<(usize, String)>) -> bool {
         let is_new = self.recents != recents;
+        self.versions[1] += u64::from(is_new);
         self.recents = recents;
         is_new
     }
 
     pub fn set_room(&mut self, room: (f64, f64)) -> bool {
-        std::mem::replace(&mut self.room, room) != room
+        let is_new = std::mem::replace(&mut self.room, room) != room;
+        // Icons can have another size.
+        self.versions = self.versions.map(|version| version + u64::from(is_new));
+        is_new
+    }
+
+    /// Nobody sees it any more, so the next visit starts at the top.
+    pub fn start_over(&mut self) {
+        (self.scroll, self.recents_scroll) = (0.0, 0.0);
+        (self.speed, self.goal) = ((0.0, 0.0), None);
+        (self.finger, self.pointed) = (None, None);
+        (self.popup, self.subject) = (None, None);
+        (self.carried, self.fan) = (None, None);
     }
 
     // ---- What there is ----
@@ -305,6 +321,36 @@ impl Home {
             }
             _ => None,
         }
+    }
+
+    // ---- What shows ----
+
+    /// Whether something is over the lists.
+    pub fn is_covered(&self) -> bool {
+        self.popup.is_some() || self.carried.is_some() || self.fan.is_some()
+    }
+
+    pub fn is_touched(&self) -> bool {
+        self.finger.is_some()
+    }
+
+    /// How far the lists have moved.
+    pub fn scrolls(&self) -> [f64; 2] {
+        [self.scroll, self.recents_scroll]
+    }
+
+    pub fn versions(&self) -> [u64; 2] {
+        self.versions
+    }
+
+    /// Whether each of the lists moves or is about to.
+    pub fn moves(&self) -> [bool; 2] {
+        let grab = self.finger.as_ref().map(|finger| finger.grab);
+        let has = |is_it: fn(Grab) -> bool| grab.is_some_and(is_it);
+        [
+            self.speed.0 != 0.0 || self.goal.is_some() || has(|g| matches!(g, Grab::Scroll(_))),
+            self.speed.1 != 0.0 || has(|g| matches!(g, Grab::ScrollRecents(_))),
+        ]
     }
 
     // ---- Fingers and the mouse ----

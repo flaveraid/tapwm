@@ -221,6 +221,24 @@ impl Card {
     /// Free the memory for painting until there is something new to paint.
     pub fn rest(&mut self) {
         self.canvas = None;
+        self.buffers.keep_last();
+    }
+
+    pub fn has_canvas(&self) -> bool {
+        self.canvas.is_some()
+    }
+
+    /// Whether there is memory for a new picture. If not, the compositor returns some later.
+    pub fn can_paint(
+        &mut self,
+        scale: u32,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let (width, height) = self.size.unwrap_or_default();
+        let size = (width * scale, height * scale);
+        let free = self.buffers.free(size, self.id, &globals.shm, qh)?;
+        Ok(free.is_some())
     }
 
     /// Have another frame, even if this one is as the last.
@@ -276,14 +294,19 @@ impl Card {
             self.surface
                 .damage_buffer(0, 0, width as i32, height as i32);
             self.needs_draw = false;
-        } else if !self.moved {
-            return Ok(());
+            self.moved = true;
         }
-        self.moved = false;
-        self.surface.frame(qh, (self.id, self.part));
-        self.surface.commit();
-        self.frame_pending = true;
+        self.follow(qh);
         Ok(())
+    }
+
+    /// Have the last picture in a new place, or with other surfaces on it.
+    pub fn follow(&mut self, qh: &QueueHandle<State>) {
+        if self.is_ready() && std::mem::take(&mut self.moved) {
+            self.surface.frame(qh, (self.id, self.part));
+            self.surface.commit();
+            self.frame_pending = true;
+        }
     }
 
     pub fn destroy(&self) {

@@ -214,15 +214,15 @@ impl State {
         qh: &QueueHandle<Self>,
     ) -> Result<(), Box<dyn Error>> {
         let config = &self.config;
-        let shown = |view: &&View| config.search && view.new_page().is_some();
-        let shown: Vec<u32> = self
+        // Home is there before the strip goes to it, so that it does not come late.
+        let near: Vec<u32> = self
             .views
             .iter()
-            .filter(shown)
+            .filter(|view| config.search && view.empty_page().is_some())
             .map(|view| view.id)
             .collect();
-        self.drop_pages(|page| !page.finder.is_over && !shown.contains(&page.view));
-        for view in shown {
+        self.drop_pages(|page| !page.finder.is_over && !near.contains(&page.view));
+        for view in near {
             if self.page(view, Part::New).is_none() {
                 self.add_page(view, false, qh);
             }
@@ -264,12 +264,14 @@ impl State {
             }
             page.card.needs_draw |= is_new || page.scale != view.scale;
             page.scale = view.scale;
-            let (middle, lift) = if page.finder.is_over {
-                (view.screen().0 / 2.0, 0.0)
-            } else {
-                view.new_page().unwrap_or_default()
-            };
-            page.place(middle, view.strip.below + lift);
+            let is_in_sight = part == Part::Finder || view.empty_page() == Some(true);
+            let is_touched = page.is_touched();
+            if page.is_in_sight && !is_in_sight && !is_touched {
+                page.left(self.recent.ids.clone());
+            }
+            // Until the finger is gone, it still moves the strip.
+            page.is_in_sight = is_in_sight || (page.is_in_sight && is_touched);
+            page.place(view.screen().0, view.strip.below);
             page.draw(now, &mut self.labels, &self.globals, qh)?;
         }
         Ok(())
@@ -283,6 +285,8 @@ impl State {
         qh: &QueueHandle<Self>,
         what: impl FnOnce(&mut Page) -> Vec<Act>,
     ) {
+        // What it takes to paint stays as long as fingers move.
+        self.busy = self.now();
         let Some(page) = self.page(view, part) else {
             return;
         };

@@ -8,8 +8,9 @@ use super::{
     add_rounded, finder::PATIENCE, ink, mix, panel::behind, Canvas, Labels, Rows, Style, HIGHLIGHT,
 };
 use crate::{
+    bands::Row,
     config::Color,
-    home::{Carried, Category, Drop, Fan, From, Home, Pin, Places, Popup, Thing, Title},
+    home::{Carried, Category, Drop, Fan, From, Home, Pin, Places, Popup, Thing, Title, What},
     map::Rect,
 };
 
@@ -64,7 +65,35 @@ struct Icons {
 }
 
 impl Canvas {
-    /// Draw it on the whole canvas. Returns whether that is all there is to draw.
+    /// Draw rows of a list on a canvas that begins `top` down that. `patience` is how long new
+    /// icons may take. Returns whether that was enough.
+    pub fn rows(
+        &mut self,
+        labels: &mut Labels,
+        home: &Home,
+        (rows, top): (&[Row<What>], f64),
+        patience: &mut Option<Duration>,
+    ) -> bool {
+        let mut icons = Icons {
+            size: home.sizes().icon,
+            patience: *patience,
+        };
+        for row in rows {
+            let place = Rect {
+                y: row.place.y - top,
+                ..row.place
+            };
+            match row.what {
+                What::Title(title) => self.title(labels, home, title, place),
+                What::Thing(thing) => self.thing(labels, home, (thing, place), &mut icons),
+            }
+        }
+        *patience = icons.patience;
+        patience.is_some()
+    }
+
+    /// Draw it on the whole canvas, where the lists stay empty unless something is over them.
+    /// Returns whether that is all there is to draw.
     pub fn home(&mut self, labels: &mut Labels, home: &Home, places: &Places) -> (Rows, bool) {
         let all = Rows {
             start: 0,
@@ -82,11 +111,13 @@ impl Canvas {
         let colors = labels.colors;
         self.block(places.main, [0.0; 4], colors.piece);
         self.block(places.recents, [0.0; 4], colors.piece);
-        for (thing, place) in &places.things {
-            self.thing(labels, home, (*thing, *place), &mut icons);
-        }
-        for (title, place) in &places.titles {
-            self.title(labels, home, *title, *place);
+        if home.is_covered() {
+            for (thing, place) in &places.things {
+                self.thing(labels, home, (*thing, *place), &mut icons);
+            }
+            for (title, place) in &places.titles {
+                self.title(labels, home, *title, *place);
+            }
         }
         self.recents_title(labels, places);
         // Cut off what sticks out of the lists.

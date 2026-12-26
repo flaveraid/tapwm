@@ -8,7 +8,7 @@ use std::{rc::Rc, time::Duration};
 
 use tapdraw::App;
 
-use crate::{clock::Now, home::Pin, map::Rect};
+use crate::{bands::Row, clock::Now, home::Pin, map::Rect};
 
 /// The list is no wider than this.
 const WIDEST: f64 = 960.0;
@@ -154,6 +154,8 @@ pub struct Finder {
     /// What was started before, the last one first.
     recent: Vec<String>,
     windows: Vec<Open>,
+    /// Changes along with these.
+    version: u64,
     pub now: Option<Now>,
     /// It is over the windows, instead of on Home.
     pub is_over: bool,
@@ -281,6 +283,7 @@ impl Finder {
         let is_new = windows != self.windows;
         if is_new {
             self.windows = windows;
+            self.version += 1;
             self.find();
         }
         is_new
@@ -371,7 +374,8 @@ impl Finder {
         let sizes = self.sizes();
         let clock = if self.has_clock() { sizes.clock } else { 0.0 };
         let room = self.room.1 - clock - sizes.field - 2.0 * PAD - SIDE - 2.0 * GAP;
-        room.min(MOST_ROWS * (sizes.cell + GAP)).max(0.0)
+        // In whole pixels, because it is a surface of its own.
+        room.min(MOST_ROWS * (sizes.cell + GAP)).max(0.0).floor()
     }
 
     /// It stays the same whatever is found.
@@ -401,12 +405,13 @@ impl Finder {
             ..field
         };
         let scroll = self.scroll.min(whole - shown);
-        let w = (list.w - (columns as f64 - 1.0) * GAP) / columns as f64;
-        let place = |index: usize| Rect {
-            x: list.x + (index % columns) as f64 * (w + GAP),
-            y: list.y - scroll + (index / columns) as f64 * step,
-            w,
-            h: sizes.cell,
+        let place = |index: usize| {
+            let cell = self.cell(index, list.w);
+            Rect {
+                x: list.x + cell.x,
+                y: list.y - scroll + cell.y,
+                ..cell
+            }
         };
         let found = self.found.iter().enumerate();
         let found = found.map(|(index, found)| (*found, place(index)));
@@ -436,6 +441,48 @@ impl Finder {
             whole,
             columns,
         }
+    }
+
+    /// Where something goes on a list of this width, from where that begins.
+    fn cell(&self, index: usize, width: f64) -> Rect {
+        let (columns, height) = (self.columns(), self.sizes().cell);
+        let w = (width - (columns as f64 - 1.0) * GAP) / columns as f64;
+        Rect {
+            x: (index % columns) as f64 * (w + GAP),
+            y: (index / columns) as f64 * (height + GAP),
+            w,
+            h: height,
+        }
+    }
+
+    /// Everything on the list.
+    pub fn rows(&self, places: &Places) -> Vec<Row<Found>> {
+        let found = self.found.iter().enumerate();
+        let rows = found.map(|(index, found)| Row {
+            what: *found,
+            place: self.cell(index, places.list.w),
+            is_lit: self.is_lit(*found),
+        });
+        rows.collect()
+    }
+
+    pub fn is_touched(&self) -> bool {
+        self.finger.is_some()
+    }
+
+    /// How far the list has moved.
+    pub fn scroll(&self) -> f64 {
+        self.scroll.min(self.most())
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether the list moves or is about to.
+    pub fn moves(&self) -> bool {
+        let grab = self.finger.as_ref().map(|finger| finger.grab);
+        self.is_coasting() || matches!(grab, Some(Grab::Scroll(_)))
     }
 
     fn thing_at(&self, pos: (f64, f64)) -> Option<Thing> {

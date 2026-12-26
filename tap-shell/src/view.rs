@@ -45,6 +45,9 @@ const WHEEL: Duration = Duration::from_millis(180);
 /// Space between a piece and its menu, and the least height of one.
 const MENU_GAP: f64 = 8.0;
 const MENU_LEAST: f64 = 100.0;
+/// Home is ready from the last window on, which is one page away from it. Being pulled further
+/// away there does not count.
+const NEAR: f64 = 1.9;
 /// What the mouse goes by among fingers.
 pub const MOUSE: i32 = -1;
 
@@ -511,16 +514,14 @@ impl View {
         self.strip.focus >= self.strip.pages
     }
 
-    /// Where the middle of the empty page is, and how much higher its lower end is than
-    /// usual. `None` if nothing of it shows.
-    pub fn new_page(&self) -> Option<(f64, f64)> {
+    /// Whether something of the empty page shows, or `None` if it is so far away that it does not
+    /// have to be ready.
+    pub fn empty_page(&self) -> Option<bool> {
         let strip = &self.strip;
         let width = self.width.filter(|_| strip.height > 0.0)?;
         let away = strip.pages as f64 - strip.position;
-        let lift = self.opened.now * f64::from(map::ROOM_OPEN);
-        let zoom = 1.0 - lift / strip.height;
-        let shows = away * strip.page_width * zoom < width;
-        shows.then_some((width / 2.0 + away * strip.page_width * zoom, lift))
+        let zoom = 1.0 - self.opened.now * f64::from(map::ROOM_OPEN) / strip.height;
+        (away < NEAR).then_some(away * strip.page_width * zoom < width)
     }
 
     pub fn toggle_rotation_lock(&self) {

@@ -32,6 +32,8 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_shm::WlShm,
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
         wl_touch::{self, WlTouch},
     },
@@ -79,6 +81,7 @@ const MENU_WAIT: Duration = Duration::from_millis(700);
 /// What tapwm offers.
 pub struct Globals {
     pub compositor: WlCompositor,
+    pub subcompositor: WlSubcompositor,
     pub shm: WlShm,
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
@@ -218,6 +221,9 @@ pub fn run(
         |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
     let globals = Globals {
         compositor: list.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?,
+        subcompositor: list
+            .bind(&qh, 1..=1, ())
+            .map_err(missing("surfaces on others"))?,
         shm: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("shared memory"))?,
@@ -422,7 +428,7 @@ impl State {
             panel.redraw();
         }
         for page in &mut self.pages {
-            page.card.needs_draw = true;
+            page.restyle();
         }
     }
 
@@ -601,13 +607,13 @@ impl State {
             self.busy = now;
         }
         deadlines.extend(self.waiting.as_ref().map(|waiting| waiting.until));
-        self.is_untidy |= self.labels.is_awake();
+        self.is_untidy |= self.labels.is_awake() || self.pages.iter().any(Page::has_canvas);
         if self.is_untidy {
             let rest = self.busy + LABELS_REST;
             if now >= rest {
                 self.is_untidy = false;
                 self.labels.rest();
-                self.pages.iter_mut().for_each(|page| page.card.rest());
+                self.pages.iter_mut().for_each(|page| page.rest());
                 memory::give_back();
             } else {
                 deadlines.push(rest);
@@ -1112,7 +1118,7 @@ impl Dispatch<WlBuffer, u32> for State {
                 bubble.buffer_released(buffer);
             }
             for page in &mut state.pages {
-                page.card.buffer_released(buffer);
+                page.buffer_released(buffer);
             }
             if let Some(view) = state.view(*id) {
                 view.buffer_released(buffer);
@@ -1170,6 +1176,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
+delegate_noop!(State: WlSubcompositor);
+delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlSurface);

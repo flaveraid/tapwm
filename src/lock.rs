@@ -411,8 +411,8 @@ impl App {
         let kind = WindowSurfaceType::ALL;
         let layers = self.layers_over_lock();
         let layer = layers.into_iter().find_map(|(layer, origin)| {
-            let (surface, offset) = layer.surface_under(point - origin.to_f64(), kind)?;
-            Some((surface, (origin + offset).to_f64()))
+            let (surface, offset) = layer.surface_under(point - origin, kind)?;
+            Some((surface, origin + offset.to_f64()))
         });
         layer.or_else(|| {
             let (surface, origin) =
@@ -447,12 +447,12 @@ impl App {
     pub fn wallpaper_below_lock(&self) -> Option<LayerSurface> {
         self.lock_screen.is_ready().filter(|ready| *ready)?;
         let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
-        let fills = Rectangle::new(origin, layer.bbox().size);
-        (fills == Rectangle::from_size(self.output_size())).then_some(layer)
+        let fills = Rectangle::new(origin, layer.bbox().size.to_f64());
+        (fills == Rectangle::from_size(self.output_size()).to_f64()).then_some(layer)
     }
 
     /// Layers to draw and to touch.
-    pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<i32, Logical>)> {
+    pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<f64, Logical>)> {
         let mut layers = self.layers(&ABOVE);
         layers.retain(|(layer, _)| self.is_allowed_over_lock(layer.wl_surface()));
         layers

@@ -357,6 +357,11 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.pages.len().max(self.focus + 1)
     }
 
+    /// The number of the empty page after the last one.
+    pub fn empty_page(&self) -> usize {
+        self.pages.len()
+    }
+
     /// Which page has focus.
     pub fn focused_page(&self) -> usize {
         self.focus
