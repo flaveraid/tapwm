@@ -308,8 +308,8 @@ Two of them are there to be tried out, to see what works best on a large tablet:
   goes back to the middle a moment later.
 - `short-slides`: about 9 mm on a Surface are enough for each window, instead of the width of a piece.
 
-The colors can [follow the wallpaper](colors.md). Icons are painted in the same colors, unless you set
-`icons = "color"`.
+The colors can [follow the wallpaper](colors.md). Icons of apps keep their own colors, unless
+you set `icons = "themed"`, which paints them in those of the bar.
 
 ## What it uses
 

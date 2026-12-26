@@ -13,8 +13,8 @@ short-slides = true
 # "tablet" and "desktop" stay the same.
 mode = "auto"
 
-# "themed" paints the icons of apps in the colors below. "color" leaves them as they are.
-icons = "themed"
+# "color" shows the icons of apps in their own colors. "themed" paints them in the colors below.
+icons = "color"
 
 # Name of an icon theme. Empty for the one that GTK apps use.
 icon-theme = ""
