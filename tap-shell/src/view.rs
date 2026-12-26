@@ -505,6 +505,14 @@ impl View {
         self.bar.run(Request::RotationLock);
     }
 
+    pub fn lock(&self) {
+        self.bar.run(Request::Lock);
+    }
+
+    pub fn log_out(&self) {
+        self.bar.run(Request::LogOut);
+    }
+
     /// Whether there are names on the bar.
     pub fn is_desktop(&self, config: &Config) -> bool {
         match config.mode {

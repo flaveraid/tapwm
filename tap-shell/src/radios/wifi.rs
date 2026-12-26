@@ -430,12 +430,9 @@ impl Work<'_> {
                 security.insert("psk", password.as_str().into());
             }
         }
-        if !self.may_add_for_all().await {
-            if let Some(user) = std::env::var("USER").ok().filter(|user| !user.is_empty()) {
-                let only = vec![format!("user:{user}:")];
-                let connection = settings.entry("connection").or_default();
-                connection.insert("permissions", only.into());
-            }
+        if let Some(only) = only_for_user(&self.service).await {
+            let connection = settings.entry("connection").or_default();
+            connection.insert("permissions", only.into());
         }
         let what = (settings, device, point);
         let method = (NAME, "AddAndActivateConnection");
@@ -461,14 +458,6 @@ impl Work<'_> {
             .call(saved, (SAVED, "Update"), &settings)
             .await?;
         Ok(())
-    }
-
-    /// Otherwise it can only be for this user, or it takes the password of an administrator.
-    async fn may_add_for_all(&self) -> bool {
-        let reply = self.service.call(PATH, (NAME, "GetPermissions"), &()).await;
-        let permissions: Option<HashMap<String, String>> =
-            reply.ok().and_then(|reply| reply.body().deserialize().ok());
-        permissions.is_some_and(|all| all.get(FOR_ALL).is_some_and(|may| may == "yes"))
     }
 
     async fn leave(&mut self, id: u32) -> zbus::Result<()> {
@@ -588,6 +577,19 @@ impl Work<'_> {
             let _ = scan.await;
         }
     }
+}
+
+/// Whom something new may be for, if this user may not add it for everyone. That would take the
+/// password of an administrator.
+pub(super) async fn only_for_user(service: &Service<'_>) -> Option<Vec<String>> {
+    let reply = service.call(PATH, (NAME, "GetPermissions"), &()).await;
+    let permissions: Option<HashMap<String, String>> =
+        reply.ok().and_then(|reply| reply.body().deserialize().ok());
+    if permissions.is_some_and(|all| all.get(FOR_ALL).is_some_and(|may| may == "yes")) {
+        return None;
+    }
+    let user = std::env::var("USER").ok().filter(|user| !user.is_empty())?;
+    Some(vec![format!("user:{user}:")])
 }
 
 /// The Wi-Fi device that is most in use, and its state.

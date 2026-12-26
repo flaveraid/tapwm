@@ -56,6 +56,8 @@
       <entry name="rotation_lock" value="3" summary="keep the screen as it is, or let it turn"/>
       <entry name="type" value="4" summary="show the on-screen keyboard"/>
       <entry name="stop_typing" value="5" summary="hide it"/>
+      <entry name="lock" value="6" summary="lock the screen"/>
+      <entry name="log_out" value="7" summary="end tapwm"/>
     </enum>
 
     <request name="destroy" type="destructor"/>
@@ -199,6 +201,10 @@
 
     <event name="hold_end">
       <description summary="the fingers let go"/>
+    </event>
+
+    <event name="toggle_power_menu">
+      <description summary="show or hide the page of the control panel to turn the computer off"/>
     </event>
   </interface>
 </protocol>

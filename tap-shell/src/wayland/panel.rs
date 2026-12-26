@@ -6,10 +6,11 @@ use wayland_client::QueueHandle;
 
 use super::{is_panel, State};
 use crate::{
+    airplane, launch,
     notices::Entry,
-    panel::{Act, Line, Panel, Plan, Status},
+    panel::{Act, Deed, Line, Page, Panel, Plan, Status},
     radios::{bluetooth, wifi, Radios},
-    system::System,
+    system::{Change, System},
     tray::{self, Item},
     view::{Part, View},
 };
@@ -19,6 +20,17 @@ impl State {
         match &mut self.panel {
             Some(panel) if !panel.is_closing() => panel.close(),
             _ => self.open_panel(view, None, now, qh),
+        }
+    }
+
+    pub(super) fn toggle_power_menu(&mut self, view: u32, now: Duration, qh: &QueueHandle<Self>) {
+        let is_there = |panel: &Panel| !panel.is_closing() && panel.plan.page() == Page::Power;
+        if let Some(panel) = self.panel.as_mut().filter(|panel| is_there(panel)) {
+            return panel.close();
+        }
+        self.open_panel(view, None, now, qh);
+        if let Some(panel) = &mut self.panel {
+            panel.plan.open(Page::Power);
         }
     }
 
@@ -40,9 +52,12 @@ impl State {
         };
         let is_corner = x.is_none() && view.is_desktop(&self.config);
         let status = Status {
-            levels: self.levels.unwrap_or_default(),
+            levels: self.levels.clone().unwrap_or_default(),
             around: self.around.clone(),
             notes: self.has_notes().then(Vec::new),
+            pick: self.pick,
+            airplane: self.airplane,
+            has_settings: launch::is_there(&self.sources.settings),
             ..Status::default()
         };
         let plan = Plan::new(status, is_corner, view.screen());
@@ -96,11 +111,19 @@ impl State {
         let Some(panel) = &mut self.panel else {
             return Ok(());
         };
-        if let Some(levels) = self.system.as_ref().and_then(System::levels) {
-            self.levels = Some(levels);
-            panel.plan.set_levels(levels);
-            panel.redraw();
+        if let Some(system) = &self.system {
+            let mut levels = panel.plan.status.levels.clone();
+            let (is_new, is_known) = system.update(&mut levels);
+            if is_new {
+                panel.plan.set_levels(levels);
+                panel.redraw();
+            }
+            // The next time, it begins with these.
+            if is_known || self.levels.is_some() {
+                self.levels = Some(panel.plan.status.levels.clone());
+            }
         }
+        self.pick = panel.plan.status.pick;
         let updates = self.radios.as_ref().map(Radios::updates);
         for update in updates.unwrap_or_default() {
             self.known_radios = true;
@@ -122,13 +145,16 @@ impl State {
             panel.scale = view.scale;
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
-                levels: panel.plan.status.levels,
+                levels: panel.plan.status.levels.clone(),
                 around: panel.plan.status.around.clone(),
                 rotation_locked: view.strip.rotation_locked,
                 keyboard: view.strip.keyboard,
                 running,
                 notes,
                 is_quiet: self.board.is_quiet,
+                pick: self.pick,
+                airplane: self.airplane,
+                has_settings: panel.plan.status.has_settings,
             });
         }
         let acts = panel.plan.wait(now);
@@ -201,6 +227,42 @@ impl State {
                 Act::Bluetooth(command) => {
                     if let Some(radios) = &self.radios {
                         radios.bluetooth(command);
+                    }
+                }
+                Act::Mobile(command) => {
+                    if let Some(radios) = &self.radios {
+                        radios.mobile(command);
+                    }
+                }
+                Act::Airplane(was) => {
+                    self.airplane = was;
+                    airplane::save(self.sources.airplane.as_deref(), was);
+                }
+                Act::Settings => {
+                    panel.close();
+                    let app = tapdraw::App {
+                        command: vec![self.sources.settings.to_string_lossy().into_owned()],
+                        ..tapdraw::App::default()
+                    };
+                    if let Err(err) = launch::start(&app, "") {
+                        eprintln!("tap-shell: could not start the settings app: {err}");
+                    }
+                }
+                Act::Deed(deed) => {
+                    panel.close();
+                    let system = |change| {
+                        if let Some(system) = &self.system {
+                            system.change(change);
+                        }
+                    };
+                    let view = self.views.iter().find(|view| view.id == id);
+                    match (deed, view) {
+                        (Deed::Sleep, _) => system(Change::Sleep),
+                        (Deed::Reboot, _) => system(Change::Reboot),
+                        (Deed::PowerOff, _) => system(Change::PowerOff),
+                        (Deed::Lock, Some(view)) => view.lock(),
+                        (Deed::LogOut, Some(view)) => view.log_out(),
+                        (_, None) => {}
                     }
                 }
                 Act::Type => self.show_keys(id),

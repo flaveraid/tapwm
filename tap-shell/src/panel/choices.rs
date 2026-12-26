@@ -1,0 +1,256 @@
+//! The parts of the panel that choose a monitor, a speaker or a SIM card, airplane mode, and
+//! what the page behind the power button has.
+
+use super::{
+    pages::Page,
+    plan::{Act, Deed, Pick, Plan, Thing, WasOn},
+};
+use crate::{
+    radios::{bluetooth, mobile, wifi, SimLock},
+    system::{Change, Output},
+};
+
+/// Something to choose: its name, and what there is to say about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub name: String,
+    pub state: String,
+    pub is_used: bool,
+}
+
+fn percent(level: f64) -> u32 {
+    (level * 100.0).round() as u32
+}
+
+impl Plan {
+    // ---- Monitors ----
+
+    /// The monitors that the slider can be for.
+    pub(super) fn picks(&self) -> Vec<Pick> {
+        let levels = &self.status.levels;
+        let own = levels.brightness.map(|_| Pick::Own);
+        let others = levels.monitors.iter().map(|it| Pick::Monitor(it.id));
+        let mut picks: Vec<_> = own.into_iter().chain(others).collect();
+        if picks.len() > 1 {
+            picks.push(Pick::All);
+        }
+        picks
+    }
+
+    /// What was chosen, or the first if that is not there any more.
+    pub fn pick(&self) -> Option<Pick> {
+        let picks = self.picks();
+        let chosen = picks.iter().find(|pick| **pick == self.status.pick);
+        chosen.or(picks.first()).copied()
+    }
+
+    /// What the slider shows.
+    pub fn brightness(&self) -> Option<f64> {
+        let monitor = |id| self.monitor(id).map(|it| it.level);
+        match self.pick()? {
+            Pick::Monitor(id) => monitor(id),
+            Pick::Own | Pick::All => {
+                let first = self.status.levels.monitors.first();
+                let own = self.status.levels.brightness;
+                own.or_else(|| first.map(|it| it.level))
+            }
+        }
+    }
+
+    fn monitor(&self, id: u32) -> Option<&Output> {
+        self.status.levels.monitors.iter().find(|it| it.id == id)
+    }
+
+    pub(super) fn set_brightness(&mut self, level: f64) -> Vec<Change> {
+        let pick = self.pick();
+        let levels = &mut self.status.levels;
+        let mut changes = Vec::new();
+        if matches!(pick, Some(Pick::Own | Pick::All)) && levels.brightness.is_some() {
+            levels.brightness = Some(level);
+            changes.push(Change::Brightness(level));
+        }
+        for monitor in &mut levels.monitors {
+            if [Some(Pick::All), Some(Pick::Monitor(monitor.id))].contains(&pick) {
+                monitor.level = level;
+                changes.push(Change::Monitor(monitor.id, level));
+            }
+        }
+        changes
+    }
+
+    // ---- Lists ----
+
+    /// What is in the list of a page to choose from.
+    pub(super) fn choices(&self, page: &Page) -> Option<Vec<Thing>> {
+        let choices = match page {
+            Page::Monitors => self.picks().into_iter().map(Thing::Monitor).collect(),
+            Page::Speakers => {
+                let speakers = self.status.levels.speakers.iter();
+                speakers.map(|it| Thing::Speaker(it.id)).collect()
+            }
+            Page::Mobile => {
+                let mobile = &self.status.around.mobile;
+                let sims = mobile.sims.iter().map(|sim| Thing::Sim(sim.id));
+                let roaming = mobile.roams.map(|_| Thing::Roaming);
+                // Without a card, a text takes its place.
+                let mut all: Vec<_> = sims.collect();
+                if !all.is_empty() {
+                    all.extend(roaming);
+                }
+                all
+            }
+            _ => return None,
+        };
+        Some(choices)
+    }
+
+    /// What to write for one of these.
+    pub fn choice(&self, thing: Thing) -> Option<Choice> {
+        let choice = match thing {
+            Thing::Monitor(pick) => {
+                let level = |level| format!("Brightness {}%", percent(level));
+                let (name, state) = match pick {
+                    Pick::Own => {
+                        let own = self.status.levels.brightness?;
+                        ("Tablet screen".into(), level(own))
+                    }
+                    Pick::Monitor(id) => {
+                        let monitor = self.monitor(id)?;
+                        (monitor.name.clone(), level(monitor.level))
+                    }
+                    Pick::All => ("All monitors".into(), "Same brightness".into()),
+                };
+                Choice {
+                    name,
+                    state,
+                    is_used: self.pick() == Some(pick),
+                }
+            }
+            Thing::Speaker(id) => {
+                let levels = &self.status.levels;
+                let speaker = levels.speakers.iter().find(|it| it.id == id)?;
+                Choice {
+                    name: speaker.name.clone(),
+                    state: format!("Volume {}%", percent(speaker.level)),
+                    is_used: levels.speaker == Some(id),
+                }
+            }
+            Thing::Sim(id) => {
+                let sims = &self.status.around.mobile.sims;
+                let sim = sims.iter().find(|sim| sim.id == id)?;
+                Choice {
+                    name: sim.name.clone(),
+                    state: mobile_state(sim),
+                    is_used: sim.is_used && sims.len() > 1 || sim.link == crate::radios::Link::On,
+                }
+            }
+            Thing::Roaming => Choice {
+                name: "Data roaming".into(),
+                state: "Use mobile data abroad".into(),
+                is_used: false,
+            },
+            _ => return None,
+        };
+        Some(choice)
+    }
+
+    pub(super) fn choose(&mut self, thing: Thing) -> Vec<Act> {
+        match thing {
+            Thing::Monitor(pick) => {
+                self.status.pick = pick;
+                self.open(Page::Home);
+            }
+            Thing::Speaker(id) => {
+                let levels = &mut self.status.levels;
+                levels.speaker = Some(id);
+                let speaker = levels.speakers.iter().find(|it| it.id == id);
+                levels.volume = speaker.map(|it| it.level);
+                self.open(Page::Home);
+                return vec![Act::Redraw, Act::Change(Change::Speaker(id))];
+            }
+            Thing::Sim(id) => {
+                let mut sims = self.status.around.mobile.sims.iter();
+                let Some(sim) = sims.find(|sim| sim.id == id).cloned() else {
+                    return vec![Act::Redraw];
+                };
+                if matches!(sim.lock, SimLock::Pin(_)) {
+                    self.open(Page::Pin(sim));
+                } else if !sim.is_used {
+                    return vec![Act::Redraw, Act::Mobile(mobile::Command::Use(id))];
+                }
+            }
+            _ => {}
+        }
+        vec![Act::Redraw]
+    }
+
+    // ---- Airplane mode ----
+
+    pub(super) fn has_radio(&self) -> bool {
+        let around = &self.status.around;
+        let radios = [around.wifi.on, around.bluetooth.on, around.mobile.on];
+        radios.iter().any(Option::is_some)
+    }
+
+    /// Turn off everything that sends, or turn on again what was on before.
+    pub(super) fn tap_airplane(&mut self) -> Vec<Act> {
+        let around = &mut self.status.around;
+        let now = WasOn {
+            wifi: around.wifi.on == Some(true),
+            bluetooth: around.bluetooth.on == Some(true),
+            mobile: around.mobile.on == Some(true),
+        };
+        let before = self.status.airplane.take();
+        self.status.airplane = before.is_none().then_some(now);
+        let mut acts = vec![Act::Redraw, Act::Airplane(self.status.airplane)];
+        let wanted = |was: fn(&WasOn) -> bool| match &before {
+            None => Some(false),
+            Some(before) => was(before).then_some(true),
+        };
+        if let Some(on) = wanted(|was| was.wifi).filter(|_| around.wifi.on.is_some()) {
+            around.wifi.on = Some(on);
+            acts.push(Act::Wifi(wifi::Command::Turn(on)));
+        }
+        if let Some(on) = wanted(|was| was.bluetooth).filter(|_| around.bluetooth.on.is_some()) {
+            around.bluetooth.on = Some(on);
+            acts.push(Act::Bluetooth(bluetooth::Command::Turn(on)));
+        }
+        if let Some(on) = wanted(|was| was.mobile).filter(|_| around.mobile.on.is_some()) {
+            around.mobile.on = Some(on);
+            acts.push(Act::Mobile(mobile::Command::Turn(on)));
+        }
+        acts
+    }
+
+    // ---- Power ----
+
+    pub(super) fn deeds(&self) -> Vec<Deed> {
+        let can = self.status.levels.can;
+        let all = [
+            (Deed::Lock, true),
+            (Deed::Sleep, can.sleep),
+            (Deed::LogOut, true),
+            (Deed::Reboot, can.reboot),
+            (Deed::PowerOff, can.power_off),
+        ];
+        let all = all.into_iter().filter(|(_, can)| *can);
+        all.map(|(deed, _)| deed).collect()
+    }
+}
+
+/// How it is with a SIM card.
+fn mobile_state(sim: &crate::radios::Sim) -> String {
+    use crate::radios::Link;
+    let what = if sim.is_esim { "eSIM" } else { "SIM" };
+    match (sim.lock, sim.link) {
+        (SimLock::Pin(_), _) => "Locked, needs its PIN".into(),
+        (SimLock::Puk, _) => "Locked, needs its PUK".into(),
+        (_, Link::On) => match sim.kind {
+            Some(kind) => format!("Connected, {kind}"),
+            None => "Connected".into(),
+        },
+        (_, Link::Joining) => "Connecting".into(),
+        (_, Link::Failed | Link::Refused) => "Could not connect".into(),
+        _ => what.into(),
+    }
+}

@@ -47,6 +47,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
+    airplane,
     bubble::Bubble,
     clock::Clock,
     config::Config,
@@ -58,7 +59,7 @@ use crate::{
     memory,
     notices::{Board, Notices},
     page::Page,
-    panel::{Panel, Plan},
+    panel::{Panel, Pick, Plan, WasOn},
     popup::Anchor,
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
@@ -115,6 +116,10 @@ pub struct State {
     system: Option<System>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
+    /// The monitor that the slider was for.
+    pick: Pick,
+    /// What airplane mode turned off, while it is on.
+    airplane: Option<WasOn>,
     /// The same for networks and devices.
     radios: Option<Radios>,
     around: Around,
@@ -250,6 +255,8 @@ pub fn run(
         levels: None,
         radios: None,
         around: Around::default(),
+        pick: Pick::default(),
+        airplane: airplane::load(sources.airplane.as_deref()),
         known_radios: false,
         labels: Labels::new(&config, &sources.apps),
         sources,
@@ -972,6 +979,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
             tapwm_bar_v1::Event::Position { position } => view.moved(position),
             tapwm_bar_v1::Event::TogglePanel => state.toggle_panel(*id, now, qh),
+            tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {
                 state.open_panel(*id, Some(x), now, qh);

@@ -269,7 +269,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(TABLET, (Tapwm, "auto-rotate"), ("Auto-rotate", "Active while no keyboard is attached."), Switch),
     setting(TABLET, (Tapwm, "scale"), ("Scale", LATER), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
     setting(TABLET, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch),
-    setting(TABLET, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
+    setting(TABLET, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Show power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
     setting(TABLET, (Tapwm, "show-touches"), ("Show touches", "Displays a dot under each finger."), Switch),
     setting(MONITORS, (Tapwm, "monitors.mode"), ("Mode", "Extend: separate windows. Mirror: same picture as the tablet."), Choice(&[("Extend", Text("extend")), ("Mirror", Text("mirror"))])),
     setting(MONITORS, (Tapwm, "monitors.position"), ("Position", "Relative to the tablet."), Choice(&[("Left", Text("left")), ("Right", Text("right")), ("Above", Text("above")), ("Below", Text("below"))])),

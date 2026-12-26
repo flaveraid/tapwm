@@ -137,6 +137,11 @@ impl App {
         self.report("Power button");
         match self.config.power_button {
             PowerButton::Sleep => self.ask_logind("Suspend"),
+            // It would not show on the lock screen, and only tap-shell has one.
+            PowerButton::PowerMenu if self.lock.is_locked() || !self.toggle_power_menu() => {
+                self.ask_logind("Suspend");
+            }
+            PowerButton::PowerMenu => {}
             PowerButton::Lock => self.start_lock_program(),
             PowerButton::ScreenOff => self.switch_screen(false),
             PowerButton::PowerOff => self.ask_logind("PowerOff"),

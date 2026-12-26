@@ -122,17 +122,34 @@ It has the time, the date and the battery, and what your computer has of these:
 | | Needs |
 |---|---|
 | Brightness of the screen | A login through logind or elogind, or the right to write to the files in `/sys/class/backlight` |
-| Volume | PipeWire, with `wpctl` from WirePlumber |
+| [Brightness of monitors](#brightness-and-volume) | `ddcutil`, and a monitor that supports DDC/CI |
+| [Volume](#brightness-and-volume) | PipeWire, with `wpctl` from WirePlumber |
 | [Wi-Fi](#wi-fi) | NetworkManager |
 | [Bluetooth](#bluetooth) | BlueZ |
+| [Mobile data](#mobile-data) | A modem, NetworkManager and ModemManager |
+| [Airplane mode](#airplane-mode) | One of these three |
 | Rotation lock | Nothing. It only shows without a keyboard |
+
+| Settings button | The [settings app](settings-app.md) |
+| [Power button](#the-power-menu) | systemd-logind or elogind, for some of it |
 
 What is missing on your computer does not show.
 
 Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
 open it, or hold it for its menu. At the end are the [notifications](#notifications).
 
-Brightness, volume and turning Wi-Fi on and off have been tried on a Surface.
+Brightness, volume and turning Wi-Fi on and off have been tried on a Surface. Monitors, audio outputs,
+mobile data, airplane mode and the power menu are new, and have only been tested with simulated devices.
+
+### Brightness and volume
+
+With an external monitor, the end of the brightness slider shows which screen it is for. Tap it to choose the
+tablet, one of the monitors, or "All monitors" for the same brightness on all of them. Install `ddcutil` for
+that. If a monitor is missing in the list, see what `ddcutil detect` says: some monitors have DDC/CI turned
+off in their own menu, and your user has to be allowed to use `/dev/i2c-*`.
+
+With several audio outputs, the end of the volume slider does the same for sound. The one that you choose
+plays it from then on, and each has its own volume.
 
 ### Wi-Fi
 
@@ -167,6 +184,28 @@ not in the list.
 
 Both lists work on a Surface Pro 7+. The reasons for failures have only been tested with simulated devices,
 some of them with the real BlueZ in a virtual machine.
+
+### Mobile data
+
+A tap on "Mobile data" turns it on or off. While connected, it has the name of the network. The first time, the
+panel sets up a connection, and NetworkManager looks up what your provider needs. If it does not know your
+provider, set it up with another program, such as `nmcli` or `nm-connection-editor`.
+
+The arrow next to it opens a list of your SIM cards. Tap one to use it. If a card needs its PIN, a field for
+that comes up. "Data roaming" is off until you turn it on.
+
+What is missing: downloading an eSIM, unlocking a card with its PUK, and text messages.
+
+### Airplane mode
+
+It turns off Wi-Fi, Bluetooth and mobile data. When you turn it off, those that were on before come back. You
+can turn on each of them while it is on, such as Wi-Fi on a plane.
+
+### The power menu
+
+The power button of the panel has "Lock" and "Sleep", which take a tap, and "Log out", "Reboot" and "Power off",
+which you have to press and hold for about a second. "Log out" ends tapwm. To open it with the power button of the
+tablet, choose "Show power menu" in the [settings app](settings-app.md), on the page "Display".
 
 ## Notifications
 

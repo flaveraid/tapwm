@@ -71,7 +71,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
-| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages for Wi-Fi and Bluetooth, `mod.rs` moves it |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages, `choices.rs` for choosing monitors, audio outputs and SIM cards, airplane mode and the power menu, `mod.rs` moves it |
 | `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
@@ -82,8 +82,9 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |
-| `system.rs` | Brightness and volume, on a thread that only runs along with the panel |
-| `radios/` | Wi-Fi networks and Bluetooth devices, on another such thread |
+| `system.rs`, `system/` | Brightness, volume, monitors and turning the computer off, on threads that only run along with the panel |
+| `radios/` | Wi-Fi networks, Bluetooth devices and mobile data, on another such thread |
+| `airplane.rs` | Remembers what airplane mode turned off |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 

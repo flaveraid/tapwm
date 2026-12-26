@@ -3,7 +3,7 @@
 use std::{
     io::ErrorKind,
     os::unix::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -34,6 +34,13 @@ pub fn start(app: &App, terminal: &str) -> std::io::Result<()> {
     let nothing = Stdio::null;
     command.stdin(nothing()).stdout(nothing()).stderr(nothing());
     command.status().map(drop)
+}
+
+/// Whether there is such a program.
+pub fn is_there(program: &Path) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // A path that begins with a slash takes the place of the directory.
+    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
 /// The apps that were started last, the newest first.

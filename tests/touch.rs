@@ -5735,9 +5735,37 @@ impl Logind {
         self.0.lock().unwrap().push(format!("power off {may_ask}"));
     }
 
+    fn can_suspend(&self) -> &str {
+        "yes"
+    }
+
+    fn can_reboot(&self) -> &str {
+        "challenge"
+    }
+
+    fn can_power_off(&self) -> &str {
+        "yes"
+    }
+
     #[zbus(property)]
     fn lid_closed(&self) -> bool {
         false
+    }
+}
+
+impl Logind {
+    /// It stays for as long as the connection.
+    fn start(bus: &pretend::Bus) -> (Arc<Mutex<Vec<String>>>, zbus::blocking::Connection) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .serve_at("/org/freedesktop/login1", Self(calls.clone()))
+            .unwrap()
+            .name("org.freedesktop.login1")
+            .unwrap()
+            .build()
+            .unwrap();
+        (calls, connection)
     }
 }
 
@@ -5753,15 +5781,7 @@ impl Rig {
 fn the_power_button_does_what_the_settings_say() {
     use tapwm::config::PowerButton;
     let bus = pretend::Bus::new();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let logind = zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .serve_at("/org/freedesktop/login1", Logind(calls.clone()))
-        .unwrap()
-        .name("org.freedesktop.login1")
-        .unwrap()
-        .build()
-        .unwrap();
+    let (calls, logind) = Logind::start(&bus);
     let announce = |sleeps: bool| {
         let path = "/org/freedesktop/login1";
         let manager = "org.freedesktop.login1.Manager";
@@ -5854,6 +5874,10 @@ impl Bar {
             backlights: "/nowhere".into(),
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
+            connectors: "/nowhere".into(),
+            ddcutil: "/nowhere".into(),
+            settings: "/nowhere".into(),
+            airplane: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
@@ -6425,7 +6449,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
     };
-    let _bar = Bar::with_sources(&mut rig, "search = false", sources);
+    let _bar = Bar::with_sources(&mut rig, "search = false\nnotifications = false", sources);
     app.sign_up();
     let bare = rig.pixels();
     // Rows with something of the panel on them. Everything beside it is darker.
@@ -6454,30 +6478,37 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.wait(Duration::from_millis(300));
     };
     open(&mut rig);
-    rig.tap((200.0, 168.0));
+    rig.tap((200.0, 182.0));
     rig.until("Wi-Fi", |_| *radio.wifi.lock().unwrap());
-    rig.tap((400.0, 168.0));
+    rig.tap((400.0, 182.0));
     rig.until("Bluetooth", |_| *radio.bluetooth.lock().unwrap());
-    rig.tap((200.0, 168.0));
+    rig.tap((200.0, 182.0));
     rig.until("no Wi-Fi", |_| !*radio.wifi.lock().unwrap());
     let brightness = || std::fs::read_to_string(light.join("brightness")).unwrap();
-    rig.down(0, 150.0, 104.0);
-    rig.slide((150.0, 104.0), (490.0, 104.0));
+    rig.down(0, 150.0, 118.0);
+    rig.slide((150.0, 118.0), (510.0, 118.0));
     rig.until("a bright screen", |_| brightness() == "100");
-    rig.slide((490.0, 104.0), (300.0, 104.0));
+    rig.slide((510.0, 118.0), (300.0, 118.0));
     rig.up(0);
     rig.until("half of that", |_| brightness() == "25");
-    rig.tap((400.0, 238.0));
+    rig.tap((400.0, 252.0));
     rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
+    // Bluetooth is on, and Wi-Fi is not.
+    let airplane = (200.0, 252.0);
+    rig.tap(airplane);
+    rig.until("silence", |_| !*radio.bluetooth.lock().unwrap());
+    rig.tap(airplane);
+    rig.until("Bluetooth again", |_| *radio.bluetooth.lock().unwrap());
+    assert!(!*radio.wifi.lock().unwrap());
 
     // Its app has no window, so this is the place for its icon.
-    let icon = (146.0, 340.0);
+    let icon = (121.0, 354.0);
     rig.down(0, icon.0, icon.1);
     rig.wait(Duration::from_millis(800));
     rig.up(0);
     // There is more room for the menu above it.
     rig.wait(Duration::from_millis(300));
-    rig.tap((icon.0, 312.0 - 6.0 - 8.0 - 23.0));
+    rig.tap((icon.0, 326.0 - 6.0 - 8.0 - 23.0));
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("nothing", |rig| rig.pixels() == bare);
     open(&mut rig);
@@ -6495,6 +6526,59 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.tap((20.0, 200.0));
     rig.until("nothing", |rig| rig.pixels() == bare);
     assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_power_button_can_open_a_menu() {
+    use tapwm::config::PowerButton;
+    let bus = pretend::Bus::new();
+    let (calls, _logind) = Logind::start(&bus);
+    let has = |what: &str| calls.lock().unwrap().iter().any(|call| call == what);
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    let mut rig = Rig::new(1);
+    rig.app.config.lock_on_sleep = false;
+    rig.app.config.lock_command = format!("touch {}", locked.display());
+    rig.app.config.power_button = PowerButton::PowerMenu;
+    tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
+    rig.until("the button", |_| has("block handle-power-key"));
+    rig.settle();
+    // Without tap-shell, there is none.
+    rig.press_power_button();
+    rig.until("sleep", |_| has("suspend false"));
+
+    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
+    let _red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED]);
+    rig.wait(Duration::from_millis(500));
+    let bare = rig.pixels();
+    let open = |rig: &mut Rig| {
+        rig.press_power_button();
+        rig.until("the menu", |rig| rig.color_at(300, 340) != RED);
+        rig.wait(Duration::from_millis(600));
+    };
+    open(&mut rig);
+    rig.press_power_button();
+    rig.until("no menu", |rig| rig.pixels() == bare);
+
+    // The rows of the page, from the top.
+    let row = |index: f64| (300.0, 80.0 + (index + 0.5) * 56.0);
+    open(&mut rig);
+    rig.tap(row(0.0));
+    rig.until("the lock program", |_| locked.exists());
+    rig.until("no menu", |rig| rig.pixels() == bare);
+
+    // A tap is not enough to turn it off.
+    open(&mut rig);
+    let (x, y) = row(4.0);
+    rig.tap((x, y));
+    rig.wait(Duration::from_millis(300));
+    assert!(!has("power off true"));
+    rig.down(0, x, y);
+    rig.until("the end", |_| has("power off true"));
+    rig.up(0);
+    rig.until("no menu", |rig| rig.pixels() == bare);
 }
 
 #[test]
@@ -6643,7 +6727,7 @@ fn notifications_come_out_of_the_bar() {
     };
     open(&mut rig);
     // Below the time, two switches and the heading.
-    let first_line = (300.0, 80.0 + 70.0 + 34.0 + 33.0);
+    let first_line = (300.0, 94.0 + 70.0 + 34.0 + 33.0);
     rig.tap(first_line);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     assert_eq!(app.hear().0, "NotificationClosed");

@@ -1,4 +1,4 @@
-//! The pages of the panel to choose a Wi-Fi network or a Bluetooth device.
+//! The pages of the panel, most of them to choose a network or a device.
 
 use super::plan::{Act, Places, Plan, Thing, ABOVE_AND_BELOW};
 use crate::{
@@ -6,7 +6,8 @@ use crate::{
     map::Rect,
     radios::{
         bluetooth::{self, Need},
-        wifi, Around, Device, Link, Lock, Network, Question, Secret, Trouble, Update,
+        mobile, wifi, Around, Device, Link, Lock, Network, Question, Secret, Sim, SimLock, Trouble,
+        Update,
     },
 };
 
@@ -42,6 +43,15 @@ pub enum Page {
     Trouble(Device),
     /// BlueZ wants to know something.
     Question(Question),
+    /// Which monitor the slider for the brightness is for.
+    Monitors,
+    /// What plays sound.
+    Speakers,
+    Mobile,
+    /// This SIM card wants its PIN.
+    Pin(Sim),
+    /// To turn the computer off, and the like.
+    Power,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +64,7 @@ pub enum Button {
     No,
     Close,
     Retry,
+    Unlock,
 }
 
 /// What was typed.
@@ -95,6 +106,15 @@ impl Plan {
                 Some(device) if device.trouble.is_some() => Page::Trouble(device),
                 _ => self.opened.clone(),
             },
+            // The answer to that is what it is like now.
+            Page::Pin(old) => {
+                let mut sims = around.mobile.sims.iter();
+                let sim = sims.find(|sim| sim.id == old.id);
+                match sim {
+                    Some(sim) if matches!(sim.lock, SimLock::Pin(_)) => Page::Pin(sim.clone()),
+                    _ => Page::Mobile,
+                }
+            }
             // It may be out of reach for a moment while someone types.
             page => page.clone(),
         }
@@ -113,24 +133,25 @@ impl Plan {
     /// Whether to look for networks, and for devices.
     pub fn looks(&self) -> (bool, bool) {
         match self.page() {
-            Page::Home => (false, false),
             Page::Networks | Page::Network(_) | Page::Password(_) => (true, false),
             Page::Devices | Page::Device(_) | Page::Trouble(_) | Page::Question(_) => (false, true),
+            _ => (false, false),
         }
     }
 
     /// Whether there is something to type in.
     pub fn types(&self) -> bool {
         match self.page() {
-            Page::Password(_) => true,
+            Page::Password(_) | Page::Pin(_) => true,
             Page::Question(question) => matches!(question.need, Need::Number | Need::Pin),
             _ => false,
         }
     }
 
-    /// Whether the page is a list of networks or devices.
+    /// Whether the page is a list.
     pub(super) fn is_list(&self) -> bool {
-        matches!(self.page(), Page::Networks | Page::Devices)
+        let page = self.page();
+        matches!(page, Page::Networks | Page::Devices) || self.choices(&page).is_some()
     }
 
     /// Learn what is new, and return everything.
@@ -141,6 +162,7 @@ impl Plan {
         match update {
             Update::Wifi(wifi) => around.wifi = wifi,
             Update::Bluetooth(bluetooth) => around.bluetooth = bluetooth,
+            Update::Mobile(mobile) => around.mobile = mobile,
         }
         let has_question = around.bluetooth.question != self.status.around.bluetooth.question;
         if self.holds_list() && !has_question {
@@ -216,7 +238,7 @@ impl Plan {
         }
     }
 
-    fn open(&mut self, page: Page) {
+    pub fn open(&mut self, page: Page) {
         let was_home = self.opened == Page::Home;
         if matches!(self.opened, Page::Networks | Page::Devices) {
             self.kept_scroll = self.scroll;
@@ -239,7 +261,8 @@ impl Plan {
             Page::Question(_) => return self.press(Button::No),
             Page::Network(_) | Page::Password(_) => Page::Networks,
             Page::Device(_) | Page::Trouble(_) => Page::Devices,
-            Page::Home | Page::Networks | Page::Devices => Page::Home,
+            Page::Pin(_) => Page::Mobile,
+            _ => Page::Home,
         };
         self.open(to);
         vec![Act::Redraw]
@@ -250,6 +273,9 @@ impl Plan {
         let text = &self.field.text.0;
         match self.page() {
             Page::Password(network) => network.lock.accepts(text),
+            Page::Pin(_) => {
+                (4..=8).contains(&text.len()) && text.bytes().all(|digit| digit.is_ascii_digit())
+            }
             Page::Question(Question { need, .. }) => match need {
                 // Six digits at most.
                 Need::Number => text.parse::<u32>().is_ok_and(|number| number < 1_000_000),
@@ -271,7 +297,7 @@ impl Plan {
             w: room,
             h,
         };
-        let header = line(sizes.pad, sizes.header - sizes.gap);
+        let header = line(sizes.pad, sizes.title - sizes.gap);
         let mut places = Places {
             title: Rect {
                 x: left + BACK + 4.0,
@@ -282,7 +308,7 @@ impl Plan {
         };
         let back = Rect { w: BACK, ..header };
         places.things.push((Thing::Back, back));
-        if matches!(page, Page::Networks | Page::Devices) {
+        if matches!(page, Page::Networks | Page::Devices | Page::Mobile) {
             let power = Rect {
                 x: header.right() - POWER,
                 w: POWER,
@@ -291,7 +317,7 @@ impl Plan {
             places.title.w -= POWER + sizes.gap;
             places.things.push((Thing::Power, power));
         }
-        let mut y = sizes.pad + sizes.header;
+        let mut y = sizes.pad + sizes.title;
         if let Page::Trouble(device) = &page {
             for text in wrap(&reason(device), room / LETTER) {
                 places.texts.push((text, line(y, LINE)));
@@ -312,7 +338,7 @@ impl Plan {
         }
         if self.types() {
             let mut field = line(y, sizes.slider);
-            if let Page::Password(_) = page {
+            if let Page::Password(_) | Page::Pin(_) = page {
                 field.w -= EYE;
                 let eye = Rect {
                     x: field.right(),
@@ -369,6 +395,28 @@ impl Plan {
             }
             y += shown + sizes.gap;
         }
+        if let Some(choices) = self.choices(&page) {
+            let whole = choices.len() as f64 * sizes.row;
+            let most = self.screen.1 - ABOVE_AND_BELOW - sizes.grip - y;
+            let shown = whole.min(most.max(2.0 * sizes.row));
+            places.whole = whole;
+            places.list = line(y, shown);
+            let scroll = self.scroll.clamp(0.0, whole - shown);
+            for (index, thing) in choices.into_iter().enumerate() {
+                let top = y + index as f64 * sizes.row - scroll;
+                if top + sizes.row > y && top < y + shown {
+                    places.things.push((thing, line(top, sizes.row)));
+                }
+            }
+            y += shown + sizes.gap;
+        }
+        if page == Page::Power {
+            for deed in self.deeds() {
+                places.things.push((Thing::Deed(deed), line(y, sizes.row)));
+                y += sizes.row;
+            }
+            y += sizes.gap;
+        }
         let buttons = self.buttons(&page);
         if !buttons.is_empty() {
             let count = buttons.len() as f64;
@@ -400,6 +448,11 @@ impl Plan {
     pub fn title(&self) -> String {
         match self.page() {
             Page::Home => String::new(),
+            Page::Monitors => "Monitor".into(),
+            Page::Speakers => "Audio output".into(),
+            Page::Mobile => "Mobile data".into(),
+            Page::Pin(sim) => sim.name,
+            Page::Power => "Power".into(),
             Page::Networks => "Wi-Fi".into(),
             Page::Devices => "Bluetooth".into(),
             Page::Network(network) | Page::Password(network) => network.name,
@@ -428,7 +481,12 @@ impl Plan {
                 Need::Consent => "Pair with this device?",
             }
             .into(),
-            Page::Home | Page::Networks | Page::Devices | Page::Trouble(_) => return None,
+            Page::Pin(Sim { lock, .. }) => match lock {
+                SimLock::Pin(Some(1)) => "PIN of the SIM card, 1 try left".into(),
+                SimLock::Pin(Some(tries)) => format!("PIN of the SIM card, {tries} tries left"),
+                _ => "PIN of the SIM card".into(),
+            },
+            _ => return None,
         };
         Some(text)
     }
@@ -447,6 +505,11 @@ impl Plan {
                 let texts = ["Bluetooth is off", "Looking for devices"];
                 (around.bluetooth.on, is_empty, texts)
             }
+            Page::Mobile => {
+                let mobile = &around.mobile;
+                let texts = ["Mobile data is off", "No SIM card"];
+                (mobile.on, mobile.sims.is_empty(), texts)
+            }
             _ => return None,
         };
         is_empty.then_some(texts[usize::from(on == Some(true))])
@@ -463,11 +526,12 @@ impl Plan {
             Page::Trouble(device) if device.paired => vec![Button::Forget, Button::Retry],
             Page::Trouble(_) => vec![Button::Close, Button::Retry],
             Page::Password(_) => vec![Button::Connect],
+            Page::Pin(_) => vec![Button::Unlock],
             Page::Question(question) => match question.need {
                 Need::Type(_) => vec![Button::No],
                 _ => vec![Button::No, Button::Yes],
             },
-            Page::Home | Page::Networks | Page::Devices => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -483,6 +547,20 @@ impl Plan {
             Thing::Power if self.opened == Page::Devices => {
                 return self.tap_radio(Thing::Bluetooth)
             }
+            Thing::Power if self.opened == Page::Mobile => return self.tap_radio(Thing::Mobile),
+            Thing::Mobile => {
+                let command = mobile::Command::Turn(flip(&mut around.mobile.on));
+                return vec![Act::Redraw, Act::Mobile(command)];
+            }
+            Thing::Roaming => {
+                let command = mobile::Command::Roam(flip(&mut around.mobile.roams));
+                return vec![Act::Redraw, Act::Mobile(command)];
+            }
+            Thing::Monitor(_) | Thing::Speaker(_) | Thing::Sim(_) => return self.choose(thing),
+            Thing::BrightnessMore => Page::Monitors,
+            Thing::VolumeMore => Page::Speakers,
+            Thing::MobileMore => Page::Mobile,
+            Thing::PowerMenu => Page::Power,
             Thing::Wifi | Thing::Power => {
                 let command = wifi::Command::Turn(flip(&mut around.wifi.on));
                 return vec![Act::Redraw, Act::Wifi(command)];
@@ -551,7 +629,10 @@ impl Plan {
     }
 
     fn press(&mut self, button: Button) -> Vec<Act> {
-        let is_yes = matches!(button, Button::Yes | Button::Connect | Button::Retry);
+        let is_yes = !matches!(
+            button,
+            Button::No | Button::Close | Button::Forget | Button::Disconnect
+        );
         if is_yes && !self.is_complete() {
             return vec![Act::Redraw];
         }
@@ -590,7 +671,12 @@ impl Plan {
                 let answer = bluetooth::Command::Answer(is_yes.then_some(text));
                 vec![Act::Redraw, Act::Bluetooth(answer)]
             }
-            Page::Home | Page::Networks | Page::Devices => vec![Act::Redraw],
+            Page::Pin(_) => {
+                let pin = std::mem::take(&mut self.field.text);
+                self.field = Field::default();
+                vec![Act::Redraw, Act::Mobile(mobile::Command::Unlock(pin))]
+            }
+            _ => vec![Act::Redraw],
         }
     }
 
@@ -747,6 +833,7 @@ mod tests {
                 devices,
                 question: None,
             },
+            ..Around::default()
         }
     }
 

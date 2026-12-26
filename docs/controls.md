@@ -95,6 +95,7 @@ power-button = "sleep"
 | Value | A short press |
 |---|---|
 | `"sleep"` | Puts the tablet to sleep. It [locks](lock-screen.md#sleep-and-closing-the-cover) before that, unless you turned that off |
+| `"power-menu"` | Shows the [power menu](tap-shell.md#the-power-menu) of tap-shell. Without tap-shell, and on the lock screen, it puts the tablet to sleep |
 | `"lock"` | Locks the screen, and leaves it on |
 | `"screen-off"` | Turns the screen off without locking it. A touch or a key turns it on again |
 | `"power-off"` | Powers the tablet off at once, without asking |

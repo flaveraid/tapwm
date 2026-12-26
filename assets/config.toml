@@ -17,9 +17,10 @@ lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 # then starts the lock program.
 lock-on-sleep = true
 
-# What a short press of the power button does: "sleep", "lock", "screen-off", "power-off" or
-# "nothing". While the screen is off, a press only turns it on. "sleep" and "power-off" need
-# systemd-logind or elogind.
+# What a short press of the power button does: "sleep", "power-menu", "lock", "screen-off",
+# "power-off" or "nothing". While the screen is off, a press only turns it on. "power-menu" is the
+# one of tap-shell. Without tap-shell, and on the lock screen, it puts the tablet to sleep instead.
+# "sleep" and "power-off" need systemd-logind or elogind.
 power-button = "sleep"
 
 # Turn the screen along with the tablet, while no keyboard is attached. This needs

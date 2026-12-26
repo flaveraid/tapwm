@@ -436,6 +436,8 @@ impl App {
                     Ok(tapwm_bar_v1::Command::Launcher) => Command::Launcher,
                     Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => Command::OnScreenKeyboard,
                     Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
+                    Ok(tapwm_bar_v1::Command::Lock) => Command::Lock,
+                    Ok(tapwm_bar_v1::Command::LogOut) => Command::Quit,
                     Ok(tapwm_bar_v1::Command::Type) => return self.show_on_screen_keyboard(),
                     Ok(tapwm_bar_v1::Command::StopTyping) => {
                         return self.hide_on_screen_keyboard();
@@ -454,6 +456,14 @@ impl App {
         if let Some(link) = &self.bar.link {
             link.bar.toggle_panel();
         }
+    }
+
+    /// The same for its page to turn the computer off. Returns whether there is one.
+    pub fn toggle_power_menu(&self) -> bool {
+        if let Some(link) = &self.bar.link {
+            link.bar.toggle_power_menu();
+        }
+        self.bar.link.is_some()
     }
 
     /// So it does for a launcher.

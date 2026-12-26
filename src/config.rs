@@ -228,6 +228,8 @@ pub enum RightClick {
 #[serde(rename_all = "kebab-case")]
 pub enum PowerButton {
     Sleep,
+    /// The page of tap-shell with what there is to choose.
+    PowerMenu,
     Lock,
     ScreenOff,
     PowerOff,
