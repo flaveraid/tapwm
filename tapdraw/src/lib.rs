@@ -5,11 +5,15 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 pub use resvg::tiny_skia;
 use resvg::{
     tiny_skia::{ColorU8, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform},
-    usvg::{fontdb, ImageHrefResolver, Options, Tree},
+    usvg::{
+        fontdb::{self, Database},
+        ImageHrefResolver, Options, Tree,
+    },
 };
 use tracing::debug;
 
 mod apps;
+mod fonts;
 mod icons;
 pub use apps::App;
 pub use icons::{Entry, Library};
@@ -37,7 +41,8 @@ pub struct Painter {
     entries: HashMap<String, Entry>,
     /// By app, theme and size.
     icons: HashMap<(String, String, u32), Option<Pixmap>>,
-    has_fonts: bool,
+    /// The fonts there are, without their files.
+    fonts: Option<Arc<Database>>,
     spare_font: Option<&'static [u8]>,
 }
 
@@ -49,6 +54,7 @@ impl Painter {
                 resolve_data: ImageHrefResolver::default_data_resolver(),
                 resolve_string: Box::new(|_, _| None),
             },
+            font_resolver: fonts::shared(),
             ..Options::default()
         };
         options.font_family = "sans-serif".into();
@@ -57,7 +63,7 @@ impl Painter {
             options,
             entries: HashMap::new(),
             icons: HashMap::new(),
-            has_fonts: false,
+            fonts: None,
             spare_font: None,
         }
     }
@@ -83,23 +89,25 @@ impl Painter {
             .clone()
     }
 
-    /// Forget the icons. The list of fonts stays, because it takes long to make and is small.
+    /// Forget the icons and the files of fonts. The list of fonts stays, because it takes long to
+    /// make and is small.
     pub fn rest(&mut self) {
         self.entries = HashMap::new();
         self.icons = HashMap::new();
+        self.options.fontdb = self.fonts.clone().unwrap_or_default();
     }
 
     fn load_fonts(&mut self) {
-        if std::mem::replace(&mut self.has_fonts, true) {
+        if self.fonts.is_some() {
             return;
         }
         let start = Instant::now();
-        let mut fonts = fontdb::Database::new();
+        let mut fonts = Database::new();
         fonts.load_system_fonts();
         if let Some(file) = self.spare_font {
             fonts.load_font_data(file.to_vec());
         }
-        let found = |fonts: &fontdb::Database, family| {
+        let found = |fonts: &Database, family| {
             let query = fontdb::Query {
                 families: &[family],
                 ..fontdb::Query::default()
@@ -116,7 +124,9 @@ impl Painter {
             }
         }
         debug!(faces = fonts.len(), took = ?start.elapsed(), "loaded fonts");
-        self.options.fontdb = Arc::new(fonts);
+        let fonts = Arc::new(fonts);
+        self.options.fontdb = fonts.clone();
+        self.fonts = Some(fonts);
     }
 
     /// The icon of an app, as a square with sides of this many pixels. `theme` may be empty for
@@ -180,7 +190,7 @@ impl Painter {
         best.filter(|_| fits > 2)
     }
 
-    fn lay_out(&self, name: &str, font: Font) -> Option<Text> {
+    fn lay_out(&mut self, name: &str, font: Font) -> Option<Text> {
         let name = name
             .replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -198,6 +208,8 @@ impl Painter {
         let tree = Tree::from_str(&svg, &self.options)
             .inspect_err(|err| debug!(%err, "could not lay out a name"))
             .ok()?;
+        // It has the files that this name needed, for the next one.
+        self.options.fontdb = tree.fontdb().clone();
         let place = tree.root().abs_bounding_box()?;
         let (left, width) = (f64::from(place.left()), f64::from(place.width()));
         // No font has any of the letters.
