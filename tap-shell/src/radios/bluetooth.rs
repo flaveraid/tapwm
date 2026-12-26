@@ -62,6 +62,81 @@ pub struct Device {
     pub link: Link,
     /// In percent.
     pub battery: Option<u8>,
+    /// Why the last try failed.
+    pub trouble: Option<Trouble>,
+}
+
+/// Why something did not work, as far as BlueZ tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// It does not answer. `is_near` if it could be heard just before, which often means that
+    /// it is connected to something else.
+    Silent {
+        is_near: bool,
+    },
+    Refused,
+    WrongNumber,
+    TookLong,
+    /// One of the two has lost its key for the other.
+    Forgotten,
+    /// There is nothing here that uses what it offers.
+    Unused,
+    Busy,
+    /// In the words of BlueZ.
+    Other(String),
+}
+
+/// Where it failed, and with what.
+struct Failure {
+    was_pairing: bool,
+    is_near: bool,
+    error: zbus::Error,
+}
+
+impl Failure {
+    /// `need` is what BlueZ wanted to know last.
+    fn trouble(&self, need: Option<&Need>) -> Trouble {
+        let silent = Trouble::Silent {
+            is_near: self.is_near,
+        };
+        let (name, text) = match &self.error {
+            zbus::Error::MethodError(name, text, _) => (name.as_str(), text.as_deref()),
+            // It is our own patience that ended.
+            zbus::Error::InputOutput(_) if need.is_some() => return Trouble::TookLong,
+            zbus::Error::InputOutput(_) => return silent,
+            error => return Trouble::Other(error.to_string()),
+        };
+        let text = text.unwrap_or_default();
+        let kind = name.rsplit('.').next().unwrap_or_default();
+        match kind {
+            "ConnectionAttemptFailed" | "DoesNotExist" | "UnknownObject" => return silent,
+            "AuthenticationTimeout" => return Trouble::TookLong,
+            "AuthenticationFailed" if matches!(need, Some(Need::Number | Need::Pin)) => {
+                return Trouble::WrongNumber;
+            }
+            "AuthenticationFailed" | "AuthenticationRejected" | "AuthenticationCanceled" => {
+                return if self.was_pairing {
+                    Trouble::Refused
+                } else {
+                    Trouble::Forgotten
+                };
+            }
+            "ProfileUnavailable" => return Trouble::Unused,
+            "InProgress" => return Trouble::Busy,
+            _ => {}
+        }
+        // These begin with the kind of connection, and older versions say some differently.
+        let reason = text.split_once("-connection-").map_or(text, |(_, it)| it);
+        match reason {
+            "page-timeout" | "timeout" | "aborted-by-local" | "abort-by-local" => silent,
+            "refused" | "aborted-by-remote" | "abort-by-remote" => Trouble::Refused,
+            "key-missing" => Trouble::Forgotten,
+            "profile-unavailable" => Trouble::Unused,
+            "busy" => Trouble::Busy,
+            "" => Trouble::Other(kind.into()),
+            reason => Trouble::Other(tapdraw::tidy(reason)),
+        }
+    }
 }
 
 /// What it takes to go on with pairing.
@@ -197,14 +272,20 @@ struct Work<'a> {
     pairing: Option<u32>,
     /// To be paired once that has ended, which takes a moment after someone refuses it.
     next: Option<u32>,
-    failures: HashSet<u32>,
+    failures: HashMap<u32, Trouble>,
+    /// Those that only show because something was done with them. BlueZ has none of them.
+    lost: HashSet<u32>,
+    /// Those that were heard just now.
+    near: HashSet<u32>,
     asked: Option<Asked>,
+    /// The last question while pairing.
+    need: Option<Need>,
     looks: bool,
     /// This one looks for devices because of us.
     looking: Option<OwnedObjectPath>,
 }
 
-type Attempt<'a> = LocalBoxFuture<'a, (u32, zbus::Result<()>)>;
+type Attempt<'a> = LocalBoxFuture<'a, (u32, Result<(), Failure>)>;
 
 pub async fn run(
     connection: &Connection,
@@ -229,8 +310,11 @@ pub async fn run(
         busy: HashSet::new(),
         pairing: None,
         next: None,
-        failures: HashSet::new(),
+        failures: HashMap::new(),
+        lost: HashSet::new(),
+        near: HashSet::new(),
         asked: None,
+        need: None,
         looks: false,
         looking: None,
     };
@@ -308,17 +392,36 @@ impl<'a> Work<'a> {
                 is_on(&adapter).then(|| (path.clone(), device))
             })
             .collect();
+        // BlueZ can forget a new device while it pairs, and does when that fails. The reason
+        // still has to show.
+        let is_missing = |path: &OwnedObjectPath| !found.iter().any(|(known, _)| known == path);
+        let mut lost: Vec<_> = self.devices.clone();
+        lost.retain(|(path, device)| {
+            let id = device.id;
+            let matters = self.busy.contains(&id) || self.failures.contains_key(&id);
+            let mut adapters = self.adapters.iter();
+            let is_on = adapters.any(|(adapter, on)| *on && path.starts_with(adapter.as_str()));
+            matters && is_on && is_missing(path)
+        });
+        self.lost = lost.iter().map(|(_, device)| device.id).collect();
+        found.extend(lost);
         // So that numbers do not depend on chance.
         found.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        self.near.clear();
         for (path, device) in &mut found {
             device.id = self.numbers.of(path);
+            let has = objects.get(path).and_then(|has| has.get(DEVICE));
+            if has.is_some_and(|properties| properties.contains_key("RSSI")) {
+                self.near.insert(device.id);
+            }
             // While pairing, BlueZ already calls it connected.
             if self.busy.contains(&device.id) || self.next == Some(device.id) {
                 device.link = Link::Joining;
             } else if device.link == Link::On {
                 self.failures.remove(&device.id);
-            } else if self.failures.contains(&device.id) {
+            } else if let Some(trouble) = self.failures.get(&device.id) {
                 device.link = Link::Failed;
+                device.trouble = Some(trouble.clone());
             }
         }
         self.devices = found;
@@ -374,7 +477,13 @@ impl<'a> Work<'a> {
                     self.service.set(adapter, ADAPTER, "Powered", on).await;
                 }
             }
-            Command::Look(looks) => self.looks = looks,
+            Command::Look(looks) => {
+                self.looks = looks;
+                if !looks {
+                    let lost = &self.lost;
+                    self.failures.retain(|id, _| !lost.contains(id));
+                }
+            }
             Command::Connect(id) => {
                 let known = self.devices.iter().find(|(_, device)| device.id == id);
                 let (path, is_paired) =
@@ -388,7 +497,10 @@ impl<'a> Work<'a> {
                 }
                 self.failures.remove(&id);
                 self.busy.insert(id);
+                // This is over once it stops looking.
+                let is_near = self.near.contains(&id);
                 if !is_paired {
+                    self.need = None;
                     self.pairing = Some(id);
                     self.look().await;
                 }
@@ -396,7 +508,22 @@ impl<'a> Work<'a> {
                     connection,
                     ..self.service
                 };
-                let attempt = async move { (id, connect(&service, &path, is_paired).await) };
+                let attempt = async move {
+                    let failed = |was_pairing| {
+                        move |error| Failure {
+                            was_pairing,
+                            is_near,
+                            error,
+                        }
+                    };
+                    if !is_paired {
+                        if let Err(failure) = pair(&service, &path).await.map_err(failed(true)) {
+                            return (id, Err(failure));
+                        }
+                    }
+                    let connect = service.call_for(CONNECTING, &path, (DEVICE, "Connect"), &());
+                    (id, connect.await.map(drop).map_err(failed(false)))
+                };
                 return Some(attempt.boxed_local());
             }
             Command::Disconnect(id) => {
@@ -434,18 +561,28 @@ impl<'a> Work<'a> {
         let pairing = self.pairing.and_then(|id| self.numbers.get(id));
         // Dropping a question refuses it.
         self.asked = question.filter(|asked| Some(&asked.device) == pairing.as_ref());
+        if let Some(asked) = &self.asked {
+            self.need = Some(asked.need.clone());
+        }
     }
 
-    fn finished(&mut self, id: u32, result: zbus::Result<()>) {
+    fn finished(&mut self, id: u32, result: Result<(), Failure>) {
         if self.pairing == Some(id) {
             self.pairing = None;
             self.asked = None;
         }
         let was_wanted = self.busy.remove(&id);
-        if let Err(err) = result {
+        if let Err(failure) = result {
             if was_wanted {
-                eprintln!("tap-shell: could not connect a Bluetooth device: {err}");
-                self.failures.insert(id);
+                let what = if failure.was_pairing {
+                    "pair"
+                } else {
+                    "connect"
+                };
+                let error = &failure.error;
+                eprintln!("tap-shell: could not {what} a Bluetooth device: {error}");
+                let need = self.need.as_ref().filter(|_| failure.was_pairing);
+                self.failures.insert(id, failure.trouble(need));
             }
         }
     }
@@ -457,22 +594,19 @@ fn complain<T>(result: zbus::Result<T>) {
     }
 }
 
-async fn connect(service: &Service<'_>, path: &str, is_paired: bool) -> zbus::Result<()> {
-    if !is_paired {
-        let agent = (super::object_path(AGENT_PATH)?, "KeyboardDisplay");
-        let sign_up = service.call("/org/bluez", (AGENTS, "RegisterAgent"), &agent);
-        // It may be there from the last time.
-        let _ = sign_up.await;
-        let pair = service.call_for(PAIRING, path, (DEVICE, "Pair"), &());
-        if let Err(err) = pair.await {
-            let _ = service.call(path, (DEVICE, "CancelPairing"), &()).await;
-            return Err(err);
-        }
-        // From now on it may connect by itself.
-        service.set(path, DEVICE, "Trusted", true).await;
+async fn pair(service: &Service<'_>, path: &str) -> zbus::Result<()> {
+    let agent = (super::object_path(AGENT_PATH)?, "KeyboardDisplay");
+    let sign_up = service.call("/org/bluez", (AGENTS, "RegisterAgent"), &agent);
+    // It may be there from the last time.
+    let _ = sign_up.await;
+    let pair = service.call_for(PAIRING, path, (DEVICE, "Pair"), &());
+    if let Err(err) = pair.await {
+        let _ = service.call(path, (DEVICE, "CancelPairing"), &()).await;
+        return Err(err);
     }
-    let connect = service.call_for(CONNECTING, path, (DEVICE, "Connect"), &());
-    connect.await.map(drop)
+    // From now on it may connect by itself.
+    service.set(path, DEVICE, "Trusted", true).await;
+    Ok(())
 }
 
 fn adapters(objects: &Objects) -> Vec<(OwnedObjectPath, bool)> {
@@ -500,5 +634,50 @@ fn device(properties: &Properties, battery: Option<u8>) -> Option<Device> {
         paired,
         link: if is_connected { Link::On } else { Link::Off },
         battery: battery.filter(|_| is_connected),
+        trouble: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_have_a_reason() {
+        let reason = |was_pairing, name: &str, text: &str, need: Option<Need>| {
+            let name = format!("org.bluez.Error.{name}");
+            let name = zbus::names::OwnedErrorName::try_from(name).unwrap();
+            let call = zbus::message::Message::method_call("/", "Pair").unwrap();
+            let call = call.build(&()).unwrap();
+            let failure = Failure {
+                was_pairing,
+                is_near: true,
+                error: zbus::Error::MethodError(name, Some(text.into()), call),
+            };
+            failure.trouble(need.as_ref())
+        };
+        let silent = Trouble::Silent { is_near: true };
+        let failed = |text| reason(false, "Failed", text, None);
+        assert_eq!(
+            reason(true, "ConnectionAttemptFailed", "Page Timeout", None),
+            silent
+        );
+        assert_eq!(failed("br-connection-page-timeout"), silent);
+        assert_eq!(failed("le-connection-abort-by-local"), silent);
+        assert_eq!(failed("br-connection-aborted-by-remote"), Trouble::Refused);
+        assert_eq!(failed("br-connection-key-missing"), Trouble::Forgotten);
+        let other = Trouble::Other("unknown".into());
+        assert_eq!(failed("br-connection-unknown"), other);
+        // BlueZ 5.72 and 5.85 say this differently.
+        let unavailable = "br-connection-profile-unavailable";
+        for (name, text) in [
+            ("NotAvailable", unavailable),
+            ("BREDR.ProfileUnavailable", "No more profiles to connect to"),
+        ] {
+            assert_eq!(reason(false, name, text, None), Trouble::Unused);
+        }
+        let refused = |need| reason(true, "AuthenticationFailed", "Authentication Failed", need);
+        assert_eq!(refused(None), Trouble::Refused);
+        assert_eq!(refused(Some(Need::Pin)), Trouble::WrongNumber);
+    }
 }

@@ -6,7 +6,7 @@ use crate::{
     map::Rect,
     radios::{
         bluetooth::{self, Need},
-        wifi, Around, Device, Link, Lock, Network, Question, Secret,
+        wifi, Around, Device, Link, Lock, Network, Question, Secret, Trouble, Update,
     },
 };
 
@@ -23,6 +23,9 @@ const EYE: f64 = 52.0;
 const LONGEST: usize = 128;
 /// The height of a number to compare.
 const CODE: f64 = 64.0;
+/// The height of a line of an explanation, and the width of its letters, rather too wide.
+const LINE: f64 = 20.0;
+const LETTER: f64 = 7.2;
 
 /// What the panel shows.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -35,6 +38,8 @@ pub enum Page {
     Password(Network),
     Devices,
     Device(Device),
+    /// Why this one could not be paired or connected.
+    Trouble(Device),
     /// BlueZ wants to know something.
     Question(Question),
 }
@@ -47,6 +52,8 @@ pub enum Button {
     /// Go on with what was typed or shown.
     Yes,
     No,
+    Close,
+    Retry,
 }
 
 /// What was typed.
@@ -83,6 +90,11 @@ impl Plan {
         match &self.opened {
             Page::Network(old) => self.network(old.id).map_or(Page::Networks, Page::Network),
             Page::Device(old) => self.device(old.id).map_or(Page::Devices, Page::Device),
+            Page::Trouble(old) => match self.device(old.id) {
+                Some(device) if matches!(device.link, Link::On | Link::Joining) => Page::Devices,
+                Some(device) if device.trouble.is_some() => Page::Trouble(device),
+                _ => self.opened.clone(),
+            },
             // It may be out of reach for a moment while someone types.
             page => page.clone(),
         }
@@ -103,7 +115,7 @@ impl Plan {
         match self.page() {
             Page::Home => (false, false),
             Page::Networks | Page::Network(_) | Page::Password(_) => (true, false),
-            Page::Devices | Page::Device(_) | Page::Question(_) => (false, true),
+            Page::Devices | Page::Device(_) | Page::Trouble(_) | Page::Question(_) => (false, true),
         }
     }
 
@@ -116,7 +128,64 @@ impl Plan {
         }
     }
 
+    /// Whether the page is a list of networks or devices.
+    pub(super) fn is_list(&self) -> bool {
+        matches!(self.page(), Page::Networks | Page::Devices)
+    }
+
+    /// Learn what is new, and return everything.
+    pub fn update(&mut self, update: Update) -> Around {
+        let known = self.held.as_ref().unwrap_or(&self.status.around);
+        // What was just touched on the other part stays as it is.
+        let mut around = known.clone();
+        match update {
+            Update::Wifi(wifi) => around.wifi = wifi,
+            Update::Bluetooth(bluetooth) => around.bluetooth = bluetooth,
+        }
+        let has_question = around.bluetooth.question != self.status.around.bluetooth.question;
+        if self.holds_list() && !has_question {
+            self.held = Some(around.clone());
+        } else {
+            self.held = None;
+            self.set_around(around.clone());
+        }
+        around
+    }
+
+    /// Show what had to wait for a finger.
+    pub(super) fn let_in(&mut self) {
+        if let Some(around) = self.held.take() {
+            self.set_around(around);
+        }
+    }
+
+    /// The numbers of what is in the list.
+    fn rows(&self) -> Vec<u32> {
+        let around = &self.status.around;
+        match self.opened {
+            Page::Networks => around.wifi.networks.iter().map(|it| it.id).collect(),
+            Page::Devices => around.bluetooth.devices.iter().map(|it| it.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn set_around(&mut self, mut around: Around) {
+        let before = self.rows();
+        let mut failed = None;
+        if let Some((id, has_begun)) = &mut self.awaited {
+            let mut devices = around.bluetooth.devices.iter();
+            match devices.find(|device| device.id == *id) {
+                // What failed before says nothing about this time.
+                Some(device) if device.trouble.is_some() => {
+                    failed = has_begun.then(|| device.clone());
+                }
+                Some(device) => *has_begun |= device.link == Link::Joining,
+                None => {}
+            }
+        }
+        if failed.is_some() {
+            self.awaited = None;
+        }
         let [networks, devices] = &mut self.orders;
         arrange(&mut around.wifi.networks, networks, |network| {
             let is_on = network.link == Link::On;
@@ -129,12 +198,32 @@ impl Plan {
             self.field = Field::default();
         }
         self.status.around = around;
+        // What is at the top stays there, whatever comes and goes above it.
+        let row = self.sizes().row;
+        let top = (self.scroll / row) as usize;
+        if self.scroll > 0.0 {
+            let after = self.rows();
+            let stays = before.iter().skip(top).zip(top..).find_map(|(id, old)| {
+                let new = after.iter().position(|known| known == id)?;
+                Some((new, old))
+            });
+            if let Some((new, old)) = stays {
+                self.scroll = (self.scroll + (new as f64 - old as f64) * row).max(0.0);
+            }
+        }
+        if let Some(device) = failed.filter(|_| self.opened == Page::Devices) {
+            self.open(Page::Trouble(device));
+        }
     }
 
     fn open(&mut self, page: Page) {
         let was_home = self.opened == Page::Home;
+        if matches!(self.opened, Page::Networks | Page::Devices) {
+            self.kept_scroll = self.scroll;
+        }
+        let is_back = matches!(page, Page::Networks | Page::Devices) && !was_home;
         self.opened = page;
-        self.scroll = 0.0;
+        self.scroll = if is_back { self.kept_scroll } else { 0.0 };
         self.speed = 0.0;
         self.pointed = None;
         self.field = Field::default();
@@ -149,7 +238,7 @@ impl Plan {
         let to = match self.page() {
             Page::Question(_) => return self.press(Button::No),
             Page::Network(_) | Page::Password(_) => Page::Networks,
-            Page::Device(_) => Page::Devices,
+            Page::Device(_) | Page::Trouble(_) => Page::Devices,
             Page::Home | Page::Networks | Page::Devices => Page::Home,
         };
         self.open(to);
@@ -203,8 +292,14 @@ impl Plan {
             places.things.push((Thing::Power, power));
         }
         let mut y = sizes.pad + sizes.header;
-        if let Some(text) = self.text(&page) {
-            places.text = Some((text, line(y, sizes.heading)));
+        if let Page::Trouble(device) = &page {
+            for text in wrap(&reason(device), room / LETTER) {
+                places.texts.push((text, line(y, LINE)));
+                y += LINE;
+            }
+            y += sizes.gap;
+        } else if let Some(text) = self.text(&page) {
+            places.texts.push((text, line(y, sizes.heading)));
             y += sizes.heading + sizes.gap / 2.0;
         }
         if let Page::Question(Question {
@@ -308,7 +403,7 @@ impl Plan {
             Page::Networks => "Wi-Fi".into(),
             Page::Devices => "Bluetooth".into(),
             Page::Network(network) | Page::Password(network) => network.name,
-            Page::Device(device) => device.name,
+            Page::Device(device) | Page::Trouble(device) => device.name,
             Page::Question(question) => {
                 let device = self.device(question.device);
                 device.map_or("Bluetooth".into(), |device| device.name)
@@ -333,7 +428,7 @@ impl Plan {
                 Need::Consent => "Pair with this device?",
             }
             .into(),
-            Page::Home | Page::Networks | Page::Devices => return None,
+            Page::Home | Page::Networks | Page::Devices | Page::Trouble(_) => return None,
         };
         Some(text)
     }
@@ -365,6 +460,8 @@ impl Plan {
         match page {
             Page::Network(network) => for_link(network.link),
             Page::Device(device) => for_link(device.link),
+            Page::Trouble(device) if device.paired => vec![Button::Forget, Button::Retry],
+            Page::Trouble(_) => vec![Button::Close, Button::Retry],
             Page::Password(_) => vec![Button::Connect],
             Page::Question(question) => match question.need {
                 Need::Type(_) => vec![Button::No],
@@ -448,12 +545,13 @@ impl Plan {
                 device.link = Link::Joining;
             }
         }
+        self.awaited = Some((id, false));
         let command = bluetooth::Command::Connect(id);
         vec![Act::Redraw, Act::Bluetooth(command)]
     }
 
     fn press(&mut self, button: Button) -> Vec<Act> {
-        let is_yes = matches!(button, Button::Yes | Button::Connect);
+        let is_yes = matches!(button, Button::Yes | Button::Connect | Button::Retry);
         if is_yes && !self.is_complete() {
             return vec![Act::Redraw];
         }
@@ -474,12 +572,13 @@ impl Plan {
                 };
                 vec![Act::Redraw, Act::Wifi(command)]
             }
-            Page::Device(device) => {
+            Page::Device(device) | Page::Trouble(device) => {
                 self.open(Page::Devices);
                 let id = device.id;
                 let command = match button {
                     Button::Forget => bluetooth::Command::Forget(id),
                     Button::Disconnect => bluetooth::Command::Disconnect(id),
+                    Button::Close => return vec![Act::Redraw],
                     _ => return self.connect(id),
                 };
                 vec![Act::Redraw, Act::Bluetooth(command)]
@@ -534,10 +633,82 @@ pub fn device_state(device: &Device) -> String {
         (Link::On, None) => "Connected".into(),
         (Link::Joining, _) if !device.paired => "Pairing".into(),
         (Link::Joining, _) => "Connecting".into(),
-        (Link::Failed | Link::Refused, _) => "Could not connect. Is it on and near?".into(),
+        (Link::Failed | Link::Refused, _) => match &device.trouble {
+            Some(Trouble::Silent { is_near: true }) => "No answer, probably in use elsewhere",
+            Some(Trouble::Silent { is_near: false }) => "No answer, off or out of range",
+            Some(Trouble::Refused) => "Refused by the device",
+            Some(Trouble::WrongNumber) => "Wrong number",
+            Some(Trouble::TookLong) => "Took too long",
+            Some(Trouble::Forgotten) => "Has to be paired again",
+            Some(Trouble::Unused) => "Nothing here can use it",
+            Some(Trouble::Busy) => "Busy, try again",
+            Some(Trouble::Other(_)) | None if device.paired => "Could not connect",
+            Some(Trouble::Other(_)) | None => "Could not pair",
+        }
+        .into(),
         (Link::Off, _) if device.paired => "Paired".into(),
         (Link::Off, _) => String::new(),
     }
+}
+
+/// What went wrong with a device, and what helps.
+fn reason(device: &Device) -> String {
+    let is_paired = device.paired;
+    let what = if is_paired {
+        "Could not connect."
+    } else {
+        "Could not pair."
+    };
+    let why = match &device.trouble {
+        Some(Trouble::Silent { is_near: true }) if is_paired => {
+            "The device is nearby but does not answer. It is probably connected to another \
+             device. Disconnect it there, then try again."
+        }
+        Some(Trouble::Silent { is_near: true }) => {
+            "The device is nearby but does not answer. It is probably connected to another \
+             device. Disconnect it there or put it in pairing mode, then try again."
+        }
+        Some(Trouble::Silent { is_near: false }) => {
+            "The device does not answer. It is off, out of range or connected to another device."
+        }
+        Some(Trouble::Refused) if is_paired => {
+            "The device ended the connection. It may be in use by another device."
+        }
+        Some(Trouble::Refused) => {
+            "The device refused. It may be connected to another device, or not in pairing mode."
+        }
+        Some(Trouble::WrongNumber) => "The device did not accept the number.",
+        Some(Trouble::TookLong) => {
+            "It took too long. Put the device in pairing mode, and confirm on both sides."
+        }
+        Some(Trouble::Forgotten) => {
+            "The device and this computer no longer recognize each other. Forget the device, put \
+             it in pairing mode, then pair it again."
+        }
+        Some(Trouble::Unused) => {
+            "The device is paired, but nothing on this computer can use it. Headphones and \
+             speakers need a running sound server with Bluetooth support."
+        }
+        Some(Trouble::Busy) => "Bluetooth is still busy with this device. Try again in a moment.",
+        Some(Trouble::Other(text)) => return format!("{what} Bluetooth reported: {text}"),
+        None => "",
+    };
+    format!("{what} {why}")
+}
+
+/// Lines of at most this many letters, as long as no word is longer.
+fn wrap(text: &str, most: f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if (line.chars().count() + 1 + word.chars().count()) as f64 <= most => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.into()),
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -713,6 +884,116 @@ mod tests {
         assert_eq!(tap(&mut plan, Thing::Back), [Act::Redraw, answer(None)]);
     }
 
+    /// A finger on the list goes this way, with one step for each of these.
+    fn swipe(plan: &mut Plan, steps: &[(f64, f64)]) -> Vec<Act> {
+        let list = plan.places().list;
+        let start = (list.x + 100.0, list.y + 200.0);
+        plan.down(1, start, 0.0, Duration::ZERO);
+        let mut acts = Vec::new();
+        for (index, (x, y)) in steps.iter().enumerate() {
+            let at = 8.0 * (index + 1) as f64;
+            acts.extend(plan.motion(1, (start.0 + x, start.1 + y), at));
+        }
+        acts.extend(plan.up(1, 8.0 * steps.len() as f64 + 2.0));
+        acts.retain(|act| *act != Act::Redraw);
+        acts
+    }
+
+    fn devices(count: u32) -> Plan {
+        let mut plan = plan(around(Vec::new(), (0..count).map(device).collect()));
+        tap(&mut plan, Thing::BluetoothMore);
+        plan
+    }
+
+    #[test]
+    fn fast_swipes_scroll_and_are_no_taps() {
+        let step = Duration::from_millis(16);
+        // Straight, far away at once, and a little sideways at first.
+        for steps in [
+            &[(0.0, -12.0), (0.0, -40.0), (0.0, -90.0)][..],
+            &[(0.0, -70.0)],
+            &[(12.0, -6.0), (16.0, -60.0)],
+        ] {
+            let mut plan = devices(30);
+            assert_eq!(swipe(&mut plan, steps), []);
+            assert!(plan.scroll >= 40.0, "{steps:?}: {}", plan.scroll);
+            plan.coast(step);
+            // The next finger only stops it, even if it does not move.
+            assert_eq!(swipe(&mut plan, &[]), []);
+            let scroll = plan.scroll;
+            assert!(!plan.coast(step));
+            assert_eq!(swipe(&mut plan, steps), []);
+            assert!(plan.scroll > scroll);
+        }
+        // With little in it, the panel does not go away instead.
+        let mut plan = devices(3);
+        assert_eq!(swipe(&mut plan, &[(0.0, -70.0)]), []);
+        assert_eq!(plan.places().list.y, plan.places().things[2].1.y);
+    }
+
+    #[test]
+    fn lists_hold_still_under_a_finger() {
+        let mut plan = devices(30);
+        let shown = |plan: &Plan| -> Vec<_> {
+            let things = plan.places().things;
+            let is_row = |thing: &Thing| matches!(thing, Thing::Device(_));
+            things.into_iter().filter(|(it, _)| is_row(it)).collect()
+        };
+        plan.scroll = 10.0 * 56.0 + 20.0;
+        let before = shown(&plan);
+        let (_, first) = before[1];
+        let pos = (first.x + 60.0, first.y + 20.0);
+        plan.down(1, pos, 0.0, Duration::ZERO);
+        // Some are gone, and one from further down is connected.
+        let mut left: Vec<_> = (2..40).filter(|id| *id != 5).map(device).collect();
+        left[20].link = Link::On;
+        plan.update(Update::Bluetooth(around(Vec::new(), left).bluetooth));
+        assert_eq!(shown(&plan), before);
+        let acts = plan.up(1, 9.0);
+        let connect = Act::Bluetooth(bluetooth::Command::Connect(11));
+        assert_eq!(acts, [Act::Redraw, connect]);
+        assert_eq!(plan.status.around.bluetooth.devices.len(), 37);
+        // The rows that show are where they were.
+        assert_eq!(shown(&plan), before);
+    }
+
+    #[test]
+    fn failures_are_explained() {
+        let mut plan = devices(30);
+        plan.scroll = 100.0;
+        let connect = Act::Bluetooth(bluetooth::Command::Connect(4));
+        assert_eq!(tap(&mut plan, Thing::Device(4))[1], connect);
+        let mut failed: Vec<_> = (0..30).map(device).collect();
+        failed[4].link = Link::Joining;
+        let joining = Update::Bluetooth(around(Vec::new(), failed.clone()).bluetooth);
+        plan.update(joining.clone());
+        failed[4].link = Link::Failed;
+        failed[4].trouble = Some(Trouble::Silent { is_near: true });
+        let update = Update::Bluetooth(around(Vec::new(), failed.clone()).bluetooth);
+        plan.update(update.clone());
+        assert_eq!(plan.title(), "device 4");
+        assert_eq!(plan.looks(), (false, true));
+        let texts = plan.places().texts;
+        let text: Vec<_> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        let text = text.join(" ");
+        assert!(
+            text.contains("probably connected to another device"),
+            "{text}"
+        );
+        // It does not come up again by itself.
+        tap(&mut plan, Thing::Button(Button::Close));
+        plan.update(update.clone());
+        assert_eq!((plan.page(), plan.scroll), (Page::Devices, 100.0));
+        tap(&mut plan, Thing::Device(4));
+        // This is still from before.
+        plan.update(update.clone());
+        assert_eq!(plan.page(), Page::Devices);
+        plan.update(joining);
+        plan.update(update);
+        assert_eq!(tap(&mut plan, Thing::Button(Button::Retry))[1], connect);
+        assert_eq!(plan.page(), Page::Devices);
+    }
+
     #[test]
     fn nothing_overlaps_on_any_page() {
         let mut known = network(0, 3);
@@ -721,6 +1002,8 @@ mod tests {
         networks.extend((1..30).map(|id| network(id, 1)));
         let mut paired = device(1);
         paired.paired = true;
+        let mut failed = paired.clone();
+        failed.trouble = Some(Trouble::Unused);
         let question = |need| Page::Question(Question { device: 1, need });
         let pages = [
             Page::Networks,
@@ -728,6 +1011,7 @@ mod tests {
             Page::Password(known),
             Page::Devices,
             Page::Device(paired.clone()),
+            Page::Trouble(failed.clone()),
             question(Need::Compare("1".into())),
             question(Need::Pin),
         ];

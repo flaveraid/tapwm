@@ -8,7 +8,7 @@ use super::{is_panel, State};
 use crate::{
     notices::Entry,
     panel::{Act, Line, Panel, Plan, Status},
-    radios::{bluetooth, wifi, Radios, Update},
+    radios::{bluetooth, wifi, Radios},
     system::System,
     tray::{self, Item},
     view::{Part, View},
@@ -103,15 +103,8 @@ impl State {
         }
         let updates = self.radios.as_ref().map(Radios::updates);
         for update in updates.unwrap_or_default() {
-            // What was just touched on the other part stays as it is.
-            let mut around = panel.plan.status.around.clone();
-            match update {
-                Update::Wifi(wifi) => around.wifi = wifi,
-                Update::Bluetooth(bluetooth) => around.bluetooth = bluetooth,
-            }
             self.known_radios = true;
-            self.around = around.clone();
-            panel.plan.set_around(around);
+            self.around = panel.plan.update(update);
             panel.redraw();
         }
         if self.levels.is_some() && self.known_radios {
