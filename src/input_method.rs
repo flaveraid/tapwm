@@ -10,7 +10,7 @@ use smithay::{
     reexports::{
         wayland_protocols_misc::zwp_input_method_v2::server::{
             zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
-            zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+            zwp_input_method_manager_v2::{self, ZwpInputMethodManagerV2},
             zwp_input_method_v2::{Request, ZwpInputMethodV2},
             zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
         },
@@ -34,11 +34,19 @@ use crate::{state::App, virtual_keyboard::keymap_file};
 /// Where an input method gets its keys from.
 #[derive(Debug, Default)]
 pub struct InputMethod {
+    is_there: bool,
     /// The program that last asked for the keys.
     client: Option<ClientId>,
     /// What the keys are sent through.
     grab: Option<ZwpInputMethodKeyboardGrabV2>,
     keymap: Keymap,
+}
+
+impl InputMethod {
+    /// Whether one is running.
+    pub fn is_there(&self) -> bool {
+        self.is_there
+    }
 }
 
 /// Whose keymap the input method has.
@@ -167,9 +175,29 @@ type UserData = InputMethodUserData<App>;
 
 // The same as `delegate_input_method_manager`, except for noticing who wants the keys.
 delegate_global_dispatch!(App: [ZwpInputMethodManagerV2: InputMethodManagerGlobalData] => InputMethodManagerState);
-delegate_dispatch!(App: [ZwpInputMethodManagerV2: ()] => InputMethodManagerState);
 delegate_dispatch!(App: [ZwpInputMethodKeyboardGrabV2: InputMethodKeyboardUserData<App>] => InputMethodManagerState);
 delegate_dispatch!(App: [ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData] => InputMethodManagerState);
+
+impl Dispatch<ZwpInputMethodManagerV2, ()> for App {
+    fn request(
+        app: &mut Self,
+        client: &Client,
+        resource: &ZwpInputMethodManagerV2,
+        request: zwp_input_method_manager_v2::Request,
+        data: &(),
+        display: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_input_method_manager_v2::Request::GetInputMethod { .. } = request {
+            // From here on, Smithay asks apps for their text fields.
+            app.leave_text_fields();
+            app.input_method.is_there = true;
+        }
+        <InputMethodManagerState as Dispatch<ZwpInputMethodManagerV2, (), App>>::request(
+            app, client, resource, request, data, display, data_init,
+        );
+    }
+}
 
 impl Dispatch<ZwpInputMethodV2, UserData> for App {
     fn request(
@@ -184,6 +212,7 @@ impl Dispatch<ZwpInputMethodV2, UserData> for App {
         if let Request::GrabKeyboard { .. } = request {
             // It starts out with the keymap of the physical keyboard.
             app.input_method = InputMethod {
+                is_there: true,
                 client: Some(client.id()),
                 ..InputMethod::default()
             };
@@ -197,5 +226,7 @@ impl Dispatch<ZwpInputMethodV2, UserData> for App {
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, UserData, App>>::destroyed(
             app, client, resource, data,
         );
+        app.input_method.is_there = false;
+        app.enter_focused_text_fields();
     }
 }

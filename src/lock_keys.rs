@@ -64,6 +64,8 @@ impl App {
         if let Some(keys) = self.lock.keys.take() {
             self.show_keys_if(keys.after);
         }
+        // The text field may be gone, or it was the keyboard for another lock screen.
+        self.text_field_changed();
     }
 
     fn show_keys_if(&mut self, wanted: bool) {

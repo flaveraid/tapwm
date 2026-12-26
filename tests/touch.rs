@@ -2351,8 +2351,14 @@ fn shows_tapboard(rig: &mut Rig) -> bool {
 
 /// Where a key is on the screen.
 fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
-    let key = config.letters.find(name).unwrap();
-    let (x, y) = key.area(f64::from(WIDTH), 200.0).center();
+    let key = config.layouts.letters.find(name).unwrap();
+    let size = tapboard::layout::Size {
+        width: f64::from(WIDTH),
+        height: 200.0,
+        side_margin: f64::from(config.side_margin),
+        half: f64::from(config.split_width),
+    };
+    let (x, y) = key.area(size).center();
     (x, y + f64::from(HEIGHT) - 200.0)
 }
 
@@ -2406,6 +2412,46 @@ fn tapboard_types_into_the_focused_window() {
     // The hide key closes it.
     tap(&mut rig, "hide");
     rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+}
+
+#[test]
+fn split_tapboard_leaves_the_window_between_its_halves() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let whole = rig.color_at(300, 398);
+    let (x, y) = key(&config, "split");
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the window between the halves", |rig| {
+        rig.app.usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
+    });
+    assert_eq!(
+        (rig.color_at(200, 398), rig.color_at(400, 398)),
+        (whole, whole)
+    );
+
+    // Touches there are for the window.
+    assert_eq!(red.events(), Vec::<String>::new());
+    rig.down(0, 300.0, 350.0);
+    rig.up(0);
+    rig.until("the touch", |_| !red.events().is_empty());
+
+    // The key is elsewhere now.
+    let size = tapboard::layout::Size {
+        width: f64::from(WIDTH),
+        height: 200.0,
+        side_margin: f64::from(config.side_margin),
+        half: f64::from(config.split_width),
+    };
+    let split = config.layouts.split_letters.find("split").unwrap();
+    let (x, y) = split.area(size).center();
+    rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
+    rig.up(0);
+    rig.until("the whole keyboard", |rig| {
+        rig.app.usable.size.h == HEIGHT - 200 && rig.color_at(300, 398) == whole
+    });
 }
 
 #[test]
@@ -2491,7 +2537,8 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
     let path = dir.path().join("config.toml");
     let pid_file = dir.path().join("pid");
     let command = format!("echo $$ > {}; sleep 100; true", pid_file.display());
-    std::fs::write(&path, format!("on-screen-keyboard = '{command}'")).unwrap();
+    let text = format!("on-screen-keyboard = '{command}'\non-screen-keyboard-auto = true");
+    std::fs::write(&path, text).unwrap();
     let running = || {
         let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
         !pid.trim().is_empty() && Path::new("/proc").join(pid.trim()).exists()
@@ -2519,6 +2566,84 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
     rig.until("the on-screen keyboard when folded", |_| running());
     rig.app.toggle_on_screen_keyboard();
     rig.until("it to stop", |_| !running());
+}
+
+#[test]
+fn on_screen_keyboard_comes_with_text_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    let wait = |rig: &mut Rig| {
+        std::thread::sleep(Duration::from_millis(600));
+        rig.settle();
+    };
+    let tap = |rig: &mut Rig| {
+        rig.down(0, 300.0, 100.0);
+        rig.up(0);
+    };
+    let turn = |client: &Client, on: bool| {
+        client.run(move |state, _| {
+            let text = state.shell.text.as_ref().unwrap();
+            if on {
+                text.enable();
+            } else {
+                text.disable();
+            }
+            text.commit();
+        });
+    };
+
+    // This has a text field from the start, but there is a keyboard.
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(!rig.app.is_on_screen_keyboard_wanted());
+
+    // Taking the keyboard off while there is a text field.
+    rig.app.keyboard_removed("cover");
+    rig.until("the keyboard", shows_tapboard);
+    turn(&writer, false);
+    rig.until("it to go", |rig| rig.all(RED));
+
+    // The app chose the field by itself.
+    turn(&writer, true);
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    // Dragging over it is not tapping it.
+    rig.down(0, 300.0, 100.0);
+    rig.motion(0, 300.0, 200.0);
+    rig.up(0);
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    // Some apps say nothing new when the field is tapped that is in use already.
+    tap(&mut rig);
+    rig.until("the keyboard after a tap", shows_tapboard);
+
+    // Another window has no text field, and the gesture works without one.
+    let green = rig.open(GREEN);
+    rig.until("the keyboard to go", |rig| {
+        green.focused() && rig.all(GREEN)
+    });
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(rig.all(GREEN));
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("the keyboard by hand", shows_tapboard);
+    tap(&mut rig);
+    wait(&mut rig);
+    assert!(shows_tapboard(&mut rig));
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("it to go by hand", |rig| rig.all(GREEN));
+
+    // A new setting counts at once.
+    let always = format!("{}\non-screen-keyboard-auto = true", own_tapboard());
+    std::fs::write(&path, always).unwrap();
+    rig.until("the keyboard for good", shows_tapboard);
 }
 
 #[test]
@@ -7174,7 +7299,7 @@ fn a_wallpaper_that_is_not_there_is_reported() {
 }
 
 #[test]
-fn tapboard_takes_a_new_height_while_it_shows() {
+fn tapboard_takes_a_new_size_while_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let settings = dir.path().join("config.toml");
     let mut rig = Rig::new(1);
@@ -7187,4 +7312,15 @@ fn tapboard_takes_a_new_height_while_it_shows() {
     let [blue, green, red, _] = colors.background();
     let light = u32::from_be_bytes([0, red, green, blue]);
     rig.until("the light colors", |rig| rig.color_at(300, 398) == light);
+
+    // The left end of a key with nothing written there.
+    assert_ne!(rig.color_at(45, 265), light);
+    std::fs::write(
+        &settings,
+        "height = 150\ntheme = 'light'\nside-margin = 100",
+    )
+    .unwrap();
+    rig.until("the new margins", |rig| {
+        rig.color_at(45, 265) == light && rig.color_at(115, 265) != light
+    });
 }

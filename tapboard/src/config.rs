@@ -1,13 +1,17 @@
 //! The settings file.
 
 use std::{
+    error::Error,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item};
 
-use crate::layout::{Action, Layout};
+use crate::layout::{Action, Layout, Layouts};
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
@@ -43,18 +47,29 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub height: u32,
+    /// Empty space at the left and at the right of the keys.
+    pub side_margin: u32,
+    /// Two halves for thumbs.
+    pub split: bool,
+    /// How wide the keys of each half are.
+    pub split_width: u32,
+    /// Windows reach behind and between the halves.
+    pub split_over_windows: bool,
     pub theme: Theme,
     /// The dark ones.
     pub colors: Colors,
     pub light_colors: Colors,
-    pub letters: Layout,
-    pub symbols: Layout,
+    pub layouts: Layouts,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct File {
     height: Option<u32>,
+    side_margin: Option<u32>,
+    split: Option<bool>,
+    split_width: Option<u32>,
+    split_over_windows: Option<bool>,
     theme: Option<Theme>,
     #[serde(default)]
     colors: RawColors,
@@ -89,10 +104,12 @@ struct RawColors {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawLayout {
     letters: Option<Vec<String>>,
     symbols: Option<Vec<String>>,
+    split_letters: Option<Vec<String>>,
+    split_symbols: Option<Vec<String>>,
 }
 
 impl Default for Config {
@@ -119,6 +136,20 @@ impl Config {
             }
             height => height.or(defaults.height),
         };
+        let side_margin = match file.side_margin {
+            Some(margin) if margin > 1000 => {
+                problems.push(format!("side-margin must be from 0 to 1000, not {margin}"));
+                defaults.side_margin
+            }
+            margin => margin.or(defaults.side_margin),
+        };
+        let split_width = match file.split_width {
+            Some(width) if !(200..=1000).contains(&width) => {
+                problems.push(format!("split-width must be from 200 to 1000, not {width}"));
+                defaults.split_width
+            }
+            width => width.or(defaults.split_width),
+        };
         let mut all = |defaults: RawColors, user: RawColors| {
             let mut colors = Colors::default();
             colors.apply(defaults, &mut problems);
@@ -127,27 +158,51 @@ impl Config {
         };
         let colors = all(defaults.colors, file.colors);
         let light_colors = all(defaults.light_colors, file.light_colors);
-        let mut layout = |default: Option<Vec<String>>, user: Option<Vec<String>>| {
-            user.and_then(|rows| Layout::parse(&rows).map_err(|err| problems.push(err)).ok())
+        type Rows = Option<Vec<String>>;
+        type Parse = fn(&[String]) -> Result<Layout, String>;
+        let mut layout = |parse: Parse, default: Rows, user: Rows| {
+            user.and_then(|rows| parse(&rows).map_err(|err| problems.push(err)).ok())
                 .unwrap_or_else(|| {
-                    Layout::parse(&default.unwrap_or_default())
-                        .expect("the built-in layouts are valid")
+                    parse(&default.unwrap_or_default()).expect("the built-in layouts are valid")
                 })
         };
-        let letters = layout(defaults.layout.letters, file.layout.letters);
-        let symbols = layout(defaults.layout.symbols, file.layout.symbols);
-        if letters.keys.iter().any(|k| k.action == Action::Symbols)
-            && !symbols.keys.iter().any(|k| k.action == Action::Symbols)
-        {
-            problems.push("there is no \"symbols\" key to get back from the symbols".into());
+        let (default, user) = (defaults.layout, file.layout);
+        let layouts = Layouts {
+            letters: layout(Layout::parse, default.letters, user.letters),
+            symbols: layout(Layout::parse, default.symbols, user.symbols),
+            split_letters: layout(
+                Layout::parse_split,
+                default.split_letters,
+                user.split_letters,
+            ),
+            split_symbols: layout(
+                Layout::parse_split,
+                default.split_symbols,
+                user.split_symbols,
+            ),
+        };
+        let switches = |layout: &Layout| layout.keys.iter().any(|k| k.action == Action::Symbols);
+        for (letters, symbols) in [
+            (&layouts.letters, &layouts.symbols),
+            (&layouts.split_letters, &layouts.split_symbols),
+        ] {
+            if switches(letters) && !switches(symbols) {
+                problems.push("there is no \"symbols\" key to get back from the symbols".into());
+            }
         }
         let config = Self {
             height: height.unwrap_or(300),
+            side_margin: side_margin.unwrap_or(0),
+            split: file.split.or(defaults.split).unwrap_or_default(),
+            split_width: split_width.unwrap_or(470),
+            split_over_windows: file
+                .split_over_windows
+                .or(defaults.split_over_windows)
+                .unwrap_or_default(),
             theme: file.theme.or(defaults.theme).unwrap_or_default(),
             colors,
             light_colors,
-            letters,
-            symbols,
+            layouts,
         };
         (config, problems)
     }
@@ -259,6 +314,39 @@ impl Colors {
     }
 }
 
+/// Remember in the settings file whether the keyboard is split. The rest of the file stays as it
+/// is, and one with mistakes is left alone.
+pub fn save_split(path: &Path, split: bool) -> Result<(), Box<dyn Error>> {
+    let text = match fs::read_to_string(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let mut doc: DocumentMut = text.parse()?;
+    let mut value = toml_edit::Value::from(split);
+    if let Some(old) = doc.get("split").and_then(Item::as_value) {
+        // With the comment behind it.
+        *value.decor_mut() = old.decor().clone();
+    }
+    doc["split"] = Item::Value(value);
+
+    // It can be a link to somewhere else. The file is replaced as a whole, so that nobody reads
+    // half of it.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = path.parent().ok_or("the settings file has no folder")?;
+    fs::create_dir_all(dir)?;
+    let new = dir.join(format!(".tapboard-{}", std::process::id()));
+    let written = fs::write(&new, doc.to_string()).and_then(|()| {
+        if let Ok(about) = fs::metadata(&path) {
+            fs::set_permissions(&new, about.permissions())?;
+        }
+        fs::rename(&new, &path)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    Ok(written?)
+}
+
 /// The color file that belongs to a settings file.
 fn color_path(settings: &Path) -> PathBuf {
     settings.with_file_name("colors.toml")
@@ -282,9 +370,13 @@ impl Watch {
         Self { paths, versions }
     }
 
-    /// The one in the settings file.
-    pub fn height(&self) -> u32 {
-        Config::load(Some(&self.paths[0])).0.height
+    /// The settings as they are now.
+    pub fn now(&self) -> Config {
+        Config::load(Some(&self.paths[0])).0
+    }
+
+    pub fn settings_file(&self) -> &Path {
+        &self.paths[0]
     }
 
     /// The new settings, if a file changed since the last call.
@@ -329,15 +421,33 @@ mod tests {
         let (config, problems) = Config::parse(DEFAULT);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(config, Config::default());
-        let shown = |c: char| {
-            let label = c.to_string();
-            [&config.letters, &config.symbols]
-                .iter()
-                .flat_map(|l| &l.keys)
-                .any(|k| k.label(false) == label || k.label(true) == label)
-        };
-        let missing: Vec<char> = ('!'..='~').filter(|c| !shown(*c)).collect();
-        assert_eq!(missing, Vec::<char>::new());
+        let all = &config.layouts;
+        for layouts in [
+            [&all.letters, &all.symbols],
+            [&all.split_letters, &all.split_symbols],
+        ] {
+            let shown = |c: char| {
+                let label = c.to_string();
+                layouts
+                    .iter()
+                    .flat_map(|l| &l.keys)
+                    .any(|k| k.label(false) == label || k.label(true) == label)
+            };
+            let missing: Vec<char> = ('!'..='~').filter(|c| !shown(*c)).collect();
+            assert_eq!(missing, Vec::<char>::new());
+            // Each side has all it takes to get around.
+            for name in [
+                "shift",
+                "split",
+                "hide",
+                "symbols",
+                "enter",
+                "backspace",
+                "space",
+            ] {
+                assert!(layouts.iter().all(|l| l.find(name).is_some()), "{name}");
+            }
+        }
     }
 
     #[test]
@@ -377,10 +487,37 @@ mod tests {
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert_eq!(config.colors.text, [3, 2, 1, 255]);
         assert_eq!(config.light_colors, Config::default().light_colors);
-        assert_eq!(config.letters, Config::default().letters);
+        assert_eq!(config.layouts, Config::default().layouts);
         assert_eq!(config.height, 300);
+        assert_eq!(config.side_margin, 30);
+        assert_eq!(Config::parse("side-margin = 0").0.side_margin, 0);
+        let (config, problems) = Config::parse("side-margin = 1001");
+        assert_eq!((config.side_margin, problems.len()), (30, 1));
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
+    }
+
+    #[test]
+    fn splitting_is_remembered_and_the_file_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tapboard/config.toml");
+        save_split(&path, true).unwrap();
+        assert!(Config::load(Some(&path)).0.split);
+
+        fs::write(
+            &path,
+            "# Mine\nsplit = true # thumbs\n[colors]\nkey = '#010203'",
+        )
+        .unwrap();
+        save_split(&path, false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let wanted = "# Mine\nsplit = false # thumbs\n[colors]\nkey = '#010203'";
+        assert_eq!(text.trim_end(), wanted);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+        fs::write(&path, "split =").unwrap();
+        assert!(save_split(&path, true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "split =");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use smithay::reexports::{
 };
 use tracing::{debug, warn};
 
-use crate::{session, state::App, watcher};
+use crate::{config::ShowKeys, session, state::App, watcher};
 
 /// Wait this long after a change. A keyboard that is being clipped on can
 /// connect several times, and appears as several devices.
@@ -51,6 +51,8 @@ pub struct Keyboards {
     attached: Option<bool>,
     timer: Option<RegistrationToken>,
     on_screen: Option<Child>,
+    /// It shows because of a text field, and hides along with that.
+    for_text: bool,
     /// The on-screen keyboard is on its way out and no longer reserves space.
     hiding: bool,
     hide_timer: Option<RegistrationToken>,
@@ -59,6 +61,11 @@ pub struct Keyboards {
 impl Keyboards {
     pub fn is_attached(&self) -> bool {
         self.attached == Some(true)
+    }
+
+    /// It was detached or folded back.
+    pub fn is_away(&self) -> bool {
+        self.attached == Some(false)
     }
 
     pub fn is_hiding(&self) -> bool {
@@ -220,12 +227,29 @@ impl App {
             self.hide_on_screen_keyboard();
             self.spawn_unless_empty(&self.config.keyboard_attached);
         } else {
-            if self.keys_on_lock_screen(self.config.on_screen_keyboard_auto) {
-                self.show_on_screen_keyboard();
-            }
+            self.show_keys_as_set();
             self.spawn_unless_empty(&self.config.keyboard_detached);
         }
         self.follow_tablet();
+    }
+
+    /// Without a physical keyboard, show the on-screen one if the settings say so.
+    pub fn show_keys_as_set(&mut self) {
+        if !self.keyboards.is_away() {
+            return;
+        }
+        let auto = self.config.on_screen_keyboard_auto;
+        let shown = match auto {
+            ShowKeys::Always => true,
+            ShowKeys::TextFields => self.text_fields.is_active(),
+            ShowKeys::Never => false,
+        };
+        if self.keys_on_lock_screen(shown) {
+            self.keyboards.for_text = auto == ShowKeys::TextFields;
+            self.show_on_screen_keyboard();
+        } else if !self.lock.is_locked() {
+            self.hide_keys_for_text();
+        }
     }
 
     fn spawn_unless_empty(&self, command: &str) {
@@ -238,7 +262,28 @@ impl App {
         if self.is_on_screen_keyboard_wanted() {
             self.hide_on_screen_keyboard();
         } else {
+            self.show_keys_by_request();
+        }
+    }
+
+    /// Show it until it is hidden in the same way, also without a text field.
+    pub fn show_keys_by_request(&mut self) {
+        self.keyboards.for_text = false;
+        self.show_on_screen_keyboard();
+    }
+
+    /// Show it for as long as there is a text field.
+    pub fn show_keys_for_text(&mut self) {
+        if !self.is_on_screen_keyboard_wanted() {
+            self.keyboards.for_text = true;
             self.show_on_screen_keyboard();
+        }
+    }
+
+    /// The text field it was for is gone.
+    pub fn hide_keys_for_text(&mut self) {
+        if self.keyboards.for_text {
+            self.hide_on_screen_keyboard();
         }
     }
 

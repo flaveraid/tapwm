@@ -70,6 +70,7 @@ impl Page {
 pub enum Fixed {
     Number(f64),
     Text(&'static str),
+    OnOff(bool),
     /// It is left out of the file, so that the program chooses.
     Unset,
 }
@@ -79,6 +80,7 @@ impl Fixed {
         match self {
             Self::Number(value) => Some(Val::Number(value)),
             Self::Text(value) => Some(Val::Text(value.into())),
+            Self::OnOff(value) => Some(Val::Bool(value)),
             Self::Unset => None,
         }
     }
@@ -211,7 +213,7 @@ const fn slider(from: f64, to: f64, step: f64, unit: Unit) -> Kind {
     }
 }
 
-use Fixed::{Number, Text, Unset};
+use Fixed::{Number, OnOff, Text, Unset};
 use Kind::{Choice, Switch};
 use Unit::{Pixels, Plain, Times};
 use Which::{Keyboard, Shell, Tapwm};
@@ -282,8 +284,12 @@ pub static SETTINGS: &[Setting] = &[
     setting(SPEEDS, (Tapwm, "touchpad.pointer-speed"), ("Pointer speed", ""), slider(-1.0, 1.0, 0.1, Plain)),
     setting(SPEEDS, (Tapwm, "touchpad.scroll-speed"), ("Scroll speed", ""), slider(0.25, 3.0, 0.25, Times)),
     setting(SPEEDS, (Tapwm, "touchpad.swipe-speed"), ("Swipe speed", "Applies to swipes with 3 or 4 fingers."), slider(0.25, 3.0, 0.25, Times)),
-    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Shown while no physical keyboard is attached."), Switch),
+    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Active while no physical keyboard is attached. Text fields: some apps do not report them."), Choice(&[("Text fields", Text("text-fields")), ("Always", OnOff(true)), ("Never", OnOff(false))])),
     setting(KEYS, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)),
+    setting(KEYS, (Keyboard, "side-margin"), ("Side margins", "Empty space at the left and right of the keys."), slider(0.0, 300.0, 10.0, Pixels)),
+    setting(KEYS, (Keyboard, "split"), ("Split keyboard", "Two halves at the screen edges. The split key also switches this."), Switch),
+    setting(KEYS, (Keyboard, "split-width"), ("Split half width", "Width of the keys on each half."), slider(300.0, 600.0, 10.0, Pixels)),
+    setting(KEYS, (Keyboard, "split-over-windows"), ("Split keyboard overlaps windows", "Off: windows shrink to make room."), Switch),
     setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),

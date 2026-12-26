@@ -89,6 +89,7 @@ use crate::{
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
+    text_input::TextFields,
     toplevels::Toplevels,
     touches::Touches,
     workspaces::Workspaces,
@@ -211,6 +212,7 @@ pub struct App {
     /// Programs that can type, which makes them on-screen keyboards.
     pub typing_clients: HashMap<ClientId, Option<VirtualKeys>>,
     pub input_method: InputMethod,
+    pub text_fields: TextFields,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     /// The dots that show where fingers are.
@@ -343,6 +345,7 @@ impl App {
             keyboards: Keyboards::default(),
             typing_clients: HashMap::new(),
             input_method: InputMethod::default(),
+            text_fields: TextFields::default(),
             typing_fingers: Vec::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),
@@ -566,6 +569,9 @@ impl App {
         self.recognizer.set_gestures(config.gestures.clone());
         self.touchpad.set_gestures(config.gestures.clone());
         let before = std::mem::replace(&mut self.config, config);
+        if self.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
+            self.show_keys_as_set();
+        }
         if !self.config.show_touches {
             self.touches.clear();
         }

@@ -1,7 +1,7 @@
 //! What pressing and releasing keys does. No Wayland in here, so it can be
 //! tested on its own.
 
-use crate::layout::{Action, Layout, Modifier};
+use crate::layout::{Action, Layout, Layouts, Modifier, Page};
 
 /// What to tell the compositor, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ struct ModifierKey {
 #[derive(Debug, Clone, Copy)]
 struct Press<P> {
     by: P,
-    symbols: bool,
+    page: Page,
     key: usize,
     /// The key code to release. Not set if another finger took the key over.
     code: Option<u32>,
@@ -42,9 +42,8 @@ struct Press<P> {
 /// The keyboard. `P` identifies a finger.
 #[derive(Debug)]
 pub struct Board<P> {
-    letters: Layout,
-    symbols: Layout,
-    showing_symbols: bool,
+    layouts: Layouts,
+    page: Page,
     modifiers: [ModifierKey; 4],
     presses: Vec<Press<P>>,
     /// The mask the compositor was last told.
@@ -53,11 +52,13 @@ pub struct Board<P> {
 }
 
 impl<P: Copy + PartialEq> Board<P> {
-    pub fn new(letters: Layout, symbols: Layout) -> Self {
+    pub fn new(layouts: Layouts, split: bool) -> Self {
         Self {
-            letters,
-            symbols,
-            showing_symbols: false,
+            layouts,
+            page: Page {
+                split,
+                symbols: false,
+            },
             modifiers: Default::default(),
             presses: Vec::new(),
             sent: 0,
@@ -65,26 +66,23 @@ impl<P: Copy + PartialEq> Board<P> {
         }
     }
 
-    fn side(&self, symbols: bool) -> &Layout {
-        if symbols {
-            &self.symbols
-        } else {
-            &self.letters
-        }
+    pub fn page(&self) -> Page {
+        self.page
     }
 
-    pub fn shows_symbols(&self) -> bool {
-        self.showing_symbols
+    pub fn set_split(&mut self, split: bool) {
+        self.page.split = split;
     }
 
-    /// Letters and symbols.
+    /// Letters and symbols, of the halves if it is split.
     pub fn layouts(&self) -> [&Layout; 2] {
-        [&self.letters, &self.symbols]
+        let split = self.page.split;
+        [false, true].map(|symbols| self.layouts.get(Page { split, symbols }))
     }
 
     /// The keys on show.
     pub fn layout(&self) -> &Layout {
-        self.side(self.showing_symbols)
+        self.layouts.get(self.page)
     }
 
     pub fn is_on(&self, modifier: Modifier) -> bool {
@@ -98,7 +96,7 @@ impl<P: Copy + PartialEq> Board<P> {
     pub fn is_pressed(&self, key: usize) -> bool {
         self.presses
             .iter()
-            .any(|p| p.key == key && p.symbols == self.showing_symbols)
+            .any(|p| p.key == key && p.page == self.page)
     }
 
     /// The hide key was pressed and let go.
@@ -129,7 +127,7 @@ impl<P: Copy + PartialEq> Board<P> {
         };
         let mut press = Press {
             by,
-            symbols: self.showing_symbols,
+            page: self.page,
             key,
             code: None,
         };
@@ -170,7 +168,8 @@ impl<P: Copy + PartialEq> Board<P> {
                 modifier.held = true;
                 modifier.used = false;
             }
-            Action::Symbols => self.showing_symbols = !self.showing_symbols,
+            Action::Symbols => self.page.symbols = !self.page.symbols,
+            Action::Split => self.page.split = !self.page.split,
             Action::Hide => {}
         }
         self.presses.push(press);
@@ -195,7 +194,7 @@ impl<P: Copy + PartialEq> Board<P> {
                 pressed: false,
             });
         }
-        match self.side(press.symbols).keys[press.key].action {
+        match self.layouts.get(press.page).keys[press.key].action {
             Action::Modifier(which) => {
                 let modifier = &mut self.modifiers[which as usize];
                 modifier.held = false;
@@ -238,7 +237,13 @@ mod tests {
 
     fn board() -> Board<u32> {
         let parse = |rows: &str| Layout::parse(&[rows.to_string()]).unwrap();
-        Board::new(parse("a b 1 shift ctrl symbols hide"), parse("{ [ symbols"))
+        let layouts = Layouts {
+            letters: parse("a b 1 shift ctrl symbols split hide"),
+            symbols: parse("{ [ symbols"),
+            split_letters: parse("b split a"),
+            split_symbols: parse("symbols"),
+        };
+        Board::new(layouts, false)
     }
 
     fn press(b: &mut Board<u32>, by: u32, name: &str) -> Vec<Output> {
@@ -330,6 +335,19 @@ mod tests {
         b.release(1);
         tap(&mut b, "symbols");
         assert!(b.layout().find("a").is_some());
+    }
+
+    #[test]
+    fn splitting_leaves_no_key_pressed() {
+        let mut b = board();
+        press(&mut b, 0, "a");
+        tap(&mut b, "split");
+        assert!(b.page().split);
+        assert!(!b.is_pressed(0));
+        assert_eq!(b.release(0), [up(30)]);
+        assert_eq!(tap(&mut b, "a"), [down(30), up(30)]);
+        tap(&mut b, "split");
+        assert!(!b.page().split);
     }
 
     #[test]

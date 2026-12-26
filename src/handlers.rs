@@ -8,8 +8,8 @@ use smithay::{
         renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     },
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager,
-    delegate_viewporter, delegate_xdg_decoration,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_xdg_decoration,
     desktop::{
         find_popup_root_surface, space::SpaceElement, utils::bbox_from_surface_tree,
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
@@ -441,6 +441,7 @@ impl SeatHandler for App {
         let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
+        self.text_focus_changed(focused);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
@@ -576,7 +577,6 @@ delegate_data_device!(App);
 delegate_primary_selection!(App);
 delegate_output!(App);
 delegate_viewporter!(App);
-delegate_text_input_manager!(App);
 
 #[cfg(test)]
 mod tests {

@@ -7,7 +7,7 @@ use tapdraw::{tiny_skia::Pixmap, Font, Library, Painter};
 use crate::{
     board::Board,
     config::{mix, Color, Colors},
-    layout::{Action, Area, Key, Modifier},
+    layout::{Action, Area, Key, Modifier, Page, Part, Size},
 };
 
 /// For systems without fonts, and for what theirs do not have.
@@ -37,6 +37,7 @@ const LEFT: &str = "M19 12H5M11 6l-6 6 6 6";
 const RIGHT: &str = "M5 12h14M13 6l6 6-6 6";
 const UP: &str = "M12 19V5M6 11l6-6 6 6";
 const DOWN: &str = "M12 5v14M6 13l6 6 6-6";
+const SPLIT: &str = "M3 7h6v10H3zM15 7h6v10h-6z";
 const HIDE: &str = "M5 9l7 7 7-7";
 
 /// What is on a key.
@@ -57,6 +58,7 @@ impl Face {
             "right" => RIGHT,
             "up" => UP,
             "down" => DOWN,
+            "split" => SPLIT,
             "hide" => HIDE,
             _ => return Self::Text(key.label(shift).to_string()),
         })
@@ -102,27 +104,32 @@ pub struct Canvas {
     colors: Colors,
     /// Logical size.
     size: (u32, u32),
+    side_margin: u32,
+    /// How wide the keys of a half are.
+    half: u32,
     scale: u32,
     pixels: Vec<u8>,
     /// How each key was last drawn.
     looks: Vec<Look>,
     lights: Vec<Light>,
     /// The keys that `lights` are about.
-    symbols: bool,
+    page: Page,
     /// All that can be on the keys, by its size in physical pixels.
     shapes: HashMap<(Face, u32), Shape>,
 }
 
 impl Canvas {
-    pub fn new(colors: Colors) -> Self {
+    pub fn new(colors: Colors, side_margin: u32, half: u32) -> Self {
         Self {
             colors,
             size: (0, 0),
+            side_margin,
+            half,
             scale: 1,
             pixels: Vec::new(),
             looks: Vec::new(),
             lights: Vec::new(),
-            symbols: false,
+            page: Page::default(),
             shapes: HashMap::new(),
         }
     }
@@ -133,6 +140,25 @@ impl Canvas {
             self.colors = colors;
             // This has it paint everything again.
             self.looks.clear();
+        }
+    }
+
+    /// Use other widths from the next drawing on.
+    pub fn set_widths(&mut self, side_margin: u32, half: u32) {
+        if (self.side_margin, self.half) != (side_margin, half) {
+            (self.side_margin, self.half) = (side_margin, half);
+            // Labels can have to shrink, so this has it paint those again as well.
+            self.size = (0, 0);
+        }
+    }
+
+    /// Where the keys are for this size of the keyboard.
+    pub fn key_space(&self, (width, height): (u32, u32)) -> Size {
+        Size {
+            width: f64::from(width),
+            height: f64::from(height),
+            side_margin: f64::from(self.side_margin),
+            half: f64::from(self.half),
         }
     }
 
@@ -171,7 +197,8 @@ impl Canvas {
         now: Duration,
     ) -> Vec<Damage> {
         let is_new_size = (self.size, self.scale) != (size, scale);
-        if is_new_size {
+        let is_other_part = self.page.split != board.page().split;
+        if is_new_size || is_other_part {
             (self.size, self.scale) = (size, scale);
             self.paint_shapes(board);
         }
@@ -183,11 +210,12 @@ impl Canvas {
             .map(|(key, light)| self.look(board, key, *light, now))
             .collect();
         let everything = is_new_size
+            || is_other_part
             || looks.len() != self.looks.len()
             || looks.iter().zip(&self.looks).any(|(a, b)| a.area != b.area);
         let before = std::mem::replace(&mut self.looks, looks.clone());
         if everything {
-            self.draw_card();
+            self.draw_cards(board.layout().parts());
         }
 
         let mut damage = Vec::new();
@@ -210,8 +238,8 @@ impl Canvas {
 
     fn update_lights<P: Copy + PartialEq>(&mut self, board: &Board<P>, now: Duration) {
         let count = board.layout().keys.len();
-        if self.symbols != board.shows_symbols() || self.lights.len() != count {
-            self.symbols = board.shows_symbols();
+        if self.page != board.page() || self.lights.len() != count {
+            self.page = board.page();
             self.lights = vec![Light::Off; count];
         }
         for (index, light) in self.lights.iter_mut().enumerate() {
@@ -256,7 +284,7 @@ impl Canvas {
             }
         };
         Look {
-            area: key.area(f64::from(self.size.0), f64::from(self.size.1)),
+            area: key.area(self.key_space(self.size)),
             face: Face::of(key, board.is_on(Modifier::Shift), locked),
             fill: mix(fill, colors.pressed(), light),
             text: mix(text, colors.pressed_text.unwrap_or(colors.text), light),
@@ -270,7 +298,7 @@ impl Canvas {
         self.shapes.clear();
         let mut painter = Painter::new(Library::system()).with_spare_font(SPARE_FONT);
         for key in board.layouts().into_iter().flat_map(|layout| &layout.keys) {
-            let area = key.area(f64::from(self.size.0), f64::from(self.size.1));
+            let area = key.area(self.key_space(self.size));
             for shift in [false, true] {
                 let face = Face::of(key, shift, shift);
                 let size = self.face_size(&face, area);
@@ -306,18 +334,22 @@ impl Canvas {
         (size * f64::from(self.scale)).round().max(1.0) as u32
     }
 
-    /// The keyboard without its keys.
-    fn draw_card(&mut self) {
+    /// The keyboard without its keys. What is beside the halves stays clear.
+    fn draw_cards(&mut self, parts: &[Part]) {
         let (width, height) = self.physical_size();
         self.pixels = vec![0; width as usize * height as usize * 4];
-        let radius = self.corner() * f64::from(self.scale);
-        let card = Damage {
-            x: 0,
-            y: 0,
-            width: width as i32,
-            height: height as i32,
-        };
-        self.fill_rounded(card, radius, self.colors.background());
+        let scale = f64::from(self.scale);
+        let radius = self.corner() * scale;
+        for part in parts {
+            let area = self.key_space(self.size).card(*part);
+            let card = Damage {
+                x: (area.x * scale).round() as i32,
+                y: 0,
+                width: (area.width * scale).round() as i32,
+                height: height as i32,
+            };
+            self.fill_rounded(card, radius, self.colors.background());
+        }
     }
 
     fn draw_key(&mut self, look: &Look) -> Damage {
@@ -454,8 +486,12 @@ mod tests {
     #[test]
     fn only_changed_keys_are_redrawn() {
         let config = Config::default();
-        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
-        let mut canvas = Canvas::new(config.colors.clone());
+        let mut board: Board<u32> = Board::new(config.layouts, config.split);
+        let mut canvas = Canvas::new(
+            config.colors.clone(),
+            config.side_margin,
+            config.split_width,
+        );
         let size = (1250, 300);
         let all = canvas.draw(&board, size, 2, START);
         assert_eq!((all.len(), all[0].width, all[0].height), (1, 2500, 600));
@@ -474,13 +510,24 @@ mod tests {
         assert_eq!(at(&canvas), config.light_colors.pressed());
         canvas.set_colors(config.light_colors);
         assert_eq!(canvas.draw(&board, size, 2, START), []);
+
+        canvas.set_widths(200, 470);
+        assert_eq!(canvas.draw(&board, size, 2, START), all);
+        let beside = (300 * 2500 + 300) * 4;
+        let pixel = &canvas.pixels()[beside..beside + 4];
+        assert_eq!(pixel, canvas.colors.background());
+        assert_eq!(canvas.draw(&board, size, 2, START), []);
     }
 
     #[test]
     fn the_light_on_a_key_fades_and_then_everything_rests() {
         let config = Config::default();
-        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
-        let mut canvas = Canvas::new(config.colors.clone());
+        let mut board: Board<u32> = Board::new(config.layouts, config.split);
+        let mut canvas = Canvas::new(
+            config.colors.clone(),
+            config.side_margin,
+            config.split_width,
+        );
         let q = find(&board, "q");
         let mut draw = |board: &Board<u32>, now: u64| {
             let changed = canvas.draw(board, (1250, 300), 1, Duration::from_millis(now));
@@ -502,8 +549,12 @@ mod tests {
     #[test]
     fn the_corners_are_round() {
         let config = Config::default();
-        let board: Board<u32> = Board::new(config.letters, config.symbols);
-        let mut canvas = Canvas::new(config.colors.clone());
+        let board: Board<u32> = Board::new(config.layouts, config.split);
+        let mut canvas = Canvas::new(
+            config.colors.clone(),
+            config.side_margin,
+            config.split_width,
+        );
         canvas.draw(&board, (1250, 300), 1, START);
         let at = |x: usize, y: usize| canvas.pixels()[(y * 1250 + x) * 4..][..4].to_vec();
         for x in [0, 1249] {
@@ -517,12 +568,32 @@ mod tests {
     }
 
     #[test]
+    fn it_is_clear_between_the_halves() {
+        let config = Config::default();
+        let mut board: Board<u32> = Board::new(config.layouts, true);
+        let mut canvas = Canvas::new(config.colors.clone(), 30, 400);
+        let all = canvas.draw(&board, (1250, 300), 1, START);
+        let at = |canvas: &Canvas, x: usize| canvas.pixels()[(2 * 1250 + x) * 4..][..4].to_vec();
+        let solid = config.colors.background().to_vec();
+        for (x, wanted) in [(200, &solid), (625, &vec![0; 4]), (1050, &solid)] {
+            assert_eq!(&at(&canvas, x), wanted, "{x}");
+        }
+        board.set_split(false);
+        assert_eq!(canvas.draw(&board, (1250, 300), 1, START), all);
+        assert_eq!(at(&canvas, 625), solid);
+    }
+
+    #[test]
     fn special_keys_can_have_their_own_text_color() {
         let mut config = Config::default();
         let red = [0, 0, 255, 255];
         config.colors.special_text = Some(red);
-        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
-        let mut canvas = Canvas::new(config.colors.clone());
+        let mut board: Board<u32> = Board::new(config.layouts, config.split);
+        let mut canvas = Canvas::new(
+            config.colors.clone(),
+            config.side_margin,
+            config.split_width,
+        );
         let (q, tab) = (find(&board, "q"), find(&board, "tab"));
         canvas.draw(&board, (1250, 300), 1, START);
         assert_eq!(canvas.looks[tab].text, red);
@@ -537,10 +608,16 @@ mod tests {
     #[test]
     fn everything_on_the_keys_can_be_drawn() {
         let config = Config::default();
-        let mut board: Board<u32> = Board::new(config.letters, config.symbols);
+        let mut board: Board<u32> = Board::new(config.layouts, config.split);
         // Narrow keys as well, where words have to shrink.
-        for size in [(1250, 300), (400, 300), (1250, 100)] {
-            let mut canvas = Canvas::new(config.colors.clone());
+        let sizes = [(1250, 300), (400, 300), (1250, 100)];
+        for (size, split) in sizes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            board.set_split(split);
+            let mut canvas = Canvas::new(
+                config.colors.clone(),
+                config.side_margin,
+                config.split_width,
+            );
             for _side in 0..2 {
                 canvas.draw(&board, size, 1, START);
                 for (key, look) in board.layout().keys.iter().zip(&canvas.looks) {
