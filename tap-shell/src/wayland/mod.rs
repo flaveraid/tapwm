@@ -414,7 +414,7 @@ impl State {
     /// Keep the time while it shows somewhere.
     fn update_clock(&mut self) {
         let config = &self.config;
-        let is_shown = |view: &View| config.clock && view.is_desktop(config);
+        let is_shown = |view: &View| config.has_clock(view.is_desktop(config));
         let is_on_page = self.pages.iter().any(|page| !page.finder.is_over);
         if self.panel.is_none() && !is_on_page && !self.views.iter().any(is_shown) {
             self.clock = None;

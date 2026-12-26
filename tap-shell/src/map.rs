@@ -163,12 +163,12 @@ pub fn frame(look: &Look) -> Rect {
             f64::INFINITY
         }
     };
+    let beside = if look.clock > 0.0 {
+        look.clock + GAP
+    } else {
+        0.0
+    };
     let (rest, grown) = if look.desktop {
-        let beside = if look.clock > 0.0 {
-            look.clock + GAP
-        } else {
-            0.0
-        };
         let piece = look.need.clamp(WIDEST_DESKTOP.0, WIDEST_DESKTOP.1);
         let width = (most - beside).clamp(1.0, 1100.0).min(up_to(piece));
         let same = (width, 34.0, 5.0);
@@ -176,7 +176,10 @@ pub fn frame(look: &Look) -> Rect {
     } else {
         (
             (
-                (0.84 * look.width).min(460.0).min(up_to(WIDEST)),
+                (0.84 * look.width)
+                    .min(460.0)
+                    .min((most - beside).max(1.0))
+                    .min(up_to(WIDEST)),
                 24.0,
                 10.0,
             ),
@@ -189,27 +192,39 @@ pub fn frame(look: &Look) -> Rect {
     let h = part(rest.1, grown.1, open.1);
     let below = part(rest.2, grown.2, open.2);
     let reach = ((most - w) / 2.0).max(0.0);
-    // In the middle, unless the clock is there.
-    let aside = if look.desktop && look.clock > 0.0 {
-        (look.clock + GAP - reach).max(0.0) * (1.0 - look.open)
-    } else {
-        0.0
-    };
+    let x = (look.width - w) / 2.0 + look.shift.clamp(-reach, reach);
+    // Where it is supposed to be, unless the clock is there.
+    let over = (x + w - (look.width - SIDE - beside)).max(0.0);
     Rect {
-        x: (look.width - w) / 2.0 + look.shift.clamp(-reach, reach) - aside,
+        x: x - over * clock_shown(look),
         y: look.height - below - h,
         w,
         h,
     }
 }
 
-/// The clock and the battery, on the right.
+/// How much of the clock there is to see. It makes way for previews, and for a bar that grows.
+pub fn clock_shown(look: &Look) -> f64 {
+    let grown = if look.desktop { 0.0 } else { look.grown };
+    if look.clock > 0.0 {
+        ((1.0 - look.open) * (1.0 - grown)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The clock and the battery, on the right and as high as the bar.
 pub fn clock(look: &Look) -> Option<Rect> {
-    (look.clock > 0.0 && look.open < 1.0).then_some(Rect {
+    let (h, below) = if look.desktop {
+        (34.0, 5.0)
+    } else {
+        (24.0, 10.0)
+    };
+    (clock_shown(look) > 0.0).then_some(Rect {
         x: look.width - SIDE - look.clock,
-        y: look.height - 39.0,
+        y: look.height - below - h,
         w: look.clock,
-        h: 34.0,
+        h,
     })
 }
 
@@ -470,17 +485,34 @@ pub mod tests {
 
     #[test]
     fn the_clock_gets_a_place_of_its_own() {
-        for width in [800.0, 1368.0, 2560.0] {
-            let look = Look {
-                width,
-                desktop: true,
-                clock: 130.0,
-                ..look()
-            };
-            let clock = clock(&look).unwrap();
-            assert!(frame(&look).right() < clock.x);
-            assert_eq!(clock.right(), width - SIDE);
+        for (desktop, width) in [true, false]
+            .into_iter()
+            .flat_map(|desktop| [500.0, 800.0, 1368.0, 2560.0].map(|width| (desktop, width)))
+        {
+            // Also while the bar is still where a finger was.
+            for shift in [0.0, 400.0] {
+                let look = Look {
+                    width,
+                    desktop,
+                    shift,
+                    clock: 130.0,
+                    ..look()
+                };
+                let clock = clock(&look).unwrap();
+                let map = frame(&look);
+                assert!(map.x >= SIDE && map.right() < clock.x);
+                assert_eq!(clock.right(), width - SIDE);
+                assert_eq!((clock.y, clock.h), (map.y, map.h));
+            }
         }
+        // Fingers need the whole width for a slide.
+        let look = Look {
+            clock: 130.0,
+            grown: 1.0,
+            ..look()
+        };
+        assert_eq!(clock(&look), None);
+        assert_eq!(frame(&look), frame(&Look { clock: 0.0, ..look }));
     }
 
     #[test]

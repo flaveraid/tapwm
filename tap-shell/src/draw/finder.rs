@@ -8,6 +8,7 @@ use super::{
     add_rounded, ink, mix, panel::behind, Canvas, Labels, Rows, Style, BETWEEN, HIGHLIGHT,
 };
 use crate::{
+    config::Color,
     finder::{Finder, Found, Places, Thing},
     map::Rect,
 };
@@ -71,7 +72,7 @@ impl Canvas {
                 let label = labels.text(text, style, colors.text, self.scale);
                 label.map_or(0.0, |label| label.width)
             };
-            let time = width(labels, &now.time, (size, 500));
+            let (_, time) = labels.steady(&now.time, (size, 500), self.scale);
             let date = width(labels, &now.date, (17, 500));
             // On something of its own, because the wallpaper can have any color.
             let block = Rect {
@@ -81,7 +82,7 @@ impl Canvas {
             };
             self.block(block, [28.0; 4], colors.piece);
             let middle = block.y + block.h / 2.0;
-            self.write(
+            self.write_steady(
                 labels,
                 (&now.time, (size, 500)),
                 (place.x + 22.0, middle),
@@ -115,11 +116,11 @@ impl Canvas {
         let size = finder.sizes().icon;
         let middle = place.y + place.h / 2.0;
         let x = place.x + (place.h - size) / 2.0;
-        let is_known = labels.has_icon(app_id, size, self.scale);
+        let is_known = labels.has_listed_icon(app_id, size, self.scale);
         let has_time = patience.is_some_and(|patience| !patience.is_zero());
         let started = Instant::now();
         if is_known || has_time {
-            if let Some(icon) = labels.icon(app_id, size, self.scale, false) {
+            if let Some(icon) = labels.listed_icon(app_id, size, self.scale) {
                 self.put(&icon, (x + size / 2.0, middle), Some(size), 1.0);
             }
             // Icons that are there already do not count, or a slow computer would never finish.
@@ -148,9 +149,37 @@ impl Canvas {
         }
     }
 
+    /// Where the next letter goes.
+    fn caret(&mut self, color: Color, (x, middle): (f64, f64)) {
+        let caret = Rect {
+            x,
+            y: middle - 12.0,
+            w: 2.0,
+            h: 24.0,
+        };
+        self.block(caret, [1.0; 4], color);
+    }
+
     fn field(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) {
         let (colors, place) = (labels.colors, places.field);
-        self.block(place, [place.h / 2.0; 4], colors.piece);
+        let color = if finder.is_field_lit() {
+            mix(colors.piece, colors.text, HIGHLIGHT)
+        } else {
+            colors.piece
+        };
+        self.block(place, [place.h / 2.0; 4], color);
+        if finder.is_active() {
+            let line = 2.0;
+            let inside = Rect {
+                x: place.x + line / 2.0,
+                y: place.y + line / 2.0,
+                w: place.w - line,
+                h: place.h - line,
+            };
+            let mut ring = PathBuilder::new();
+            add_rounded(&mut ring, inside, [inside.h / 2.0; 4]);
+            self.stroke(ring.finish(), line, ink(colors.active, 1.0));
+        }
         self.glass((place.x + 28.0, place.y + place.h / 2.0), 1.0, colors.text);
         let (left, middle) = (place.x + 52.0, place.y + place.h / 2.0);
         if finder.text.is_empty() && finder.draft.is_empty() {
@@ -159,7 +188,12 @@ impl Canvas {
             } else {
                 "Search apps"
             };
-            self.write(labels, (hint, TYPED), (left, middle), 0.7);
+            let mut at = left;
+            if finder.has_caret() {
+                self.caret(colors.active, (left, middle));
+                at += 8.0;
+            }
+            self.write(labels, (hint, TYPED), (at, middle), 0.7);
             return;
         }
         let room = (places.clear.x - left - 60.0, self.scale);
@@ -174,13 +208,7 @@ impl Canvas {
             }
             x += spaces as f64 * 5.0;
         }
-        let caret = Rect {
-            x: x + 2.0,
-            y: middle - 12.0,
-            w: 2.0,
-            h: 24.0,
-        };
-        self.block(caret, [1.0; 4], colors.active);
+        self.caret(colors.active, (x + 2.0, middle));
         if !finder.text.is_empty() {
             let at = (places.clear.x + places.clear.w / 2.0, middle);
             if finder.pointed == Some(Thing::Clear) {

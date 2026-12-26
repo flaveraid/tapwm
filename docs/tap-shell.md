@@ -5,7 +5,7 @@ at the bottom of the screen and a control panel that comes down from the top. It
 own, and you do not need it to use tapwm.
 
 The bar is a map of the strip. There is a piece with an icon for each window, a wider one for the
-window that you see, and one with a plus for the empty screen at the end. Two windows side by side
+window that you see, and one with a house for Home at the end, which has your apps. Two windows side by side
 are two pieces that touch. With few windows, the bar is short.
 
 It is new. It has been tried for a short time on one tablet, and otherwise with simulated fingers and a
@@ -43,7 +43,7 @@ in `/usr/bin` or `/usr/local/bin`. For another place, add it to `/etc/tapwm/prog
 
 | On the bar | Action |
 |---|---|
-| Tap a piece | Go to that window. The plus goes to the empty screen, which has [your apps](#apps-and-search) |
+| Tap a piece | Go to that window. The house goes to Home, which has [your apps](#apps-and-search) |
 | Flick left or right | Go one window on or back |
 | Slide left or right | Move along the strip. The windows follow, and the one in the middle stays |
 | Hold for half a second | Show previews of all windows, and a field to [search](#apps-and-search) |
@@ -69,13 +69,14 @@ window, or its cross to close the window. The mouse wheel moves from window to w
 The right button opens a menu to close the window, along with the [menu of its app](#tray-icons).
 
 The time and the battery are at the end of the bar then. A click on them opens the panel. `clock` and
-`hours` in the settings change or hide them.
+`hours` in the settings change or hide them. With `tablet-clock = true`, they also show without a keyboard,
+in the corner next to the bar. They go away there while you slide on the bar.
 
 ## Apps and search
 
-After the last window there is an empty screen. It shows your apps, with those that you started last in
-the first row, and a field to search. Tap an app to start it, swipe up and down to see all of them, and
-to the side to go back to your windows. With a keyboard, just start typing there. Enter opens the first
+After the last window comes Home. It shows your apps, with those that you started last in the first row,
+and a field to search. Tap an app to start it, swipe up and down to see all of them, and to the side to
+go back to your windows. With a keyboard, just start typing there. Enter opens the first
 match, and the arrow keys choose another.
 
 The search field over the previews opens the same list above your windows, and finds these as well. Without
@@ -88,7 +89,7 @@ To have it for Super+D and the gestures that open the launcher as well, set this
 launcher = "bar"
 ```
 
-With `search = false` in the settings of tap-shell, the empty screen stays empty, and the plus and the
+With `search = false` in the settings of tap-shell, Home stays empty, and the house and the
 search field open the launcher of tapwm instead. Apps that run in a terminal open in `foot`, unless you
 change `terminal`.
 

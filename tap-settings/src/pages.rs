@@ -261,7 +261,18 @@ pub static SETTINGS: &[Setting] = &[
         ("Icons", ""),
         Choice(&[("In the colors of the bar", Text("themed")), ("As they are", Text("color"))]),
     ),
-    setting(LOOK, (Shell, "clock"), ("Clock and battery on the bar", "While it shows names."), Switch),
+    setting(
+        LOOK,
+        (Shell, "clock"),
+        ("Time and battery in desktop mode", "Shown at the right end of the bar."),
+        Switch,
+    ),
+    setting(
+        LOOK,
+        (Shell, "tablet-clock"),
+        ("Time and battery in tablet mode", "Shown in the bottom right corner."),
+        Switch,
+    ),
     setting(
         LOOK,
         (Shell, "hours"),
@@ -275,7 +286,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(
         PARTS,
         (Shell, "search"),
-        ("Apps and search", "On the empty screen after the last window."),
+        ("Apps and search", "Shown on Home, after the last window."),
         Switch,
     ),
     setting(PARTS, (Shell, "tray"), ("Menus of apps in the tray", LATER), Switch),

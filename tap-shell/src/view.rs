@@ -530,7 +530,11 @@ impl View {
             grown: self.grown.now,
             open: self.opened.now,
             shift: self.shift.now,
-            clock: if is_desktop { self.clock_width } else { 0.0 },
+            clock: if config.has_clock(is_desktop) {
+                self.clock_width
+            } else {
+                0.0
+            },
             units: self.units.now,
             need: map::widest_need(&self.strip, self.needs.as_deref().unwrap_or_default()),
         }
@@ -648,11 +652,15 @@ impl View {
             self.held.get_or_insert(self.height);
         }
         match part {
-            Part::Bar if self.is_on_clock(pos, config) => {
+            Part::Bar if self.is_on_clock(pos, config) && self.is_desktop(config) => {
                 self.on_clock = Some(id);
                 self.hover = None;
             }
             Part::Bar => {
+                // In tablet mode, a slide can begin there as well.
+                if self.is_on_clock(pos, config) && !self.touch.is_down() {
+                    self.on_clock = Some(id);
+                }
                 self.touched(config, |touch, scene| touch.down(id, pos, at, now, scene));
             }
             Part::Cover => {
@@ -681,7 +689,7 @@ impl View {
         config: &Config,
     ) {
         match part {
-            Part::Bar if self.on_clock == Some(id) => {}
+            Part::Bar if self.on_clock == Some(id) && self.is_desktop(config) => {}
             Part::Bar => {
                 let pos = self.as_it_is_now(pos);
                 self.touched(config, |touch, scene| touch.motion(id, pos, at, now, scene));
@@ -704,10 +712,14 @@ impl View {
     pub fn up(&mut self, part: Part, id: i32, at: f64, now: Duration, config: &Config) {
         self.ticked = self.ticked.max(now);
         match part {
-            Part::Bar if self.on_clock.take_if(|on| *on == id).is_some() => {
-                self.asks.push(Ask::Panel);
+            Part::Bar => {
+                let on_clock = self.on_clock.take_if(|on| *on == id).is_some();
+                let is_desktop = self.is_desktop(config);
+                if on_clock && (is_desktop || (self.touch.is_tap(id) && !self.open)) {
+                    self.asks.push(Ask::Panel);
+                }
+                self.touched(config, |touch, scene| touch.up(id, at, scene));
             }
-            Part::Bar => self.touched(config, |touch, scene| touch.up(id, at, scene)),
             Part::Cover => {
                 let acts = self.drag.up(id, at);
                 self.dragged(acts, config);
@@ -740,7 +752,12 @@ impl View {
 
     fn is_on_clock(&self, pos: (f64, f64), config: &Config) -> bool {
         let place = map::clock(&self.look(config));
-        place.is_some_and(|place| !self.open && place.contains(pos))
+        // Down to the edge of the screen, which is easier to hit.
+        let is_on = |place: Rect| {
+            let h = self.height - place.y;
+            Rect { h, ..place }.contains(pos)
+        };
+        !self.open && place.is_some_and(is_on)
     }
 
     /// A finger moved the windows themselves.

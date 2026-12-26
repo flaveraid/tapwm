@@ -234,7 +234,7 @@ impl Canvas {
         let left = place.x + 4.0;
         let time = (plan.sizes().time, 500);
         let middle = place.y + place.h / 2.0 - 4.0;
-        let width = self.write(labels, (&now.time, time), (left, middle), 1.0);
+        let width = self.write_steady(labels, (&now.time, time), (left, middle), 1.0);
         // On the same line.
         let lower = middle + f64::from(plan.sizes().time) * 0.35 - 5.0;
         let date = (left + width + 12.0, lower);

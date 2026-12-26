@@ -1,6 +1,6 @@
 //! Draws the bar into memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tapdraw::{
     tidy,
@@ -8,11 +8,11 @@ use tapdraw::{
         BlendMode, Color as Ink, FillRule, FilterQuality, LineCap, Paint, Path, PathBuilder,
         Pixmap, PixmapPaint, Stroke, Transform,
     },
-    Font, Library, Painter,
+    App, Font, Library, Painter,
 };
 
 use crate::{
-    clock::Now,
+    clock::{Battery, Now},
     config::{Color, Colors, Config, Icons},
     map::{self, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     sheet::{Action, Row, Sheet, LINE, PADDING},
@@ -160,6 +160,10 @@ pub struct Labels {
     icon_theme: String,
     app_names: HashMap<String, String>,
     names: HashMap<LabelKey, Option<Label>>,
+    /// The parts of the clock on the bar, so that a new minute does not need any fonts.
+    marks: HashMap<LabelKey, Option<Label>>,
+    /// The width of the widest digit.
+    digits: HashMap<Style, f64>,
     /// Text that does not stay for long.
     texts: HashMap<(LabelKey, Style), Option<Label>>,
     /// The part of it that fits into a room.
@@ -169,6 +173,9 @@ pub struct Labels {
     others: HashMap<(Icon, u32), Option<Pixmap>>,
     /// Longest names that fit, by name and room.
     cut: HashMap<(String, i32), Option<String>>,
+    /// The icons in the list of apps, by app and size. These stay, so that the list is whole at
+    /// once when it shows again.
+    listed: HashMap<(String, u32), Option<Pixmap>>,
     /// By app, size and whether it is the active one.
     pictures: HashMap<(String, u32, bool), Option<Pixmap>>,
 }
@@ -230,11 +237,14 @@ impl Labels {
             icon_theme: config.icon_theme.clone(),
             app_names: HashMap::new(),
             names: HashMap::new(),
+            marks: HashMap::new(),
+            digits: HashMap::new(),
             texts: HashMap::new(),
             fitting: HashMap::new(),
             symbols: HashMap::new(),
             others: HashMap::new(),
             cut: HashMap::new(),
+            listed: HashMap::new(),
             pictures: HashMap::new(),
         }
     }
@@ -347,13 +357,91 @@ impl Labels {
         painted
     }
 
-    /// The width of the clock with the battery.
+    /// The width of the clock with the battery. It has room for any time and any level, so that
+    /// it stays the same, and the bar beside it stays where it is.
     pub fn clock_width(&mut self, now: &Now, scale: u32) -> f64 {
-        let time = self.normal_width(&now.time, scale);
-        let battery = now
-            .battery
-            .map_or(0.0, |_| BETWEEN + self.battery_width(now, scale));
+        let time = self.time_width(now, scale);
+        let battery = now.battery.map_or(0.0, |_| {
+            let percent = self.steady("100%", NORMAL, scale).1;
+            BETWEEN + BATTERY.0 + 2.0 + BETWEEN + percent
+        });
         (time + battery + 2.0 * CLOCK_ENDS).ceil()
+    }
+
+    /// What the widest time needs.
+    fn time_width(&mut self, now: &Now, scale: u32) -> f64 {
+        let is_twelve = now.time.ends_with('M');
+        let widest: &[_] = if is_twelve {
+            &["12:00 AM", "12:00 PM"]
+        } else {
+            &["12:00"]
+        };
+        let widths = widest.iter().map(|time| self.steady(time, NORMAL, scale).1);
+        widths.fold(0.0, f64::max)
+    }
+
+    /// Where the parts of a text go if all digits take the same room, so that the others stay
+    /// where they are when one changes. These are the middles of the parts, from where the
+    /// text starts. Returns the whole width as well.
+    fn steady(&mut self, text: &str, style: Style, scale: u32) -> (Vec<(String, f64)>, f64) {
+        let mut parts: Vec<String> = Vec::new();
+        for letter in text.chars() {
+            let is_digit = |letter: char| letter.is_ascii_digit() || letter == ' ';
+            match parts.last_mut() {
+                Some(part) if !is_digit(letter) && !part.ends_with(is_digit) => part.push(letter),
+                _ => parts.push(letter.into()),
+            }
+        }
+        let mut x = 0.0;
+        let mut placed = Vec::new();
+        for part in parts {
+            let width = if part == " " {
+                f64::from(style.0) * 0.28
+            } else if part.starts_with(|letter: char| letter.is_ascii_digit()) {
+                self.digit_width(style)
+            } else {
+                self.mark(&part, style, scale)
+                    .map_or(0.0, |label| label.width)
+            };
+            if part != " " {
+                placed.push((part, x + width / 2.0));
+            }
+            x += width;
+        }
+        (placed, x)
+    }
+
+    fn digit_width(&mut self, style: Style) -> f64 {
+        if let Some(width) = self.digits.get(&style) {
+            return *width;
+        }
+        let font = Font {
+            size: style.0,
+            weight: style.1,
+            color: [0; 3],
+        };
+        let widths = ('0'..='9').map(|digit| {
+            let text = self.painter().fit(&digit.to_string(), font, f64::INFINITY);
+            text.map_or(0.0, |text| text.width)
+        });
+        let width = widths.fold(0.0, f64::max);
+        self.digits.insert(style, width);
+        width
+    }
+
+    /// A part of a text from `steady`. Those of the bar are kept.
+    fn mark(&mut self, text: &str, style: Style, scale: u32) -> Option<Label> {
+        let color = self.colors.text;
+        if style != NORMAL {
+            return self.text(text, style, color, scale);
+        }
+        let key = (text.to_string(), color, scale);
+        if let Some(label) = self.marks.get(&key) {
+            return label.clone();
+        }
+        let label = self.paint_name(text, style, color, scale);
+        self.marks.insert(key, label.clone());
+        label
     }
 
     fn normal_width(&mut self, text: &str, scale: u32) -> f64 {
@@ -384,7 +472,7 @@ impl Labels {
         let mut known: Vec<&String> = self.app_names.values().collect();
         known.extend(self.cut.values().flatten());
         self.names
-            .retain(|(name, ..), _| [NEW, SEARCH].contains(&&**name) || known.contains(&name));
+            .retain(|(name, ..), _| [HOME, SEARCH].contains(&&**name) || known.contains(&name));
     }
 
     /// What to call the app of a window.
@@ -484,7 +572,7 @@ impl Labels {
     /// The width that a piece needs to show a name, for each window and then the empty screen.
     pub fn needs(&mut self, strip: &Strip, scale: u32) -> Vec<f64> {
         let mut names: Vec<_> = strip.windows.iter().map(|w| self.app_name(w)).collect();
-        names.push(NEW.into());
+        names.push(HOME.into());
         let color = self.colors.text;
         let widths = names.iter().map(|name| {
             let width = self
@@ -528,11 +616,33 @@ impl Labels {
         (widest + beside(&sheet.rows)).ceil().max(SHEET.0)
     }
 
-    /// Whether `icon` would have it at once, for an app that is not active.
-    fn has_icon(&self, app_id: &str, size: f64, scale: u32) -> bool {
+    /// Whether `listed_icon` has it at once.
+    fn has_listed_icon(&self, app_id: &str, size: f64, scale: u32) -> bool {
         let size = (size * f64::from(scale)).round() as u32;
-        self.pictures
-            .contains_key(&(app_id.to_string(), size, false))
+        self.listed.contains_key(&(app_id.to_string(), size))
+    }
+
+    /// An icon for the list of apps.
+    fn listed_icon(&mut self, app_id: &str, size: f64, scale: u32) -> Option<Pixmap> {
+        let key = (app_id.to_string(), (size * f64::from(scale)).round() as u32);
+        if let Some(icon) = self.listed.get(&key) {
+            return icon.clone();
+        }
+        let icon = self.paint_icon(app_id, key.1, false);
+        self.listed.insert(key, icon.clone());
+        icon
+    }
+
+    pub fn forget_listed(&mut self) {
+        self.listed.clear();
+    }
+
+    /// Only keep the icons for a list of these apps.
+    pub fn keep_listed(&mut self, apps: &[App], size: f64, scale: u32) {
+        let size = (size * f64::from(scale)).round() as u32;
+        let apps: HashSet<&str> = apps.iter().map(|app| app.id.as_str()).collect();
+        self.listed
+            .retain(|(app, of), _| *of == size && apps.contains(app.as_str()));
     }
 
     fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Pixmap> {
@@ -541,6 +651,12 @@ impl Labels {
         if let Some(icon) = self.pictures.get(&key) {
             return icon.clone();
         }
+        let icon = self.paint_icon(app_id, size, active);
+        self.pictures.insert(key, icon.clone());
+        icon
+    }
+
+    fn paint_icon(&mut self, app_id: &str, size: u32, active: bool) -> Option<Pixmap> {
         let theme = self.icon_theme.clone();
         let mut icon = self.painter().icon(app_id, &theme, size);
         if let Some(icon) = &mut icon {
@@ -552,7 +668,6 @@ impl Labels {
             }
             swap(icon);
         }
-        self.pictures.insert(key, icon.clone());
         icon
     }
 }
@@ -580,7 +695,7 @@ fn cut(letters: &[char], count: usize) -> String {
     format!("{}…", start.trim_end())
 }
 
-const NEW: &str = "New";
+const HOME: &str = "Home";
 const SEARCH: &str = "Search apps";
 
 /// Rows of the picture that changed, in pixels.
@@ -674,7 +789,7 @@ impl Canvas {
             }
         }
         if let (Some(now), Some(place)) = (scene.now, map::clock(look)) {
-            self.clock(labels, place, now, 1.0 - look.open);
+            self.clock(labels, place, now, map::clock_shown(look));
         }
         if look.open > 0.0 {
             let place = map::search(look);
@@ -913,29 +1028,39 @@ impl Canvas {
         self.stroke(path.finish(), line, ink(color, 1.0));
 
         let color = mix(colors.outline, colors.active_text, piece.glow);
-        let label = labels.name(NEW, colors.outline, self.scale);
+        let label = labels.name(HOME, colors.outline, self.scale);
         let shown = piece.name.max(((look.open - 0.5) * 2.0).max(0.0));
         let width = label.as_ref().map_or(0.0, |label| label.width);
         let shown = if place.w < width + 34.0 { 0.0 } else { shown };
-        let size = 10.0 + 4.0 * look.grown.max(look.open);
+        let size = 12.0 + 4.0 * look.grown.max(look.open);
         let whole = size + (BETWEEN + width) * shown;
         let (x, y) = (
             place.x + (place.w - whole + size) / 2.0,
             place.y + place.h / 2.0,
         );
-        let mut plus = PathBuilder::new();
-        let arm = (size / 2.0) as f32;
-        plus.move_to(x as f32 - arm, y as f32);
-        plus.line_to(x as f32 + arm, y as f32);
-        plus.move_to(x as f32, y as f32 - arm);
-        plus.line_to(x as f32, y as f32 + arm);
-        self.stroke(plus.finish(), 1.8, ink(color, 1.0));
+        let mut house = PathBuilder::new();
+        let at = |across: f64, down: f64| ((x + across * size) as f32, (y + down * size) as f32);
+        for line in [
+            [at(-0.5, 0.02), at(0.0, -0.46), at(0.5, 0.02)].as_slice(),
+            &[
+                at(-0.34, -0.1),
+                at(-0.34, 0.46),
+                at(0.34, 0.46),
+                at(0.34, -0.1),
+            ],
+        ] {
+            house.move_to(line[0].0, line[0].1);
+            for (x, y) in &line[1..] {
+                house.line_to(*x, *y);
+            }
+        }
+        self.stroke(house.finish(), 1.6, ink(color, 1.0));
         let at = (x + size / 2.0 + BETWEEN + width / 2.0, y);
         for (color, alpha) in [
             (colors.outline, 1.0 - piece.glow),
             (colors.active_text, piece.glow),
         ] {
-            if let Some(label) = labels.name(NEW, color, self.scale) {
+            if let Some(label) = labels.name(HOME, color, self.scale) {
                 self.put(&label.picture, at, None, alpha * shown * shown);
             }
         }
@@ -947,11 +1072,35 @@ impl Canvas {
         add_rounded(&mut path, place, [CORNERS.0; 4]);
         self.fill(path.finish(), ink(colors.piece, shown));
         let middle = place.y + place.h / 2.0;
-        let at = (place.x + CLOCK_ENDS, middle);
-        self.write(labels, (&now.time, NORMAL), at, shown);
-        if now.battery.is_some() {
-            self.battery(labels, (place.right() - CLOCK_ENDS, middle), now, shown);
+        // The time ends at the same place whatever it is, and the battery stays beside it.
+        let room = labels.time_width(now, self.scale);
+        let (_, width) = labels.steady(&now.time, NORMAL, self.scale);
+        let end = place.x + CLOCK_ENDS + room;
+        self.write_steady(labels, (&now.time, NORMAL), (end - width, middle), shown);
+        if let Some(battery) = now.battery {
+            let x = end + BETWEEN;
+            self.battery_symbol(labels, (x, middle), battery, shown);
+            let at = (x + BATTERY.0 + 2.0 + BETWEEN, middle);
+            let text = format!("{}%", battery.percent);
+            self.write_steady(labels, (&text, NORMAL), at, shown);
         }
+    }
+
+    /// Text that starts here, where all digits are as wide as each other. Returns its width.
+    fn write_steady(
+        &mut self,
+        labels: &mut Labels,
+        (text, style): (&str, Style),
+        (x, y): (f64, f64),
+        shown: f64,
+    ) -> f64 {
+        let (parts, width) = labels.steady(text, style, self.scale);
+        for (part, middle) in parts {
+            if let Some(label) = labels.mark(&part, style, self.scale) {
+                self.put(&label.picture, (x + middle, y), None, shown);
+            }
+        }
+        width
     }
 
     /// Text that starts here. Returns its width.
@@ -980,8 +1129,20 @@ impl Canvas {
             let at = (right - width / 2.0, y);
             self.put(&label.picture, at, None, shown);
         }
+        let x = right - width - BETWEEN - 2.0 - BATTERY.0;
+        self.battery_symbol(labels, (x, y), battery, shown);
+    }
+
+    /// The battery without the number, from `x` on.
+    fn battery_symbol(
+        &mut self,
+        labels: &mut Labels,
+        (x, y): (f64, f64),
+        battery: Battery,
+        shown: f64,
+    ) {
+        let colors = labels.colors;
         let (w, h) = BATTERY;
-        let x = right - width - BETWEEN - 2.0 - w;
         let outline = Rect {
             x: x + 0.75,
             y: y - h / 2.0 + 0.75,
@@ -1232,4 +1393,64 @@ fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
     path.line_to(l, t + a);
     path.cubic_to(l, t + a * rest, l + a * rest, t, l + a, t);
     path.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels() -> Labels {
+        Labels::new(&Config::default(), &Library::of(Vec::new()))
+    }
+
+    #[test]
+    fn the_clock_is_as_wide_at_any_time() {
+        let mut labels = labels();
+        let mut width = |time: &str, percent: u32, charging: bool| {
+            let now = Now {
+                time: time.into(),
+                date: String::new(),
+                battery: Some(Battery { percent, charging }),
+            };
+            labels.clock_width(&now, 2)
+        };
+        let twelve = width("11:11 AM", 11, false);
+        assert_eq!(width("9:59 AM", 9, true), twelve);
+        assert_eq!(width("10:00 PM", 100, false), twelve);
+        let whole = width("11:11", 11, false);
+        assert_eq!(width("8:08", 100, true), whole);
+        assert_eq!(width("20:48", 5, false), whole);
+    }
+
+    #[test]
+    fn a_new_minute_only_moves_what_changes() {
+        let mut labels = labels();
+        let mut places = |time| labels.steady(time, NORMAL, 1).0;
+        let (before, after) = (places("11:11 PM"), places("12:48 PM"));
+        assert_eq!(before.len(), 6);
+        assert_eq!(before[5].0, "PM");
+        let only_places = |parts: Vec<(String, f64)>| -> Vec<f64> {
+            parts.into_iter().map(|(_, place)| place).collect()
+        };
+        assert_eq!(only_places(before), only_places(after));
+    }
+
+    #[test]
+    fn icons_in_the_list_stay_for_the_next_time() {
+        let mut labels = labels();
+        let app = |id: &str| App {
+            id: id.into(),
+            ..App::default()
+        };
+        for (id, size) in [("a", 34.0), ("a", 28.0), ("gone", 34.0)] {
+            labels.listed_icon(id, size, 2);
+        }
+        labels.keep(std::iter::empty());
+        labels.keep_listed(&[app("a"), app("b")], 34.0, 2);
+        labels.rest();
+        assert!(labels.has_listed_icon("a", 34.0, 2));
+        assert!(!labels.has_listed_icon("a", 28.0, 2));
+        assert!(!labels.has_listed_icon("gone", 34.0, 2));
+        assert!(!labels.has_listed_icon("b", 34.0, 2));
+    }
 }

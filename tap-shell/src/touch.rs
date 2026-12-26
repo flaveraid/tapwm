@@ -173,6 +173,12 @@ impl Touch {
         self.finger.is_some()
     }
 
+    /// Whether this finger has only touched the bar so far.
+    pub fn is_tap(&self, id: i32) -> bool {
+        let is_it = |finger: &Finger| finger.id == id && finger.way == Way::None;
+        self.finger.as_ref().is_some_and(is_it) && self.second.is_none()
+    }
+
     /// The page that a finger selects while the previews are open.
     pub fn selected(&self) -> Option<f64> {
         self.finger

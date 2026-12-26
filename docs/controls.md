@@ -70,7 +70,7 @@ Three and four finger swipes and pinches work the same on a touchpad, except tha
 not resize a video. Swipes from an edge need the
 touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
 
-## An empty screen
+## An empty screen, or Home
 
 Move on past the last window for an empty screen. The next window opens there, and it goes away
 when you move back.
