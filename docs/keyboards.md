@@ -1,16 +1,20 @@
 # Keyboards
 
-When the keyboard is detached or folded back, tapwm shows the on-screen keyboard while you are in a
-text field, and hides it when you leave that. Swiping up from the bottom edge with two fingers shows
+When the keyboard is detached or folded back, tapwm shows the on-screen keyboard once you tap a text
+field, and hides it when you leave that. Swiping up from the bottom edge with two fingers shows
 or hides it at any time. If you open it that way, it stays until you close it.
 
 `on-screen-keyboard-auto` sets when it shows by itself:
 
 | Value | While the keyboard is detached |
 |---|---|
-| `"text-fields"` | When you tap a text field, until you leave that. This is the default |
-| `true` | All the time |
-| `false` | Never, only with the gesture |
+| `"tap"` | When you tap a text field, until you leave that. This is the default |
+| `"focus"` | Whenever there is a text field to type in, also if the app chose it by itself |
+| `"auto"` | All the time |
+| `"never"` | Never, only with the gesture |
+
+Files from older versions keep working: `true` is `"auto"`, `false` is `"never"` and `"text-fields"` is
+`"tap"`.
 
 The default is [tapboard](../tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one. tapboard follows the desktop between dark and light. Its
@@ -22,7 +26,7 @@ The key with two boxes [splits it](../tapboard/README.md#keys) into two halves f
 The keyboard can only come for text fields that the app tells tapwm about. This was tried with simulated
 fingers, not on a tablet yet:
 
-| App | Does it come up? |
+| App | Does it come up with `"tap"`? |
 |---|---|
 | Firefox 162, Chromium 159 | Yes |
 | GTK 3 and 4 apps, such as GNOME Text Editor | Yes |
@@ -32,8 +36,13 @@ fingers, not on a tablet yet:
 | Electron 36 | Yes, but also when you tap something else |
 | X11 apps | No |
 
-Use the gesture where it does not come up. If you closed the keyboard while the cursor is in a text
-field, tapping a button that leaves the cursor there brings it back.
+Use the gesture where it does not come up.
+
+Only GTK 4 and Qt 6 apps say that the text field itself was tapped, tried with GTK 4.24 and Qt 6.12. Of
+other apps, such as Firefox, Chromium and those made with Electron, tapwm only knows that there is a text
+field. There, `"tap"` means that you tapped something in the window and there is a text field right
+afterwards. So the keyboard also comes up when a button moves the cursor into a text field, or leaves it
+in one.
 
 ## Caps Lock
 

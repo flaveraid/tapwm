@@ -48,9 +48,13 @@ pub struct TextFields {
     pending: Option<(ZwpTextInputV3, bool)>,
     /// There is a text field to type in.
     active: Option<ZwpTextInputV3>,
+    /// It appeared since the last check.
+    is_new: bool,
     pub tap: Tap,
-    /// When an app was last tapped.
-    tapped: Option<Instant>,
+    /// Whose window was last tapped, and when.
+    tapped: Option<(ClientId, Instant)>,
+    /// A program asked for the keyboard after it was touched.
+    asked: bool,
     timer: Option<RegistrationToken>,
 }
 
@@ -58,11 +62,35 @@ impl TextFields {
     pub fn is_active(&self) -> bool {
         self.active.as_ref().is_some_and(Resource::is_alive)
     }
+
+    /// Whether the text field itself was tapped, rather than something else in the program. Forgets
+    /// the tap.
+    fn take_tap(&mut self, focused: Option<&WlSurface>) -> bool {
+        let asked = std::mem::take(&mut self.asked);
+        let tapped = self.tapped.take().is_some_and(|(client, _)| {
+            let focused = focused.and_then(Resource::client);
+            focused.is_some_and(|focused| focused.id() == client)
+        });
+        match &self.active {
+            Some(input) if can_ask(input) => asked,
+            _ => tapped,
+        }
+    }
+}
+
+/// Programs with version 2 say when a text field was tapped, by asking for the keyboard. With
+/// others, a tap anywhere in their window counts if there is a text field afterwards.
+fn can_ask(input: &ZwpTextInputV3) -> bool {
+    input.version() >= 2
 }
 
 /// A touch that may be a tap on an app.
 #[derive(Debug, Default)]
-pub struct Tap(Option<Finger>);
+pub struct Tap {
+    finger: Option<Finger>,
+    /// Whose window was last touched, and when.
+    touched: Option<(ClientId, Instant)>,
+}
 
 #[derive(Debug)]
 struct Finger {
@@ -88,11 +116,12 @@ impl Tap {
             client,
         };
         // The last one counts, as fingers of the other hand can rest somewhere.
-        self.0 = client.map(finger);
+        self.touched = client.clone().map(|client| (client, Instant::now()));
+        self.finger = client.map(finger);
     }
 
     pub fn moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
-        self.0.take_if(|finger| {
+        self.finger.take_if(|finger| {
             let way = pos - finger.pos;
             finger.slot == slot && way.x.hypot(way.y) > MOST_MOVE
         });
@@ -100,14 +129,25 @@ impl Tap {
 
     /// Returns whose window was tapped, if it was a tap.
     pub fn up(&mut self, slot: TouchSlot, time: Duration) -> Option<ClientId> {
-        let finger = self.0.take_if(|finger| finger.slot == slot)?;
+        let finger = self.finger.take_if(|finger| finger.slot == slot)?;
         (time.saturating_sub(finger.time) <= LONGEST_TAP).then_some(finger.client)
     }
 
     /// It became a gesture.
     pub fn cancel(&mut self) {
-        self.0 = None;
+        self.finger = None;
     }
+
+    /// Whether a program may be doing something because of a touch on its window.
+    fn is_recent_on(&self, client: &Client) -> bool {
+        let touched = self.touched.as_ref();
+        touched.is_some_and(|(id, at)| *id == client.id() && at.elapsed() < TAP_TIME)
+    }
+}
+
+/// In place of Smithay, whose version 1 lacks the requests to show and hide the keyboard.
+pub fn create_global(display: &DisplayHandle) {
+    display.create_global::<App, ZwpTextInputManagerV3, _>(2, ());
 }
 
 impl App {
@@ -182,12 +222,21 @@ impl App {
                     if !focus.is_some_and(|focus| focus.id().same_client_as(&input.id())) {
                         return;
                     }
+                    fields.is_new |= fields.active.is_none();
                     fields.active = Some(input.clone());
                 } else {
                     fields.active.take_if(|active| active == input);
                 }
                 self.text_field_changed();
             }
+            Request::ShowInputPanel => {
+                let client = input.client();
+                if client.is_some_and(|client| fields.tap.is_recent_on(&client)) {
+                    fields.asked = true;
+                    self.check_text_field_after(SETTLE_TIME);
+                }
+            }
+            // Leaving the text field hides the keyboard anyway.
             _ => {}
         }
     }
@@ -199,22 +248,24 @@ impl App {
         if focused.is_none_or(|focused| focused.id() != client) {
             return;
         }
-        self.text_fields.tapped = Some(Instant::now());
+        self.text_fields.tapped = Some((client, Instant::now()));
         self.check_text_field_after(SETTLE_TIME);
     }
 
     /// There may be a text field now, or none any more.
     pub fn text_field_changed(&mut self) {
-        let since_tap = self.text_fields.tapped.map(|tapped| tapped.elapsed());
-        if !self.text_fields.is_active() {
+        let fields = &self.text_fields;
+        let tapped = fields.tapped.as_ref();
+        let was_tapped = tapped.is_some_and(|(_, at)| at.elapsed() < TAP_TIME);
+        if !fields.is_active() {
             self.check_text_field_after(HIDE_DELAY);
-        } else if since_tap.is_some_and(|since| since < TAP_TIME) {
+        } else if was_tapped || fields.is_new {
             self.check_text_field_after(SETTLE_TIME);
         }
     }
 
     fn check_text_field_after(&mut self, time: Duration) {
-        if self.config.on_screen_keyboard_auto != ShowKeys::TextFields {
+        if !self.config.on_screen_keyboard_auto.is_for_text() {
             return;
         }
         if let Some(timer) = self.text_fields.timer.take() {
@@ -231,7 +282,11 @@ impl App {
 
     /// Show or hide the on-screen keyboard as the text field needs it.
     fn check_text_field(&mut self) {
-        let was_tapped = self.text_fields.tapped.take().is_some();
+        let focus = self.keyboard.current_focus();
+        let was_tapped = self.text_fields.take_tap(focus.as_ref());
+        let is_new = std::mem::take(&mut self.text_fields.is_new);
+        let is_called_for =
+            was_tapped || is_new && self.config.on_screen_keyboard_auto == ShowKeys::Focus;
         let has_field = if self.lock.is_locked() {
             if self.lock.keys.is_some() {
                 return;
@@ -243,7 +298,7 @@ impl App {
         };
         if !has_field {
             self.hide_keys_for_text();
-        } else if was_tapped && self.keyboards.is_away() {
+        } else if is_called_for && self.keyboards.is_away() {
             self.show_keys_for_text();
         }
     }
@@ -283,6 +338,13 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         app.text_input_request(resource, &request);
+        if matches!(
+            request,
+            Request::SetAvailableActions { .. } | Request::ShowInputPanel | Request::HideInputPanel
+        ) {
+            // Smithay only knows version 1.
+            return;
+        }
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, App>>::request(
             app, client, resource, request, data, display, data_init,
         );

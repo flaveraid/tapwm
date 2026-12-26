@@ -69,6 +69,17 @@ impl Val {
     }
 }
 
+/// What a value is called now, if it comes from an older file.
+fn renamed(which: Which, key: &str, value: Val) -> Val {
+    let new = match (which, key, &value) {
+        (Which::Tapwm, "on-screen-keyboard-auto", Val::Bool(true)) => "auto",
+        (Which::Tapwm, "on-screen-keyboard-auto", Val::Bool(false)) => "never",
+        (Which::Tapwm, "on-screen-keyboard-auto", Val::Text(old)) if old == "text-fields" => "tap",
+        _ => return value,
+    };
+    Val::Text(new.into())
+}
+
 struct File {
     path: PathBuf,
     doc: DocumentMut,
@@ -235,6 +246,7 @@ impl Files {
     pub fn get(&self, which: Which, key: &str) -> Option<Val> {
         let file = self.file(which);
         let own = find(&file.doc, key).and_then(Val::read);
+        let own = own.map(|value| renamed(which, key, value));
         own.or_else(|| self.default(which, key))
     }
 
@@ -506,6 +518,19 @@ mod tests {
         files.set(TAPWM, "scale", Some(&Val::Number(2.0))).unwrap();
         files.set(TAPWM, "scale", None).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("scale"));
+    }
+
+    #[test]
+    fn values_of_older_files_are_understood() {
+        let key = "on-screen-keyboard-auto";
+        for (old, new) in [
+            ("true", "auto"),
+            ("false", "never"),
+            ("'text-fields'", "tap"),
+        ] {
+            let (_dir, files, _) = files(&format!("{key} = {old}\n"));
+            assert_eq!(files.get(TAPWM, key), Some(Val::Text(new.into())));
+        }
     }
 
     #[test]

@@ -229,9 +229,19 @@ pub enum RightClick {
 #[serde(try_from = "RawShowKeys")]
 pub enum ShowKeys {
     /// When a text field is tapped, until it is left.
-    TextFields,
-    Always,
+    Tap,
+    /// Whenever there is a text field to type in, also if the app chose it by itself.
+    Focus,
+    /// All the time.
+    Auto,
     Never,
+}
+
+impl ShowKeys {
+    /// Whether text fields matter.
+    pub fn is_for_text(self) -> bool {
+        matches!(self, Self::Tap | Self::Focus)
+    }
 }
 
 #[derive(Deserialize)]
@@ -246,12 +256,19 @@ impl TryFrom<RawShowKeys> for ShowKeys {
 
     fn try_from(raw: RawShowKeys) -> Result<Self, String> {
         match raw {
-            RawShowKeys::Switch(true) => Ok(Self::Always),
+            // Files from before there were names for these.
+            RawShowKeys::Switch(true) => Ok(Self::Auto),
             RawShowKeys::Switch(false) => Ok(Self::Never),
-            RawShowKeys::Text(text) if text == "text-fields" => Ok(Self::TextFields),
-            RawShowKeys::Text(text) => Err(format!(
-                "on-screen-keyboard-auto must be \"text-fields\", true or false, not {text:?}"
-            )),
+            RawShowKeys::Text(text) => match text.as_str() {
+                "tap" | "text-fields" => Ok(Self::Tap),
+                "focus" => Ok(Self::Focus),
+                "auto" => Ok(Self::Auto),
+                "never" => Ok(Self::Never),
+                _ => Err(format!(
+                    "on-screen-keyboard-auto must be \"tap\", \"focus\", \"auto\" or \"never\", \
+                     not {text:?}"
+                )),
+            },
         }
     }
 }
@@ -784,18 +801,23 @@ mod tests {
     }
 
     #[test]
-    fn on_screen_keyboard_has_three_modes() {
+    fn on_screen_keyboard_has_four_modes() {
         let auto = |text: &str| {
             let text = format!("on-screen-keyboard-auto = {text}");
             let (config, problems) = Config::parse(&text);
             (config.on_screen_keyboard_auto, problems.len())
         };
-        assert_eq!(auto("true"), (ShowKeys::Always, 0));
+        assert_eq!(auto("'tap'"), (ShowKeys::Tap, 0));
+        assert_eq!(auto("'focus'"), (ShowKeys::Focus, 0));
+        assert_eq!(auto("'auto'"), (ShowKeys::Auto, 0));
+        assert_eq!(auto("'never'"), (ShowKeys::Never, 0));
+        // From older files.
+        assert_eq!(auto("true"), (ShowKeys::Auto, 0));
         assert_eq!(auto("false"), (ShowKeys::Never, 0));
-        assert_eq!(auto("'text-fields'"), (ShowKeys::TextFields, 0));
+        assert_eq!(auto("'text-fields'"), (ShowKeys::Tap, 0));
         assert_eq!(auto("'x'"), (Config::default().on_screen_keyboard_auto, 1));
         let (_, problems) = Config::parse("on-screen-keyboard-auto = 'x'");
-        assert!(problems[0].contains("text-fields"), "{problems:?}");
+        assert!(problems[0].contains("focus"), "{problems:?}");
     }
 
     #[test]

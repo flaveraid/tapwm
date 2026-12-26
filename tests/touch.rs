@@ -196,6 +196,8 @@ enum Kind {
     Of(&'static str),
     /// A window with a text field.
     Writer,
+    /// The same, but it says when the text field is tapped.
+    AskingWriter,
     /// A window that chooses its own size.
     Dialog(Dialog),
     /// A picture-in-picture window, 200 by 100 pixels unless it is told otherwise.
@@ -439,7 +441,9 @@ fn run_client(
         state.pip = Some(pip);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
-    } else if let Kind::Window | Kind::Of(_) | Kind::Writer | Kind::Dialog(_) = kind {
+    } else if let Kind::Window | Kind::Of(_) | Kind::Writer | Kind::AskingWriter | Kind::Dialog(_) =
+        kind
+    {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
@@ -547,8 +551,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "ext_workspace_manager_v1" if matches!(state.kind, Kind::Indicators) => {
                 state.shell.workspaces = Some(registry.bind(name, 1, qh, ()));
             }
-            "zwp_text_input_manager_v3" if matches!(state.kind, Kind::Writer) => {
-                let manager: ZwpTextInputManagerV3 = registry.bind(name, 1, qh, ());
+            "zwp_text_input_manager_v3"
+                if matches!(state.kind, Kind::Writer | Kind::AskingWriter) =>
+            {
+                let version = match state.kind {
+                    Kind::AskingWriter => 2,
+                    _ => 1,
+                };
+                let manager: ZwpTextInputManagerV3 = registry.bind(name, version, qh, ());
                 let seat = state.seat.as_ref().unwrap();
                 state.shell.text = Some(manager.get_text_input(seat, qh, ()));
             }
@@ -2659,6 +2669,30 @@ fn on_screen_keyboard_runs_while_the_physical_one_is_away() {
     rig.until("it to stop", |_| !running());
 }
 
+/// Longer than the on-screen keyboard takes to follow a text field.
+fn wait(rig: &mut Rig) {
+    std::thread::sleep(Duration::from_millis(600));
+    rig.settle();
+}
+
+fn tap(rig: &mut Rig) {
+    rig.down(0, 300.0, 100.0);
+    rig.up(0);
+}
+
+/// Say that there is a text field to type in, or none any more.
+fn turn(client: &Client, on: bool) {
+    client.run(move |state, _| {
+        let text = state.shell.text.as_ref().unwrap();
+        if on {
+            text.enable();
+        } else {
+            text.disable();
+        }
+        text.commit();
+    });
+}
+
 #[test]
 fn on_screen_keyboard_comes_with_text_fields() {
     let dir = tempfile::tempdir().unwrap();
@@ -2668,25 +2702,6 @@ fn on_screen_keyboard_comes_with_text_fields() {
     rig.app.watch_config(path.clone());
     rig.app.keyboard_added("cover".into());
     rig.app.check_keyboards();
-    let wait = |rig: &mut Rig| {
-        std::thread::sleep(Duration::from_millis(600));
-        rig.settle();
-    };
-    let tap = |rig: &mut Rig| {
-        rig.down(0, 300.0, 100.0);
-        rig.up(0);
-    };
-    let turn = |client: &Client, on: bool| {
-        client.run(move |state, _| {
-            let text = state.shell.text.as_ref().unwrap();
-            if on {
-                text.enable();
-            } else {
-                text.disable();
-            }
-            text.commit();
-        });
-    };
 
     // This has a text field from the start, but there is a keyboard.
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
@@ -2695,9 +2710,16 @@ fn on_screen_keyboard_comes_with_text_fields() {
     wait(&mut rig);
     assert!(!rig.app.is_on_screen_keyboard_wanted());
 
-    // Taking the keyboard off while there is a text field.
+    // Taking the keyboard off while there is a text field is not tapping that.
     rig.app.keyboard_removed("cover");
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    tap(&mut rig);
     rig.until("the keyboard", shows_tapboard);
+    // Folding it as well changes nothing.
+    rig.app.keyboard_folded(true);
+    wait(&mut rig);
+    assert!(shows_tapboard(&mut rig));
     turn(&writer, false);
     rig.until("it to go", |rig| rig.all(RED));
 
@@ -2732,9 +2754,73 @@ fn on_screen_keyboard_comes_with_text_fields() {
     rig.until("it to go by hand", |rig| rig.all(GREEN));
 
     // A new setting counts at once.
-    let always = format!("{}\non-screen-keyboard-auto = true", own_tapboard());
-    std::fs::write(&path, always).unwrap();
+    let set = |value: &str| {
+        let text = format!("{}\non-screen-keyboard-auto = {value}", own_tapboard());
+        std::fs::write(&path, text).unwrap();
+    };
+    set("'auto'");
     rig.until("the keyboard for good", shows_tapboard);
+    set("'never'");
+    rig.until("it to go for good", |rig| rig.all(GREEN));
+}
+
+#[test]
+fn on_screen_keyboard_can_follow_the_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let text = format!("{}\non-screen-keyboard-auto = 'focus'", own_tapboard());
+    std::fs::write(&path, text).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.keyboard_folded(true);
+    rig.app.check_keyboards();
+
+    // Nobody touched the screen.
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("the keyboard", shows_tapboard);
+    turn(&writer, false);
+    rig.until("it to go", |rig| rig.all(RED));
+    turn(&writer, true);
+    rig.until("the keyboard again", shows_tapboard);
+
+    // Once it is closed by hand, the app has to be tapped or choose another field.
+    rig.app.toggle_on_screen_keyboard();
+    rig.until("it to go by hand", |rig| rig.all(RED));
+    turn(&writer, true);
+    wait(&mut rig);
+    assert!(rig.all(RED));
+    tap(&mut rig);
+    rig.until("the keyboard after a tap", shows_tapboard);
+}
+
+#[test]
+fn apps_can_say_that_a_text_field_was_tapped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    rig.app.keyboard_folded(true);
+    rig.app.check_keyboards();
+    let ask = |client: &Client| {
+        client.run(|state, _| state.shell.text.as_ref().unwrap().show_input_panel());
+    };
+
+    let writer = Client::start_as(&rig.app, RED, Kind::AskingWriter);
+    rig.until("focus", |_| writer.focused());
+    ask(&writer);
+    wait(&mut rig);
+    assert!(rig.all(RED), "nobody touched it");
+    tap(&mut rig);
+    turn(&writer, false);
+    turn(&writer, true);
+    wait(&mut rig);
+    assert!(rig.all(RED), "something else was tapped");
+    tap(&mut rig);
+    ask(&writer);
+    rig.until("the keyboard", shows_tapboard);
+    turn(&writer, false);
+    rig.until("it to go", |rig| rig.all(RED));
 }
 
 #[test]

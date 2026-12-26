@@ -57,10 +57,12 @@ x11-command = "xwayland-satellite"
 on-screen-keyboard = "tapboard"
 
 # When it shows by itself while the physical keyboard is detached or folded back:
-#   "text-fields"  when a text field is tapped, until it is left. Not all apps report theirs.
-#   true           all the time
-#   false          never
-on-screen-keyboard-auto = "text-fields"
+#   "tap"    when you tap a text field, until you leave that
+#   "focus"  whenever there is a text field to type in, also if the app chose it by itself
+#   "auto"   all the time
+#   "never"  only with the gesture
+# Not all apps report their text fields.
+on-screen-keyboard-auto = "tap"
 
 # Some tablets report a keyboard that is not really there. tapwm ignores those once the
 # real one is detached. To have one ignored from the start, list its name here, as the log
