@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod finder;
+mod home;
 mod lock;
 mod note;
 mod panel;
@@ -642,12 +643,13 @@ impl Labels {
         self.listed.clear();
     }
 
-    /// Only keep the icons for a list of these apps.
-    pub fn keep_listed(&mut self, apps: &[App], size: f64, scale: u32) {
-        let size = (size * f64::from(scale)).round() as u32;
+    /// Only keep the icons for a list of these apps, in these sizes.
+    pub fn keep_listed(&mut self, apps: &[App], sizes: &[f64], scale: u32) {
+        let pixels = |size: &f64| (size * f64::from(scale)).round() as u32;
+        let sizes: Vec<u32> = sizes.iter().map(pixels).collect();
         let apps: HashSet<&str> = apps.iter().map(|app| app.id.as_str()).collect();
         self.listed
-            .retain(|(app, of), _| *of == size && apps.contains(app.as_str()));
+            .retain(|(app, of), _| sizes.contains(of) && apps.contains(app.as_str()));
     }
 
     fn icon(&mut self, app_id: &str, size: f64, scale: u32, active: bool) -> Option<Pixmap> {
@@ -1451,7 +1453,7 @@ mod tests {
             labels.listed_icon(id, size, 2);
         }
         labels.keep(std::iter::empty());
-        labels.keep_listed(&[app("a"), app("b")], 34.0, 2);
+        labels.keep_listed(&[app("a"), app("b")], &[34.0], 2);
         labels.rest();
         assert!(labels.has_listed_icon("a", 34.0, 2));
         assert!(!labels.has_listed_icon("a", 28.0, 2));

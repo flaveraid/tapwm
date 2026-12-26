@@ -77,8 +77,9 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
+| `home/` | Home: `mod.rs` has what fingers do there, `places.rs` where everything goes, `pins.rs` what is pinned, `fan.rs` the fan, `category.rs` what kind of app something is |
 | `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
-| `page.rs` | Shows that list, on Home or over the windows |
+| `page.rs` | Shows Home, and the search there or over the windows |
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |

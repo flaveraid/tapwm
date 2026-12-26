@@ -52,7 +52,7 @@ use crate::{
     clock::Clock,
     config::Config,
     draw::Labels,
-    finder::Finder,
+    home::Pins,
     keys::Keys,
     launch::Recent,
     map::{Strip, Window},
@@ -110,6 +110,11 @@ pub struct State {
     pages: Vec<Page>,
     apps: Option<Installed>,
     recent: Recent,
+    /// What is on Home, and whether its list has categories.
+    pins: Pins,
+    by_category: bool,
+    /// Two apps that are to share a page as soon as both have a window.
+    pairing: Option<Pairing>,
     keys: Keys,
     typing: Typing,
     /// Only there along with the panel.
@@ -249,6 +254,9 @@ pub fn run(
         pages: Vec::new(),
         apps: None,
         recent: Recent::load(sources.recent.clone()),
+        pins: Pins::load(sources.pinned.clone()),
+        by_category: false,
+        pairing: None,
         keys: Keys::default(),
         typing: Typing::default(),
         system: None,
@@ -364,7 +372,7 @@ mod notes;
 mod pages;
 mod panel;
 
-use pages::{is_page, Typing};
+use pages::{is_page, Pairing, Typing};
 
 fn is_panel(part: Part) -> bool {
     matches!(part, Part::Panel | Part::PanelCover)
@@ -464,6 +472,10 @@ impl State {
                     self.toggle_panel(view, now, qh);
                     continue;
                 }
+                Ask::PinPair(window) => {
+                    self.pin_pair(view, window);
+                    continue;
+                }
                 Ask::Search => {
                     self.toggle_search(view, true, qh);
                     continue;
@@ -528,7 +540,7 @@ impl State {
     ) -> Result<(), Box<dyn Error>> {
         let view = self.views.iter_mut().find(|known| known.id == view);
         view.map_or(Ok(()), |view| {
-            view.open_popup(to, key, entries, &self.globals, qh)
+            view.open_popup(to, key, (entries, self.config.search), &self.globals, qh)
         })
     }
 
@@ -581,6 +593,7 @@ impl State {
         deadlines.extend(self.panel.as_ref().and_then(Panel::deadline));
         deadlines.extend(self.bubble.as_ref().and_then(Bubble::deadline));
         deadlines.extend(self.keys.deadline());
+        deadlines.extend(self.pages.iter().filter_map(Page::deadline));
         let is_page_new = |page: &Page| page.card.needs_draw || page.is_moving();
         let is_over =
             self.panel.is_some() || self.bubble.is_some() || self.pages.iter().any(is_page_new);
@@ -643,7 +656,7 @@ impl State {
             _ => {}
         }
         if let Some(page) = self.page(view, part) {
-            let acts = page.finder.point(pos);
+            let acts = page.point(pos);
             page.card.needs_draw |= !acts.is_empty();
         }
     }
@@ -659,7 +672,7 @@ impl State {
         }
         for page in &mut self.pages {
             let view = self.views.iter().find(|view| view.id == page.view);
-            for act in page.finder.cancel() {
+            for act in page.cancel() {
                 view.iter().for_each(|view| view.drag_strip(&act));
             }
             page.card.needs_draw = true;
@@ -702,7 +715,7 @@ impl Dispatch<WlTouch, ()> for State {
                     return state.on_panel(part, now, qh, down);
                 }
                 if is_page(part) {
-                    let down = |finder: &mut Finder| finder.down(id, (x, y), time.into());
+                    let down = |page: &mut Page| page.down(id, (x, y), time.into(), now);
                     return state.on_page(view, part, qh, down);
                 }
                 if let Some(view) = state.view(view) {
@@ -719,7 +732,7 @@ impl Dispatch<WlTouch, ()> for State {
                         return state.on_panel(part, now, qh, motion);
                     }
                     if is_page(part) {
-                        let motion = |finder: &mut Finder| finder.motion(id, (x, y), time.into());
+                        let motion = |page: &mut Page| page.motion(id, (x, y), time.into());
                         return state.on_page(view, part, qh, motion);
                     }
                     if let Some(view) = state.view(view) {
@@ -737,7 +750,7 @@ impl Dispatch<WlTouch, ()> for State {
                         return state.on_panel(part, now, qh, |plan| plan.up(id, time.into()));
                     }
                     if is_page(part) {
-                        return state.on_page(view, part, qh, |list| list.up(id, time.into()));
+                        return state.on_page(view, part, qh, |page| page.up(id, time.into()));
                     }
                     if let Some(view) = state.view(view) {
                         view.up(part, id, time.into(), now, &config);
@@ -794,7 +807,7 @@ impl Dispatch<WlPointer, ()> for State {
                     return state.on_panel(part, now, qh, motion);
                 }
                 if let Some((view, part)) = state.mouse_on.filter(|(_, part)| is_page(*part)) {
-                    let motion = |finder: &mut Finder| finder.motion(MOUSE, pos, time.into());
+                    let motion = |page: &mut Page| page.motion(MOUSE, pos, time.into());
                     return state.on_page(view, part, qh, motion);
                 }
                 // On the covers, the mouse does not move anything.
@@ -841,9 +854,10 @@ impl Dispatch<WlPointer, ()> for State {
                     return;
                 }
                 if is_page(part) {
-                    let what = |finder: &mut Finder| match (button, pressed) {
-                        (LEFT_BUTTON, true) => finder.down(MOUSE, pos, at),
-                        (LEFT_BUTTON, false) => finder.up(MOUSE, at),
+                    let what = |page: &mut Page| match (button, pressed) {
+                        (LEFT_BUTTON, true) => page.down(MOUSE, pos, at, now),
+                        (LEFT_BUTTON, false) => page.up(MOUSE, at),
+                        (RIGHT_BUTTON, true) => page.second_button(pos),
                         _ => Vec::new(),
                     };
                     return state.on_page(view, part, qh, what);
@@ -865,7 +879,8 @@ impl Dispatch<WlPointer, ()> for State {
                     return;
                 };
                 if is_page(part) {
-                    return state.on_page(view, part, qh, |finder| finder.wheel(value));
+                    let pos = state.mouse_at;
+                    return state.on_page(view, part, qh, |page| page.wheel(value, pos));
                 }
                 match (part, state.view(view)) {
                     (Part::Bar, Some(view)) => view.wheel(value, now),
@@ -959,6 +974,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 keyboard,
                 rotation_locked,
             } => {
+                let before = view.strip.windows.clone();
                 view.strip_changed(Strip {
                     pages: pages as usize,
                     focus: focus as usize,
@@ -970,6 +986,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     rotation_locked: rotation_locked != 0,
                     ..Strip::default()
                 });
+                state.windows_changed(&before);
                 state.mark_windows();
                 // A list of apps needs more than what is on the bar.
                 if state.pages.is_empty() {

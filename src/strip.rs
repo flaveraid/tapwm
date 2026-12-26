@@ -929,6 +929,55 @@ impl<T: PartialEq + Clone> Strip<T> {
         true
     }
 
+    /// Have two windows share a page, whatever pages they were on, and make that the one with
+    /// focus. Returns which page it is.
+    pub fn pair(&mut self, first: &T, second: &T, now: Duration) -> Option<usize> {
+        let ((page, side), (other, _)) = (self.find(first)?, self.find(second)?);
+        if first == second {
+            return None;
+        }
+        if page == other && side == 0 {
+            self.focus(first, now);
+            return Some(page);
+        }
+        self.stop_moving();
+        let page = self.rearrange(now, |strip| {
+            strip.take_out(second);
+            let (page, was_alone) = strip.take_out(first)?;
+            let page = page + usize::from(!was_alone);
+            let both = Page {
+                windows: vec![first.clone(), second.clone()],
+                active: 0,
+                share: 0.5,
+            };
+            strip.pages.insert(page, both);
+            if page <= strip.focus {
+                strip.pages_shifted(1);
+            }
+            Some(page)
+        })?;
+        self.focus = page;
+        self.follow_focus(now);
+        Some(page)
+    }
+
+    /// Take a window off its page without letting go of it. Returns which page that was, and
+    /// whether it is gone.
+    fn take_out(&mut self, item: &T) -> Option<(usize, bool)> {
+        let (index, side) = self.find(item)?;
+        let page = &mut self.pages[index];
+        page.windows.remove(side);
+        (page.active, page.share) = (0, 0.5);
+        let is_gone = page.windows.is_empty();
+        if is_gone {
+            self.pages.remove(index);
+            if index < self.focus {
+                self.pages_shifted(-1);
+            }
+        }
+        Some((index, is_gone))
+    }
+
     /// Move focus by `step` windows, stopping at the first one and at the empty screen
     /// after the last.
     pub fn move_focus(&mut self, step: isize, now: Duration) {
@@ -1545,6 +1594,34 @@ mod tests {
         assert!(s.toggle_split(T0));
         assert_eq!(widths(&s), [(1, 0.0, 1000)]);
         assert_eq!(s.items().collect::<Vec<_>>(), [&0, &1, &2]);
+    }
+
+    #[test]
+    fn any_two_windows_can_be_put_together() {
+        // From the empty screen after them.
+        let mut s = strip(4);
+        s.focus_page(4, T0);
+        settle(&mut s);
+        assert_eq!(s.pair(&2, &0, T0), Some(1));
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(2, 0.0), (0, 510.0)]);
+        assert_eq!((s.pages().len(), s.focused_page()), (3, 1));
+        // Out of a pair that one of them is in already, which the other then has for itself.
+        assert_eq!(s.pair(&0, &3, T0), Some(2));
+        settle(&mut s);
+        let pages = |s: &Strip<u32>| -> Vec<Vec<u32>> {
+            let page = |page: Vec<Placed<u32>>| page.iter().map(|placed| *placed.item).collect();
+            s.pages().into_iter().map(page).collect()
+        };
+        assert_eq!(pages(&s), [vec![1], vec![2], vec![0, 3]]);
+        // To the other side, or as they are.
+        assert_eq!(s.pair(&3, &0, T0), Some(2));
+        s.focus(&1, T0);
+        assert_eq!(s.pair(&3, &0, T0), Some(2));
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(3, 0.0), (0, 510.0)]);
+        assert_eq!(pages(&s), [vec![1], vec![2], vec![3, 0]]);
+        assert_eq!((s.pair(&3, &3, T0), s.pair(&3, &9, T0)), (None, None));
     }
 
     #[test]

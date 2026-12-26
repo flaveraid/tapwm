@@ -1,5 +1,5 @@
 //! Finds apps and windows: what is in the list, where it goes, and what fingers and keys do
-//! with it. The empty screen shows this, and so does the search over the windows.
+//! with it. Home shows this for a search, and so does the search over the windows.
 //!
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
@@ -8,7 +8,7 @@ use std::{rc::Rc, time::Duration};
 
 use tapdraw::App;
 
-use crate::{clock::Now, map::Rect};
+use crate::{clock::Now, home::Pin, map::Rect};
 
 /// The list is no wider than this.
 const WIDEST: f64 = 960.0;
@@ -81,8 +81,15 @@ pub enum Act {
     Redraw,
     Start(usize),
     Window(u32),
+    /// Two apps, side by side.
+    Pair([usize; 2]),
+    /// Something else is pinned now.
+    Pins(Vec<Pin>),
+    /// Look for an app by its name.
+    Search,
     /// The field was touched, so there has to be something to type with.
     Type,
+    StopTyping,
     /// The windows go along with a finger, by this much.
     Grab,
     Drag(f64),
@@ -148,7 +155,7 @@ pub struct Finder {
     recent: Vec<String>,
     windows: Vec<Open>,
     pub now: Option<Now>,
-    /// It is over the windows, instead of on the empty screen.
+    /// It is over the windows, instead of on Home.
     pub is_over: bool,
     /// Sizes for the mouse.
     pub is_dense: bool,
@@ -255,6 +262,11 @@ impl Finder {
     /// Whether the field stands out.
     pub fn is_active(&self) -> bool {
         self.has_focus && (self.is_used || self.is_over)
+    }
+
+    /// Whether there is a cross. On Home it also leads back from the search.
+    pub fn can_clear(&self) -> bool {
+        !self.text.is_empty() || !self.is_over
     }
 
     /// Whether the field is under the mouse or a finger.
@@ -428,7 +440,7 @@ impl Finder {
 
     fn thing_at(&self, pos: (f64, f64)) -> Option<Thing> {
         let places = self.places();
-        if places.clear.contains(pos) && !self.text.is_empty() {
+        if places.clear.contains(pos) && self.can_clear() {
             return Some(Thing::Clear);
         }
         if places.field.contains(pos) {
@@ -519,6 +531,7 @@ impl Finder {
                 self.is_used = true;
                 acts.push(Act::Type);
             }
+            Grab::Tap(Some(Thing::Clear)) if self.text.is_empty() => acts.push(Act::Close),
             Grab::Tap(Some(Thing::Clear)) => {
                 self.text.clear();
                 self.find();

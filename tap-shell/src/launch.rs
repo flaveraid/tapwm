@@ -1,6 +1,7 @@
 //! Starts apps, and remembers which were started last.
 
 use std::{
+    collections::HashMap,
     io::ErrorKind,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -43,11 +44,13 @@ pub fn is_there(program: &Path) -> bool {
     std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
-/// The apps that were started last, the newest first.
+/// The apps that were used last, the newest first.
 #[derive(Debug, Default)]
 pub struct Recent {
     path: Option<PathBuf>,
     pub ids: Vec<String>,
+    /// When that was, in seconds since 1970. Older files do not have it.
+    times: HashMap<String, i64>,
 }
 
 impl Recent {
@@ -55,21 +58,33 @@ impl Recent {
         let text = path.as_ref().map(std::fs::read_to_string);
         let text = text.and_then(Result::ok).unwrap_or_default();
         let lines = text.lines().filter(|line| !line.is_empty());
-        Self {
-            ids: lines.take(MOST).map(Into::into).collect(),
+        let mut recent = Self {
             path,
+            ..Self::default()
+        };
+        for line in lines.take(MOST) {
+            let (id, time) = line.split_once('\t').unwrap_or((line, ""));
+            recent.ids.push(id.into());
+            let time = time.parse().ok();
+            recent.times.extend(time.map(|time| (id.into(), time)));
         }
+        recent
     }
 
-    pub fn add(&mut self, id: &str) {
-        if self.ids.first().is_some_and(|first| first == id) {
-            return;
-        }
+    /// When an app was last used.
+    pub fn time_of(&self, id: &str) -> Option<i64> {
+        self.times.get(id).copied()
+    }
+
+    /// An app was started or closed at this time.
+    pub fn add(&mut self, id: &str, now: i64) {
         self.ids.retain(|known| known != id);
         self.ids.insert(0, id.into());
         self.ids.truncate(MOST);
+        self.times.insert(id.into(), now);
+        self.times.retain(|id, _| self.ids.contains(id));
         if let Err(err) = self.save() {
-            eprintln!("tap-shell: cannot remember which apps were started: {err}");
+            eprintln!("tap-shell: cannot remember which apps were used: {err}");
         }
     }
 
@@ -77,13 +92,21 @@ impl Recent {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
-        std::fs::create_dir_all(dir)?;
-        // Never leave half of it behind.
-        let new = path.with_extension(Pid::as_raw(Some(getpid())).to_string());
-        std::fs::write(&new, self.ids.join("\n") + "\n")?;
-        std::fs::rename(new, path)
+        let line = |id: &String| match self.times.get(id) {
+            Some(time) => format!("{id}\t{time}\n"),
+            None => format!("{id}\n"),
+        };
+        write_whole(path, &self.ids.iter().map(line).collect::<String>())
     }
+}
+
+/// Write a file, and never leave half of it behind.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let new = path.with_extension(Pid::as_raw(Some(getpid())).to_string());
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)
 }
 
 #[cfg(test)]
@@ -98,14 +121,23 @@ mod tests {
         let path = dir.path().join("new/recent");
         let mut recent = Recent::load(Some(path.clone()));
         assert!(recent.ids.is_empty());
-        for id in ["a", "b", "a", "c"] {
-            recent.add(id);
+        for (now, id) in ["a", "b", "a", "c"].into_iter().enumerate() {
+            recent.add(id, now as i64);
         }
         assert_eq!(recent.ids, ["c", "a", "b"]);
-        assert_eq!(Recent::load(Some(path)).ids, recent.ids);
-        (0..50).for_each(|id| recent.add(&id.to_string()));
-        assert_eq!(recent.ids.len(), MOST);
-        Recent::load(None).add("x");
+        assert_eq!(recent.time_of("a"), Some(2));
+        let again = Recent::load(Some(path.clone()));
+        assert_eq!(
+            (again.ids, again.times),
+            (recent.ids.clone(), recent.times.clone())
+        );
+        (0..50).for_each(|id| recent.add(&id.to_string(), id));
+        assert_eq!((recent.ids.len(), recent.times.len()), (MOST, MOST));
+        Recent::load(None).add("x", 0);
+        // From before there were times.
+        std::fs::write(&path, "a\nb\n").unwrap();
+        let old = Recent::load(Some(path));
+        assert_eq!((old.ids.len(), old.time_of("a")), (2, None));
     }
 
     #[test]

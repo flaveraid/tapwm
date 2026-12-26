@@ -127,6 +127,14 @@
       </description>
     </request>
 
+    <request name="pair">
+      <description summary="have two windows share a page, and go there">
+        They leave the pages that they were on.
+      </description>
+      <arg name="first" type="uint" summary="the window on the left or on top"/>
+      <arg name="second" type="uint" summary="the other one"/>
+    </request>
+
     <request name="run">
       <arg name="command" type="uint" enum="command"/>
     </request>

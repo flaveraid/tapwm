@@ -192,6 +192,8 @@ struct Log {
 #[derive(Clone, Copy)]
 enum Kind {
     Window,
+    /// A window of the app with this ID.
+    Of(&'static str),
     /// A window with a text field.
     Writer,
     /// A window that chooses its own size.
@@ -437,13 +439,14 @@ fn run_client(
         state.pip = Some(pip);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
-    } else if let Kind::Window | Kind::Writer | Kind::Dialog(_) = kind {
+    } else if let Kind::Window | Kind::Of(_) | Kind::Writer | Kind::Dialog(_) = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
         toplevel.set_title(format!("{color:06x}"));
         toplevel.set_app_id("org.example.App".into());
         match kind {
+            Kind::Of(app_id) => toplevel.set_app_id(app_id.into()),
             Kind::Dialog(Dialog::Fixed | Dialog::TitleBar) => {
                 toplevel.set_min_size(200, 100);
                 toplevel.set_max_size(200, 100);
@@ -5881,6 +5884,7 @@ impl Bar {
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
+            pinned: None,
         }
     }
 
@@ -6762,15 +6766,20 @@ fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
     tap_shell::Sources {
         apps: tapdraw::Library::of(vec![dir.into()]),
         recent: Some(dir.join("recent")),
+        pinned: Some(dir.join("pinned.toml")),
         ..Bar::sources(None)
     }
 }
 
 /// Without what would look for the real ones.
 const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
-/// The second app in the list, and the field below that.
+/// The second app in the list over the windows.
 const SECOND_APP: (f64, f64) = (300.0, 230.0);
-const FIELD: (f64, f64) = (300.0, 300.0);
+/// On Home, while nothing is pinned: the second app, the button to search, and where the fan
+/// starts.
+const SECOND_ON_HOME: (f64, f64) = (148.0, 250.0);
+const TO_SEARCH: (f64, f64) = (480.0, 34.0);
+const FAN: (f64, f64) = (300.0, 314.0);
 
 impl Rig {
     fn press(&mut self, code: u32) {
@@ -6799,11 +6808,15 @@ fn the_empty_screen_has_apps_to_start() {
     let has_list = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
     rig.until("the list", has_list);
     rig.wait(Duration::from_millis(200));
-    rig.tap(SECOND_APP);
+    rig.tap(SECOND_ON_HOME);
     rig.until_started(dir.path(), "Beta");
     // It is noted right after the start, which can be later than the app is done.
-    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
-    rig.until("the note", |_| recent() == "Beta\n");
+    let recent = || {
+        let text = std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+        let name = |line: &str| line.split('\t').next().unwrap_or_default().to_string();
+        text.lines().map(name).collect::<Vec<_>>()
+    };
+    rig.until("the note", |_| recent() == ["Beta"]);
 
     // There is nothing else that wants the keys. G and Enter.
     rig.until("the keyboard", |rig| {
@@ -6813,10 +6826,11 @@ fn the_empty_screen_has_apps_to_start() {
     rig.press(34);
     rig.press(28);
     rig.until_started(dir.path(), "Gamma");
-    rig.until("the note", |_| recent() == "Gamma\nBeta\n");
-    // Without a keyboard, there is one on the screen for the field.
+    rig.until("the note", |_| recent() == ["Gamma", "Beta"]);
+    // Without a keyboard, there is one on the screen for the search.
     assert!(!shown.exists());
-    rig.tap(FIELD);
+    rig.wait(Duration::from_millis(200));
+    rig.tap(TO_SEARCH);
     rig.until("the on-screen keyboard", |_| shown.exists());
     // The list and the field make way for that.
     let above = |rig: &mut Rig| rig.color_at(300, HEIGHT - 44 - 120 - 40);
@@ -6836,7 +6850,7 @@ fn the_empty_screen_has_apps_to_start() {
     rig.down(0, 200.0, 230.0);
     rig.slide((200.0, 230.0), (400.0, 230.0));
     rig.until("part of the window", |rig| rig.color_at(60, 100) == RED);
-    assert_eq!(rig.color_at(500, 100), BACKGROUND);
+    assert!(rig.color_at(500, 100) != RED);
     rig.slide((400.0, 230.0), (560.0, 230.0));
     rig.up(0);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
@@ -6844,16 +6858,17 @@ fn the_empty_screen_has_apps_to_start() {
 }
 
 #[test]
-fn a_click_on_the_search_field_shows() {
+fn home_makes_way_for_the_search() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);
     let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
     let settings = format!("{ONLY_SEARCH}\nmode = 'desktop'\nclock = false");
     let _bar = Bar::with_sources(&mut rig, &settings, sources);
-    let field = |rig: &mut Rig| {
+    // Where the fan starts, or else the field.
+    let below = |rig: &mut Rig| {
         let rows = rig.pixels();
-        let from = (HEIGHT - 44 - 12 - 14 - 52) * WIDTH;
-        rows[from as usize..(from + 52 * WIDTH) as usize].to_vec()
+        let from = (HEIGHT - 44 - 12 - 60) * WIDTH;
+        rows[from as usize..(from + 60 * WIDTH) as usize].to_vec()
     };
     rig.until("the keyboard", |rig| {
         rig.app.keyboard.current_focus().is_some()
@@ -6861,18 +6876,119 @@ fn a_click_on_the_search_field_shows() {
     rig.wait(Duration::from_millis(300));
     rig.mouse_to(300.0, 20.0);
     rig.wait(Duration::from_millis(100));
-    let before = field(&mut rig);
-    rig.mouse_to(FIELD.0, FIELD.1);
-    rig.mouse_button(ButtonState::Pressed);
-    rig.mouse_button(ButtonState::Released);
-    rig.mouse_to(300.0, 20.0);
+    let before = below(&mut rig);
+    let click = |rig: &mut Rig| {
+        rig.mouse_to(TO_SEARCH.0, TO_SEARCH.1);
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.mouse_to(300.0, 20.0);
+    };
+    click(&mut rig);
+    rig.until("the field", |rig| below(rig) != before);
     rig.wait(Duration::from_millis(200));
-    // It looks different, without the mouse on it.
-    assert!(field(&mut rig) != before);
     rig.press(34);
     rig.press(28);
     rig.until_started(dir.path(), "Gamma");
-    rig.until("the field as it was", |rig| field(rig) == before);
+    rig.until("Home", |rig| below(rig) == before);
+    // Escape leads back as well.
+    rig.wait(Duration::from_millis(200));
+    click(&mut rig);
+    rig.until("the field", |rig| below(rig) != before);
+    rig.press(1);
+    rig.until("Home", |rig| below(rig) == before);
+}
+
+#[test]
+fn home_remembers_what_is_pinned_and_has_a_fan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let is_home = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("Home", is_home);
+    rig.wait(Duration::from_millis(300));
+    let pinned = || std::fs::read_to_string(dir.path().join("pinned.toml")).unwrap_or_default();
+
+    // Hold an app, and take it to the pins.
+    rig.down(0, SECOND_ON_HOME.0, SECOND_ON_HOME.1);
+    rig.wait(Duration::from_millis(600));
+    rig.slide(SECOND_ON_HOME, (100.0, 140.0));
+    rig.up(0);
+    rig.until("the pin", |_| pinned() == "[[pin]]\napp = \"Beta\"\n");
+    rig.wait(Duration::from_millis(200));
+    rig.tap((63.0, 150.0));
+    rig.until_started(dir.path(), "Beta");
+
+    // From the pad to the only category, to its last app, and let go.
+    rig.wait(Duration::from_millis(200));
+    rig.down(0, FAN.0, FAN.1);
+    rig.slide(FAN, (300.0, 172.0));
+    rig.slide((300.0, 172.0), (372.0, 73.0));
+    rig.wait(Duration::from_millis(200));
+    assert!(!dir.path().join("Gamma").exists());
+    rig.up(0);
+    rig.until_started(dir.path(), "Gamma");
+    assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn two_apps_open_side_by_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let pinned = dir.path().join("pinned.toml");
+    std::fs::write(&pinned, "[[pin]]\npair = ['Alpha', 'Beta']\n").unwrap();
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let is_home = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("Home", is_home);
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until_started(dir.path(), "Alpha");
+    rig.until_started(dir.path(), "Beta");
+    // Whichever is faster, the first one is on the left.
+    let _beta = Client::start_as(&rig.app, RED, Kind::Of("Beta"));
+    rig.until("Beta", |rig| rig.windows_at(100) == [RED]);
+    rig.wait(Duration::from_millis(200));
+    let alpha = Client::start_as(&rig.app, GREEN, Kind::Of("Alpha"));
+    let are_together = |rig: &mut Rig| {
+        !rig.app.is_moving()
+            && rig.windows_at(100) == [GREEN, RED]
+            && rig.app.strip.pages().len() == 1
+    };
+    rig.until("both", are_together);
+
+    // From Home, they only come back.
+    rig.wait(Duration::from_millis(300));
+    rig.command(Command::FocusRight);
+    rig.command(Command::FocusRight);
+    rig.until("Home", |rig| {
+        !rig.app.is_moving() && rig.windows_at(100).is_empty()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until("both", are_together);
+    assert!(!dir.path().join("Alpha").exists() && !dir.path().join("Beta").exists());
+
+    // What was closed is in Recents, which also start it.
+    drop(alpha);
+    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+    rig.until("the note", |_| recent().starts_with("Alpha\t"));
+    rig.until("the other", |rig| rig.windows_at(100) == [RED]);
+    rig.command(Command::FocusRight);
+    rig.until("Home", |rig| {
+        !rig.app.is_moving() && rig.windows_at(100).is_empty()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.tap((480.0, 140.0));
+    rig.until_started(dir.path(), "Alpha");
+
+    // The other one is there already, and this one gives its window a name of its own.
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until_started(dir.path(), "Alpha");
+    let _alpha = Client::start(&rig.app, GREEN);
+    rig.until("both", are_together);
+    assert!(!dir.path().join("Beta").exists());
 }
 
 #[test]

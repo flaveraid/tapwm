@@ -393,6 +393,13 @@ impl App {
                     self.bar_goes_to(page);
                 }
             }
+            Request::Pair { first, second } => {
+                if let (Some(first), Some(second)) = (self.numbered(first), self.numbered(second)) {
+                    if let Some(page) = self.strip.pair(&first, &second, now) {
+                        self.bar_goes_to(page);
+                    }
+                }
+            }
             Request::CloseWindow { window } => {
                 if let Some(window) = self.numbered(window) {
                     self.close_window(&window);

@@ -9,6 +9,7 @@ pub mod clock;
 pub mod config;
 pub mod draw;
 pub mod finder;
+pub mod home;
 pub mod keys;
 mod launch;
 pub mod map;

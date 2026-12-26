@@ -43,10 +43,10 @@ in `/usr/bin` or `/usr/local/bin`. For another place, add it to `/etc/tapwm/prog
 
 | On the bar | Action |
 |---|---|
-| Tap a piece | Go to that window. The house goes to Home, which has [your apps](#apps-and-search) |
+| Tap a piece | Go to that window. The house goes to Home, which has [your apps](#home) |
 | Flick left or right | Go one window on or back |
 | Slide left or right | Move along the strip. The windows follow, and the one in the middle stays |
-| Hold for half a second | Show previews of all windows, and a field to [search](#apps-and-search) |
+| Hold for half a second | Show previews of all windows, and a field to [search](#search) |
 | Swipe up | Show all windows at once |
 | Swipe up with two fingers | Show or hide the on-screen keyboard |
 
@@ -86,15 +86,58 @@ The time and the battery are at the end of the bar then. A click on them opens t
 `hours` in the settings change or hide them. With `tablet-clock = true`, they also show without a keyboard,
 in the corner next to the bar. They go away there while you slide on the bar.
 
-## Apps and search
+## Home
 
-After the last window comes Home. It shows your apps, with those that you started last in the first row,
-and a field to search. Tap an app to start it, swipe up and down to see all of them, and to the side to
-go back to your windows. With a keyboard, just start typing there. Enter opens the first
-match, and the arrow keys choose another.
+After the last window comes Home, with your apps. The large part on the left has what you have pinned, and
+all apps below that. Recents on the right has the apps that you closed or started last and that have no window
+now. Both scroll. Swipe to the side anywhere on Home to go back to your windows.
 
-The search field over the previews opens the same list above your windows, and finds these as well. Without
-a keyboard, the on-screen keyboard comes along, and goes when you have chosen something.
+| On Home | Action |
+|---|---|
+| Tap an app | Start it |
+| All apps, Categories | Go to the list of all apps, sorted by name or by category |
+| Search, or type on a keyboard | [Search](#search) for an app |
+| Hold an app | Drag it, or let go for a menu to pin or unpin it. The right mouse button opens the menu as well |
+
+### Pin apps, groups and pairs
+
+Hold an app for half a second and drag it to the pins. Dragging also changes their order, and a pin that you
+drag away from the others is gone. The lower end of the screen says what happens when you let go. On another
+pinned app, there is a choice:
+
+- **Group** on the upper half makes one pin out of both. Drag more apps onto it to add them. Tap the group to
+  open it, and tap its name to change that.
+- **Pair** on the lower half adds a pin for both apps together. A tap on it opens them side by side. An app that
+  has a window already is not started again. Its window moves there.
+
+"Pin category" in the list of categories pins all apps of a category. It includes those that you install later.
+
+To pin two windows that share the screen already, open the menu of one of them on the bar and choose "Pin pair
+to Home".
+
+What is pinned is in `~/.local/state/tap-shell/pinned.toml`, and the last 30 apps for Recents are in
+`recent-apps` next to it.
+
+### The fan
+
+This opens an app with a single movement:
+
+1. Press the area at the lower end of Home. The categories appear around your finger.
+2. Slide to a category. Its apps appear around that.
+3. Slide on to an app, and lift your finger.
+
+Go back to where you started to choose another category. Lift your finger anywhere else to open nothing. The
+order stays the same, so that you can learn the way to an app. Near the left or right edge of the screen, the
+fan turns towards the middle.
+
+A category with very many apps has several rows. If there is no room for all of them, the last ones are only in
+the list and the search.
+
+## Search
+
+The search is on Home, and in the field over the previews. There it opens above your windows, and finds these
+as well. Enter opens the first match, and the arrow keys choose another. Without a keyboard, the on-screen
+keyboard comes along, and goes when you have chosen something.
 
 To have it for Super+D and the gestures that open the launcher as well, set this in the
 [settings of tapwm](settings.md):
@@ -107,9 +150,8 @@ With `search = false` in the settings of tap-shell, Home stays empty, and the ho
 search field open the launcher of tapwm instead. Apps that run in a terminal open in `foot`, unless you
 change `terminal`.
 
-The search only looks at names, keywords and window titles, not at files or the web. There is no menu for an
-app, for example to open a private window, and no way to hide or arrange apps. The last 30 apps that you
-started are noted in `~/.local/state/tap-shell/recent-apps`.
+The search only looks at names, keywords and window titles, not at files or the web. There is no way to hide
+apps, or to open a private window from here.
 
 ## The panel
 
@@ -273,10 +315,11 @@ The colors can [follow the wallpaper](colors.md). Icons are painted in the same 
 ## What it uses
 
 With three windows on a pretend screen as large as that of a Surface, and everything turned on, the program
-used about 9 MB. That grew to 13 MB with the panel open and to 20 MB with the list of apps, and went back a few
-seconds after use. The pictures that it shares with tapwm come on top: 1 MB each for the bar, 6 MB with
-previews, and 9 MB for the list of apps, at most three at a time. They are gone when these close. The icons in the
-list stay, so that it is whole at once the next time, which takes about 1 MB with 70 apps.
+used about 9 MB, and 13 MB with the panel open. Home with 80 apps took 41 MB while its list was moving, and 14 MB
+a few seconds later. The pictures that it shares with tapwm come on top: 1 MB each for the bar, 6 MB with
+previews, 9 MB for the search, and 19 MB for Home, which fills the screen. There are at most three at a time, and
+they are gone when these close. The icons of the apps stay, so that the list is whole at once the next time. That
+is part of the 14 MB.
 
 While nothing happens it does not run at all, except once a minute while a clock shows. None of this has been
 measured on a tablet.

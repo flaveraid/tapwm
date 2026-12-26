@@ -81,6 +81,8 @@ pub enum Ask {
     Panel,
     /// Search among windows and apps.
     Search,
+    /// Pin this window and the one beside it to Home.
+    PinPair(u32),
 }
 
 pub struct View {
@@ -364,7 +366,7 @@ impl View {
         &mut self,
         (window, anchor): (Option<u32>, Anchor),
         key: Option<String>,
-        entries: Vec<Entry>,
+        (entries, has_home): (Vec<Entry>, bool),
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
@@ -377,12 +379,15 @@ impl View {
             Side::Above(bottom) => self.strip.height - bottom,
             Side::Below(top) => self.screen().1 - top,
         };
-        let sheet = Sheet::new(
+        let mut sheet = Sheet::new(
             entries,
             window.is_some(),
             anchor.mouse,
             (room - MENU_GAP).max(MENU_LEAST),
         );
+        if has_home && window.is_some_and(|window| self.beside(window).is_some()) {
+            sheet.offer_pair();
+        }
         let screen = ((&self.output, self.id), self.screen().0);
         let popup = Popup::new(window, key, sheet, anchor, screen, globals, qh);
         self.popup = Some(popup);
@@ -410,6 +415,10 @@ impl View {
             }
             sheet::Act::Choose(entry) => {
                 self.asks.extend(key.map(|key| Ask::Choose(key, entry)));
+                self.leave_popup();
+            }
+            sheet::Act::PinPair => {
+                self.asks.extend(window.map(Ask::PinPair));
                 self.leave_popup();
             }
             sheet::Act::CloseWindow => {
@@ -463,6 +472,19 @@ impl View {
 
     pub fn go_to_window(&self, window: u32) {
         self.bar.go_to_window(window);
+    }
+
+    /// The two windows that share a page with this one, from the left or the top.
+    pub fn beside(&self, window: u32) -> Option<[&Window; 2]> {
+        let windows = &self.strip.windows;
+        let page = windows.iter().find(|own| own.id == window)?.page;
+        let mut both = windows.iter().filter(|own| own.page == page);
+        Some([both.next()?, both.next()?])
+    }
+
+    /// Have these two share a page.
+    pub fn pair(&self, first: u32, second: u32) {
+        self.bar.pair(first, second);
     }
 
     /// Show the on-screen keyboard, or hide it.

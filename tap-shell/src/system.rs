@@ -52,8 +52,10 @@ pub struct Sources {
     pub others: Duration,
     /// Where apps are installed.
     pub apps: Library,
-    /// Keeps the apps that were started last. `None` if there is no place for that.
+    /// Keeps the apps that were used last. `None` if there is no place for that.
     pub recent: Option<PathBuf>,
+    /// Keeps what is pinned to Home.
+    pub pinned: Option<PathBuf>,
     /// Keeps what airplane mode turned off.
     pub airplane: Option<PathBuf>,
 }
@@ -79,6 +81,7 @@ impl Default for Sources {
             settings: "tap-settings".into(),
             others: Duration::from_secs(5),
             apps: Library::system(),
+            pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
             recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
             airplane: state_dir().map(|dir| dir.join("tap-shell/airplane-mode")),
         }

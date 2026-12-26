@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
 use rustix::{
     net::{
         bind,
@@ -73,6 +73,36 @@ impl Now {
             date: now.strftime("%a, %b %-d").to_string(),
             battery: Battery::read(supplies),
         }
+    }
+}
+
+/// Since 1970.
+pub fn seconds() -> i64 {
+    ZonedDateTime::now().timestamp().as_second()
+}
+
+/// How long ago something was, in a few letters. `then` is in seconds since 1970.
+pub fn ago(then: i64) -> String {
+    ago_from(&ZonedDateTime::now(), then)
+}
+
+fn ago_from(now: &ZonedDateTime, then: i64) -> String {
+    let Ok(at) = Timestamp::from_second(then) else {
+        return String::new();
+    };
+    let passed = now.timestamp().as_second() - then;
+    let at = at.to_zoned_datetime(now.time_zone().clone());
+    let days = now
+        .date()
+        .since(at.date())
+        .map_or(i32::MAX, |span| span.get_days());
+    match (passed, days) {
+        (..60, _) => "Now".into(),
+        (..3600, _) => format!("{} min", passed / 60),
+        (_, 0) => format!("{} h", passed / 3600),
+        (_, 1) => "Yesterday".into(),
+        (_, 2..=6) => at.strftime("%A").to_string(),
+        _ => at.strftime("%b %-d").to_string(),
     }
 }
 
@@ -210,6 +240,26 @@ mod tests {
         assert!(is_twelve("en_US.UTF-8"));
         assert!(!is_twelve("en_GB.UTF-8"));
         assert!(!is_twelve("C.UTF-8"));
+    }
+
+    #[test]
+    fn times_get_shorter_words_than_a_clock() {
+        // A Wednesday.
+        let now: Timestamp = "2026-12-23T10:30:00Z".parse().unwrap();
+        let now = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let before = |seconds: i64| ago_from(&now, now.timestamp().as_second() - seconds);
+        const HOUR: i64 = 3600;
+        for (seconds, wanted) in [
+            (-5, "Now"),
+            (59, "Now"),
+            (4 * 60, "4 min"),
+            (10 * HOUR, "10 h"),
+            (11 * HOUR, "Yesterday"),
+            (48 * HOUR, "Monday"),
+            (7 * 24 * HOUR, "Dec 16"),
+        ] {
+            assert_eq!(before(seconds), wanted);
+        }
     }
 
     #[test]
