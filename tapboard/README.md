@@ -31,13 +31,15 @@ bindsym $mod+k exec tapboard --toggle
   with the next key. All of them can also be held while you type with another finger.
 - Hold a key to repeat it.
 - `{&=` switches between letters and symbols.
+- The key with two boxes splits the keyboard into two halves at the edges, for typing with your thumbs,
+  and brings the whole one back. It is remembered in the settings file.
 - The last key, which points down, closes the keyboard.
 
 The keys use the sans-serif font of your system.
 
 ## Settings
 
-The height, side margins, theme, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
+The height, side margins, split keyboard, theme, colors and layouts are set in `~/.config/tapboard/config.toml`. Start
 from the defaults, which explain every setting:
 
 ```sh
@@ -52,11 +54,16 @@ keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 Four colors are enough: `key`, `text`, `active` and `active-text`. The others are made from them, in
 the same way as in tap-shell, unless you set them.
 
-A new height, margin, theme or colors show at once. New layouts wait until the next start. With tapwm, the
+A new height, margin, theme, colors or split show at once. New layouts wait until the next start. With tapwm, the
 [settings app](../docs/settings-app.md) can change the height, the side margins and the theme.
 
 The side margins are empty space at the left and at the right of the keys. Touches there do nothing,
 so you can hold the tablet by its sides.
+
+The split keyboard lies over the window, which shows between the halves. That can hide the text you
+write if it is at the bottom of the window. Set `split-over-windows = false` to have windows make room
+instead. `split-width` is how wide the keys of each half are. If you have layouts of your own from
+before, add the `split` key to them, or use the settings app.
 
 ### Colors from the wallpaper
 

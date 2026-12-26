@@ -15,6 +15,7 @@ or hides it at any time. If you open it that way, it stays until you close it.
 The default is [tapboard](../tapboard/README.md), which is built along with tapwm. Set
 `on-screen-keyboard` to use another one. tapboard follows the desktop between dark and light. Its
 height, side margins and style are in [the settings app](settings-app.md), too, and so is when it shows.
+The key with two boxes [splits it](../tapboard/README.md#keys) into two halves for your thumbs.
 
 ### Which apps report their text fields
 

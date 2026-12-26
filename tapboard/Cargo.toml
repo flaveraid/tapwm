@@ -13,6 +13,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
+toml_edit = "0.25"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

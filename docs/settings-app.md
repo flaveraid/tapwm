@@ -30,7 +30,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Animations | Their speed, and how each looks |
 | Display | Rotation, scale, external monitors, locking on sleep, the power button, showing touches |
 | Touchpad | Tapping, scrolling and speeds |
-| On-screen keyboard | Height, side margins, style, and when it shows |
+| On-screen keyboard | Height, side margins, split keyboard, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
 
 Most changes show at once. Those that wait for the next login say "Requires a new login".

@@ -2351,11 +2351,12 @@ fn shows_tapboard(rig: &mut Rig) -> bool {
 
 /// Where a key is on the screen.
 fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
-    let key = config.letters.find(name).unwrap();
+    let key = config.layouts.letters.find(name).unwrap();
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
         side_margin: f64::from(config.side_margin),
+        half: f64::from(config.split_width),
     };
     let (x, y) = key.area(size).center();
     (x, y + f64::from(HEIGHT) - 200.0)
@@ -2411,6 +2412,46 @@ fn tapboard_types_into_the_focused_window() {
     // The hide key closes it.
     tap(&mut rig, "hide");
     rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+}
+
+#[test]
+fn split_tapboard_leaves_the_window_between_its_halves() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let whole = rig.color_at(300, 398);
+    let (x, y) = key(&config, "split");
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the window between the halves", |rig| {
+        rig.app.usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
+    });
+    assert_eq!(
+        (rig.color_at(200, 398), rig.color_at(400, 398)),
+        (whole, whole)
+    );
+
+    // Touches there are for the window.
+    assert_eq!(red.events(), Vec::<String>::new());
+    rig.down(0, 300.0, 350.0);
+    rig.up(0);
+    rig.until("the touch", |_| !red.events().is_empty());
+
+    // The key is elsewhere now.
+    let size = tapboard::layout::Size {
+        width: f64::from(WIDTH),
+        height: 200.0,
+        side_margin: f64::from(config.side_margin),
+        half: f64::from(config.split_width),
+    };
+    let split = config.layouts.split_letters.find("split").unwrap();
+    let (x, y) = split.area(size).center();
+    rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
+    rig.up(0);
+    rig.until("the whole keyboard", |rig| {
+        rig.app.usable.size.h == HEIGHT - 200 && rig.color_at(300, 398) == whole
+    });
 }
 
 #[test]

@@ -2334,6 +2334,7 @@ dependencies = [
  "tapdraw",
  "tempfile",
  "toml",
+ "toml_edit",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",

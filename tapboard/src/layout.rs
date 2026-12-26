@@ -116,6 +116,8 @@ pub enum Action {
     Modifier(Modifier),
     /// Switch between letters and symbols.
     Symbols,
+    /// Switch between two halves and the whole keyboard.
+    Split,
     Hide,
 }
 
@@ -127,6 +129,10 @@ pub const RIM: f64 = 4.0;
 const NEAR: f64 = 12.0;
 /// The keys get at least this part of the width, also on narrow screens.
 const LEAST_KEYS: f64 = 0.5;
+/// A half gets at most this part of the width, so that there is always a gap.
+const MOST_HALF: f64 = 0.44;
+/// Between the halves of a split layout in the settings.
+const GAP: &str = "gap";
 
 /// The size of the keyboard, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,17 +141,58 @@ pub struct Size {
     pub height: f64,
     /// Empty space at the left and at the right.
     pub side_margin: f64,
+    /// How wide the keys of each half are when it is split.
+    pub half: f64,
+}
+
+/// Which part of the keyboard a key is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Whole,
+    Left,
+    Right,
 }
 
 impl Size {
-    /// The rectangle that the keys fill.
-    fn inner(&self) -> Area {
-        let most = self.width * (1.0 - LEAST_KEYS) / 2.0;
-        let x = RIM + self.side_margin.min(most).max(0.0);
+    /// The rectangle that is drawn behind the keys of a part.
+    pub fn card(&self, part: Part) -> Area {
+        let half = self.half + self.margin(part) + 2.0 * RIM;
+        let half = half.min(self.width * MOST_HALF).round();
+        let (x, width) = match part {
+            Part::Whole => (0.0, self.width),
+            Part::Left => (0.0, half),
+            Part::Right => (self.width - half, half),
+        };
         Area {
             x,
+            y: 0.0,
+            width,
+            height: self.height,
+        }
+    }
+
+    /// The margin as far as there is room for it.
+    fn margin(&self, part: Part) -> f64 {
+        let most = match part {
+            Part::Whole => self.width * (1.0 - LEAST_KEYS) / 2.0,
+            _ => self.width * MOST_HALF * (1.0 - LEAST_KEYS),
+        };
+        self.side_margin.min(most).max(0.0)
+    }
+
+    /// The rectangle that the keys of a part fill.
+    fn inner(&self, part: Part) -> Area {
+        let card = self.card(part);
+        let margin = self.margin(part);
+        let (left, right) = match part {
+            Part::Whole => (margin, margin),
+            Part::Left => (margin, 0.0),
+            Part::Right => (0.0, margin),
+        };
+        Area {
+            x: card.x + RIM + left,
             y: RIM,
-            width: self.width - 2.0 * x,
+            width: card.width - left - right - 2.0 * RIM,
             height: self.height - 2.0 * RIM,
         }
     }
@@ -179,6 +226,7 @@ pub struct Key {
     shift_label: String,
     /// Position within the row and row number, from 0 to 1.
     share: Area,
+    part: Part,
 }
 
 impl Key {
@@ -232,6 +280,7 @@ impl Key {
                 "alt" => same(Action::Modifier(Modifier::Alt), "Alt"),
                 "super" => same(Action::Modifier(Modifier::Super), "Super"),
                 "symbols" => same(Action::Symbols, "{&="),
+                "split" => same(Action::Split, ""),
                 "hide" => same(Action::Hide, ""),
                 _ => return None,
             })
@@ -251,6 +300,7 @@ impl Key {
                 width: 0.0,
                 height: 0.0,
             },
+            part: Part::Whole,
         };
         Ok((key, width))
     }
@@ -270,7 +320,7 @@ impl Key {
 
     /// Where it goes on a keyboard of this size.
     pub fn area(&self, size: Size) -> Area {
-        let inner = size.inner();
+        let inner = size.inner(self.part);
         Area {
             x: inner.x + self.share.x * inner.width,
             y: inner.y + self.share.y * inner.height,
@@ -286,11 +336,64 @@ pub struct Layout {
     pub keys: Vec<Key>,
 }
 
+/// All that a keyboard can show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layouts {
+    pub letters: Layout,
+    pub symbols: Layout,
+    pub split_letters: Layout,
+    pub split_symbols: Layout,
+}
+
+/// What it shows of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Page {
+    pub symbols: bool,
+    pub split: bool,
+}
+
+impl Layouts {
+    pub fn get(&self, page: Page) -> &Layout {
+        match (page.split, page.symbols) {
+            (false, false) => &self.letters,
+            (false, true) => &self.symbols,
+            (true, false) => &self.split_letters,
+            (true, true) => &self.split_symbols,
+        }
+    }
+}
+
 impl Layout {
     pub fn parse(rows: &[String]) -> Result<Self, String> {
+        Self::parse_parts(rows.iter().map(|row| vec![(Part::Whole, row.clone())]))
+    }
+
+    /// Two halves, with a gap in each row.
+    pub fn parse_split(rows: &[String]) -> Result<Self, String> {
+        let halves = |row: &String| {
+            let keys: Vec<_> = row.split_whitespace().collect();
+            let halves: Vec<_> = keys.split(|key| *key == GAP).collect();
+            match halves[..] {
+                [left, right] if !left.is_empty() && !right.is_empty() => Ok(vec![
+                    (Part::Left, left.join(" ")),
+                    (Part::Right, right.join(" ")),
+                ]),
+                _ => Err(format!("{row:?} needs one {GAP:?} with keys on both sides")),
+            }
+        };
+        let rows: Vec<_> = rows.iter().map(halves).collect::<Result<_, _>>()?;
+        Self::parse_parts(rows.into_iter())
+    }
+
+    fn parse_parts(
+        rows: impl ExactSizeIterator<Item = Vec<(Part, String)>>,
+    ) -> Result<Self, String> {
         let mut keys = Vec::new();
         let height = 1.0 / rows.len() as f64;
-        for (row, text) in rows.iter().enumerate() {
+        let rows = rows.enumerate();
+        for (row, part, text) in rows
+            .flat_map(|(row, parts)| parts.into_iter().map(move |(part, text)| (row, part, text)))
+        {
             let parsed = text
                 .split_whitespace()
                 .map(Key::parse)
@@ -304,6 +407,7 @@ impl Layout {
                     width: width / total,
                     height,
                 };
+                key.part = part;
                 x += width;
                 keys.push(key);
             }
@@ -317,16 +421,24 @@ impl Layout {
     /// The key at a point. There are no gaps between keys, only between the boxes that are
     /// drawn, so that near misses count. Those next to the outer keys do, too.
     pub fn at(&self, (x, y): (f64, f64), size: Size) -> Option<usize> {
-        let inner = size.inner();
-        let (left, right) = (inner.x, inner.x + inner.width);
-        if !(left - NEAR..right + NEAR).contains(&x) {
-            return None;
-        }
-        let x = x.clamp(left, (right - 0.01).max(left));
+        let near = |part: &Part| {
+            let inner = size.inner(*part);
+            (inner.x - NEAR..inner.x + inner.width + NEAR).contains(&x)
+        };
+        let part = self.parts().iter().copied().find(near)?;
+        let inner = size.inner(part);
+        let x = x.clamp(inner.x, (inner.x + inner.width - 0.01).max(inner.x));
         let y = y.clamp(RIM, (size.height - RIM - 0.01).max(RIM));
         self.keys
             .iter()
             .position(|key| key.area(size).contains(x, y))
+    }
+
+    pub fn parts(&self) -> &'static [Part] {
+        match self.keys[0].part {
+            Part::Whole => &[Part::Whole],
+            Part::Left | Part::Right => &[Part::Left, Part::Right],
+        }
     }
 
     pub fn find(&self, name: &str) -> Option<&Key> {
@@ -349,6 +461,7 @@ mod tests {
             width: 400.0 + 2.0 * RIM,
             height: 100.0 + 2.0 * RIM,
             side_margin: 0.0,
+            half: 0.0,
         };
         assert_eq!(
             l.find("space").unwrap().area(size),
@@ -375,6 +488,7 @@ mod tests {
             width: 1000.0,
             height: 100.0,
             side_margin: 100.0,
+            half: 0.0,
         };
         let a = l.keys[0].area(size);
         let b = l.keys[1].area(size);
@@ -389,6 +503,46 @@ mod tests {
         size.width = 150.0;
         assert_eq!(l.keys[0].area(size).x, RIM + 37.5);
         assert!(l.keys[0].area(size).width > 30.0);
+    }
+
+    #[test]
+    fn halves_leave_a_gap() {
+        let rows = |rows: &[&str]| -> Vec<_> { rows.iter().map(|r| r.to_string()).collect() };
+        let l = Layout::parse_split(&rows(&["a b gap c", "d gap e:3 f"])).unwrap();
+        let mut size = Size {
+            width: 1000.0,
+            height: 100.0,
+            side_margin: 30.0,
+            half: 200.0,
+        };
+        let area = |name: &str, size| l.find(name).unwrap().area(size);
+        assert_eq!(
+            (area("a", size).x, area("a", size).width),
+            (30.0 + RIM, 100.0)
+        );
+        assert_eq!(
+            (area("e", size).x, area("e", size).width),
+            (770.0 - RIM, 150.0)
+        );
+        let at = |x| l.at((x, 20.0), size).map(|i| l.keys[i].name.as_str());
+        assert_eq!(
+            (at(10.0), at(150.0), at(900.0)),
+            (None, Some("b"), Some("c"))
+        );
+        // Just missed, and the window between the halves.
+        assert_eq!((at(240.0), at(500.0)), (Some("b"), None));
+
+        size.width = 400.0;
+        let left = size.card(Part::Left);
+        let right = size.card(Part::Right);
+        assert!(right.x - left.width > 40.0);
+        assert!(area("b", size).width > 50.0);
+
+        for wrong in ["a b", "gap a", "a gap b gap c"] {
+            let err = Layout::parse_split(&rows(&[wrong])).unwrap_err();
+            assert!(err.contains("gap"), "{err}");
+        }
+        assert!(Layout::parse_split(&[]).is_err());
     }
 
     #[test]

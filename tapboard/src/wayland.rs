@@ -5,6 +5,7 @@ use std::{
     error::Error,
     fs::File,
     os::{fd::AsFd, unix::fs::FileExt},
+    path::PathBuf,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -41,7 +42,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     board::{Board, Output},
-    config::{Colors, Config, Theme, Watch},
+    config::{self, Colors, Config, Theme, Watch},
     draw::Canvas,
     theme,
 };
@@ -89,6 +90,10 @@ struct State {
 
     board: Board<Touch>,
     canvas: Canvas,
+    height: u32,
+    split_over_windows: bool,
+    /// Where to remember whether it is split.
+    settings_file: Option<PathBuf>,
     layer: ZwlrLayerSurfaceV1,
     connection: Connection,
     theme: Theme,
@@ -156,7 +161,8 @@ pub fn run(
     );
     layer.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
     layer.set_size(0, config.height);
-    layer.set_exclusive_zone(config.height as i32);
+    let zone = reserved(config.height, config.split && config.split_over_windows);
+    layer.set_exclusive_zone(zone);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     surface.commit();
 
@@ -170,6 +176,7 @@ pub fn run(
         &config.colors
     };
 
+    let settings_file = watch.as_ref().map(|watch| watch.settings_file().to_owned());
     if let Some(watch) = watch {
         follow_files(watch, connection, &qh);
     }
@@ -185,8 +192,11 @@ pub fn run(
         pointer_at: (0.0, 0.0),
         outputs,
         shown_on: None,
-        board: Board::new(config.letters, config.symbols),
-        canvas: Canvas::new(colors.clone(), config.side_margin),
+        board: Board::new(config.layouts, config.split),
+        canvas: Canvas::new(colors.clone(), config.side_margin, config.split_width),
+        height: config.height,
+        split_over_windows: config.split_over_windows,
+        settings_file,
         layer: layer.clone(),
         connection: connection.clone(),
         theme: config.theme,
@@ -226,6 +236,15 @@ pub fn run(
     Ok(())
 }
 
+/// How much of the screen windows have to leave free.
+fn reserved(height: u32, over_windows: bool) -> i32 {
+    if over_windows {
+        0
+    } else {
+        height as i32
+    }
+}
+
 /// Says that the desktop became light, or dark if it is false.
 struct Light(bool);
 
@@ -250,6 +269,10 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
 struct NewSettings {
     /// Only if this is what changed, as the command line can have another one.
     height: Option<u32>,
+    /// The same, as the file may not have what the key did.
+    split: Option<bool>,
+    split_width: u32,
+    split_over_windows: bool,
     side_margin: u32,
     theme: Theme,
     colors: [Colors; 2],
@@ -258,7 +281,7 @@ struct NewSettings {
 /// Have changes to the settings arrive as events.
 fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<State>) {
     let (connection, qh) = (connection.clone(), qh.clone());
-    let mut height = watch.height();
+    let mut last = watch.now();
     thread::spawn(move || loop {
         thread::sleep(FILE_INTERVAL);
         let Some((config, problems)) = watch.poll() else {
@@ -267,9 +290,12 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
         for problem in problems {
             eprintln!("tapboard: {problem}");
         }
-        let before = std::mem::replace(&mut height, config.height);
+        let before = std::mem::replace(&mut last, config.clone());
         let settings = NewSettings {
-            height: (height != before).then_some(height),
+            height: (config.height != before.height).then_some(config.height),
+            split: (config.split != before.split).then_some(config.split),
+            split_width: config.split_width,
+            split_over_windows: config.split_over_windows,
             side_margin: config.side_margin,
             theme: config.theme,
             colors: [config.colors, config.light_colors],
@@ -293,11 +319,25 @@ impl State {
         };
     }
 
-    fn set_height(&mut self, height: u32) {
-        // The compositor answers with the new size.
-        self.layer.set_size(0, height);
-        self.layer.set_exclusive_zone(height as i32);
+    /// Have the size on the screen follow the settings and whether it is split.
+    fn update_size(&mut self) {
+        // The compositor answers if this makes it another size.
+        self.layer.set_size(0, self.height);
+        let over_windows = self.board.page().split && self.split_over_windows;
+        self.layer
+            .set_exclusive_zone(reserved(self.height, over_windows));
         self.surface.commit();
+        self.needs_draw = true;
+    }
+
+    /// The split key was pressed.
+    fn remember_split(&mut self) {
+        let split = self.board.page().split;
+        if let Some(path) = &self.settings_file {
+            if let Err(err) = config::save_split(path, split) {
+                eprintln!("tapboard: {}: {err}", path.display());
+            }
+        }
     }
 
     fn use_colors(&mut self) {
@@ -341,8 +381,13 @@ impl State {
         };
         let size = self.canvas.key_space((width, height));
         if let Some(key) = self.board.layout().at(at, size) {
+            let was_split = self.board.page().split;
             let keys = self.board.press(by, key);
             self.send(&keys);
+            if self.board.page().split != was_split {
+                self.update_size();
+                self.remember_split();
+            }
             self.needs_draw = true;
         }
     }
@@ -423,15 +468,24 @@ impl State {
         Ok(())
     }
 
-    /// Spare the compositor from drawing what is behind the keyboard, except at its round corners.
-    fn say_what_is_solid(&self, (width, height): (u32, u32), qh: &QueueHandle<Self>) {
-        let (width, height) = (width as i32, height as i32);
+    /// Spare the compositor from drawing what is behind the keyboard, except at its round corners,
+    /// and let touches between the halves go to the window there.
+    fn say_what_is_solid(&self, size: (u32, u32), qh: &QueueHandle<Self>) {
         let corner = self.canvas.corner().ceil() as i32;
-        let region = self.compositor.create_region(qh, ());
-        region.add(0, corner, width, height - 2 * corner);
-        region.add(corner, 0, width - 2 * corner, height);
-        self.surface.set_opaque_region(Some(&region));
-        region.destroy();
+        let solid = self.compositor.create_region(qh, ());
+        let touched = self.compositor.create_region(qh, ());
+        for part in self.board.layout().parts() {
+            let card = self.canvas.key_space(size).card(*part);
+            let (x, width) = (card.x as i32, card.width as i32);
+            let height = card.height as i32;
+            solid.add(x, corner, width, height - 2 * corner);
+            solid.add(x + corner, 0, width - 2 * corner, height);
+            touched.add(x, 0, width, height);
+        }
+        self.surface.set_opaque_region(Some(&solid));
+        self.surface.set_input_region(Some(&touched));
+        solid.destroy();
+        touched.destroy();
     }
 }
 
@@ -661,9 +715,16 @@ impl Dispatch<WlCallback, NewSettings> for State {
         [state.dark, state.light] = settings.colors.clone();
         state.set_theme(settings.theme, qh);
         if let Some(height) = settings.height {
-            state.set_height(height);
+            state.height = height;
         }
-        state.canvas.set_side_margin(settings.side_margin);
+        if let Some(split) = settings.split {
+            state.board.set_split(split);
+        }
+        state.split_over_windows = settings.split_over_windows;
+        state.update_size();
+        state
+            .canvas
+            .set_widths(settings.side_margin, settings.split_width);
         state.use_colors();
     }
 }

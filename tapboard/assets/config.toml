@@ -11,6 +11,13 @@ height = 300
 # keep half of the width. Touches there do nothing, so hands that hold the tablet can rest on it.
 side-margin = 30
 
+# Two halves at the edges, for typing with the thumbs. The split key changes this.
+split = false
+# How wide the keys of each half are together, in logical pixels.
+split-width = 470
+# Windows keep their size, and show between the halves. If false, they make room.
+split-over-windows = true
+
 # "dark", "light", or "auto" to follow the desktop. That needs xdg-desktop-portal; without
 # it, auto is dark.
 theme = "auto"
@@ -43,22 +50,39 @@ active-text = "#ffffff"
 #   insert delete f1 to f12
 #   shift ctrl alt super
 #   symbols    switch between the two layouts
+#   split      switch between two halves and the whole keyboard, and remember that
 #   hide       close the keyboard
 #
 # Keys are as wide as each other. Add a colon and a number for a different width, such
 # as space:4. Every row is stretched to the same width.
+#
+# In the split layouts, each row has a "gap" between the halves.
 [layout]
 letters = [
     "esc 1 2 3 4 5 6 7 8 9 0 backspace:1.5",
     "tab:1.25 q w e r t y u i o p ':1.25",
     "symbols:1.75 a s d f g h j k l enter:1.75",
     "shift:1.5 z x c v b n m , . / -",
-    "ctrl:1.25 super alt space:4 left up down right hide:1.25",
+    "ctrl:1.25 super alt space:3.25 left up down right split hide",
 ]
 symbols = [
     "esc 1 2 3 4 5 6 7 8 9 0 backspace:1.5",
     "tab:1.25 ~ ` | \\ { } [ ] = + delete:1.25",
     "symbols:1.75 : ; \" ' _ - ( ) * enter:1.75",
     "shift:1.5 ! @ # $ % ^ & < > ? /",
-    "ctrl:1.25 super alt space:4 home pageup pagedown end hide:1.25",
+    "ctrl:1.25 super alt space:3.25 home pageup pagedown end split hide",
+]
+split-letters = [
+    "esc 1 2 3 4 5 gap 6 7 8 9 0 backspace",
+    "tab q w e r t gap y u i o p '",
+    "symbols a s d f g gap h j k l enter:2",
+    "shift z x c v b gap n m , . / -",
+    "ctrl super alt space:3 gap space:2 left right split hide",
+]
+split-symbols = [
+    "esc 1 2 3 4 5 gap 6 7 8 9 0 backspace",
+    "tab ~ ` | \\ : gap { } [ ] = +",
+    "symbols ! @ # $ % gap ( ) * _ enter:2",
+    "shift ; \" ' < > gap ^ & - , . ?",
+    "ctrl super alt / space:2 gap space:2 up down split hide",
 ]
