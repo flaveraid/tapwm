@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use tapdraw::tiny_skia::{BlendMode, FillRule, Paint, PathBuilder};
+use tapdraw::tiny_skia::{Color as Ink, PathBuilder};
 
 use super::{
-    add_rounded, finder::PATIENCE, ink, mix, panel::behind, Canvas, Labels, Rows, Style, HIGHLIGHT,
+    add_rounded, finder::PATIENCE, ink, mix, panel::behind, Canvas, Labels, Style, HIGHLIGHT,
 };
 use crate::{
     bands::Row,
@@ -92,22 +92,17 @@ impl Canvas {
         patience.is_some()
     }
 
-    /// Draw it on the whole canvas, where the lists stay empty unless something is over them.
-    /// Returns whether that is all there is to draw.
-    pub fn home(&mut self, labels: &mut Labels, home: &Home, places: &Places) -> (Rows, bool) {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
+    /// Draw it, where the lists stay empty unless something is over them. Returns whether that
+    /// is all there is to draw.
+    pub fn home(&mut self, labels: &mut Labels, home: &Home, places: &Places) -> bool {
         let mut icons = Icons {
             size: home.sizes().icon,
             patience: Some(PATIENCE),
         };
         if let Some(fan) = &home.fan {
             self.fan(labels, home, fan, &mut icons);
-            return (all, icons.patience.is_some());
+            return icons.patience.is_some();
         }
-        self.clear(all);
         let colors = labels.colors;
         self.block(places.main, [0.0; 4], colors.piece);
         self.block(places.recents, [0.0; 4], colors.piece);
@@ -122,13 +117,8 @@ impl Canvas {
         self.recents_title(labels, places);
         // Cut off what sticks out of the lists.
         let main = places.main;
-        let row = |y: f64| ((y * f64::from(self.scale)).round().max(0.0) as u32).min(all.end);
-        let (top, end) = (row(main.y), row(main.y + main.h));
-        self.clear(Rows { start: 0, end: top });
-        self.clear(Rows {
-            start: end,
-            end: all.end,
-        });
+        self.fill_rows((0.0, main.y), Ink::TRANSPARENT);
+        self.fill_rows((main.y + main.h, home.size().1), Ink::TRANSPARENT);
         self.round(main);
         self.round(places.recents);
 
@@ -140,7 +130,7 @@ impl Canvas {
         if let Some(carried) = &home.carried {
             self.carried(labels, home, (carried, places), &mut icons);
         }
-        (all, icons.patience.is_some())
+        icons.patience.is_some()
     }
 
     /// Give an area its corners by taking away what is outside of them.
@@ -148,16 +138,7 @@ impl Canvas {
         let mut path = PathBuilder::new();
         add_rounded(&mut path, place, [0.0; 4]);
         add_rounded(&mut path, place, [AREA_CORNER; 4]);
-        let paint = Paint {
-            anti_alias: true,
-            blend_mode: BlendMode::DestinationOut,
-            ..Paint::default()
-        };
-        if let Some(path) = path.finish() {
-            let to = self.to_pixels();
-            self.pixels
-                .fill_path(&path, &paint, FillRule::EvenOdd, to, None);
-        }
+        self.cut_out(path.finish());
     }
 
     /// Text around a middle, cut to `room`.
@@ -665,15 +646,16 @@ impl Canvas {
     fn fan(&mut self, labels: &mut Labels, home: &Home, fan: &Fan, icons: &mut Icons) {
         let colors = labels.colors;
         // The text is as light or dark as the colors need, and so is this.
-        self.pixels.fill(ink(behind(labels), SHADE));
-        let mut path = PathBuilder::new();
-        for (index, (x, y)) in fan.trail.iter().enumerate() {
-            match index {
-                0 => path.move_to(*x as f32, *y as f32),
-                _ => path.line_to(*x as f32, *y as f32),
-            }
+        let behind = behind(labels);
+        self.fill_all(ink(behind, SHADE));
+        // Most of the way of the finger stays, so only its ends have to be painted again.
+        let line = ink(mix(behind, colors.active, 0.6), 1.0);
+        for ends in fan.trail.windows(2) {
+            let mut path = PathBuilder::new();
+            path.move_to(ends[0].0 as f32, ends[0].1 as f32);
+            path.line_to(ends[1].0 as f32, ends[1].1 as f32);
+            self.stroke(path.finish(), LINE, line);
         }
-        self.stroke(path.finish(), LINE, ink(colors.active, 0.6));
         self.dot(fan.start, 13.0, colors.active);
         for (index, ray) in fan.categories.iter().enumerate() {
             let is_chosen = fan.chosen == Some(index);
@@ -698,7 +680,8 @@ impl Canvas {
                 // Above an open one, there are apps.
                 let is_beside = fan.chosen.is_none();
                 let place = (ray.at, fan.size / 2.0, is_beside.then_some(ray.angle));
-                self.ray_name(labels, home, (ray.what.name(), fan.size * 1.5), place);
+                let name = (ray.what.name(), fan.size * 1.5);
+                self.ray_name(labels, home, name, place, &mut icons.patience);
             }
         }
         for ray in &fan.apps {
@@ -717,7 +700,7 @@ impl Canvas {
             let room = if is_it { 260.0 } else { fan.app_room + 6.0 };
             let radius = fan.app_room.min(60.0) / 2.0;
             let place = (ray.at, radius, is_one_row.then_some(ray.angle));
-            self.ray_name(labels, home, (&name, room), place);
+            self.ray_name(labels, home, (&name, room), place, &mut icons.patience);
         }
     }
 
@@ -728,6 +711,7 @@ impl Canvas {
         home: &Home,
         (name, room): (&str, f64),
         ((x, y), radius, angle): ((f64, f64), f64, Option<f64>),
+        patience: &mut Option<Duration>,
     ) {
         /// How far to the side something is until its name goes there, too.
         const STEEP: f64 = 0.45;
@@ -735,8 +719,9 @@ impl Canvas {
         let to_side = angle.map_or(0.0, f64::cos);
         let wide = room.max(140.0);
         if to_side.abs() > STEEP {
-            let label = labels.text_within(name, RAY, color, (wide, self.scale));
-            let Some((_, label)) = label else { return };
+            let room = (wide, self.scale);
+            let label = labels.text_in_time((name, RAY), color, room, patience);
+            let Some(label) = label else { return };
             let away = radius * 1.16 + 8.0 + label.width / 2.0;
             let middle = x + away * to_side.signum();
             let end = middle + label.width / 2.0 * to_side.signum();
@@ -745,7 +730,10 @@ impl Canvas {
             }
         }
         let at = (x, y + radius * 1.1 + 12.0);
-        self.centered(labels, (name, RAY), at, (room, color, 1.0));
+        let label = labels.text_in_time((name, RAY), color, (room, self.scale), patience);
+        if let Some(label) = label {
+            self.put(&label.picture, at, None, 1.0);
+        }
     }
 
     fn dot(&mut self, (x, y): (f64, f64), radius: f64, color: Color) {

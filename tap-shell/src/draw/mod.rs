@@ -8,10 +8,7 @@ use std::{
 
 use tapdraw::{
     tidy,
-    tiny_skia::{
-        BlendMode, Color as Ink, FillRule, FilterQuality, LineCap, Paint, Path, PathBuilder,
-        Pixmap, PixmapPaint, Stroke, Transform,
-    },
+    tiny_skia::{Color as Ink, FilterQuality, PathBuilder, Pixmap, PixmapPaint, Transform},
     App, Font, Library, Painter,
 };
 
@@ -23,6 +20,7 @@ use crate::{
     tray::{Icon, Item, Mark},
 };
 
+mod canvas;
 mod finder;
 mod home;
 mod lock;
@@ -30,6 +28,7 @@ mod note;
 mod panel;
 mod radios;
 
+pub use canvas::{Canvas, Rows};
 pub use finder::PATIENCE;
 pub use lock::{Field, FIELD, LOCK_CLOCK};
 pub use note::BubbleText;
@@ -184,6 +183,8 @@ pub struct Labels {
     /// The icons in the list of apps, by app and size. These stay, so that the list is whole at
     /// once when it shows again.
     listed: HashMap<(String, u32), Option<Rc<Pixmap>>>,
+    /// The same in other sizes, by app, own size and new size. These do not stay for long.
+    scaled: HashMap<(String, u32, u32), Option<Rc<Pixmap>>>,
     /// By app, size and whether it is the active one.
     pictures: HashMap<(String, u32, bool), Option<Rc<Pixmap>>>,
 }
@@ -254,6 +255,7 @@ impl Labels {
             others: HashMap::new(),
             cut: HashMap::new(),
             listed: HashMap::new(),
+            scaled: HashMap::new(),
             pictures: HashMap::new(),
         }
     }
@@ -272,6 +274,7 @@ impl Labels {
         self.fitting.clear();
         self.symbols.clear();
         self.others.clear();
+        self.scaled.clear();
     }
 
     /// Text in any size, which is kept until `rest`.
@@ -301,17 +304,37 @@ impl Labels {
                 color,
             };
             let whole = self.painter().fit(text, font, f64::INFINITY);
-            let is_short = whole.is_some_and(|whole| whole.width <= room);
-            let fits = if is_short {
-                Some(text.to_string())
-            } else {
-                self.shorten(text, font, room)
+            let fits = match whole {
+                Some(whole) if whole.width > room => self.shorten(text, font, (room, whole.width)),
+                whole => whole.map(|_| text.to_string()),
             };
             self.fitting.insert(key.clone(), fits);
         }
         let fits = self.fitting.get(&key).cloned().flatten()?;
         let label = self.text(&fits, (size, weight), color, scale)?;
         Some((fits, label))
+    }
+
+    /// The same, unless it takes longer than there is `patience`, which is nothing then.
+    fn text_in_time(
+        &mut self,
+        (text, style): (&str, Style),
+        color: Color,
+        (room, scale): (f64, u32),
+        patience: &mut Option<Duration>,
+    ) -> Option<Label> {
+        let key = (text.to_string(), style, room as i32);
+        let is_known = self.fitting.contains_key(&key);
+        if !is_known && patience.is_none_or(|patience| patience.is_zero()) {
+            *patience = None;
+            return None;
+        }
+        let started = Instant::now();
+        let label = self.text_within(text, style, color, (room, scale));
+        if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
+            *patience = patience.saturating_sub(started.elapsed());
+        }
+        label.map(|(_, label)| label)
     }
 
     /// One of the drawings in `symbols`.
@@ -550,33 +573,39 @@ impl Labels {
             color: [0; 3],
         };
         let title = tidy(&window.title);
-        let whole = |labels: &mut Self, name: &str| {
+        let width = |labels: &mut Self, name: &str| {
             let text = labels.painter().fit(name, font, f64::INFINITY);
-            text.is_some_and(|text| text.width <= room)
+            text.map_or(f64::INFINITY, |text| text.width)
         };
-        let fitting = if whole(self, &title) {
+        let whole = width(self, &title);
+        let fitting = if whole <= room {
             Some(title)
         } else if room >= LEAST_TITLE {
-            self.shorten(&title, font, room)
+            self.shorten(&title, font, (room, whole))
         } else {
-            whole(self, &app).then_some(app)
+            (width(self, &app) <= room).then_some(app)
         };
         self.cut.insert(key, fitting.clone());
         fitting
     }
 
-    fn shorten(&mut self, title: &str, font: Font, room: f64) -> Option<String> {
+    /// The start of a title that is `whole` wide, as much of it as there is room for.
+    fn shorten(&mut self, title: &str, font: Font, (room, whole): (f64, f64)) -> Option<String> {
         let letters: Vec<char> = title.chars().collect();
         let (mut fits, mut too_many) = (0, letters.len());
+        // Every try takes a while, so begin where it probably ends.
+        let mut next = (letters.len() as f64 * room / whole) as usize;
+        let mut step = 1;
         while too_many - fits > 1 {
-            let middle = (fits + too_many) / 2;
-            let start = cut(&letters, middle);
+            let count = next.clamp(fits + 1, too_many - 1);
+            let start = cut(&letters, count);
             let text = self.painter().fit(&start, font, f64::INFINITY);
             if text.is_some_and(|text| text.width <= room) {
-                fits = middle;
+                (fits, next) = (count, count + step);
             } else {
-                too_many = middle;
+                (too_many, next) = (count, count.saturating_sub(step));
             }
+            step *= 2;
         }
         (fits > 0).then(|| cut(&letters, fits))
     }
@@ -608,7 +637,7 @@ impl Labels {
         };
         let whole = self.painter().fit(name, font, f64::INFINITY);
         let fitting = match whole {
-            Some(whole) if whole.width > room => self.shorten(name, font, room),
+            Some(whole) if whole.width > room => self.shorten(name, font, (room, whole.width)),
             whole => whole.map(|_| name.to_string()),
         };
         self.cut.insert(key, fitting.clone());
@@ -645,6 +674,44 @@ impl Labels {
         icon
     }
 
+    /// The icon that `listed_icon` has in one size, scaled to another one. `None` means that this
+    /// is not known yet, unless `may_paint` says to find out.
+    fn scaled_icon(
+        &mut self,
+        app_id: &str,
+        (own, wanted): (f64, f64),
+        scale: u32,
+        may_paint: bool,
+    ) -> Option<Option<Rc<Pixmap>>> {
+        let pixels = |size: f64| (size * f64::from(scale)).round().max(1.0) as u32;
+        let (own_pixels, side) = (pixels(own), pixels(wanted));
+        if own_pixels == side {
+            let is_known = self.has_listed_icon(app_id, own, scale);
+            return (is_known || may_paint).then(|| self.listed_icon(app_id, own, scale));
+        }
+        let key = (app_id.to_string(), own_pixels, side);
+        if let Some(icon) = self.scaled.get(&key) {
+            return Some(icon.clone());
+        }
+        if !may_paint {
+            return None;
+        }
+        self.is_awake = true;
+        let icon = self.listed_icon(app_id, own, scale).and_then(|icon| {
+            let mut scaled = Pixmap::new(side, side)?;
+            let zoom = side as f32 / icon.height() as f32;
+            let paint = PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            };
+            let to = Transform::from_scale(zoom, zoom);
+            scaled.draw_pixmap(0, 0, icon.as_ref().as_ref(), &paint, to, None);
+            Some(Rc::new(scaled))
+        });
+        self.scaled.insert(key, icon.clone());
+        Some(icon)
+    }
+
     /// Have the icons of these apps ready, for as long as `patience` lasts. Returns whether all
     /// are there.
     pub fn prepare_listed(
@@ -668,6 +735,7 @@ impl Labels {
 
     pub fn forget_listed(&mut self) {
         self.listed.clear();
+        self.scaled.clear();
     }
 
     /// Only keep the icons for a list of these apps, in these sizes.
@@ -732,75 +800,10 @@ fn cut(letters: &[char], count: usize) -> String {
 const HOME: &str = "Home";
 const SEARCH: &str = "Search apps";
 
-/// Rows of the picture that changed, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rows {
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Rows {
-    pub fn and(self, other: Self) -> Self {
-        Self {
-            start: self.start.min(other.start),
-            end: self.end.max(other.end),
-        }
-    }
-}
-
-/// The picture of one bar.
-pub struct Canvas {
-    pixels: Pixmap,
-    scale: u32,
-    /// The rows with anything on them.
-    drawn: Rows,
-}
-
 impl Canvas {
-    /// The size is in logical pixels.
-    pub fn new(width: f64, height: f64, scale: u32) -> Option<Self> {
-        let pixels = |length: f64| (length * f64::from(scale)).round() as u32;
-        Some(Self {
-            pixels: Pixmap::new(pixels(width), pixels(height))?,
-            scale,
-            drawn: Rows {
-                start: 0,
-                end: pixels(height),
-            },
-        })
-    }
-
-    /// In pixels.
-    pub fn size(&self) -> (u32, u32) {
-        (self.pixels.width(), self.pixels.height())
-    }
-
-    /// Rows of blue, green, red and alpha.
-    pub fn pixels(&self) -> &[u8] {
-        self.pixels.data()
-    }
-
-    fn clear(&mut self, rows: Rows) {
-        let row = self.pixels.width() as usize * 4;
-        let (start, end) = (rows.start as usize * row, rows.end as usize * row);
-        self.pixels.data_mut()[start..end].fill(0);
-    }
-
-    /// Make all of it empty, and return which rows that is.
-    pub fn start_over(&mut self) -> Rows {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
-        all
-    }
-
-    /// Draw everything anew. Returns what changed.
-    pub fn draw(&mut self, labels: &mut Labels, scene: &Scene) -> Rows {
-        self.clear(self.drawn);
+    /// Draw a bar.
+    pub fn bar(&mut self, labels: &mut Labels, scene: &Scene) {
         let look = &scene.look;
-        let mut top = map::frame(look).y;
         // Widths are always on the move, but titles are only cut for where they end up.
         let last = |position: f64| {
             let strip = Strip {
@@ -836,86 +839,14 @@ impl Canvas {
             self.clock(labels, place, now, map::clock_shown(look));
         }
         if look.open > 0.0 {
-            let place = map::search(look);
-            top = top.min(place.y);
-            self.search(labels, place, look.open);
+            self.search(labels, map::search(look), look.open);
         }
         if let Some(hover) = &scene.hover {
             let windows = &scene.strip.windows;
             if let Some(window) = windows.iter().find(|w| w.id == hover.window) {
                 let places = hover_places(look, hover.x);
-                top = top.min(places.card.y);
                 self.hover(labels, window, &places, hover.on_close);
             }
-        }
-        let height = self.pixels.height();
-        let start = ((top - 2.0).max(0.0) * f64::from(self.scale)) as u32;
-        let now = Rows {
-            start: start.min(height),
-            end: height,
-        };
-        std::mem::replace(&mut self.drawn, now).and(now)
-    }
-
-    fn fill(&mut self, path: Option<Path>, color: Ink) {
-        let mut paint = Paint {
-            anti_alias: true,
-            blend_mode: BlendMode::SourceOver,
-            ..Paint::default()
-        };
-        paint.set_color(color);
-        if let Some(path) = path {
-            let to = self.to_pixels();
-            self.pixels
-                .fill_path(&path, &paint, FillRule::EvenOdd, to, None);
-        }
-    }
-
-    fn stroke(&mut self, path: Option<Path>, width: f64, color: Ink) {
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        paint.set_color(color);
-        let stroke = Stroke {
-            width: width as f32,
-            line_cap: LineCap::Round,
-            ..Stroke::default()
-        };
-        if let Some(path) = path {
-            let to = self.to_pixels();
-            self.pixels.stroke_path(&path, &paint, &stroke, to, None);
-        }
-    }
-
-    fn to_pixels(&self) -> Transform {
-        Transform::from_scale(self.scale as f32, self.scale as f32)
-    }
-
-    /// Put a picture with its middle at `(x, y)` and this height, both in logical pixels.
-    fn put(&mut self, picture: &Pixmap, (x, y): (f64, f64), height: Option<f64>, alpha: f64) {
-        if alpha <= 0.0 {
-            return;
-        }
-        let factor = f64::from(self.scale);
-        let (w, h) = (f64::from(picture.width()), f64::from(picture.height()));
-        let zoom = height.map_or(1.0, |height| height * factor / h);
-        let (left, top) = (x * factor - w * zoom / 2.0, y * factor - h * zoom / 2.0);
-        let mut paint = PixmapPaint {
-            opacity: alpha.min(1.0) as f32,
-            ..PixmapPaint::default()
-        };
-        if (zoom - 1.0).abs() < 0.01 {
-            let to = Transform::identity();
-            let (left, top) = (left.round() as i32, top.round() as i32);
-            self.pixels
-                .draw_pixmap(left, top, picture.as_ref(), &paint, to, None);
-        } else {
-            paint.quality = FilterQuality::Bilinear;
-            let zoom = zoom as f32;
-            let to = Transform::from_scale(zoom, zoom).post_translate(left as f32, top as f32);
-            self.pixels
-                .draw_pixmap(0, 0, picture.as_ref(), &paint, to, None);
         }
     }
 
@@ -1227,9 +1158,8 @@ impl Canvas {
     }
 
     /// One pixel for a cover.
-    pub fn shade(&mut self, shade: f64) -> Rows {
-        self.pixels.fill(ink([0; 3], shade));
-        Rows { start: 0, end: 1 }
+    pub fn shade(&mut self, shade: f64) {
+        self.fill_all(ink([0; 3], shade));
     }
 
     /// What stands for searching.
@@ -1259,14 +1189,9 @@ impl Canvas {
     }
 
     /// Draw a menu, which has the whole canvas.
-    pub fn sheet(&mut self, labels: &mut Labels, sheet: &Sheet) -> Rows {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
+    pub fn sheet(&mut self, labels: &mut Labels, sheet: &Sheet) {
         let colors = labels.colors;
-        let width = f64::from(self.pixels.width()) / f64::from(self.scale);
+        let width = f64::from(self.size().0) / f64::from(self.scale);
         let whole = Rect {
             w: width,
             h: sheet.height(),
@@ -1348,7 +1273,6 @@ impl Canvas {
                 self.put(&label.picture, at, None, shown);
             }
         }
-        all
     }
 
     /// `way` is 1 for one that points to the right.
@@ -1445,6 +1369,29 @@ mod tests {
 
     fn labels() -> Labels {
         Labels::new(&Config::default(), &Library::of(Vec::new()))
+    }
+
+    #[test]
+    fn as_much_of_a_title_shows_as_there_is_room_for() {
+        let mut labels = labels();
+        let title = "Wiki: iiiiiiiiiiiiii and WWWWWWWWWWWW, about letters";
+        let letters: Vec<char> = title.chars().collect();
+        let font = Font {
+            size: 14,
+            weight: 600,
+            color: [0; 3],
+        };
+        let width = |labels: &mut Labels, text: &str| {
+            let text = labels.painter().fit(text, font, f64::INFINITY);
+            text.unwrap().width
+        };
+        let whole = width(&mut labels, title);
+        for room in [5.0, 40.0, 90.0, 150.0, 220.0, whole - 1.0] {
+            let fits = |count: &usize| width(&mut labels, &cut(&letters, *count)) <= room;
+            let count = (1..letters.len()).take_while(fits).last();
+            let wanted = count.map(|count| cut(&letters, count));
+            assert_eq!(labels.shorten(title, font, (room, whole)), wanted);
+        }
     }
 
     #[test]

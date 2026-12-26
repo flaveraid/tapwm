@@ -2,7 +2,7 @@
 
 use tapdraw::tiny_skia::PathBuilder;
 
-use super::{add_rounded, ink, mix, panel::behind, Canvas, Labels, Rows, Style, HIGHLIGHT};
+use super::{add_rounded, ink, mix, panel::behind, Canvas, Labels, Style, HIGHLIGHT};
 use crate::{clock::Now, map::Rect};
 
 const PADLOCK: &str = "M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 017 0V11";
@@ -83,24 +83,13 @@ impl Field<'_> {
 }
 
 impl Canvas {
-    fn everything(&mut self) -> Rows {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
-        all
-    }
-
     /// One pixel for what is over the wallpaper, so that text can be read on it.
-    pub fn veil(&mut self, labels: &Labels, shown: f64) -> Rows {
-        self.pixels.fill(ink(behind(labels), shown));
-        Rows { start: 0, end: 1 }
+    pub fn veil(&mut self, labels: &Labels, shown: f64) {
+        self.fill_all(ink(behind(labels), shown));
     }
 
     /// The time, the date and the battery.
-    pub fn lock_clock(&mut self, labels: &mut Labels, now: &Now) -> Rows {
-        let all = self.everything();
+    pub fn lock_clock(&mut self, labels: &mut Labels, now: &Now) {
         let color = labels.colors.text;
         let middle = LOCK_CLOCK.0 / 2.0;
         if let Some(time) = labels.text(&now.time, (TIME, 500), color, self.scale) {
@@ -119,11 +108,9 @@ impl Canvas {
         self.write(labels, (&now.date, DATE), (left, DATE_AT), 1.0);
         let right = left + date + gap + battery;
         self.battery(labels, (right, DATE_AT), now, 1.0);
-        all
     }
 
-    pub fn lock_field(&mut self, labels: &mut Labels, field: &Field) -> Rows {
-        let all = self.everything();
+    pub fn lock_field(&mut self, labels: &mut Labels, field: &Field) {
         let colors = labels.colors;
         let place = field.place();
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
@@ -136,7 +123,7 @@ impl Canvas {
         }
         let shown = 2.0 * field.open - 1.0;
         if shown <= 0.0 {
-            return all;
+            return;
         }
         self.typed(labels, field, middle, shown);
         let [eye, enter] = Field::buttons().map(|button| button.x + button.w / 2.0);
@@ -164,7 +151,6 @@ impl Canvas {
             self.put(&arrow, (enter, middle.1), None, part * shown);
         }
         self.below(labels, field.note, shown);
-        all
     }
 
     /// What was typed, or what to type.

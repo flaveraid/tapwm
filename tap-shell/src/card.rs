@@ -96,14 +96,13 @@ impl Cover {
         if self.is_shown || !self.configured {
             return Ok(());
         }
-        let (Some(index), Some(mut canvas)) = (
-            self.buffers.free((1, 1), self.id, &globals.shm, qh)?,
-            Canvas::new(1.0, 1.0, 1),
-        ) else {
+        let free = self.buffers.free((1, 1), self.id, &globals.shm, qh)?;
+        let Some(index) = free else {
             return Ok(());
         };
-        let rows = canvas.shade(self.shade);
-        let buffer = self.buffers.write(index, &canvas, rows)?;
+        let mut canvas = Canvas::new(1.0, 1.0, 1);
+        let rows = canvas.paint_anew(|canvas| canvas.shade(self.shade));
+        let buffer = self.buffers.write(index, &canvas, &rows)?;
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, 1, 1);
         self.surface.commit();
@@ -116,6 +115,14 @@ impl Cover {
         self.layer.destroy();
         self.surface.destroy();
         self.buffers.destroy();
+    }
+}
+
+/// Tell the compositor which rows of a picture are new.
+pub fn damage(surface: &WlSurface, width: u32, changed: &[Rows]) {
+    for rows in changed {
+        let height = rows.end - rows.start;
+        surface.damage_buffer(0, rows.start as i32, width as i32, height as i32);
     }
 }
 
@@ -134,10 +141,10 @@ pub struct Card {
     moved: bool,
     configured: bool,
     canvas: Option<Canvas>,
-    /// What the picture was painted for.
-    scale: u32,
     buffers: Buffers,
     pub needs_draw: bool,
+    /// The canvas has a picture that the compositor does not know yet.
+    is_new: bool,
     frame_pending: bool,
 }
 
@@ -165,9 +172,9 @@ impl Card {
             moved: false,
             configured: false,
             canvas: None,
-            scale: 0,
             buffers: Buffers::default(),
             needs_draw: true,
+            is_new: false,
             frame_pending: false,
         }
     }
@@ -220,25 +227,35 @@ impl Card {
 
     /// Free the memory for painting until there is something new to paint.
     pub fn rest(&mut self) {
-        self.canvas = None;
+        self.canvas.iter_mut().for_each(Canvas::rest);
         self.buffers.keep_last();
     }
 
     pub fn has_canvas(&self) -> bool {
-        self.canvas.is_some()
+        self.canvas.as_ref().is_some_and(Canvas::has_pixels)
     }
 
-    /// Whether there is memory for a new picture. If not, the compositor returns some later.
-    pub fn can_paint(
+    /// Describe the new picture. Returns whether it can be shown now. If not, the compositor
+    /// still has all of the memory for that, and returns some later.
+    pub fn describe(
         &mut self,
         scale: u32,
         globals: &Globals,
         qh: &QueueHandle<State>,
+        draw: impl FnOnce(&mut Canvas),
     ) -> Result<bool, Box<dyn Error>> {
         let (width, height) = self.size.unwrap_or_default();
-        let size = (width * scale, height * scale);
-        let free = self.buffers.free(size, self.id, &globals.shm, qh)?;
-        Ok(free.is_some())
+        let new = Canvas::new(width.into(), height.into(), scale);
+        let own = self.canvas.take();
+        let is_usable = |own: &Canvas| own.size() == new.size() && own.scale() == scale;
+        let canvas = self.canvas.insert(own.filter(is_usable).unwrap_or(new));
+        self.is_new = canvas.describe(draw);
+        let size = canvas.size();
+        Ok(!self.is_new
+            || self
+                .buffers
+                .free(size, self.id, &globals.shm, qh)?
+                .is_some())
     }
 
     /// Have another frame, even if this one is as the last.
@@ -253,51 +270,57 @@ impl Card {
         }
     }
 
-    /// Show what is new, with `paint` for the picture, if the compositor is ready for that.
+    /// Show the picture that was described, if the compositor is ready for that.
+    pub fn show(
+        &mut self,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+    ) -> Result<(), Box<dyn Error>> {
+        if let Some(canvas) = self.canvas.as_mut().filter(|_| self.is_new) {
+            let size = canvas.size();
+            let free = self.buffers.free(size, self.id, &globals.shm, qh)?;
+            let Some(index) = free else {
+                return Ok(());
+            };
+            let changed = canvas.paint();
+            let buffer = self.buffers.write(index, canvas, &changed)?;
+            self.surface.set_buffer_scale(canvas.scale() as i32);
+            self.surface.attach(Some(&buffer), 0, 0);
+            damage(&self.surface, size.0, &changed);
+            self.is_new = false;
+            self.moved = true;
+        }
+        self.follow(qh);
+        Ok(())
+    }
+
+    /// Draw it anew if that is needed, and show it if the compositor is ready for that.
     pub fn draw(
         &mut self,
         scale: u32,
         globals: &Globals,
         qh: &QueueHandle<State>,
-        paint: impl FnOnce(&mut Canvas) -> Rows,
+        draw: impl FnOnce(&mut Canvas),
     ) -> Result<(), Box<dyn Error>> {
-        let Some((width, height)) = self.size.filter(|_| !self.frame_pending) else {
+        if self.size.is_none() || self.frame_pending {
             return Ok(());
-        };
+        }
         if !self.configured {
             // It has to agree before there can be a picture.
             self.prepare();
             return Ok(());
         }
-        let is_scaled = self.scale == scale;
+        let is_scaled = self.canvas.as_ref().is_some_and(|own| own.scale() == scale);
         if self.needs_draw || !is_scaled {
-            if !is_scaled || self.canvas.is_none() {
-                self.canvas = Canvas::new(width.into(), height.into(), scale);
-                self.scale = scale;
+            if !self.describe(scale, globals, qh, draw)? {
                 self.needs_draw = true;
+                return Ok(());
             }
-            let Some(canvas) = &mut self.canvas else {
-                return Ok(());
-            };
-            let Some(index) = self
-                .buffers
-                .free(canvas.size(), self.id, &globals.shm, qh)?
-            else {
-                // Try again when the compositor returns one.
-                return Ok(());
-            };
-            let changed = paint(canvas);
-            let buffer = self.buffers.write(index, canvas, changed)?;
-            let (width, height) = canvas.size();
-            self.surface.set_buffer_scale(scale as i32);
-            self.surface.attach(Some(&buffer), 0, 0);
-            self.surface
-                .damage_buffer(0, 0, width as i32, height as i32);
             self.needs_draw = false;
-            self.moved = true;
+            // Movements go on with the next frame, even if this one is as the last.
+            self.go_on();
         }
-        self.follow(qh);
-        Ok(())
+        self.show(globals, qh)
     }
 
     /// Have the last picture in a new place, or with other surfaces on it.
