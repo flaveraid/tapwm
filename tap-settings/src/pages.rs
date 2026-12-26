@@ -172,10 +172,10 @@ const LAUNCHERS: &[Program] = &[
     program("rofi", "rofi -show drun"),
 ];
 
-const LOCKERS: &[Program] = &[program(
-    "swaylock",
-    "swaylock --indicator-idle-visible -c 1e1e1e",
-)];
+const LOCKERS: &[Program] = &[
+    program("tap-lock", "tap-lock"),
+    program("swaylock", "swaylock --indicator-idle-visible -c 1e1e1e"),
+];
 
 const STYLES: &[(&str, Fixed)] = &[
     ("None", Fixed::Text("none")),

@@ -24,7 +24,7 @@ use zbus::{
 };
 
 use crate::{
-    bus::{self, new_owner, owner_changes, Inbox, Outbox, BUS, BUS_PATH},
+    bus::{self, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH},
     tray::Owner,
 };
 pub use board::{is_from, Board, Entry};
@@ -72,9 +72,11 @@ impl Notices {
     /// Others get this much time to be first.
     pub fn start(address: Option<&str>, others: Duration) -> Result<Self, Box<dyn Error>> {
         let (commands, received) = async_channel::unbounded();
-        let updates = bus::start("notifications", address, move |connection, outbox| {
-            run(connection, outbox, received, others)
-        })?;
+        let updates = bus::start(
+            "notifications",
+            Which::Session(address),
+            move |connection, outbox| run(connection, outbox, received, others),
+        )?;
         Ok(Self { commands, updates })
     }
 

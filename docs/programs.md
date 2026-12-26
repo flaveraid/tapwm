@@ -12,7 +12,7 @@ These are examples. Others that use the same protocols should work too.
 |---|---|
 | Wallpaper | `swaybg`, which tapwm starts itself if you [choose a picture](settings-app.md#wallpaper). Without one, the background is dark gray |
 | Notifications | `mako` |
-| Lock screen | `swaylock`, see [Lock screen](lock-screen.md) |
+| Lock screen | `swaylock`, or `tap-lock` for touch, see [Lock screen](lock-screen.md) |
 | Turning off the screen when idle | `swayidle` with `wlopm` |
 | Screenshots | `grim` |
 | Clipboard history | `cliphist` with `wl-paste --watch` |

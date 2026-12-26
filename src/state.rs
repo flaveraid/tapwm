@@ -78,6 +78,7 @@ use crate::{
     labels::Labels,
     layers::{ABOVE, BELOW},
     lock::{Lock, LockScreen},
+    lock_keys,
     monitors::{Away, Mirror, Monitor, MonitorId, Side},
     output_settings::OutputSettings,
     overview::{self, Group, Overview},
@@ -315,6 +316,7 @@ impl App {
         Foreign::create_globals(&dh);
         pip_shell::create_global(&dh);
         bar::create_global(&dh);
+        lock_keys::create_global(&dh);
 
         let config = Config::default();
         let colors = config.colors;

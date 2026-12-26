@@ -30,8 +30,8 @@ To keep it, [install that](install.md#starting-from-the-login-screen) and add it
 startup = ["tap-shell"]
 ```
 
-It leaves the lock screen, the wallpaper and so on to [other programs](programs.md) or to the
-[desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
+There is a [lock screen](lock-screen.md#tap-lock) that goes with it. The wallpaper and so on are up to
+[other programs](programs.md) or the [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. On a tablet, tap-shell has only been tried without another desktop shell so far.
 
 tap-shell only works in tapwm, and in the version of tapwm that it was built with.
@@ -108,18 +108,46 @@ It has the time, the date and the battery, and what your computer has of these:
 |---|---|
 | Brightness of the screen | A login through logind or elogind, or the right to write to the files in `/sys/class/backlight` |
 | Volume | PipeWire, with `wpctl` from WirePlumber |
-| Wi-Fi on or off | NetworkManager |
-| Bluetooth on or off | BlueZ |
+| [Wi-Fi](#wi-fi) | NetworkManager |
+| [Bluetooth](#bluetooth) | BlueZ |
 | Rotation lock | Nothing. It only shows without a keyboard |
 
-What is missing on your computer does not show. The panel does not choose a Wi-Fi network or pair
-devices. Use the settings app of your choice for that.
+What is missing on your computer does not show.
 
 Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
 open it, or hold it for its menu. At the end are the [notifications](#notifications).
 
-Brightness, volume and Wi-Fi have been tried on a Surface. Bluetooth has only been tested with a
-pretend service.
+Brightness, volume and turning Wi-Fi on and off have been tried on a Surface.
+
+### Wi-Fi
+
+A tap on "Wi-Fi" turns it on or off. The arrow next to it opens a list of the networks around you. Tap
+one to connect. If it needs a password, a field for that comes up, with the on-screen keyboard if there is no
+real one. The eye shows what you typed.
+
+The three dots next to a network that you have used before let you forget it. A tap on the one that you are
+connected to has that as well, and disconnects. If a password does not work, the network is not saved, and
+another tap asks again.
+
+NetworkManager keeps the passwords, as it does for other desktops, so networks that you saved there work here
+too. If it lets you, it saves new ones for everyone who uses the computer.
+
+What is missing: networks that hide their name, those that ask for a user name or a certificate, as many
+companies and universities have, and the sign-in pages of hotels. Use another program for these, such as
+`nmtui`. Once saved there, they show up here.
+
+### Bluetooth
+
+The arrow next to "Bluetooth" opens a list of your devices, and looks for new ones while it is open. Tap one to
+pair and connect. Many devices only show up after you hold a button on them. If there is a number to compare or
+to type, the panel says so. Closing the panel stops pairing.
+
+A device that you have paired connects by itself later on, if it can. The three dots next to it let you
+forget it. Pairing only starts from here, not from the other device. Devices that do not tell their name are
+not in the list.
+
+Both lists have been tested in a virtual machine with the real NetworkManager and BlueZ, but with simulated
+networks and devices only, not on a tablet yet.
 
 ## Notifications
 

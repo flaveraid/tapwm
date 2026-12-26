@@ -28,6 +28,7 @@
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
 | `src/lock.rs` | Locking the screen |
+| `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
 | `src/monitors.rs` | The screens: swapping between them, plugging in, mirroring, and moving windows |
@@ -44,6 +45,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
+| `tap-lock/` | The lock screen of tap-shell, a program of its own |
 | `tap-settings/` | The settings app, a program of its own |
 | `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
@@ -68,7 +70,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
-| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages for Wi-Fi and Bluetooth, `mod.rs` moves it |
 | `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
@@ -79,7 +81,8 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |
-| `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
+| `system.rs` | Brightness and volume, on a thread that only runs along with the panel |
+| `radios/` | Wi-Fi networks and Bluetooth devices, on another such thread |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
@@ -99,6 +102,20 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 A test fills the settings files with everything that the app can write, and checks that tapwm, tap-shell
 and tapboard accept it.
 
+### The lock screen
+
+tap-lock paints with the code of tap-shell, but shares nothing else with it, so that neither can take
+the other down.
+
+| File in `tap-lock/src/` | What it does |
+|---|---|
+| `gate.rs` | What fingers and keys do |
+| `view.rs` | Where things go on one screen |
+| `wayland.rs` | The connection to the compositor |
+| `secret.rs` | Keeps what was typed |
+| `checker.rs` | Has passwords checked by another process |
+| `pam.rs` | What that process does: asks PAM |
+
 ### Several screens
 
 Most of the code deals with one screen at a time. What belongs to that one is directly in `App`,
@@ -111,8 +128,8 @@ of them, measured from the corner of the tablet's screen.
 ## Tests
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
-simulated fingers and monitors. It needs no screen, but `dbus-daemon` for the tray icons of pretend
-apps.
+simulated fingers and monitors. It needs no screen, but `dbus-daemon` for pretend apps
+and services.
 
 ## Measuring on a tablet
 
@@ -126,10 +143,11 @@ tablet, a Surface Pro 7+.
 
 ## Unsafe code
 
-Unsafe code is denied by default. There are five exceptions, each marked with the reason
+Unsafe code is denied by default. There are seven exceptions, each marked with the reason
 it is sound. Three are calls that Smithay and calloop require, one copies
 screenshots into memory shared with the program that asked for them, and one has the C library
-give memory back to the system early.
+give memory back to the system early. The last two are in `tap-lock/src/pam.rs`, because PAM is a C
+library. They only run in the process that checks passwords.
 
 ## Protocols
 
@@ -145,6 +163,7 @@ give memory back to the system early.
 | Picture-in-picture | xx-pip v1, which is experimental. Its description is in `protocols/`, taken from KWin |
 | The bar of tap-shell | tapwm-bar v1, which is in `protocols/`. Only for tapwm and tap-shell, as it can change with each version |
 | Lock screen | ext-session-lock |
+| When tap-lock needs the on-screen keyboard | tapwm-lock v1, which is in `protocols/`. Only for tapwm and tap-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |
 | Night light | wlr-gamma-control |

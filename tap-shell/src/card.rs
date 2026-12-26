@@ -75,6 +75,12 @@ impl Cover {
         }
     }
 
+    /// Whether it leaves out what others reserve, which it does with 0 and not with -1.
+    pub fn set_zone(&mut self, zone: i32) {
+        self.layer.set_exclusive_zone(zone);
+        self.surface.commit();
+    }
+
     pub fn set_shade(&mut self, shade: f64) {
         self.is_shown &= (shade - self.shade).abs() < 0.004;
         if !self.is_shown {
@@ -91,7 +97,7 @@ impl Cover {
             return Ok(());
         }
         let (Some(index), Some(mut canvas)) = (
-            self.buffers.free((1, 1), self.id, globals, qh)?,
+            self.buffers.free((1, 1), self.id, &globals.shm, qh)?,
             Canvas::new(1.0, 1.0, 1),
         ) else {
             return Ok(());
@@ -255,7 +261,10 @@ impl Card {
             let Some(canvas) = &mut self.canvas else {
                 return Ok(());
             };
-            let Some(index) = self.buffers.free(canvas.size(), self.id, globals, qh)? else {
+            let Some(index) = self
+                .buffers
+                .free(canvas.size(), self.id, &globals.shm, qh)?
+            else {
                 // Try again when the compositor returns one.
                 return Ok(());
             };

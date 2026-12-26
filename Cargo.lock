@@ -2272,6 +2272,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap-lock"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "nix",
+ "rustix 1.1.7",
+ "tap-shell",
+ "tapdraw",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+ "zeroize",
+]
+
+[[package]]
 name = "tap-settings"
 version = "0.4.0"
 dependencies = [
@@ -2342,6 +2358,7 @@ dependencies = [
  "nix",
  "serde",
  "smithay",
+ "tap-lock",
  "tap-settings",
  "tap-shell",
  "tapboard",
@@ -3379,6 +3396,12 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zlib-rs"

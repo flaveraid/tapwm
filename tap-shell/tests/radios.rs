@@ -1,0 +1,170 @@
+//! Joins networks and pairs devices of a pretend NetworkManager and BlueZ.
+
+use tap_shell::radios::{
+    bluetooth::{self, Need},
+    wifi, Around, Link, Lock, Radios, Secret, Update,
+};
+
+mod pretend;
+
+use pretend::{radio, until, Bus};
+
+struct Rig {
+    radios: Radios,
+    around: Around,
+    radio: radio::Radio,
+    _services: zbus::Connection,
+    _bus: Bus,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let bus = Bus::new();
+        let (radio, services) = radio::Radio::start(&bus);
+        *radio.wifi.lock().unwrap() = true;
+        *radio.bluetooth.lock().unwrap() = true;
+        Self {
+            radios: Radios::start(Some(&bus.address)).unwrap(),
+            around: Around::default(),
+            radio,
+            _services: services,
+            _bus: bus,
+        }
+    }
+
+    fn until(&mut self, what: &str, is_it: impl Fn(&Around) -> bool) {
+        until(what, || {
+            for update in self.radios.updates() {
+                match update {
+                    Update::Wifi(wifi) => self.around.wifi = wifi,
+                    Update::Bluetooth(bluetooth) => self.around.bluetooth = bluetooth,
+                }
+            }
+            is_it(&self.around).then_some(())
+        });
+    }
+
+    fn until_event(&self, wanted: &str) {
+        let has = || self.radio.events().iter().any(|event| event == wanted);
+        until(wanted, || has().then_some(()));
+    }
+
+    /// The only network.
+    fn until_network(&mut self, link: Link, known: bool) {
+        self.until("a network", |around| {
+            let networks = &around.wifi.networks;
+            networks.len() == 1 && networks[0].link == link && networks[0].known == known
+        });
+    }
+
+    fn until_device(&mut self, link: Link, paired: bool) {
+        self.until("a device", |around| {
+            let devices = &around.bluetooth.devices;
+            devices.len() == 1 && devices[0].link == link && devices[0].paired == paired
+        });
+    }
+}
+
+#[test]
+fn networks_are_joined_and_forgotten() {
+    let mut rig = Rig::new();
+    rig.until_network(Link::Off, false);
+    let network = rig.around.wifi.networks[0].clone();
+    assert_eq!(network.name, "Café");
+    assert_eq!((network.signal, network.lock), (3, Lock::Password));
+    let id = network.id;
+    rig.radios.wifi(wifi::Command::Look(true));
+    rig.until_event("scan");
+
+    let join = |password: &str| wifi::Command::Join(id, Some(Secret(password.into())));
+    rig.radios.wifi(join("wrong horse"));
+    rig.until_network(Link::Joining, true);
+    // What does not work leaves nothing behind.
+    rig.until_network(Link::Refused, false);
+    rig.until_event("forget");
+    rig.radios.wifi(join(radio::PASSWORD));
+    rig.until_network(Link::Joining, true);
+    rig.until_network(Link::On, true);
+    rig.radios.wifi(wifi::Command::Leave(id));
+    rig.until_network(Link::Off, true);
+    rig.radios.wifi(wifi::Command::Join(id, None));
+    rig.until_network(Link::On, true);
+    rig.radios.wifi(wifi::Command::Forget(id));
+    rig.until_network(Link::Off, false);
+    let mut events = rig.radio.events();
+    events.retain(|event| event != "scan" && event != "look");
+    let wanted = [
+        "join with wrong horse",
+        "forget",
+        "join with correct horse",
+        "leave",
+        "join",
+        "forget",
+    ];
+    assert_eq!(events, wanted);
+}
+
+#[test]
+fn a_wrong_password_goes_even_if_the_panel_closes() {
+    let mut rig = Rig::new();
+    rig.until_network(Link::Off, false);
+    let id = rig.around.wifi.networks[0].id;
+    let password = Some(Secret("wrong horse".into()));
+    rig.radios.wifi(wifi::Command::Join(id, password));
+    let Rig {
+        radios,
+        radio,
+        _services,
+        _bus,
+        ..
+    } = rig;
+    drop(radios);
+    until("the end of it", || {
+        (radio.events().last()? == "forget").then_some(())
+    });
+}
+
+#[test]
+fn devices_are_paired_after_a_question() {
+    let mut rig = Rig::new();
+    rig.until("an adapter", |around| around.bluetooth.on == Some(true));
+    rig.radios.bluetooth(bluetooth::Command::Look(true));
+    rig.until_device(Link::Off, false);
+    let device = rig.around.bluetooth.devices[0].clone();
+    assert_eq!(device.name, "Headphones");
+    assert_eq!(device.kind, bluetooth::Kind::Sound);
+    let connect = bluetooth::Command::Connect(device.id);
+    for answer in [None, Some(String::new())] {
+        rig.radios.bluetooth(connect.clone());
+        rig.until("the question", |around| around.bluetooth.question.is_some());
+        let question = rig.around.bluetooth.question.clone().unwrap();
+        assert_eq!(question.device, device.id);
+        assert_eq!(question.need, Need::Compare("004711".into()));
+        let agrees = answer.is_some();
+        rig.radios.bluetooth(bluetooth::Command::Answer(answer));
+        if agrees {
+            rig.until_device(Link::On, true);
+        } else {
+            // This was no failure.
+            rig.until_device(Link::Off, false);
+            rig.until_event("pair: false");
+        }
+        assert_eq!(rig.around.bluetooth.question, None);
+    }
+    rig.radios
+        .bluetooth(bluetooth::Command::Disconnect(device.id));
+    rig.until_device(Link::Off, true);
+    rig.radios.bluetooth(bluetooth::Command::Forget(device.id));
+    rig.until("nothing", |around| around.bluetooth.devices.is_empty());
+    let mut events = rig.radio.events();
+    events.retain(|event| !event.contains("look") && event != "scan");
+    let wanted = [
+        "pair: false",
+        "pair: true",
+        "trust",
+        "connect",
+        "disconnect",
+        "remove",
+    ];
+    assert_eq!(events, wanted);
+}

@@ -1,13 +1,22 @@
 //! Memory that is shared with tapwm, with what it shows in it.
 
-use std::{error::Error, fs::File, os::unix::fs::FileExt};
-
-use wayland_client::{protocol::wl_buffer::WlBuffer, QueueHandle};
-
-use crate::{
-    draw::{Canvas, Rows},
-    wayland::{Globals, State},
+use std::{
+    error::Error,
+    fs::File,
+    os::{fd::AsFd, unix::fs::FileExt},
 };
+
+use rustix::fs::{memfd_create, MemfdFlags};
+use wayland_client::{
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+    },
+    Dispatch, QueueHandle,
+};
+
+use crate::draw::{Canvas, Rows};
 
 /// One on screen, one on its way there and one to draw in.
 const MOST: usize = 3;
@@ -20,6 +29,26 @@ struct Buffer {
     busy: bool,
     /// What changed since it was last written.
     stale: Option<Rows>,
+}
+
+/// It starts out transparent. `id` is the screen that it is for.
+fn new_buffer<D>(
+    shm: &WlShm,
+    (width, height): (u32, u32),
+    qh: &QueueHandle<D>,
+    id: u32,
+) -> Result<(File, WlBuffer), Box<dyn Error>>
+where
+    D: Dispatch<WlBuffer, u32> + Dispatch<WlShmPool, ()> + 'static,
+{
+    let bytes = u64::from(width) * u64::from(height) * 4;
+    let file = File::from(memfd_create("tap-shell", MemfdFlags::CLOEXEC)?);
+    file.set_len(bytes)?;
+    let pool = shm.create_pool(file.as_fd(), i32::try_from(bytes)?, qh, ());
+    let (w, h) = (width as i32, height as i32);
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, id);
+    pool.destroy();
+    Ok((file, buffer))
 }
 
 /// Those of one surface.
@@ -36,13 +65,16 @@ impl Buffers {
     }
 
     /// One to draw in, if there is any.
-    pub fn free(
+    pub fn free<D>(
         &mut self,
         size: (u32, u32),
         id: u32,
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<Option<usize>, Box<dyn Error>> {
+        shm: &WlShm,
+        qh: &QueueHandle<D>,
+    ) -> Result<Option<usize>, Box<dyn Error>>
+    where
+        D: Dispatch<WlBuffer, u32> + Dispatch<WlShmPool, ()> + 'static,
+    {
         // Those of an old size are no use once they are free.
         self.0.retain(|buffer| {
             let keep = buffer.busy || buffer.size == size;
@@ -59,7 +91,7 @@ impl Buffers {
         if same >= MOST {
             return Ok(None);
         }
-        let (file, buffer) = globals.new_buffer(size, qh, id)?;
+        let (file, buffer) = new_buffer(shm, size, qh, id)?;
         self.0.push(Buffer {
             file,
             buffer,

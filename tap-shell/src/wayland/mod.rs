@@ -4,9 +4,8 @@
 use std::{
     collections::HashMap,
     error::Error,
-    fs::File,
     io::ErrorKind,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant, SystemTime},
@@ -14,10 +13,7 @@ use std::{
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
-    fs::{
-        inotify::{self, WatchFlags},
-        memfd_create, MemfdFlags,
-    },
+    fs::inotify::{self, WatchFlags},
     io::Errno,
 };
 use tapdraw::App;
@@ -34,7 +30,7 @@ use wayland_client::{
         wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
-        wl_shm::{self, WlShm},
+        wl_shm::WlShm,
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
         wl_touch::{self, WlTouch},
@@ -68,6 +64,7 @@ use crate::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
         tapwm_bar_v1::{self, TapwmBarV1},
     },
+    radios::{Around, Radios},
     system::{Levels, Sources, System},
     tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
@@ -85,27 +82,6 @@ pub struct Globals {
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
     pub manager: TapwmBarManagerV1,
-}
-
-impl Globals {
-    /// The buffer starts out transparent. `id` is the screen that it is for.
-    pub fn new_buffer(
-        &self,
-        (width, height): (u32, u32),
-        qh: &QueueHandle<State>,
-        id: u32,
-    ) -> Result<(File, WlBuffer), Box<dyn Error>> {
-        let bytes = u64::from(width) * u64::from(height) * 4;
-        let file = File::from(memfd_create("tap-shell", MemfdFlags::CLOEXEC)?);
-        file.set_len(bytes)?;
-        let pool = self
-            .shm
-            .create_pool(file.as_fd(), i32::try_from(bytes)?, qh, ());
-        let (w, h) = (width as i32, height as i32);
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, id);
-        pool.destroy();
-        Ok((file, buffer))
-    }
 }
 
 pub struct State {
@@ -139,6 +115,10 @@ pub struct State {
     system: Option<System>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
+    /// The same for networks and devices.
+    radios: Option<Radios>,
+    around: Around,
+    known_radios: bool,
     sources: Sources,
     config: Config,
     labels: Labels,
@@ -268,6 +248,9 @@ pub fn run(
         typing: Typing::default(),
         system: None,
         levels: None,
+        radios: None,
+        around: Around::default(),
+        known_radios: false,
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
@@ -333,6 +316,9 @@ pub fn run(
         }
         if let Some(system) = &state.system {
             waiting.push(PollFd::new(system, PollFlags::IN));
+        }
+        if let Some(radios) = &state.radios {
+            waiting.push(PollFd::new(radios, PollFlags::IN));
         }
         let timeout = timeout.map(|time| Timespec {
             tv_sec: time.as_secs() as i64,

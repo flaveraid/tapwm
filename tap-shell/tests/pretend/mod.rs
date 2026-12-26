@@ -20,6 +20,8 @@ use zbus::{
     Connection, MatchRule,
 };
 
+pub mod radio;
+
 pub const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 pub const ICON: &str = "/org/example/icon";
@@ -185,70 +187,6 @@ pub fn until<T>(what: &str, mut done: impl FnMut() -> Option<T>) -> T {
         }
         assert!(Instant::now() < deadline, "timed out waiting for: {what}");
         std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// A tablet with Wi-Fi and Bluetooth.
-#[derive(Clone, Default)]
-pub struct Radio {
-    pub wifi: Arc<Mutex<bool>>,
-    pub bluetooth: Arc<Mutex<bool>>,
-}
-
-struct Network(Radio);
-
-#[interface(name = "org.freedesktop.NetworkManager")]
-impl Network {
-    #[zbus(property)]
-    fn wireless_hardware_enabled(&self) -> bool {
-        true
-    }
-
-    #[zbus(property)]
-    fn wireless_enabled(&self) -> bool {
-        *self.0.wifi.lock().unwrap()
-    }
-
-    #[zbus(property)]
-    fn set_wireless_enabled(&mut self, on: bool) {
-        *self.0.wifi.lock().unwrap() = on;
-    }
-}
-
-struct Adapter(Radio);
-
-#[interface(name = "org.bluez.Adapter1")]
-impl Adapter {
-    #[zbus(property)]
-    fn powered(&self) -> bool {
-        *self.0.bluetooth.lock().unwrap()
-    }
-
-    #[zbus(property)]
-    fn set_powered(&mut self, on: bool) {
-        *self.0.bluetooth.lock().unwrap() = on;
-    }
-}
-
-impl Radio {
-    /// They stay for as long as the connection.
-    pub fn start(bus: &Bus) -> (Self, Connection) {
-        let radio = Self::default();
-        let network = Network(radio.clone());
-        let adapter = Adapter(radio.clone());
-        let connection = bus.connect();
-        block_on(async {
-            let server = connection.object_server();
-            let path = "/org/freedesktop/NetworkManager";
-            server.at(path, network).await.unwrap();
-            server.at("/", zbus::fdo::ObjectManager).await.unwrap();
-            server.at("/org/bluez/hci0", adapter).await.unwrap();
-            let names = ["org.freedesktop.NetworkManager", "org.bluez"];
-            for name in names {
-                connection.request_name(name).await.unwrap();
-            }
-        });
-        (radio, connection)
     }
 }
 

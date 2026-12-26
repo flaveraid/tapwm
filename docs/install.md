@@ -11,7 +11,7 @@ Install Rust 1.87 or newer and the development libraries. On Fedora:
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel foot fuzzel swaylock swaybg
+    libxkbcommon-devel libdrm-devel pixman-devel pam-devel foot fuzzel swaylock swaybg
 ```
 
 `systemd-devel` is only there for `libudev`. tapwm does not need systemd; see
@@ -22,8 +22,9 @@ cargo build --release
 ```
 
 This builds `target/release/tapwm`, `target/release/tapboard`, the on-screen keyboard,
-`target/release/tap-shell`, an optional [gesture bar](tap-shell.md), and `target/release/tap-settings`,
-the [settings app](settings-app.md).
+`target/release/tap-settings`, the [settings app](settings-app.md), and two that are optional:
+`target/release/tap-shell`, a [gesture bar](tap-shell.md), and `target/release/tap-lock`, a
+[lock screen](lock-screen.md#tap-lock).
 It can take several minutes, and needs 2 to 3 GB of free memory near the end, because it optimizes
 each program as a whole. `cargo build` is quicker, for trying out changes to the code.
 
@@ -75,6 +76,9 @@ sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
     /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
     /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg
 ```
+
+If you installed [tap-lock](lock-screen.md#tap-lock) too, also remove `/usr/local/bin/tap-lock` and
+`/etc/pam.d/tap-lock`.
 
 This has been tried with GDM and SDDM. The [log](troubleshooting.md#get-a-log) goes to a file
 of its own then.
