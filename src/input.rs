@@ -990,6 +990,7 @@ impl App {
             self.focus_lock_screen();
         }
         self.use_physical_keymap();
+        self.use_physical_modifiers();
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
         let keyboard = self.keyboard.clone();
         let shortcut = keyboard.input(

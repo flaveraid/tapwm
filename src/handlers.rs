@@ -441,6 +441,8 @@ impl SeatHandler for App {
         let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
+        // Smithay tells it those of the physical keyboard.
+        self.modifiers_from = None;
         self.text_focus_changed(focused);
     }
 
