@@ -86,7 +86,7 @@ tapwm runs in a window, use Alt in place of Super.
 ## The power button
 
 A short press puts the tablet to sleep. You can choose something else in the
-[settings app](settings-app.md), on the page "Display", or in the [settings](settings.md):
+[settings app](settings-app.md), on the page "Power", or in the [settings](settings.md):
 
 ```toml
 power-button = "sleep"
@@ -112,6 +112,25 @@ power-button = "sleep"
   program such as acpid from acting on the button as well.
 
 This has been tried in a virtual machine with systemd, not on a tablet yet.
+
+## While you do not use it
+
+tapwm can lock, turn off the screen and put the tablet to sleep after some time without a touch, key or mouse
+movement. All of it is off unless you set it, in the [settings app](settings-app.md) on the page "Power", or in
+minutes in the [settings](settings.md):
+
+```toml
+lock-after = 5
+screen-off-after = 5
+sleep-after = 15
+```
+
+- The screen turns off without locking, so set `lock-after` as well if it should. Before sleep it locks anyway,
+  unless you turned that off.
+- A video on the screen prevents all three, if its app asks for that.
+- They apply on battery power and while charging.
+- `sleep-after` needs systemd-logind or elogind.
+- If a desktop shell or `swayidle` does the same for you, use only one of them.
 
 ## On a touchpad
 

@@ -60,6 +60,15 @@
       <entry name="log_out" value="7" summary="end tapwm"/>
     </enum>
 
+    <enum name="show_keys">
+      <description summary="when the on-screen keyboard comes up by itself"/>
+      <entry name="unavailable" value="0" summary="there is none"/>
+      <entry name="never" value="1"/>
+      <entry name="tap" value="2" summary="when a text field is tapped"/>
+      <entry name="focus" value="3" summary="when a text field gets the focus"/>
+      <entry name="auto" value="4" summary="all the time, without a real keyboard"/>
+    </enum>
+
     <request name="destroy" type="destructor"/>
 
     <request name="go_to_window">
@@ -139,6 +148,11 @@
       <arg name="command" type="uint" enum="command"/>
     </request>
 
+    <request name="set_show_keys">
+      <description summary="change the setting for this, also in the settings file"/>
+      <arg name="when" type="uint" enum="show_keys"/>
+    </request>
+
     <event name="window">
       <description summary="a window on the strip, from left to right and top to bottom">
         When anything about the strip changes, there is one such event for each
@@ -163,6 +177,7 @@
       <arg name="below" type="int" summary="the space below the windows, in logical pixels"/>
       <arg name="keyboard" type="uint" summary="1 if a keyboard is attached, or else 0"/>
       <arg name="rotation_locked" type="uint" summary="1 if the screen does not turn by itself"/>
+      <arg name="show_keys" type="uint" enum="show_keys"/>
     </event>
 
     <event name="position">

@@ -55,7 +55,6 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
-        text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
     },
@@ -89,7 +88,7 @@ use crate::{
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
     strip::{Placed, Strip, Timings},
-    text_input::TextFields,
+    text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
     workspaces::Workspaces,
@@ -251,7 +250,6 @@ pub struct App {
     _decoration_state: XdgDecorationState,
     _viewporter_state: ViewporterState,
     _dialog_state: XdgDialogState,
-    _text_input_state: TextInputManagerState,
     _input_method_state: InputMethodManagerState,
     _virtual_keyboard_state: VirtualKeyboardManagerState,
     _security_context_state: SecurityContextState,
@@ -322,6 +320,7 @@ impl App {
         OutputSettings::create_global(&dh);
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
+        text_input::create_global(&dh);
         pip_shell::create_global(&dh);
         bar::create_global(&dh);
         lock_keys::create_global(&dh);
@@ -423,7 +422,6 @@ impl App {
             _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
-            _text_input_state: TextInputManagerState::new::<App>(&dh),
             _input_method_state: InputMethodManagerState::new::<App, _>(&dh, |client| {
                 may(client, Feature::InputMethod)
             }),
@@ -532,6 +530,20 @@ impl App {
         self.reload_config();
     }
 
+    /// Change something in the settings file, and use it.
+    pub fn change_setting(&mut self, name: &str, value: &str) {
+        let Some(path) = self.config_file.as_ref().map(ConfigFile::path) else {
+            warn!("there is no settings file to change {name} in");
+            return;
+        };
+        if let Err(err) = tapdraw::settings::set(path, name, value) {
+            // tapwm shows on the screen what is wrong with the file.
+            warn!(%err, "could not change {name}");
+            return;
+        }
+        self.reload_config();
+    }
+
     fn reload_config(&mut self) {
         let settings = changed(&mut self.config_file);
         let colors = changed(&mut self.color_file);
@@ -573,8 +585,11 @@ impl App {
         self.recognizer.set_gestures(config.gestures.clone());
         self.touchpad.set_gestures(config.gestures.clone());
         let before = std::mem::replace(&mut self.config, config);
+        if self.config.when_unused != before.when_unused {
+            self.plan_steps_anew();
+        }
         if self.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
-            self.show_keys_as_set();
+            self.show_keys_as_newly_set(before.on_screen_keyboard_auto);
         }
         if !self.config.show_touches {
             self.touches.clear();

@@ -33,7 +33,7 @@ const BACK: &str = "M15 5l-7 7 7 7";
 const EYE: &str =
     "M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7M12 9a3 3 0 100 6 3 3 0 000-6";
 const HEADPHONES: &str = "M4 17v-4a8 8 0 0116 0v4M4 14h3v6H4zM17 14h3v6h-3z";
-const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
+pub(super) const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
 const POINTER: &str = "M12 3a5 5 0 015 5v8a5 5 0 01-10 0V8a5 5 0 015-5M12 7v3";
 const PHONE: &str = "M7 2h10v20H7zM11 18h2";
 const COMPUTER: &str = "M3 5h18v11H3zM8 20h8";

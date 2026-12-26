@@ -71,7 +71,7 @@ impl Logind {
             // Asking for a password would not work on the lock screen.
             let may_ask = false;
             if let Err(err) = manager.call::<_, _, ()>(method, &(may_ask,)) {
-                warn!(%err, "the power button did not work: {method} failed");
+                warn!(%err, "{method} did not work");
             }
         });
     }
@@ -149,11 +149,11 @@ impl App {
         }
     }
 
-    fn ask_logind(&self, method: &'static str) {
+    pub fn ask_logind(&self, method: &'static str) {
         match &self.power.logind {
             Some(logind) => logind.call(method),
-            // Whatever else looks after the button does its own thing.
-            None => warn!("the power button is not up to tapwm without systemd-logind or elogind"),
+            // Whatever else looks after the power button does its own thing.
+            None => warn!("{method} needs systemd-logind or elogind, which are not there"),
         }
     }
 }

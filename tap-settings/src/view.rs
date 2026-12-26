@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use tap_shell::{finder::Key, map::Rect};
+use tap_shell::{finder::Key, map::Rect, profiles::Profile};
 
 use crate::{
     files::{Files, Val, Which},
@@ -190,6 +190,7 @@ pub enum Act {
     Wallpaper(Option<PathBuf>),
     Colors(bool),
     Light(bool),
+    Profile(Profile),
     Reset(Page),
     /// Close the window.
     Close,
@@ -734,6 +735,7 @@ impl View {
                 };
                 return match target {
                     Target::Style => Some(Act::Light(choice == 1)),
+                    Target::Profile(profiles) => profiles.get(choice).copied().map(Act::Profile),
                     Target::Setting(setting) => {
                         let Kind::Choice(choices) = setting.kind else {
                             return None;

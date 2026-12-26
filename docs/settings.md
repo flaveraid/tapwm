@@ -9,6 +9,7 @@ Those of tapwm are in `~/.config/tapwm/config.toml`:
 - whether the screen turns along with the tablet
 - what [external monitors](monitors.md) show, and where they are
 - what the [power button](controls.md#the-power-button) does
+- when to lock, turn off the screen and sleep [while you do not use it](controls.md#while-you-do-not-use-it)
 - touchpad options, such as natural scrolling, tapping and speeds
 - whether a portrait screen is [split vertically](controls.md#two-windows-on-the-screen)
 - the width of the line between two windows, and of the one that marks the active window

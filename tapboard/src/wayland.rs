@@ -42,7 +42,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     board::{Board, Output},
-    config::{self, Colors, Config, Theme, Watch},
+    config::{Colors, Config, Theme, Watch},
     draw::Canvas,
     theme,
 };
@@ -334,7 +334,7 @@ impl State {
     fn remember_split(&mut self) {
         let split = self.board.page().split;
         if let Some(path) = &self.settings_file {
-            if let Err(err) = config::save_split(path, split) {
+            if let Err(err) = tapdraw::settings::set(path, "split", split) {
                 eprintln!("tapboard: {}: {err}", path.display());
             }
         }

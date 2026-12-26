@@ -51,7 +51,7 @@ pub struct Keyboards {
     attached: Option<bool>,
     timer: Option<RegistrationToken>,
     on_screen: Option<Child>,
-    /// It shows because of a text field, and hides along with that.
+    /// It came up because of a text field, and hides along with that.
     for_text: bool,
     /// The on-screen keyboard is on its way out and no longer reserves space.
     hiding: bool,
@@ -240,17 +240,32 @@ impl App {
             return;
         }
         let auto = self.config.on_screen_keyboard_auto;
+        let has_field = self.text_fields.is_active();
         let shown = match auto {
-            ShowKeys::Always => true,
-            ShowKeys::TextFields => self.text_fields.is_active(),
+            ShowKeys::Auto => true,
+            ShowKeys::Focus => has_field,
+            // Nobody tapped just now, but it may be up already.
+            ShowKeys::Tap => has_field && self.is_on_screen_keyboard_wanted(),
             ShowKeys::Never => false,
         };
         if self.keys_on_lock_screen(shown) {
-            self.keyboards.for_text = auto == ShowKeys::TextFields;
-            self.show_on_screen_keyboard();
+            if auto == ShowKeys::Auto {
+                self.show_keys_by_request();
+            } else {
+                self.show_keys_for_text();
+            }
         } else if !self.lock.is_locked() {
             self.hide_keys_for_text();
         }
+    }
+
+    /// The setting for that is a new one.
+    pub fn show_keys_as_newly_set(&mut self, before: ShowKeys) {
+        if before == ShowKeys::Auto {
+            // It was up because of the setting, so it may go along with that.
+            self.keyboards.for_text = true;
+        }
+        self.show_keys_as_set();
     }
 
     fn spawn_unless_empty(&self, command: &str) {

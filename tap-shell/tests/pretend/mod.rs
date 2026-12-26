@@ -21,6 +21,7 @@ use zbus::{
 };
 
 pub mod modem;
+pub mod profiles;
 pub mod radio;
 
 pub const WATCHER: &str = "org.kde.StatusNotifierWatcher";

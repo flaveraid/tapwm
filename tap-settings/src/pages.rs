@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use tap_shell::profiles::{Profile, Profiles};
+
 use crate::{
     files::{Files, Val, Which},
     gestures::{self, Doing, Slot},
@@ -17,19 +19,21 @@ pub enum Page {
     Windows,
     Animations,
     Screen,
+    Power,
     Touchpad,
     Keyboard,
     Programs,
 }
 
 impl Page {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Wallpaper,
         Self::Bar,
         Self::Gestures,
         Self::Windows,
         Self::Animations,
         Self::Screen,
+        Self::Power,
         Self::Touchpad,
         Self::Keyboard,
         Self::Programs,
@@ -43,6 +47,7 @@ impl Page {
             Self::Windows => "Windows",
             Self::Animations => "Animations",
             Self::Screen => "Display",
+            Self::Power => "Power",
             Self::Touchpad => "Touchpad",
             Self::Keyboard => "On-screen keyboard",
             Self::Programs => "Programs",
@@ -58,6 +63,7 @@ impl Page {
             Self::Windows => "windows",
             Self::Animations => "animations",
             Self::Screen => "screen",
+            Self::Power => "power",
             Self::Touchpad => "touchpad",
             Self::Keyboard => "keyboard",
             Self::Programs => "programs",
@@ -70,7 +76,6 @@ impl Page {
 pub enum Fixed {
     Number(f64),
     Text(&'static str),
-    OnOff(bool),
     /// It is left out of the file, so that the program chooses.
     Unset,
 }
@@ -80,7 +85,6 @@ impl Fixed {
         match self {
             Self::Number(value) => Some(Val::Number(value)),
             Self::Text(value) => Some(Val::Text(value.into())),
-            Self::OnOff(value) => Some(Val::Bool(value)),
             Self::Unset => None,
         }
     }
@@ -137,6 +141,16 @@ pub struct Setting {
     pub note: &'static str,
     pub kind: Kind,
 }
+
+const WAITS: &[(&str, Fixed)] = &[
+    ("Never", Fixed::Number(0.0)),
+    ("1 min", Fixed::Number(1.0)),
+    ("2 min", Fixed::Number(2.0)),
+    ("5 min", Fixed::Number(5.0)),
+    ("10 min", Fixed::Number(10.0)),
+    ("15 min", Fixed::Number(15.0)),
+    ("30 min", Fixed::Number(30.0)),
+];
 
 const LATER: &str = "Requires a new login.";
 
@@ -213,7 +227,7 @@ const fn slider(from: f64, to: f64, step: f64, unit: Unit) -> Kind {
     }
 }
 
-use Fixed::{Number, OnOff, Text, Unset};
+use Fixed::{Number, Text, Unset};
 use Kind::{Choice, Switch};
 use Unit::{Pixels, Plain, Times};
 use Which::{Keyboard, Shell, Tapwm};
@@ -228,6 +242,9 @@ const ALL_MOVES: (Page, &str) = (Page::Animations, "General");
 const WINDOW_MOVES: (Page, &str) = (Page::Animations, "Windows");
 const OTHER_MOVES: (Page, &str) = (Page::Animations, "Panels, keyboard and screen");
 const TABLET: (Page, &str) = (Page::Screen, "Tablet screen");
+const POWER: (Page, &str) = (Page::Power, "General");
+const UNUSED: (Page, &str) = (Page::Power, "While not in use");
+const SLEEP: (Page, &str) = (Page::Power, "Sleep");
 const MONITORS: (Page, &str) = (Page::Screen, "External monitors");
 const TAPS: (Page, &str) = (Page::Touchpad, "Tapping and clicking");
 const SPEEDS: (Page, &str) = (Page::Touchpad, "Scrolling and speed");
@@ -270,12 +287,15 @@ pub static SETTINGS: &[Setting] = &[
     setting(OTHER_MOVES, (Tapwm, "animations.rotation.enabled"), ("Screen rotation", ""), Switch),
     setting(TABLET, (Tapwm, "auto-rotate"), ("Auto-rotate", "Active while no keyboard is attached."), Switch),
     setting(TABLET, (Tapwm, "scale"), ("Scale", LATER), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
-    setting(TABLET, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch),
-    setting(TABLET, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Show power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
     setting(TABLET, (Tapwm, "show-touches"), ("Show touches", "Displays a dot under each finger."), Switch),
     setting(MONITORS, (Tapwm, "monitors.mode"), ("Mode", "Extend: separate windows. Mirror: same picture as the tablet."), Choice(&[("Extend", Text("extend")), ("Mirror", Text("mirror"))])),
     setting(MONITORS, (Tapwm, "monitors.position"), ("Position", "Relative to the tablet."), Choice(&[("Left", Text("left")), ("Right", Text("right")), ("Above", Text("above")), ("Below", Text("below"))])),
     setting(MONITORS, (Tapwm, "monitors.scale"), ("Scale", ""), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("125%", Number(1.25)), ("150%", Number(1.5)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
+    setting(POWER, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
+    setting(UNUSED, (Tapwm, "lock-after"), ("Lock screen", ""), Choice(WAITS)),
+    setting(UNUSED, (Tapwm, "screen-off-after"), ("Turn off screen", "Does not lock."), Choice(WAITS)),
+    setting(UNUSED, (Tapwm, "sleep-after"), ("Sleep", "Also applies while charging."), Choice(WAITS)),
+    setting(SLEEP, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch),
     setting(TAPS, (Tapwm, "touchpad.tap-to-click"), ("Tap to click", "1 finger: left click. 2 fingers: right click. 3 fingers: middle click."), Switch),
     setting(TAPS, (Tapwm, "touchpad.tap-and-drag"), ("Tap and drag", "Tap, then touch again and move."), Switch),
     setting(TAPS, (Tapwm, "touchpad.right-click"), ("Right-click area", "Where to press the touchpad for a right click."), Choice(&[("Bottom right corner", Text("corner")), ("Two fingers anywhere", Text("two-fingers"))])),
@@ -284,7 +304,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(SPEEDS, (Tapwm, "touchpad.pointer-speed"), ("Pointer speed", ""), slider(-1.0, 1.0, 0.1, Plain)),
     setting(SPEEDS, (Tapwm, "touchpad.scroll-speed"), ("Scroll speed", ""), slider(0.25, 3.0, 0.25, Times)),
     setting(SPEEDS, (Tapwm, "touchpad.swipe-speed"), ("Swipe speed", "Applies to swipes with 3 or 4 fingers."), slider(0.25, 3.0, 0.25, Times)),
-    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Active while no physical keyboard is attached. Text fields: some apps do not report them."), Choice(&[("Text fields", Text("text-fields")), ("Always", OnOff(true)), ("Never", OnOff(false))])),
+    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Active while no physical keyboard is attached. Tap: a text field is tapped. Focus: a text field is active. Auto: all the time."), Choice(&[("Tap", Text("tap")), ("Focus", Text("focus")), ("Auto", Text("auto")), ("Never", Text("never"))])),
     setting(KEYS, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)),
     setting(KEYS, (Keyboard, "side-margin"), ("Side margins", "Empty space at the left and right of the keys."), slider(0.0, 300.0, 10.0, Pixels)),
     setting(KEYS, (Keyboard, "split"), ("Split keyboard", "Two halves at the screen edges. The split key also switches this."), Switch),
@@ -372,6 +392,8 @@ pub enum Target {
     Colors,
     /// Dark or light ones.
     Style,
+    /// Which of these power profiles to use.
+    Profile(Vec<Profile>),
     Picture(Option<PathBuf>),
     Reset(Page),
 }
@@ -401,6 +423,8 @@ pub struct About {
     pub has_matugen: bool,
     /// The colors of the bar are light ones.
     pub is_light: bool,
+    /// `None` if nothing here can switch them.
+    pub profiles: Option<Profiles>,
 }
 
 /// The one that is showing, as far as the settings say.
@@ -446,6 +470,11 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         )));
     }
     let mut group = "";
+    if page == Page::Power {
+        group = POWER.1;
+        items.push(Item::Heading(group.into()));
+        items.push(profile_row(about.profiles.as_ref()));
+    }
     for setting in SETTINGS.iter().filter(|setting| setting.page == page) {
         if setting.group != group {
             group = setting.group;
@@ -557,6 +586,25 @@ fn add_gestures(items: &mut Vec<Item>, files: &Files) {
                 back,
             });
         }
+    }
+}
+
+fn profile_row(profiles: Option<&Profiles>) -> Item {
+    let Some(Profiles { all, active }) = profiles else {
+        return Item::Text(
+            "Power profile: requires power-profiles-daemon or TuneD, which is not running.".into(),
+        );
+    };
+    let is_changed = active.is_some_and(|active| active != Profile::Balanced);
+    Item::Row {
+        title: "Power profile".into(),
+        note: "Power saver: longer battery life. Performance: higher speed.".into(),
+        control: Control::Choice {
+            labels: all.iter().map(|profile| profile.title()).collect(),
+            chosen: all.iter().position(|profile| Some(*profile) == *active),
+        },
+        target: Target::Profile(all.clone()),
+        back: is_changed.then(|| Act::Profile(Profile::Balanced).into()),
     }
 }
 
@@ -704,6 +752,34 @@ mod tests {
         files.set(Which::Tapwm, "terminal", Some(&kitty)).unwrap();
         let back = Act::Terminal("foot".into(), "foot");
         assert_eq!(changed(Page::Programs, &files), (1, Some(back)));
+    }
+
+    #[test]
+    fn a_power_profile_other_than_the_usual_one_is_marked() {
+        let files = Files::new(Path::new("/nowhere"));
+        let page = |profiles| {
+            let about = About {
+                profiles,
+                ..About::default()
+            };
+            items(Page::Power, &files, &about)
+        };
+        let row = |profiles| match page(profiles).swap_remove(1) {
+            Item::Row {
+                control: Control::Choice { chosen, .. },
+                back,
+                ..
+            } => (chosen, back.map(|back| *back)),
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(page(None)[1], Item::Text(_)));
+        let mut profiles = Profiles::unknown();
+        assert_eq!(row(Some(profiles.clone())), (None, None));
+        profiles.active = Some(Profile::Balanced);
+        assert_eq!(row(Some(profiles.clone())), (Some(1), None));
+        profiles.active = Some(Profile::PowerSaver);
+        let back = Act::Profile(Profile::Balanced);
+        assert_eq!(row(Some(profiles)), (Some(0), Some(back)));
     }
 
     #[test]

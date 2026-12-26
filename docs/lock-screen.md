@@ -37,7 +37,7 @@ Then set it in the [settings of tapwm](settings.md), which works from the next t
 lock-command = "tap-lock"
 ```
 
-If you lock [after a while](#lock-after-a-while) with `swayidle`, change the command there too.
+If you lock after a while with `swayidle`, change the command there too.
 
 The colors and the way to write the time are those in the settings of tap-shell, which does not have to
 run for this. In another compositor with ext-session-lock it should work too, but there is no
@@ -89,14 +89,15 @@ Set `lock-on-sleep = false` to not lock in either case.
 
 ## Lock after a while
 
-To also lock after five minutes without use, install `swayidle` and add it to the startup
-list. Videos that are on screen prevent it, if their player asks for that.
+To also lock after five minutes without use, set this, or choose it in the [settings app](settings-app.md) on
+the page "Power":
 
 ```toml
-startup = ["swayidle -w timeout 300 'swaylock -f -c 1e1e1e'"]
+lock-after = 5
 ```
 
-With tap-lock, that is `'tap-lock &'` in place of the `swaylock` command.
+tapwm can also [turn off the screen and sleep](controls.md#while-you-do-not-use-it) by itself. `swayidle` still
+works, for anything else that you want to happen then.
 
 ## If something crashes
 

@@ -22,7 +22,7 @@ use crate::{
     map::{self, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
     popup::{Anchor, Popup, Side},
-    protocol::tapwm_bar_v1::{Command as Request, TapwmBarV1},
+    protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::Entry,
@@ -527,6 +527,10 @@ impl View {
 
     pub fn toggle_rotation_lock(&self) {
         self.bar.run(Request::RotationLock);
+    }
+
+    pub fn set_show_keys(&self, when: ShowKeys) {
+        self.bar.set_show_keys(when);
     }
 
     pub fn lock(&self) {

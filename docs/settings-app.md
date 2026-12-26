@@ -28,7 +28,8 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Gestures | What each swipe, pinch and tap does |
 | Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview |
 | Animations | Their speed, and how each looks |
-| Display | Rotation, scale, external monitors, locking on sleep, the power button, showing touches |
+| Display | Rotation, scale, external monitors, showing touches |
+| Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |
 | Touchpad | Tapping, scrolling and speeds |
 | On-screen keyboard | Height, side margins, split keyboard, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
@@ -70,6 +71,12 @@ does not run or change your own matugen settings. For the colors of other apps, 
 
 This writes the three `colors.toml` files described there. When you turn it off, they are renamed to
 `colors.toml.off`. Dark and light also asks apps to follow, with `gsettings`.
+
+## Power profile
+
+"Power saver", "Balanced" and "Performance" come from power-profiles-daemon or TuneD, whichever your
+distribution has. The choice is theirs to keep, and is not in a settings file. With neither of them running, the
+page says so.
 
 ## What it cannot do
 

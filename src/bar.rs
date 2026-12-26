@@ -22,7 +22,7 @@ use smithay::{
 
 use crate::{
     animation::Kind,
-    config::Command,
+    config::{Command, ShowKeys},
     layers::ABOVE,
     limits::{may, Feature},
     monitors::MonitorId,
@@ -126,7 +126,7 @@ struct Listed {
 }
 
 /// What a bar is told about the strip.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Told {
     windows: Vec<Listed>,
     pages: u32,
@@ -137,6 +137,7 @@ struct Told {
     below: i32,
     keyboard: bool,
     rotation_locked: bool,
+    show_keys: tapwm_bar_v1::ShowKeys,
 }
 
 /// The bar of a screen, if it has one.
@@ -325,6 +326,7 @@ impl App {
             below: self.output_size().h - self.usable.loc.y - self.usable.size.h,
             keyboard: self.keyboards.is_attached(),
             rotation_locked,
+            show_keys: self.show_keys_setting(),
         };
         if self.bar.told.as_ref() == Some(&told) {
             return;
@@ -350,6 +352,7 @@ impl App {
             told.below,
             told.keyboard.into(),
             told.rotation_locked.into(),
+            told.show_keys,
         );
         self.bar.told = Some(told);
         // Also when nothing is drawn, as this can be the first time.
@@ -357,6 +360,32 @@ impl App {
         self.needs_redraw = true;
         let there = |preview: &Preview| self.strip.page_of(&preview.window).is_some();
         self.bar.previews.retain(there);
+    }
+
+    /// When the on-screen keyboard comes up by itself, for the bar.
+    fn show_keys_setting(&self) -> tapwm_bar_v1::ShowKeys {
+        use tapwm_bar_v1::ShowKeys as Told;
+        if self.config.on_screen_keyboard.is_empty() {
+            return Told::Unavailable;
+        }
+        match self.config.on_screen_keyboard_auto {
+            ShowKeys::Never => Told::Never,
+            ShowKeys::Tap => Told::Tap,
+            ShowKeys::Focus => Told::Focus,
+            ShowKeys::Auto => Told::Auto,
+        }
+    }
+
+    fn set_show_keys(&mut self, when: tapwm_bar_v1::ShowKeys) {
+        use tapwm_bar_v1::ShowKeys as Wanted;
+        let value = match when {
+            Wanted::Never => "never",
+            Wanted::Tap => "tap",
+            Wanted::Focus => "focus",
+            Wanted::Auto => "auto",
+            _ => return,
+        };
+        self.change_setting("on-screen-keyboard-auto", value);
     }
 
     /// Which process a window is from, or 0. This helps to find its tray icon.
@@ -450,6 +479,11 @@ impl App {
                 }
             }
             Request::ShowPreviews => self.bar.ready = Some(std::mem::take(&mut self.bar.added)),
+            Request::SetShowKeys { when } => {
+                if let Ok(when) = when.into_result() {
+                    self.set_show_keys(when);
+                }
+            }
             Request::Run { command } => {
                 let command = match command.into_result() {
                     Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,

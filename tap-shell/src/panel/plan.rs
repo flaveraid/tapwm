@@ -10,6 +10,7 @@ use crate::{
     clock::Now,
     map::Rect,
     notices::Note,
+    protocol::tapwm_bar_v1::ShowKeys,
     radios::{bluetooth, mobile, wifi, Around},
     system::{Change, Levels},
     tray::Item,
@@ -30,6 +31,8 @@ pub struct Status {
     /// Networks and devices.
     pub around: Around,
     pub rotation_locked: bool,
+    /// When the on-screen keyboard comes up by itself. `None` if there is none.
+    pub show_keys: Option<ShowKeys>,
     /// There is a keyboard, so the screen stays as it is anyway.
     pub keyboard: bool,
     /// Tray icons of apps that have no window.
@@ -104,7 +107,11 @@ pub enum Thing {
     MobileMore,
     Airplane,
     Rotation,
+    /// Whether the on-screen keyboard comes up by itself.
+    ShowKeys,
     Quiet,
+    /// To the next power profile.
+    Profile,
     /// One of `Status::running`.
     App(usize),
     /// A notification, by its number.
@@ -281,6 +288,7 @@ pub enum Act {
     /// There has to be something to type with.
     Type,
     Rotation,
+    ShowKeys,
     Activate(String),
     /// Open the menu of an app, for the icon at this place.
     Menu(String, Rect),
@@ -463,6 +471,11 @@ impl Plan {
             (Thing::Airplane, self.has_radio()),
             (Thing::Quiet, self.status.notes.is_some()),
             (Thing::Rotation, !self.status.keyboard),
+            (
+                Thing::ShowKeys,
+                !self.status.keyboard && self.status.show_keys.is_some(),
+            ),
+            (Thing::Profile, levels.profiles.is_some()),
         ];
         let toggles = toggles.into_iter().filter(|(_, is_there)| *is_there);
         let toggles: Vec<Thing> = toggles.map(|(thing, _)| thing).collect();
@@ -800,6 +813,7 @@ impl Plan {
         }
         let act = match thing {
             Thing::Rotation => Act::Rotation,
+            Thing::ShowKeys => Act::ShowKeys,
             Thing::Quiet => Act::Quiet,
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
@@ -810,6 +824,7 @@ impl Plan {
             Thing::Settings => Act::Settings,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
             Thing::Airplane => return self.tap_airplane(),
+            Thing::Profile => return self.next_profile(),
             Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip => {
                 return vec![Act::Redraw]
             }

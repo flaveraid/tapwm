@@ -1,4 +1,5 @@
-//! What tapwm and its shell both draw: the icons of apps, and names in the fonts of the system.
+//! What tapwm and its programs share: the icons of apps, names in the fonts of the system, and
+//! changing the settings files.
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -15,6 +16,7 @@ use tracing::debug;
 mod apps;
 mod fonts;
 mod icons;
+pub mod settings;
 pub use apps::App;
 pub use icons::{Entry, Library};
 

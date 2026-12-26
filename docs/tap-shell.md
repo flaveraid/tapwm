@@ -171,6 +171,8 @@ It has the time, the date and the battery, and what your computer has of these:
 | [Mobile data](#mobile-data) | A modem, NetworkManager and ModemManager |
 | [Airplane mode](#airplane-mode) | One of these three |
 | Rotation lock | Nothing. It only shows without a keyboard |
+| [Auto keyboard](#auto-keyboard) | An [on-screen keyboard](keyboards.md). It only shows without a real one |
+| [Power profile](#power-profile) | power-profiles-daemon or TuneD |
 | Settings button | The [settings app](settings-app.md) |
 | [Power button](#the-power-menu) | systemd-logind or elogind, for some of it |
 
@@ -245,11 +247,23 @@ What is missing: downloading an eSIM, unlocking a card with its PUK, and text me
 It turns off Wi-Fi, Bluetooth and mobile data. When you turn it off, those that were on before come back. You
 can turn on each of them while it is on, such as Wi-Fi on a plane.
 
+### Auto keyboard
+
+This is whether the on-screen keyboard comes up by itself. A tap turns that off, and the next one sets it back to
+how it was. It changes "Show automatically" in the [settings app](settings-app.md), where you can choose when it
+comes up. The gesture for the keyboard always works.
+
+### Power profile
+
+It has the name of the profile in use. A tap goes to the next one: "Power saver", "Balanced" and "Performance", as
+far as your computer has them. It works with power-profiles-daemon 0.21 on a computer without real profiles. TuneD
+and a tablet have not been tried.
+
 ### The power menu
 
 The power button of the panel has "Lock" and "Sleep", which take a tap, and "Log out", "Reboot" and "Power off",
 which you have to press and hold for about a second. "Log out" ends tapwm. To open it with the power button of the
-tablet, choose "Show power menu" in the [settings app](settings-app.md), on the page "Display".
+tablet, choose "Power menu" in the [settings app](settings-app.md), on the page "Power".
 
 ## Notifications
 
