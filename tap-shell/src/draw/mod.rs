@@ -209,6 +209,13 @@ fn swap(picture: &mut Pixmap) {
     }
 }
 
+/// Whether an icon is a plain shape, by the name that such icons have in all themes. Programs are
+/// expected to paint these in the color of their own text.
+fn is_symbol(name: &str) -> bool {
+    let name = name.strip_suffix(".svg").unwrap_or(name);
+    name.ends_with("-symbolic")
+}
+
 /// Paint an icon with two colors, `dark` where it is darkest and `light` where it is lightest.
 fn tint(icon: &mut Pixmap, dark: Color, light: Color) {
     let lightness = |pixel: &[u8]| {
@@ -382,7 +389,7 @@ impl Labels {
             tapdraw::picture((picture.width, picture.height), &picture.pixels, size)
         });
         if let Some(painted) = &mut painted {
-            if self.icons == Icons::Themed {
+            if self.icons == Icons::Themed || is_symbol(&icon.name) {
                 tint(painted, self.colors.piece, self.colors.text);
             }
             swap(painted);
@@ -1443,5 +1450,41 @@ mod tests {
         assert!(!labels.has_listed_icon("a", 28.0, 2));
         assert!(!labels.has_listed_icon("gone", 34.0, 2));
         assert!(!labels.has_listed_icon("b", 34.0, 2));
+    }
+
+    #[test]
+    fn icons_keep_their_colors_except_plain_shapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = dir.path().join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&icons).unwrap();
+        let red = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+            <rect width='16' height='16' fill='#f00'/></svg>";
+        for name in ["app", "wifi-symbolic"] {
+            std::fs::write(icons.join(format!("{name}.svg")), red).unwrap();
+        }
+        let library = Library::of(vec![dir.path().into()]);
+        // In the middle, in the order that the screen wants.
+        let color = |icon: Option<Rc<Pixmap>>| {
+            let pixel = icon.unwrap().pixel(8, 8).unwrap();
+            [pixel.blue(), pixel.green(), pixel.red()]
+        };
+        let named = |name: String| Icon {
+            name,
+            ..Icon::default()
+        };
+        let path = icons.join("wifi-symbolic.svg").display().to_string();
+        for (settings, is_themed) in [("", false), ("icons = 'themed'", true)] {
+            let (config, _) = Config::parse(settings, "");
+            let (own, text) = ([255, 0, 0], config.colors.text);
+            let app = if is_themed { text } else { own };
+            let mut labels = Labels::new(&config, &library);
+            assert_eq!(color(labels.icon("app", 16.0, 1, false)), app);
+            assert_eq!(color(labels.listed_icon("app", 16.0, 1)), app);
+            assert_eq!(color(labels.loose_icon(&named("app".into()), 16.0, 1)), app);
+            for name in ["wifi-symbolic", &path] {
+                let icon = labels.loose_icon(&named(name.into()), 16.0, 1);
+                assert_eq!(color(icon), text, "{name}");
+            }
+        }
     }
 }
