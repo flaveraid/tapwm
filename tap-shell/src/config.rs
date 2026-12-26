@@ -32,8 +32,8 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Icons {
-    #[default]
     Themed,
+    #[default]
     Color,
 }
 
@@ -109,7 +109,7 @@ impl Default for Config {
             start_anywhere: true,
             short_slides: true,
             mode: Mode::Auto,
-            icons: Icons::Themed,
+            icons: Icons::Color,
             icon_theme: String::new(),
             clock: true,
             tablet_clock: false,
