@@ -40,6 +40,7 @@ pub mod strip;
 mod toplevels;
 mod touches;
 pub mod virtual_keyboard;
+pub mod wallpaper;
 pub mod watcher;
 mod workspaces;
 pub mod x11;

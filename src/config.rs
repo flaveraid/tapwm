@@ -297,6 +297,8 @@ pub struct Config {
     pub auto_rotate: bool,
     /// Programs to start along with tapwm.
     pub startup: Vec<String>,
+    /// The picture behind the windows. May be empty.
+    pub wallpaper: String,
     /// Program that shows a keyboard for as long as it runs. May be empty.
     pub on_screen_keyboard: String,
     /// Show it whenever the physical keyboard is detached.
@@ -344,8 +346,7 @@ struct File {
     x11_command: Option<String>,
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
-    /// No longer used. Accepted so that an older file still works.
-    wallpaper: Option<toml::Value>,
+    wallpaper: Option<String>,
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
@@ -411,6 +412,7 @@ impl Default for Config {
             lock_on_sleep: false,
             auto_rotate: false,
             startup: Vec::new(),
+            wallpaper: String::new(),
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: false,
             ignore_keyboards: Vec::new(),
@@ -457,6 +459,7 @@ impl Config {
             (&mut self.terminal, file.terminal),
             (&mut self.launcher, file.launcher),
             (&mut self.lock_command, file.lock_command),
+            (&mut self.wallpaper, file.wallpaper),
             (&mut self.on_screen_keyboard, file.on_screen_keyboard),
             (&mut self.event_command, file.event_command),
             (&mut self.x11_command, file.x11_command),
@@ -488,13 +491,6 @@ impl Config {
         }
         if let Some(startup) = file.startup {
             self.startup = startup;
-        }
-        if file.wallpaper.is_some() {
-            problems.push(
-                "wallpaper is now up to a separate program, for example \
-                 startup = [\"swaybg -m fill -i ~/picture.jpg\"]"
-                    .into(),
-            );
         }
         match file.scale {
             Some(scale) if !(1..=8).contains(&scale) => {
@@ -794,7 +790,6 @@ mod tests {
                 "[[region]]\nname='r'\nx=50\ny=0\nwidth=60\nheight=5",
                 "does not fit",
             ),
-            ("wallpaper = 'a.jpg'", "swaybg"),
             ("separator-width = -1", "from 0 to 100"),
             ("active-line-width = 101", "from 0 to 100"),
             ("scale = 0", "from 1 to 8"),

@@ -1,0 +1,983 @@
+//! The connection to the compositor: the window, what is touched and typed, and the settings
+//! that change.
+
+use std::{
+    error::Error,
+    fs::File,
+    io::ErrorKind,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::fs::FileExt,
+    },
+    path::Path,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{poll, PollFd, PollFlags, Timespec},
+    fs::{
+        inotify::{self, WatchFlags},
+        memfd_create, MemfdFlags,
+    },
+    io::Errno,
+};
+use tap_shell::{config::Config, keys::Keys};
+use tapdraw::Library;
+use wayland_client::{
+    backend::WaylandError,
+    delegate_noop,
+    globals::{registry_queue_init, GlobalListContents},
+    protocol::{
+        wl_buffer::{self, WlBuffer},
+        wl_callback::{self, WlCallback},
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::{self, WlOutput},
+        wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::{self, WlSurface},
+        wl_touch::{self, WlTouch},
+    },
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+};
+use wayland_protocols::{
+    wp::cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+
+use crate::{
+    draw::{is_light, Canvas, Scene, Texts},
+    files::{Files, Val, Which},
+    pages::{self, About, Control, Fixed, Item, Kind, Page},
+    pictures::{self, Pictures},
+    theme,
+    view::{self, Act, View},
+};
+
+/// One on screen, one on its way there and one to draw in.
+const BUFFERS: usize = 3;
+/// For compositors that leave it to the window.
+const USUAL_SIZE: (u32, u32) = (1000, 700);
+/// The mouse is not one of the fingers.
+const MOUSE: i32 = -1;
+/// How long a switch takes to move.
+const FLIP: Duration = Duration::from_millis(140);
+/// Memory goes back to the system after this long without anything to do.
+const REST: Duration = Duration::from_secs(3);
+
+struct Buffer {
+    file: File,
+    buffer: WlBuffer,
+    size: (u32, u32),
+    /// The compositor may still be reading it.
+    busy: bool,
+}
+
+/// What another thread is done with.
+enum News {
+    /// There is a small picture.
+    Picture,
+    Colors(Result<(), String>),
+    Folders(Vec<pictures::Folder>),
+}
+
+struct State {
+    qh: QueueHandle<State>,
+    compositor: WlCompositor,
+    shm: WlShm,
+    seat: WlSeat,
+    surface: WlSurface,
+    touch: Option<WlTouch>,
+    pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    shapes: Option<WpCursorShapeManagerV1>,
+    shape: Option<WpCursorShapeDeviceV1>,
+    /// Where the mouse is.
+    pointer_at: (f64, f64),
+    keys: Keys,
+    outputs: Vec<(WlOutput, u32)>,
+    /// The screens that the window is on.
+    shown_on: Vec<WlOutput>,
+
+    files: Files,
+    about: About,
+    colors: Config,
+    view: View,
+    texts: Texts,
+    pictures: Pictures,
+    canvas: Option<Canvas>,
+    buffers: Vec<Buffer>,
+    news: Receiver<News>,
+    teller: Teller,
+    /// matugen runs, and has to run again after that because of a later change.
+    is_coloring: bool,
+    color_again: bool,
+
+    /// What the compositor wants, until the window knows.
+    wanted: (u32, u32),
+    size: Option<(u32, u32)>,
+    needs_update: bool,
+    needs_draw: bool,
+    frame_pending: bool,
+    /// A switch that moves, and since when.
+    flip: Option<(usize, Duration)>,
+    last_tick: Duration,
+    /// Something was drawn since memory was given back, at this time.
+    busy: Option<Duration>,
+    started: Instant,
+    done: bool,
+}
+
+/// Sends news to the main thread and wakes it up.
+#[derive(Clone)]
+struct Teller {
+    sender: Sender<News>,
+    connection: Connection,
+    qh: QueueHandle<State>,
+}
+
+/// The answer to this wakes up the main thread.
+struct Wake;
+
+impl Teller {
+    fn tell(&self, news: News) {
+        // Nobody listens any more when the window is gone.
+        let _ = self.sender.send(news);
+        self.connection.display().sync(&self.qh, Wake);
+        let _ = self.connection.flush();
+    }
+}
+
+/// Watch the directories, because programs often replace a file and not only its contents.
+fn watch(files: &Files) -> std::io::Result<OwnedFd> {
+    let flags = inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC;
+    let changes = inotify::init(flags)?;
+    for which in Which::ALL {
+        let dir = files.dir(which);
+        std::fs::create_dir_all(&dir)?;
+        let what = WatchFlags::CLOSE_WRITE
+            | WatchFlags::MOVED_TO
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::DELETE;
+        inotify::add_watch(&changes, dir, what)?;
+    }
+    Ok(changes)
+}
+
+/// Whether anything changed since the last call.
+fn has_changed(changes: &OwnedFd) -> bool {
+    let mut any = false;
+    let mut bytes = [0; 4096];
+    loop {
+        match rustix::io::read(changes, &mut bytes) {
+            Ok(length) if length > 0 => any = true,
+            Err(Errno::INTR) => {}
+            _ => return any,
+        }
+    }
+}
+
+/// Show the window until it is closed. `base` is the directory with the settings of all
+/// programs, such as `~/.config`.
+pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(), Box<dyn Error>> {
+    let (globals, mut queue) = registry_queue_init::<State>(connection)?;
+    let qh = queue.handle();
+    let missing =
+        |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
+    let compositor: WlCompositor = globals.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?;
+    let shm: WlShm = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(missing("shared memory"))?;
+    let seat: WlSeat = globals.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
+    let shell: XdgWmBase = globals.bind(&qh, 1..=1, ()).map_err(missing("windows"))?;
+    let outputs = globals.contents().with_list(|list| {
+        list.iter()
+            .filter(|global| global.interface == WlOutput::interface().name)
+            .map(|global| {
+                let version = global.version.min(4);
+                (globals.registry().bind(global.name, version, &qh, ()), 1)
+            })
+            .collect()
+    });
+
+    let surface = compositor.create_surface(&qh, ());
+    let xdg_surface = shell.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    toplevel.set_title("Settings".into());
+    toplevel.set_app_id("tap-settings".into());
+    toplevel.set_min_size(320, 240);
+    surface.commit();
+
+    let files = Files::new(base);
+    let changes = watch(&files)
+        .inspect_err(|err| eprintln!("tap-settings: cannot follow changes of the files: {err}"))
+        .ok();
+    let (sender, news) = mpsc::channel();
+    let teller = Teller {
+        sender,
+        connection: connection.clone(),
+        qh: qh.clone(),
+    };
+    let for_pictures = teller.clone();
+    let for_folders = teller.clone();
+    thread::spawn(move || for_folders.tell(News::Folders(pictures::folders())));
+
+    let mut state = State {
+        qh: qh.clone(),
+        compositor,
+        shm,
+        seat,
+        surface,
+        touch: None,
+        pointer: None,
+        keyboard: None,
+        shapes: globals.bind(&qh, 1..=1, ()).ok(),
+        shape: None,
+        pointer_at: (0.0, 0.0),
+        keys: Keys::default(),
+        outputs,
+        shown_on: Vec::new(),
+        files,
+        about: About {
+            has_matugen: theme::is_installed("matugen"),
+            ..About::default()
+        },
+        colors: Config::default(),
+        view: View::new(page),
+        texts: Texts::new(Library::system()),
+        pictures: Pictures::start(move || for_pictures.tell(News::Picture)),
+        canvas: None,
+        buffers: Vec::new(),
+        news,
+        teller,
+        is_coloring: false,
+        color_again: false,
+        wanted: (0, 0),
+        size: None,
+        needs_update: true,
+        needs_draw: true,
+        frame_pending: false,
+        flip: None,
+        last_tick: Duration::ZERO,
+        busy: None,
+        started: Instant::now(),
+        done: false,
+    };
+    state.load_colors();
+    while !state.done {
+        queue.dispatch_pending(&mut state)?;
+        if changes.as_ref().is_some_and(has_changed) {
+            state.files.reload();
+            state.load_colors();
+            state.needs_update = true;
+        }
+        state.hear();
+        let now = state.started.elapsed();
+        while let Some(key) = state.keys.again(now) {
+            let act = state.view.key(&key);
+            state.act(act);
+        }
+        state.draw()?;
+        state.wait(&mut queue, changes.as_ref())?;
+    }
+    toplevel.destroy();
+    xdg_surface.destroy();
+    state.surface.destroy();
+    // The connection may be gone already, which is fine.
+    let _ = connection.flush();
+    Ok(())
+}
+
+/// Whether something was sent or received. `false` means that this has to wait, which is no
+/// reason to give up.
+fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+impl State {
+    /// Sleep until there is something to do.
+    fn wait(
+        &mut self,
+        queue: &mut EventQueue<Self>,
+        changes: Option<&OwnedFd>,
+    ) -> Result<(), Box<dyn Error>> {
+        let is_sent = is_done(queue.flush())?;
+        let Some(reading) = queue.prepare_read() else {
+            return Ok(());
+        };
+        let connection = reading.connection_fd();
+        let mut news = PollFlags::IN;
+        news.set(PollFlags::OUT, !is_sent);
+        let mut waiting = vec![PollFd::new(&connection, news)];
+        if let Some(changes) = changes {
+            waiting.push(PollFd::new(changes, PollFlags::IN));
+        }
+        let rest = self.busy.map(|busy| busy + REST);
+        let deadline = [self.keys.deadline(), rest].into_iter().flatten().min();
+        let now = self.started.elapsed();
+        let timeout = deadline.map(|deadline| {
+            let time = deadline.saturating_sub(now);
+            Timespec {
+                tv_sec: time.as_secs() as i64,
+                tv_nsec: i64::from(time.subsec_nanos()),
+            }
+        });
+        match poll(&mut waiting, timeout.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(err) => return Err(err.into()),
+        }
+        let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
+        drop(waiting);
+        if is_there {
+            // Part of a message may be all that is there. The rest comes later.
+            is_done(reading.read().map(drop))?;
+        }
+        if rest.is_some_and(|rest| self.started.elapsed() >= rest) {
+            self.busy = None;
+            self.canvas = None;
+            self.texts.rest();
+            tap_shell::give_back_memory();
+        }
+        Ok(())
+    }
+
+    /// Use the colors of tap-shell, which can come from the wallpaper.
+    fn load_colors(&mut self) {
+        let path = self.files.dir(Which::Shell).join("config.toml");
+        // tap-shell itself tells what is wrong with them.
+        self.colors = Config::load(Some(&path)).0;
+        self.about.is_light = is_light(&self.colors.colors);
+    }
+
+    fn hear(&mut self) {
+        while let Ok(news) = self.news.try_recv() {
+            match news {
+                News::Picture => self.needs_draw = true,
+                News::Folders(folders) => {
+                    self.about.folders = folders;
+                    self.needs_update = true;
+                }
+                News::Colors(result) => {
+                    self.is_coloring = false;
+                    if let Err(problem) = result {
+                        self.view.problem = Some(problem);
+                    }
+                    if std::mem::take(&mut self.color_again) {
+                        self.color(self.about.is_light);
+                    }
+                    self.files.reload();
+                    self.load_colors();
+                    self.needs_update = true;
+                }
+            }
+        }
+    }
+
+    /// Have the colors made from the wallpaper.
+    fn color(&mut self, light: bool) {
+        if self.is_coloring {
+            self.color_again = true;
+            return;
+        }
+        let Some(picture) = pages::wallpaper(&self.files) else {
+            self.view.problem = Some("Choose a wallpaper first.".into());
+            return;
+        };
+        self.is_coloring = true;
+        let (teller, base) = (self.teller.clone(), self.files.base.clone());
+        thread::spawn(move || {
+            let result = theme::make(&picture, light, &base);
+            teller.tell(News::Colors(result));
+        });
+    }
+
+    fn act(&mut self, act: Option<Act>) {
+        self.needs_update = true;
+        let Some(act) = act else { return };
+        // This moves to where it is going to be.
+        if let Act::Set(_, _, Some(Val::Bool(_))) | Act::Colors(_) = act {
+            self.flip = self.find_flip(&act).map(|at| (at, self.started.elapsed()));
+        }
+        if let Err(problem) = self.try_to(act) {
+            eprintln!("tap-settings: {problem}");
+            self.view.problem = Some(problem);
+            self.flip = None;
+        }
+    }
+
+    /// The row with the switch that this is about.
+    fn find_flip(&self, act: &Act) -> Option<usize> {
+        let is_it = |cell: &view::Cell| match &cell.item {
+            Item::Row {
+                control: Control::Switch(_),
+                target,
+                ..
+            } => match (target, act) {
+                (pages::Target::Setting(setting), Act::Set(which, key, _)) => {
+                    (setting.which, setting.key) == (*which, *key)
+                }
+                (pages::Target::Colors, Act::Colors(_)) => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        self.view.cells.iter().position(is_it)
+    }
+
+    fn try_to(&mut self, act: Act) -> Result<(), String> {
+        let files = &mut self.files;
+        match act {
+            Act::Set(which, key, value) => files.set(which, key, value.as_ref()),
+            Act::Terminal(command, before_apps) => {
+                files.set(Which::Tapwm, "terminal", Some(&Val::Text(command)))?;
+                let before = Val::Text(before_apps.into());
+                files.set(Which::Shell, "terminal", Some(&before))
+            }
+            Act::Gesture(slot, doing) => files.set_gesture(&slot, &doing),
+            Act::AddStartup(command) => files.add_to_list(Which::Tapwm, "startup", &command),
+            Act::RemoveStartup(index, command) => files.remove_startup(index, &command),
+            Act::Wallpaper(path) => {
+                let text = path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned());
+                let text = Val::Text(text.unwrap_or_default());
+                files.set(Which::Tapwm, "wallpaper", Some(&text))?;
+                // tapwm shows it now, so nothing else has to.
+                files.remove_from_list(Which::Tapwm, "startup", pages::is_wallpaper)?;
+                if path.is_some() && self.about.has_matugen && pages::colors_follow(&self.files) {
+                    self.color(self.about.is_light);
+                }
+                Ok(())
+            }
+            Act::Colors(true) => {
+                self.color(self.about.is_light);
+                Ok(())
+            }
+            Act::Colors(false) => {
+                theme::put_away(files)?;
+                self.load_colors();
+                Ok(())
+            }
+            Act::Light(light) => {
+                self.about.is_light = light;
+                self.color(light);
+                thread::spawn(move || theme::tell_apps(light));
+                Ok(())
+            }
+            Act::Reset(page) => reset(files, page),
+        }
+    }
+
+    /// Pixels per logical pixel. Until the screen is known, assume the sharpest one.
+    fn scale(&self) -> u32 {
+        let is_on = |output| self.shown_on.is_empty() || self.shown_on.contains(output);
+        let shown = self.outputs.iter().filter(|(output, _)| is_on(output));
+        shown.map(|(_, scale)| *scale).max().unwrap_or(1)
+    }
+
+    /// Draw if something changed and the compositor is ready for it.
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some(size) = self.size else { return Ok(()) };
+        if self.frame_pending || !(self.needs_draw || self.needs_update) {
+            return Ok(());
+        }
+        let scale = self.scale();
+        let pixels = (size.0 * scale, size.1 * scale);
+        // Buffers of an old size are no use once they are free.
+        self.buffers.retain(|buffer| {
+            let keep = buffer.busy || buffer.size == pixels;
+            if !keep {
+                buffer.buffer.destroy();
+            }
+            keep
+        });
+        let is_free = |buffer: &Buffer| !buffer.busy && buffer.size == pixels;
+        let index = match self.buffers.iter().position(is_free) {
+            Some(index) => index,
+            None if self.buffers.iter().filter(|b| b.size == pixels).count() < BUFFERS => {
+                let buffer = self.new_buffer(pixels)?;
+                self.buffers.push(buffer);
+                self.buffers.len() - 1
+            }
+            // Try again when the compositor returns one.
+            None => return Ok(()),
+        };
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|canvas| canvas.size() != pixels)
+        {
+            self.canvas = Canvas::new(size, scale);
+        }
+
+        let now = self.started.elapsed();
+        let moves = self.view.tick(now - self.last_tick);
+        self.last_tick = now;
+        if std::mem::take(&mut self.needs_update) {
+            let texts = &mut self.texts;
+            let mut measure = |text: &str, style| texts.width(text, style);
+            let size = (f64::from(size.0), f64::from(size.1));
+            self.view
+                .update(size, &self.files, &self.about, &mut measure);
+        }
+        self.want_pictures(scale);
+        self.flip = self.flip.filter(|(_, since)| now - *since < FLIP);
+        let flip = self.flip.map(|(at, since)| {
+            let part = (now - since).as_secs_f64() / FLIP.as_secs_f64();
+            // It slows down at the end.
+            (at, 1.0 - (1.0 - part).powi(3))
+        });
+        let scene = Scene {
+            view: &self.view,
+            colors: self.colors.colors,
+            pictures: &self.pictures,
+            flip,
+        };
+        let canvas = self.canvas.as_mut().ok_or("the window is too large")?;
+        canvas.draw(&mut self.texts, &scene);
+        let buffer = &mut self.buffers[index];
+        buffer.file.write_all_at(canvas.pixels(), 0)?;
+        buffer.busy = true;
+        self.surface.set_buffer_scale(scale as i32);
+        self.surface.attach(Some(&buffer.buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        let region = self.compositor.create_region(&self.qh, ());
+        region.add(0, 0, size.0 as i32, size.1 as i32);
+        self.surface.set_opaque_region(Some(&region));
+        region.destroy();
+        self.surface.frame(&self.qh, ());
+        self.surface.commit();
+        self.frame_pending = true;
+        self.needs_draw = moves || flip.is_some();
+        self.busy = Some(now);
+        Ok(())
+    }
+
+    /// Ask for the pictures that show, and for some below them.
+    fn want_pictures(&mut self, scale: u32) {
+        let height = self.size.map_or(0.0, |(_, height)| f64::from(height));
+        let (top, bottom) = (self.view.scroll.at, self.view.scroll.at + 1.5 * height);
+        let mut size = (0, 0);
+        let mut wanted = Vec::new();
+        for cell in &self.view.cells {
+            if let Item::Picture {
+                path: Some(path), ..
+            } = &cell.item
+            {
+                let place = cell.place;
+                let pixels = |length: f64| (length * f64::from(scale)).ceil() as u32;
+                size = (pixels(place.w), pixels(place.h));
+                if place.y + place.h > top - height / 2.0 && place.y < bottom {
+                    wanted.push(path.clone());
+                }
+            }
+        }
+        if size != (0, 0) {
+            self.pictures.want(&wanted, size);
+        }
+    }
+
+    fn new_buffer(&self, (width, height): (u32, u32)) -> Result<Buffer, Box<dyn Error>> {
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        let file = File::from(memfd_create("tap-settings", MemfdFlags::CLOEXEC)?);
+        file.set_len(bytes)?;
+        let size = i32::try_from(bytes)?;
+        let pool = self.shm.create_pool(file.as_fd(), size, &self.qh, ());
+        let (w, h) = (width as i32, height as i32);
+        let format = wl_shm::Format::Xrgb8888;
+        let buffer = pool.create_buffer(0, w, h, w * 4, format, &self.qh, ());
+        pool.destroy();
+        Ok(Buffer {
+            file,
+            buffer,
+            size: (width, height),
+            busy: false,
+        })
+    }
+
+    fn down(&mut self, id: i32, at: (f64, f64)) {
+        self.view.down(id, at, self.started.elapsed());
+        self.needs_draw = true;
+    }
+
+    fn motion(&mut self, id: i32, at: (f64, f64)) {
+        self.view.motion(id, at, self.started.elapsed());
+        self.needs_draw = true;
+    }
+
+    fn up(&mut self, id: i32) {
+        let act = self.view.up(id, self.started.elapsed(), &self.files);
+        self.act(act);
+    }
+}
+
+fn reset(files: &mut Files, page: Page) -> Result<(), String> {
+    for setting in view::settings_of(page) {
+        let default = match setting.kind {
+            Kind::Choice(choices) if choices[0].1 == Fixed::Unset => None,
+            _ => files.default(setting.which, setting.key),
+        };
+        files.set(setting.which, setting.key, default.as_ref())?;
+    }
+    if page == Page::Gestures {
+        files.reset_gestures()?;
+    }
+    Ok(())
+}
+
+impl Dispatch<XdgWmBase, ()> for State {
+    fn event(
+        _: &mut Self,
+        shell: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            shell.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            let or = |wanted: u32, usual: u32| if wanted == 0 { usual } else { wanted };
+            let size = state.size.unwrap_or(USUAL_SIZE);
+            let size = (or(state.wanted.0, size.0), or(state.wanted.1, size.1));
+            if state.size != Some(size) {
+                state.size = Some(size);
+                state.needs_update = true;
+            }
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.wanted = (width.max(0) as u32, height.max(0) as u32);
+            }
+            xdg_toplevel::Event::Close => state.done = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_touch::Event::Down { id, x, y, .. } => state.down(id, (x, y)),
+            wl_touch::Event::Motion { id, x, y, .. } => state.motion(id, (x, y)),
+            wl_touch::Event::Up { id, .. } => state.up(id),
+            wl_touch::Event::Cancel => {
+                state.view.cancel();
+                state.needs_draw = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        /// From linux/input-event-codes.h.
+        const LEFT_BUTTON: u32 = 0x110;
+        match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_at = (surface_x, surface_y);
+                if let Some(shape) = &state.shape {
+                    shape.set_shape(serial, Shape::Default);
+                }
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_at = (surface_x, surface_y);
+                // Only a button that is held makes a difference.
+                if state.view.is_held(MOUSE) {
+                    state.motion(MOUSE, state.pointer_at);
+                }
+            }
+            wl_pointer::Event::Button {
+                button: LEFT_BUTTON,
+                state: button,
+                ..
+            } => match button {
+                WEnum::Value(wl_pointer::ButtonState::Pressed) => {
+                    state.down(MOUSE, state.pointer_at);
+                }
+                _ => state.up(MOUSE),
+            },
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value,
+                ..
+            } => {
+                state.view.wheel(state.pointer_at, value);
+                state.needs_draw = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => state.keys.set_keymap(fd, size),
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => {
+                if let Some(key) = state.keys.press(key, state.started.elapsed()) {
+                    let act = state.view.key(&key);
+                    state.act(act);
+                }
+            }
+            wl_keyboard::Event::Key { key, .. } => state.keys.release(key),
+            wl_keyboard::Event::Leave { .. } => state.keys.release_all(),
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => state
+                .keys
+                .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.keys.set_repeat(rate, delay),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(has),
+        } = event
+        else {
+            return;
+        };
+        if !has.contains(wl_seat::Capability::Touch) {
+            if let Some(touch) = state.touch.take() {
+                touch.release();
+                state.view.cancel();
+            }
+        } else if state.touch.is_none() {
+            state.touch = Some(state.seat.get_touch(qh, ()));
+        }
+        if !has.contains(wl_seat::Capability::Pointer) {
+            if let Some(shape) = state.shape.take() {
+                shape.destroy();
+            }
+            if let Some(pointer) = state.pointer.take() {
+                pointer.release();
+                state.view.cancel();
+            }
+        } else if state.pointer.is_none() {
+            let pointer = state.seat.get_pointer(qh, ());
+            let shapes = state.shapes.as_ref();
+            state.shape = shapes.map(|shapes| shapes.get_pointer(&pointer, qh, ()));
+            state.pointer = Some(pointer);
+        }
+        if !has.contains(wl_seat::Capability::Keyboard) {
+            if let Some(keyboard) = state.keyboard.take() {
+                keyboard.release();
+                state.keys.release_all();
+            }
+        } else if state.keyboard.is_none() {
+            state.keyboard = Some(state.seat.get_keyboard(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<WlSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { output } => state.shown_on.push(output),
+            wl_surface::Event::Leave { output } => state.shown_on.retain(|on| *on != output),
+            _ => return,
+        }
+        state.needs_draw = true;
+    }
+}
+
+impl Dispatch<WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            for (known, scale) in &mut state.outputs {
+                if known == output {
+                    *scale = factor.max(1) as u32;
+                    state.needs_draw = true;
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<WlBuffer, ()> for State {
+    fn event(
+        state: &mut Self,
+        buffer: &WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            for known in &mut state.buffers {
+                if known.buffer == *buffer {
+                    known.busy = false;
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<WlCallback, Wake> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        _: &Wake,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The main loop looks for news whenever it is awake.
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frame_pending = false;
+        }
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            if interface == WlOutput::interface().name {
+                let output = registry.bind(name, version.min(4), qh, ());
+                state.outputs.push((output, 1));
+            }
+        }
+    }
+}
+
+delegate_noop!(State: WlCompositor);
+delegate_noop!(State: WlRegion);
+delegate_noop!(State: WlShmPool);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: WpCursorShapeManagerV1);
+delegate_noop!(State: WpCursorShapeDeviceV1);

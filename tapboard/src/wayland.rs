@@ -89,9 +89,14 @@ struct State {
 
     board: Board<Touch>,
     canvas: Canvas,
+    layer: ZwlrLayerSurfaceV1,
+    connection: Connection,
+    theme: Theme,
     dark: Colors,
     light: Colors,
     is_light: bool,
+    /// What the desktop says, once it was asked.
+    desktop_is_light: Option<bool>,
     buffers: Vec<Buffer>,
     /// Logical size. Not known until the compositor says so.
     size: Option<(u32, u32)>,
@@ -101,8 +106,8 @@ struct State {
     done: bool,
 }
 
-/// Show the keyboard until it is hidden or the compositor goes away. New colors in the
-/// files of `watch` apply at once.
+/// Show the keyboard until it is hidden or the compositor goes away. A new height, theme or
+/// color in the files of `watch` applies at once.
 pub fn run(
     connection: &Connection,
     config: Config,
@@ -182,9 +187,13 @@ pub fn run(
         shown_on: None,
         board: Board::new(config.letters, config.symbols),
         canvas: Canvas::new(colors.clone()),
+        layer: layer.clone(),
+        connection: connection.clone(),
+        theme: config.theme,
         dark: config.colors,
         light: config.light_colors,
         is_light: light,
+        desktop_is_light: (config.theme == Theme::Auto).then_some(light),
         buffers: Vec::new(),
         size: None,
         needs_draw: true,
@@ -237,12 +246,18 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
     first.recv_timeout(THEME_WAIT).unwrap_or(false)
 }
 
-/// The dark and light colors from the settings, after a change.
-struct NewColors(Colors, Colors);
+/// The settings after a change. The layouts in them wait for the next start.
+struct NewSettings {
+    /// Only if this is what changed, as the command line can have another one.
+    height: Option<u32>,
+    theme: Theme,
+    colors: [Colors; 2],
+}
 
-/// Have changes to the colors in the settings arrive as events.
+/// Have changes to the settings arrive as events.
 fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<State>) {
     let (connection, qh) = (connection.clone(), qh.clone());
+    let mut height = watch.height();
     thread::spawn(move || loop {
         thread::sleep(FILE_INTERVAL);
         let Some((config, problems)) = watch.poll() else {
@@ -251,8 +266,13 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
         for problem in problems {
             eprintln!("tapboard: {problem}");
         }
-        let colors = NewColors(config.colors, config.light_colors);
-        connection.display().sync(&qh, colors);
+        let before = std::mem::replace(&mut height, config.height);
+        let settings = NewSettings {
+            height: (height != before).then_some(height),
+            theme: config.theme,
+            colors: [config.colors, config.light_colors],
+        };
+        connection.display().sync(&qh, settings);
         if connection.flush().is_err() {
             break;
         }
@@ -260,6 +280,24 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
 }
 
 impl State {
+    fn set_theme(&mut self, theme: Theme, qh: &QueueHandle<Self>) {
+        self.theme = theme;
+        self.is_light = match theme {
+            Theme::Auto => {
+                let ask = || follow_desktop(&self.connection, qh);
+                *self.desktop_is_light.get_or_insert_with(ask)
+            }
+            theme => theme == Theme::Light,
+        };
+    }
+
+    fn set_height(&mut self, height: u32) {
+        // The compositor answers with the new size.
+        self.layer.set_size(0, height);
+        self.layer.set_exclusive_zone(height as i32);
+        self.surface.commit();
+    }
+
     fn use_colors(&mut self) {
         let colors = if self.is_light {
             &self.light
@@ -601,21 +639,28 @@ impl Dispatch<WlCallback, Light> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        state.is_light = *light;
-        state.use_colors();
+        state.desktop_is_light = Some(*light);
+        if state.theme == Theme::Auto {
+            state.is_light = *light;
+            state.use_colors();
+        }
     }
 }
 
-impl Dispatch<WlCallback, NewColors> for State {
+impl Dispatch<WlCallback, NewSettings> for State {
     fn event(
         state: &mut Self,
         _: &WlCallback,
         _: wl_callback::Event,
-        NewColors(dark, light): &NewColors,
+        settings: &NewSettings,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
-        (state.dark, state.light) = (dark.clone(), light.clone());
+        [state.dark, state.light] = settings.colors.clone();
+        state.set_theme(settings.theme, qh);
+        if let Some(height) = settings.height {
+            state.set_height(height);
+        }
         state.use_colors();
     }
 }

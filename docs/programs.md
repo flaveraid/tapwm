@@ -10,7 +10,7 @@ These are examples. Others that use the same protocols should work too.
 
 | For | Program |
 |---|---|
-| Wallpaper | `swaybg`. Without one, the background is dark gray |
+| Wallpaper | `swaybg`, which tapwm starts itself if you [choose a picture](settings-app.md#wallpaper). Without one, the background is dark gray |
 | Notifications | `mako` |
 | Lock screen | `swaylock`, or `tap-lock` for touch, see [Lock screen](lock-screen.md) |
 | Turning off the screen when idle | `swayidle` with `wlopm` |
@@ -23,8 +23,8 @@ For example, put this in the [settings file](settings.md) for a wallpaper, notif
 a screen that goes off after five minutes:
 
 ```toml
+wallpaper = "~/tapwm/assets/wallpaper.jpg"
 startup = [
-    "swaybg -m fill -i ~/tapwm/assets/wallpaper.jpg",
     "mako",
     "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
 ]

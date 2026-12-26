@@ -1,6 +1,9 @@
 # Settings
 
-Settings are in `~/.config/tapwm/config.toml`:
+The easiest way is [the settings app](settings-app.md). This page is about the files that it changes, which
+have some settings more.
+
+Those of tapwm are in `~/.config/tapwm/config.toml`:
 
 - gestures, and regions of the screen with gestures of their own
 - whether the screen turns along with the tablet
@@ -12,6 +15,7 @@ Settings are in `~/.config/tapwm/config.toml`:
 - the icons and names below windows in [the overview](controls.md#the-overview)
 - [animations](animations.md)
 - the [colors](colors.md) of the line between windows and the like
+- the [wallpaper](settings-app.md#wallpaper)
 - the terminal, launcher, lock screen and on-screen keyboard, and programs to start along with tapwm
 - commands to run when the keyboard is attached or detached
 
@@ -31,5 +35,5 @@ tapwm picks up changes when you save the file, except for `scale`, `startup`,
 `tapwm --check-config` explains what is wrong with them.
 
 If the file cannot be read at all, for example because a setting is in it twice or its name is
-misspelled, tapwm ignores the whole file. Then nothing in `startup` starts, and the screen stays
+misspelled, tapwm ignores the whole file. Then nothing in `startup` starts, there is no wallpaper, and the screen stays
 empty. tapwm shows a message about any mistake at the top of the screen, until you fix or tap it.

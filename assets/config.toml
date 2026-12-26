@@ -34,9 +34,13 @@ auto-rotate = true
 # launcher = "dms ipc call launcher toggle"
 # lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
 
-# Programs to start along with tapwm, such as a wallpaper or a panel.
-# startup = ["swaybg -m fill -i ~/Pictures/beach.jpg"]
+# Programs to start along with tapwm, such as a panel.
+# startup = ["tap-shell"]
 startup = []
+
+# A picture to show behind the windows, such as "~/Pictures/beach.jpg". This needs swaybg. Leave it
+# empty if a desktop shell or a program in the startup list shows one.
+wallpaper = ""
 
 # The program for apps that only know X11. tapwm starts it when the first one opens. With
 # "" they do not run.

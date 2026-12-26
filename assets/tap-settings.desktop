@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=tapwm Settings
+Comment=Settings of tapwm, its shell and its keyboard
+Keywords=settings;preferences;wallpaper;gestures;keyboard;touchpad;screen;
+Exec=tap-settings
+Icon=tap-settings
+Type=Application
+Categories=Settings;
+StartupNotify=false

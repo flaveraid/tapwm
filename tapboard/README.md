@@ -52,7 +52,8 @@ keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 Four colors are enough: `key`, `text`, `active` and `active-text`. The others are made from them, in
 the same way as in tap-shell, unless you set them.
 
-New colors in the settings file show at once. Other changes wait until the next start.
+A new height, theme or colors show at once. New layouts wait until the next start. With tapwm, the
+[settings app](../docs/settings-app.md) can change the height and the theme.
 
 ### Colors from the wallpaper
 

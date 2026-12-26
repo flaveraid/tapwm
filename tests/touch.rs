@@ -6501,3 +6501,118 @@ fn each_monitor_has_its_own_bar() {
     backend::headless::disconnect(&mut rig.app, monitor);
     rig.settle();
 }
+
+// ---- The settings app ----
+
+/// Everything that the settings app can write has to be fine for the program that reads it.
+#[test]
+fn the_settings_app_only_writes_what_the_programs_accept() {
+    use tap_settings::{
+        files::{Files, Val, Which},
+        gestures::{self, Doing},
+        pages::{Kind, SETTINGS},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Files::new(dir.path());
+    let check = |files: &Files, what: &str| {
+        let text = |which| {
+            let path = files.dir(which).join("config.toml");
+            std::fs::read_to_string(path).unwrap_or_default()
+        };
+        let mut problems = Config::parse(&text(Which::Tapwm)).1;
+        problems.extend(tap_shell::config::Config::parse(&text(Which::Shell), "").1);
+        problems.extend(tapboard::config::Config::parse(&text(Which::Keyboard)).1);
+        assert_eq!(problems, Vec::<String>::new(), "{what}");
+    };
+    for setting in SETTINGS {
+        let values: Vec<Option<Val>> = match setting.kind {
+            Kind::Switch => [true, false].map(|on| Some(Val::Bool(on))).into(),
+            Kind::Slider { from, to, step, .. } => [from, from + step, to]
+                .map(|value| Some(Val::Number(value)))
+                .into(),
+            Kind::Choice(choices) => choices.iter().map(|(_, value)| value.val()).collect(),
+            Kind::Program(programs) => programs
+                .iter()
+                .map(|program| Some(Val::Text(program.command.into())))
+                .collect(),
+        };
+        for value in values {
+            files
+                .set(setting.which, setting.key, value.as_ref())
+                .unwrap();
+            check(&files, &format!("{}: {value:?}", setting.key));
+        }
+    }
+    for (_, slot) in gestures::groups(&[]).iter().flat_map(|group| &group.slots) {
+        for (action, _) in slot.actions() {
+            files
+                .set_gesture(slot, &Doing::Action(action.to_string()))
+                .unwrap();
+            check(&files, &format!("{slot:?}: {action}"));
+        }
+    }
+    files.add_to_list(Which::Tapwm, "startup", "mako").unwrap();
+    let picture = Val::Text("/a.jpg".into());
+    files
+        .set(Which::Tapwm, "wallpaper", Some(&picture))
+        .unwrap();
+    check(&files, "the rest");
+}
+
+#[test]
+fn a_finger_changes_a_setting_in_the_settings_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_path_buf();
+    let mut rig = Rig::new(1);
+    let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
+    std::thread::spawn(move || {
+        let connection = Connection::from_socket(stream).unwrap();
+        // It ends with an error when the test does.
+        let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Bar));
+    });
+    // The first row is below the header and a heading, in a window that has no list beside it.
+    let (x, y) = (f64::from(WIDTH) / 2.0, 72.0 + 48.0 + 30.0);
+    rig.until("the window", |rig| rig.color_at(5, 5) == 0x252125);
+    rig.settle();
+    rig.down(0, x, y);
+    rig.up(0);
+    let path = dir.path().join("tap-shell/config.toml");
+    rig.until("the change", |_| path.exists());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, "start-anywhere = false\n");
+
+    // Something else changes it back, and the next tap knows about it.
+    std::fs::write(&path, "start-anywhere = true # mine\n").unwrap();
+    rig.settle();
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the second change", |_| {
+        std::fs::read_to_string(&path).unwrap() == "start-anywhere = false # mine\n"
+    });
+}
+
+#[test]
+fn a_wallpaper_that_is_not_there_is_reported() {
+    let rig = Rig::new(1);
+    let (config, problems) = Config::parse("wallpaper = '/nowhere/a.jpg'");
+    assert_eq!(problems, Vec::<String>::new());
+    let problem = rig.app.wallpaper_problem(&config).unwrap();
+    assert!(problem.contains("/nowhere/a.jpg"), "{problem}");
+    assert_eq!(rig.app.wallpaper_problem(&Config::default()), None);
+}
+
+#[test]
+fn tapboard_takes_a_new_height_while_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.toml");
+    let mut rig = Rig::new(1);
+    let watch = tapboard::config::Watch::new(&settings);
+    start_tapboard_watching(&mut rig, Some(watch));
+    let whole = rig.app.output_size().h;
+    std::fs::write(&settings, "height = 150\ntheme = 'light'").unwrap();
+    rig.until("the new height", |rig| rig.app.usable.size.h == whole - 150);
+    let colors = tapboard::config::Config::default().light_colors;
+    let [blue, green, red, _] = colors.background();
+    let light = u32::from_be_bytes([0, red, green, blue]);
+    rig.until("the light colors", |rig| rig.color_at(300, 398) == light);
+}

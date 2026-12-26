@@ -1,9 +1,10 @@
 # Fedora package
 
-There are three packages: `tapwm`, `tapboard`, the on-screen keyboard, and `tap-shell`. The last one
-is a [gesture bar](tap-shell.md) and its [lock screen](lock-screen.md#tap-lock), and is not installed
-unless you ask for it. tapboard does not need tapwm. tap-shell is there from version 0.4.0 on, and
-its lock screen from the version after that.
+There are four packages: `tapwm`, `tapboard`, the on-screen keyboard, `tap-settings`, the
+[settings app](settings-app.md), and `tap-shell`. The last one is a [gesture bar](tap-shell.md) and its
+[lock screen](lock-screen.md#tap-lock), and is not installed unless you ask for it. tapboard does not
+need tapwm. tap-shell is there from version 0.4.0 on, its lock screen and tap-settings from the version
+after that.
 
 They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
 where anyone can offer packages, not from Fedora itself. So far they are only built for Fedora 45
@@ -16,7 +17,7 @@ sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
 sudo dnf install tapwm
 ```
 
-dnf also installs tapboard and the programs in the default settings, such as `foot`, `fuzzel` and
+dnf also installs tapboard, tap-settings and the programs in the default settings, such as `foot`, `fuzzel` and
 `swaylock`. Add `--setopt=install_weak_deps=False` if you use others, but keep `swaylock`, see
 [Lock screen](lock-screen.md), and add `tapboard` if you want it.
 
@@ -48,7 +49,8 @@ This packs the last commit, without changes that you have not committed. It take
 `cargo build --release`, because it also runs the tests. Then:
 
 ```sh
-sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm
+sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm \
+    /tmp/tapwm/*/tap-settings-[0-9]*.rpm
 ```
 
 Add `/tmp/tapwm/*/tap-shell-[0-9]*.rpm` for the gesture bar.

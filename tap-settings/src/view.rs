@@ -1,0 +1,1261 @@
+//! Where everything goes, and what fingers, the mouse and keys do there.
+//!
+//! This is plain arithmetic, so it can be tested on its own. All lengths are in logical pixels.
+
+use std::{path::PathBuf, time::Duration};
+
+use tap_shell::{finder::Key, map::Rect};
+
+use crate::{
+    files::{Files, Val, Which},
+    gestures::{Doing, Slot},
+    pages::{self, About, Control, Item, Kind, Page, Setting, Target},
+    theme::is_installed,
+};
+
+/// Size and weight of text.
+pub type Style = (u32, u32);
+pub const TITLE: Style = (16, 500);
+pub const NOTE: Style = (13, 500);
+pub const HEADING: Style = (14, 600);
+pub const LABEL: Style = (14, 600);
+
+/// A window narrower than this shows the list of pages or one of them, but not both.
+const BOTH: f64 = 760.0;
+const LIST: f64 = 290.0;
+const LIST_ROW: f64 = 54.0;
+/// What stays at the top.
+pub const HEADER: f64 = 72.0;
+/// A page is no wider than this.
+const WIDEST: f64 = 760.0;
+const SIDE: f64 = 20.0;
+/// Between rows that belong together.
+const GAP: f64 = 3.0;
+/// Inside of a row, at its sides and above and below.
+pub const PAD: (f64, f64) = (20.0, 14.0);
+const ROW: f64 = 64.0;
+pub const TITLE_LINE: f64 = 22.0;
+pub const NOTE_LINE: f64 = 18.0;
+const SWITCH: (f64, f64) = (52.0, 32.0);
+const CHOICE: f64 = 44.0;
+const SLIDER: f64 = 44.0;
+const BUTTON: f64 = 44.0;
+/// A picture is about this wide.
+const PICTURE: f64 = 200.0;
+const PICTURE_GAP: f64 = 10.0;
+
+const SHEET: f64 = 520.0;
+pub const SHEET_TITLE: f64 = 68.0;
+const SHEET_ROW: f64 = 54.0;
+pub const SHEET_END: f64 = 72.0;
+const FIELD: f64 = 54.0;
+
+/// Before a finger does something else than a tap.
+const SLOP: f64 = 10.0;
+/// The speed at the end is measured over this many milliseconds.
+const TRAIL: f64 = 80.0;
+/// The part of its speed that a page loses in a second.
+const FRICTION: f64 = 3.0;
+const SLOW: f64 = 12.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Scroll {
+    pub at: f64,
+    speed: f64,
+    /// How far it can go.
+    most: f64,
+}
+
+impl Scroll {
+    fn set_most(&mut self, most: f64) {
+        self.most = most.max(0.0);
+        self.go(self.at);
+    }
+
+    fn go(&mut self, to: f64) {
+        self.at = to.clamp(0.0, self.most);
+        if self.at != to {
+            self.speed = 0.0;
+        }
+    }
+
+    fn tick(&mut self, passed: f64) {
+        self.go(self.at + self.speed * passed);
+        self.speed *= (-FRICTION * passed).exp();
+        if self.speed.abs() < SLOW {
+            self.speed = 0.0;
+        }
+    }
+}
+
+/// An item of the page and its place, as if the page was not scrolled.
+#[derive(Debug, Clone)]
+pub struct Cell {
+    pub item: Item,
+    pub place: Rect,
+    /// Where its switch or the like is.
+    pub control: Rect,
+    /// The note in lines, or those of a text.
+    pub lines: Vec<String>,
+    /// Whether it begins and ends a group of rows.
+    pub ends: (bool, bool),
+}
+
+/// What is chosen in a sheet.
+#[derive(Debug, Clone)]
+pub enum Pick {
+    Set(&'static Setting, String),
+    Gesture(Slot, Doing),
+    Reset(Page),
+    /// Write something instead.
+    Write(Purpose),
+}
+
+/// What a text is for.
+#[derive(Debug, Clone)]
+pub enum Purpose {
+    Program(&'static Setting),
+    Gesture(Slot),
+    Startup,
+}
+
+#[derive(Debug, Clone)]
+pub enum Body {
+    List {
+        options: Vec<(String, Pick)>,
+        chosen: Option<usize>,
+    },
+    Field {
+        text: Vec<char>,
+        cursor: usize,
+        purpose: Purpose,
+    },
+}
+
+/// Something to choose or write, over the page.
+#[derive(Debug, Clone)]
+pub struct Sheet {
+    pub title: String,
+    pub body: Body,
+    pub scroll: Scroll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SheetPlaces {
+    pub card: Rect,
+    /// The part between the title and the buttons.
+    pub list: Rect,
+    pub field: Rect,
+    pub cancel: Rect,
+    pub save: Rect,
+}
+
+/// Something to touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Thing {
+    Page(usize),
+    Back,
+    /// A whole item.
+    Item(usize),
+    /// One of the choices in it.
+    Choice(usize, usize),
+    Slider(usize),
+    Option(usize),
+    Field,
+    Cancel,
+    Save,
+    Outside,
+}
+
+/// Something that has to be done outside of here.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    Set(Which, &'static str, Option<Val>),
+    /// A program, with what comes before the apps that need a terminal.
+    Terminal(String, &'static str),
+    Gesture(Slot, Doing),
+    AddStartup(String),
+    RemoveStartup(usize, String),
+    Wallpaper(Option<PathBuf>),
+    Colors(bool),
+    Light(bool),
+    Reset(Page),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pane {
+    List,
+    Page,
+    Sheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grab {
+    Tap,
+    /// From where it was.
+    Scroll(Pane, f64),
+    Slide(usize),
+    /// It moved in a way that means nothing.
+    Nothing,
+}
+
+#[derive(Debug, Clone)]
+struct Finger {
+    id: i32,
+    start: (f64, f64),
+    thing: Option<Thing>,
+    grab: Grab,
+    /// Recent places from top to bottom, with their times.
+    trail: Vec<(f64, f64)>,
+}
+
+pub struct View {
+    size: (f64, f64),
+    pub page: Page,
+    /// In a narrow window, the page shows and not the list.
+    is_open: bool,
+    pub cells: Vec<Cell>,
+    pub list: Scroll,
+    pub scroll: Scroll,
+    pub sheet: Option<Sheet>,
+    /// What went wrong last.
+    pub problem: Option<String>,
+    finger: Option<Finger>,
+    /// A slider that is held, and its value.
+    slide: Option<(usize, f64)>,
+}
+
+fn moved(place: Rect, down: f64) -> Rect {
+    Rect {
+        y: place.y + down,
+        ..place
+    }
+}
+
+/// Break a text into lines.
+fn wrap(text: &str, room: f64, measure: &mut dyn FnMut(&str) -> f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(line) = lines.last_mut() {
+            let longer = format!("{line} {word}");
+            if measure(&longer) <= room {
+                *line = longer;
+                continue;
+            }
+        }
+        lines.push(word.into());
+    }
+    lines
+}
+
+/// How wide a text is.
+pub type Measure<'a> = &'a mut dyn FnMut(&str, Style) -> f64;
+
+impl View {
+    pub fn new(page: Option<Page>) -> Self {
+        Self {
+            size: (0.0, 0.0),
+            page: page.unwrap_or(Page::Wallpaper),
+            is_open: page.is_some(),
+            cells: Vec::new(),
+            list: Scroll::default(),
+            scroll: Scroll::default(),
+            sheet: None,
+            problem: None,
+            finger: None,
+            slide: None,
+        }
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.size.0 < BOTH
+    }
+
+    pub fn shows_list(&self) -> bool {
+        !self.is_narrow() || !self.is_open
+    }
+
+    pub fn shows_page(&self) -> bool {
+        !self.is_narrow() || self.is_open
+    }
+
+    /// Where the list of pages is.
+    pub fn list_place(&self) -> Rect {
+        let w = if self.is_narrow() { self.size.0 } else { LIST };
+        Rect {
+            w,
+            h: self.size.1,
+            ..Rect::default()
+        }
+    }
+
+    /// Where the page is, with its header.
+    pub fn page_place(&self) -> Rect {
+        let x = if self.is_narrow() { 0.0 } else { LIST };
+        Rect {
+            x,
+            w: self.size.0 - x,
+            h: self.size.1,
+            ..Rect::default()
+        }
+    }
+
+    pub fn list_row(&self, index: usize) -> Rect {
+        let list = self.list_place();
+        Rect {
+            x: 12.0,
+            y: HEADER + index as f64 * LIST_ROW - self.list.at,
+            w: list.w - 24.0,
+            h: LIST_ROW - 4.0,
+        }
+    }
+
+    pub fn back(&self) -> Option<Rect> {
+        (self.is_narrow() && self.is_open).then_some(Rect {
+            x: 4.0,
+            y: 0.0,
+            w: 60.0,
+            h: HEADER,
+        })
+    }
+
+    /// The items that show, and how far they are from their places.
+    pub fn shown(&self) -> impl Iterator<Item = (usize, &Cell, Rect)> {
+        let down = HEADER - self.scroll.at;
+        let bottom = self.size.1;
+        let cells = self.cells.iter().enumerate();
+        cells
+            .map(move |(index, cell)| (index, cell, moved(cell.place, down)))
+            .filter(move |(_, _, place)| place.y < bottom && place.y + place.h > 0.0)
+    }
+
+    pub fn control(&self, index: usize) -> Rect {
+        moved(self.cells[index].control, HEADER - self.scroll.at)
+    }
+
+    /// The value that a slider shows.
+    pub fn slider_value(&self, index: usize) -> Option<f64> {
+        self.slide
+            .filter(|(held, _)| *held == index)
+            .map(|(_, value)| value)
+    }
+
+    /// How to write that.
+    pub fn slider_text(&self, index: usize, value: f64) -> String {
+        match &self.cells[index].item {
+            Item::Row {
+                target:
+                    Target::Setting(Setting {
+                        kind: Kind::Slider { unit, .. },
+                        ..
+                    }),
+                ..
+            } => unit.write(value),
+            _ => String::new(),
+        }
+    }
+
+    /// What is pressed.
+    pub fn lit(&self) -> Option<Thing> {
+        let finger = self.finger.as_ref()?;
+        finger.thing.filter(|_| finger.grab == Grab::Tap)
+    }
+
+    /// Work out the page again, after a change of the files or the size.
+    pub fn update(&mut self, size: (f64, f64), files: &Files, about: &About, measure: Measure) {
+        self.size = size;
+        let items = pages::items(self.page, files, about);
+        let room = self.page_place();
+        let width = (room.w - 2.0 * SIDE).min(WIDEST);
+        let x = room.x + (room.w - width) / 2.0;
+        let (cells, height) = lay_out(items, (x, width), measure);
+        self.cells = cells;
+        self.slide = self.slide.filter(|(index, _)| *index < self.cells.len());
+        self.scroll.set_most(height + HEADER + SIDE - size.1);
+        let rows = Page::ALL.len() as f64 * LIST_ROW;
+        self.list.set_most(rows + HEADER + 12.0 - size.1);
+        let places = self.sheet_places();
+        if let Some(sheet) = &mut self.sheet {
+            let rows = match &sheet.body {
+                Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
+                Body::Field { .. } => 0.0,
+            };
+            sheet.scroll.set_most(rows - places.list.h);
+        }
+    }
+
+    pub fn sheet_places(&self) -> SheetPlaces {
+        let Some(sheet) = &self.sheet else {
+            return SheetPlaces::default();
+        };
+        let w = SHEET.min(self.size.0 - 2.0 * 16.0);
+        let most = self.size.1 - 2.0 * 16.0 - SHEET_TITLE - SHEET_END;
+        let inside = match &sheet.body {
+            Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
+            Body::Field { .. } => FIELD + NOTE_LINE + 12.0,
+        };
+        let inside = inside.min(most.max(SHEET_ROW));
+        let h = SHEET_TITLE + inside + SHEET_END;
+        let card = Rect {
+            x: (self.size.0 - w) / 2.0,
+            y: ((self.size.1 - h) / 2.0).max(0.0),
+            w,
+            h,
+        };
+        let list = Rect {
+            x: card.x + 12.0,
+            y: card.y + SHEET_TITLE,
+            w: card.w - 24.0,
+            h: inside,
+        };
+        let button = |right: f64| Rect {
+            x: right - 110.0,
+            y: card.y + card.h - SHEET_END + (SHEET_END - BUTTON) / 2.0,
+            w: 110.0,
+            h: BUTTON,
+        };
+        let right = card.right() - 16.0;
+        let (cancel, save, field) = match &sheet.body {
+            Body::List { .. } => (button(right), Rect::default(), Rect::default()),
+            Body::Field { .. } => {
+                let field = Rect {
+                    x: card.x + 20.0,
+                    w: card.w - 40.0,
+                    h: FIELD,
+                    ..list
+                };
+                (button(right - 118.0), button(right), field)
+            }
+        };
+        SheetPlaces {
+            card,
+            list,
+            field,
+            cancel,
+            save,
+        }
+    }
+
+    pub fn option_place(&self, index: usize) -> Rect {
+        let list = self.sheet_places().list;
+        let at = self.sheet.as_ref().map_or(0.0, |sheet| sheet.scroll.at);
+        Rect {
+            y: list.y + index as f64 * SHEET_ROW - at,
+            h: SHEET_ROW - 4.0,
+            ..list
+        }
+    }
+
+    fn thing_at(&self, at: (f64, f64)) -> Option<Thing> {
+        if let Some(sheet) = &self.sheet {
+            let places = self.sheet_places();
+            if places.cancel.contains(at) {
+                return Some(Thing::Cancel);
+            }
+            if places.save.contains(at) {
+                return Some(Thing::Save);
+            }
+            if places.field.contains(at) {
+                return Some(Thing::Field);
+            }
+            if let (Body::List { options, .. }, true) = (&sheet.body, places.list.contains(at)) {
+                let mut all = 0..options.len();
+                let found = all.find(|index| self.option_place(*index).contains(at));
+                return found.map(Thing::Option);
+            }
+            return (!places.card.contains(at)).then_some(Thing::Outside);
+        }
+        if self.back().is_some_and(|back| back.contains(at)) {
+            return Some(Thing::Back);
+        }
+        if at.1 < HEADER {
+            return None;
+        }
+        if self.shows_list() && self.list_place().contains(at) {
+            let mut all = 0..Page::ALL.len();
+            let found = all.find(|index| self.list_row(*index).contains(at));
+            return found.map(Thing::Page);
+        }
+        let (index, cell, _) = self
+            .shown()
+            .filter(|_| self.shows_page())
+            .find(|(_, _, place)| place.contains(at))?;
+        let control = self.control(index);
+        match &cell.item {
+            Item::Picture { .. } => Some(Thing::Item(index)),
+            Item::Row { control: kind, .. } => match kind {
+                Control::Choice { labels, .. } => {
+                    let part = (at.0 - control.x) / control.w * labels.len() as f64;
+                    let is_on = control.contains(at);
+                    is_on.then(|| Thing::Choice(index, (part as usize).min(labels.len() - 1)))
+                }
+                Control::Slider { .. } => {
+                    // A little beside it is fine.
+                    let wide = Rect {
+                        x: control.x - 10.0,
+                        w: control.w + 20.0,
+                        ..control
+                    };
+                    wide.contains(at).then_some(Thing::Slider(index))
+                }
+                Control::Remove => control.contains(at).then_some(Thing::Item(index)),
+                _ => Some(Thing::Item(index)),
+            },
+            _ => None,
+        }
+    }
+
+    fn pane_at(&self, at: (f64, f64)) -> Pane {
+        if self.sheet.is_some() {
+            Pane::Sheet
+        } else if self.shows_list() && self.list_place().contains(at) {
+            Pane::List
+        } else {
+            Pane::Page
+        }
+    }
+
+    fn pane(&mut self, pane: Pane) -> Option<&mut Scroll> {
+        match pane {
+            Pane::List => Some(&mut self.list),
+            Pane::Page => Some(&mut self.scroll),
+            Pane::Sheet => self.sheet.as_mut().map(|sheet| &mut sheet.scroll),
+        }
+    }
+
+    pub fn down(&mut self, id: i32, at: (f64, f64), now: Duration) {
+        if self.finger.is_some() {
+            return;
+        }
+        let mut thing = self.thing_at(at);
+        let pane = self.pane_at(at);
+        if let Some(scroll) = self.pane(pane) {
+            // This only stops it.
+            if std::mem::take(&mut scroll.speed) != 0.0 {
+                thing = None;
+            }
+        }
+        self.finger = Some(Finger {
+            id,
+            start: at,
+            thing,
+            grab: Grab::Tap,
+            trail: vec![(millis(now), at.1)],
+        });
+    }
+
+    pub fn is_held(&self, id: i32) -> bool {
+        self.finger.as_ref().is_some_and(|finger| finger.id == id)
+    }
+
+    pub fn motion(&mut self, id: i32, at: (f64, f64), now: Duration) {
+        let Some(mut finger) = self.finger.take_if(|finger| finger.id == id) else {
+            return;
+        };
+        let (dx, dy) = (at.0 - finger.start.0, at.1 - finger.start.1);
+        let now = millis(now);
+        finger.trail.push((now, at.1));
+        finger.trail.retain(|(time, _)| now - time <= TRAIL);
+        if finger.grab == Grab::Tap && dx.hypot(dy) > SLOP {
+            let pane = self.pane_at(finger.start);
+            finger.grab = match finger.thing {
+                Some(Thing::Slider(index)) if dx.abs() > dy.abs() => Grab::Slide(index),
+                _ if dy.abs() > dx.abs() => {
+                    let from = self.pane(pane).map_or(0.0, |scroll| scroll.at);
+                    // It starts where the finger is now, and does not jump there.
+                    Grab::Scroll(pane, from + dy)
+                }
+                _ => Grab::Nothing,
+            };
+        }
+        match finger.grab {
+            Grab::Scroll(pane, from) => {
+                if let Some(scroll) = self.pane(pane) {
+                    scroll.go(from - dy);
+                }
+            }
+            Grab::Slide(index) => self.slide_to(index, at.0),
+            _ => {}
+        }
+        self.finger = Some(finger);
+    }
+
+    fn slide_to(&mut self, index: usize, x: f64) {
+        let Some(cell) = self.cells.get(index) else {
+            return;
+        };
+        if let Item::Row {
+            control: Control::Slider { from, to, step, .. },
+            ..
+        } = cell.item
+        {
+            let part = ((x - cell.control.x) / cell.control.w).clamp(0.0, 1.0);
+            let steps = (part * (to - from) / step).round();
+            // Without this, there would be numbers like 0.30000000000000004.
+            let value = ((from + steps * step) * 100.0).round() / 100.0;
+            // Nor is there a need for a minus in front of nothing.
+            self.slide = Some((index, value + 0.0));
+        }
+    }
+
+    pub fn up(&mut self, id: i32, now: Duration, files: &Files) -> Option<Act> {
+        let finger = self.finger.take_if(|finger| finger.id == id)?;
+        match finger.grab {
+            Grab::Tap => {
+                if let Some(Thing::Slider(index)) = finger.thing {
+                    self.slide_to(index, finger.start.0);
+                    return self.let_go();
+                }
+                self.tap(finger.thing?, files)
+            }
+            Grab::Slide(_) => self.let_go(),
+            Grab::Scroll(pane, _) => {
+                let now = millis(now);
+                let trail: Vec<_> = finger.trail.iter().filter(|p| now - p.0 <= TRAIL).collect();
+                if let (Some(first), Some(last)) = (trail.first(), trail.last()) {
+                    let passed = (last.0 - first.0) / 1000.0;
+                    if let Some(scroll) = self.pane(pane).filter(|_| passed > 0.0) {
+                        scroll.speed = -(last.1 - first.1) / passed;
+                    }
+                }
+                None
+            }
+            Grab::Nothing => None,
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.finger = None;
+        self.slide = None;
+    }
+
+    /// Set what the slider shows.
+    fn let_go(&mut self) -> Option<Act> {
+        let (index, value) = self.slide.take()?;
+        let cell = self.cells.get_mut(index)?;
+        let Item::Row {
+            control: Control::Slider { value: shown, .. },
+            target: Target::Setting(setting),
+            ..
+        } = &mut cell.item
+        else {
+            return None;
+        };
+        *shown = value;
+        Some(Act::Set(
+            setting.which,
+            setting.key,
+            Some(Val::Number(value)),
+        ))
+    }
+
+    pub fn wheel(&mut self, at: (f64, f64), by: f64) {
+        let pane = self.pane_at(at);
+        if let Some(scroll) = self.pane(pane) {
+            scroll.speed = 0.0;
+            scroll.go(scroll.at + by);
+        }
+    }
+
+    /// Move along with what was set in motion. Returns whether anything still moves.
+    pub fn tick(&mut self, passed: Duration) -> bool {
+        let passed = passed.as_secs_f64().min(0.04);
+        let sheet = self.sheet.as_mut().map(|sheet| &mut sheet.scroll);
+        let mut any = false;
+        for scroll in [&mut self.list, &mut self.scroll].into_iter().chain(sheet) {
+            if scroll.speed != 0.0 {
+                scroll.tick(passed);
+                any = true;
+            }
+        }
+        any
+    }
+
+    pub fn go_to(&mut self, page: Page) {
+        self.page = page;
+        self.is_open = true;
+        self.scroll = Scroll::default();
+        self.sheet = None;
+        self.problem = None;
+    }
+
+    fn tap(&mut self, thing: Thing, files: &Files) -> Option<Act> {
+        self.problem = None;
+        match thing {
+            Thing::Page(index) => self.go_to(Page::ALL[index]),
+            Thing::Back => self.is_open = false,
+            Thing::Outside | Thing::Cancel => self.sheet = None,
+            Thing::Save => return self.save(),
+            Thing::Option(index) => return self.pick(index),
+            Thing::Item(index) => return self.touch_item(index, files),
+            Thing::Choice(index, choice) => {
+                let Item::Row { target, .. } = &self.cells.get(index)?.item else {
+                    return None;
+                };
+                return match target {
+                    Target::Style => Some(Act::Light(choice == 1)),
+                    Target::Setting(setting) => {
+                        let Kind::Choice(choices) = setting.kind else {
+                            return None;
+                        };
+                        let value = choices[choice].1.val();
+                        Some(Act::Set(setting.which, setting.key, value))
+                    }
+                    _ => None,
+                };
+            }
+            Thing::Slider(_) | Thing::Field => {}
+        }
+        None
+    }
+
+    fn touch_item(&mut self, index: usize, files: &Files) -> Option<Act> {
+        let (title, target, control) = match &self.cells.get(index)?.item {
+            Item::Picture { path, .. } => return Some(Act::Wallpaper(path.clone())),
+            Item::Row {
+                title,
+                target,
+                control,
+                ..
+            } => (title.clone(), target.clone(), control),
+            _ => return None,
+        };
+        if let Control::Switch(on) = control {
+            return Some(match target {
+                Target::Setting(setting) => {
+                    Act::Set(setting.which, setting.key, Some(Val::Bool(!on)))
+                }
+                _ => Act::Colors(!on),
+            });
+        }
+        match target {
+            Target::Setting(setting) => self.choose_program(setting, files),
+            Target::Gesture(slot) => self.choose_action(slot, files),
+            Target::Startup(at) => return Some(Act::RemoveStartup(at, title)),
+            Target::AddStartup => self.write(Purpose::Startup, ""),
+            Target::Reset(page) => {
+                self.open_list(
+                    format!("Set everything in \"{}\" back?", page.title()),
+                    vec![("Go back to the defaults".into(), Pick::Reset(page))],
+                    None,
+                );
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn open_list(&mut self, title: String, options: Vec<(String, Pick)>, chosen: Option<usize>) {
+        self.sheet = Some(Sheet {
+            title,
+            body: Body::List { options, chosen },
+            scroll: Scroll::default(),
+        });
+        // The chosen one has to be in sight.
+        let list = self.sheet_places().list;
+        let rows = match &self.sheet {
+            Some(Sheet {
+                body: Body::List { options, .. },
+                ..
+            }) => options.len() as f64 * SHEET_ROW,
+            _ => 0.0,
+        };
+        if let Some(sheet) = &mut self.sheet {
+            sheet.scroll.set_most(rows - list.h);
+            let row = chosen.unwrap_or_default() as f64 * SHEET_ROW;
+            sheet.scroll.go(row - (list.h - SHEET_ROW) / 2.0);
+        }
+    }
+
+    fn choose_program(&mut self, setting: &'static Setting, files: &Files) {
+        let Kind::Program(programs) = setting.kind else {
+            return;
+        };
+        let now = setting.text(files);
+        let there = programs
+            .iter()
+            // `bar` is not a program, but part of tap-shell.
+            .filter(|p| p.command == now || p.command == "bar" || is_installed(p.command));
+        let mut options: Vec<(String, Pick)> = there
+            .map(|p| (p.title.into(), Pick::Set(setting, p.command.into())))
+            .collect();
+        let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Set(_, c) if *c == now);
+        let mut chosen = options.iter().position(is_now);
+        if chosen.is_none() && !now.is_empty() {
+            chosen = Some(options.len());
+            options.push((now.clone(), Pick::Set(setting, now)));
+        }
+        let other = Pick::Write(Purpose::Program(setting));
+        options.push(("Another command…".into(), other));
+        self.open_list(setting.title.into(), options, chosen);
+    }
+
+    fn choose_action(&mut self, slot: Slot, files: &Files) {
+        let used = files.gestures();
+        let now = used.into_iter().find(|(known, _)| *known == slot);
+        let now = now.map_or(Doing::nothing(), |(_, doing)| doing);
+        let mut options: Vec<(String, Pick)> = slot
+            .actions()
+            .map(|(name, label)| {
+                let doing = Doing::Action((*name).into());
+                (label.to_string(), Pick::Gesture(slot.clone(), doing))
+            })
+            .collect();
+        let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Gesture(_, d) if *d == now);
+        let mut chosen = options.iter().position(is_now);
+        if chosen.is_none() {
+            chosen = Some(options.len());
+            options.push((now.label(), Pick::Gesture(slot.clone(), now)));
+        }
+        let title = slot.whole_label();
+        let other = Pick::Write(Purpose::Gesture(slot));
+        options.push(("Run a command…".into(), other));
+        self.open_list(title, options, chosen);
+    }
+
+    fn write(&mut self, purpose: Purpose, text: &str) {
+        let title = match &purpose {
+            Purpose::Program(setting) => setting.title.into(),
+            Purpose::Gesture(slot) => slot.whole_label(),
+            Purpose::Startup => "Start along with tapwm".into(),
+        };
+        let text: Vec<char> = text.chars().collect();
+        self.sheet = Some(Sheet {
+            title,
+            body: Body::Field {
+                cursor: text.len(),
+                text,
+                purpose,
+            },
+            scroll: Scroll::default(),
+        });
+    }
+
+    fn pick(&mut self, index: usize) -> Option<Act> {
+        let sheet = self.sheet.take()?;
+        let Body::List { options, chosen } = sheet.body else {
+            return None;
+        };
+        let now = chosen.and_then(|chosen| options.get(chosen)).cloned();
+        let (_, pick) = options.into_iter().nth(index)?;
+        Some(match pick {
+            Pick::Reset(page) => Act::Reset(page),
+            Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
+            Pick::Set(setting, command) => set_program(setting, command),
+            Pick::Write(purpose) => {
+                // Changing the old one is often quicker than starting over.
+                let old = match now {
+                    Some((_, Pick::Set(_, command))) if command != "bar" => command,
+                    Some((_, Pick::Gesture(_, Doing::Run(command)))) => command,
+                    _ => String::new(),
+                };
+                self.write(purpose, &old);
+                return None;
+            }
+        })
+    }
+
+    fn save(&mut self) -> Option<Act> {
+        let Body::Field { text, purpose, .. } = self.sheet.take()?.body else {
+            return None;
+        };
+        let text: String = text.into_iter().collect();
+        let text = text.trim().to_string();
+        match purpose {
+            Purpose::Program(setting) => Some(set_program(setting, text)),
+            _ if text.is_empty() => None,
+            Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
+            Purpose::Startup => Some(Act::AddStartup(text)),
+        }
+    }
+
+    /// Returns `None` if this means nothing here.
+    pub fn key(&mut self, key: &Key) -> Option<Act> {
+        if let Some(sheet) = &mut self.sheet {
+            match (&mut sheet.body, key) {
+                (_, Key::Escape) => self.sheet = None,
+                (Body::Field { .. }, Key::Enter) => return self.save(),
+                (Body::Field { text, cursor, .. }, key) => edit(text, cursor, key),
+                (Body::List { .. }, Key::Up) => sheet.scroll.go(sheet.scroll.at - SHEET_ROW),
+                (Body::List { .. }, Key::Down) => sheet.scroll.go(sheet.scroll.at + SHEET_ROW),
+                _ => {}
+            }
+            return None;
+        }
+        let here = Page::ALL.iter().position(|page| *page == self.page);
+        match key {
+            Key::Escape if self.is_narrow() => self.is_open = false,
+            Key::Up => self.scroll.go(self.scroll.at - ROW),
+            Key::Down => self.scroll.go(self.scroll.at + ROW),
+            // From page to page.
+            Key::Right => {
+                let next = here.unwrap_or_default() + 1;
+                self.go_to(Page::ALL[next % Page::ALL.len()]);
+            }
+            Key::Left => {
+                let before = here.unwrap_or_default() + Page::ALL.len() - 1;
+                self.go_to(Page::ALL[before % Page::ALL.len()]);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn set_program(setting: &'static Setting, command: String) -> Act {
+    let Kind::Program(programs) = setting.kind else {
+        unreachable!("only these have a command");
+    };
+    let known = programs.iter().find(|p| p.command == command);
+    match known.filter(|p| !p.before_apps.is_empty()) {
+        Some(known) => Act::Terminal(command, known.before_apps),
+        None => Act::Set(setting.which, setting.key, Some(Val::Text(command))),
+    }
+}
+
+fn edit(text: &mut Vec<char>, cursor: &mut usize, key: &Key) {
+    match key {
+        Key::Text(new) => {
+            let new: Vec<char> = new.chars().filter(|c| !c.is_control()).collect();
+            let count = new.len();
+            text.splice(*cursor..*cursor, new);
+            *cursor += count;
+        }
+        Key::Back if *cursor > 0 => {
+            *cursor -= 1;
+            text.remove(*cursor);
+        }
+        Key::BackWord => {
+            let before = &text[..*cursor];
+            let end = before.iter().rposition(|c| *c != ' ').unwrap_or(0);
+            let start = before[..end].iter().rposition(|c| *c == ' ');
+            let start = start.map_or(0, |at| at + 1);
+            text.drain(start..*cursor);
+            *cursor = start;
+        }
+        Key::Left => *cursor = cursor.saturating_sub(1),
+        Key::Right => *cursor = (*cursor + 1).min(text.len()),
+        Key::Up => *cursor = 0,
+        Key::Down => *cursor = text.len(),
+        _ => {}
+    }
+}
+
+fn millis(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
+/// The settings that are on a page.
+pub fn settings_of(page: Page) -> impl Iterator<Item = &'static Setting> {
+    let settings = pages::SETTINGS.iter();
+    settings.filter(move |setting| setting.page == page)
+}
+
+/// Returns the height as well.
+fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<Cell>, f64) {
+    let is_row = |item: Option<&Item>| matches!(item, Some(Item::Row { .. }));
+    let columns = (width / PICTURE).round().max(2.0);
+    let picture = (width - (columns - 1.0) * PICTURE_GAP) / columns;
+    let mut column = 0.0;
+    let mut y = 0.0;
+    let mut cells: Vec<Cell> = Vec::with_capacity(items.len());
+    let nexts: Vec<bool> = (1..=items.len()).map(|at| is_row(items.get(at))).collect();
+    let mut was_row = false;
+    for (item, is_next) in items.into_iter().zip(nexts) {
+        if column > 0.0 && !matches!(item, Item::Picture { .. }) {
+            column = 0.0;
+            y += picture * 0.625 + PICTURE_GAP;
+        }
+        let mut place = Rect {
+            x,
+            y,
+            w: width,
+            h: 0.0,
+        };
+        let mut control = Rect::default();
+        let mut lines = Vec::new();
+        let ends = (!was_row, !is_next);
+        was_row = false;
+        match &item {
+            Item::Heading(title) => {
+                place.h = if title.is_empty() { 20.0 } else { 48.0 };
+                y += place.h;
+            }
+            Item::Text(text) => {
+                let mut wide = |text: &str| measure(text, NOTE);
+                lines = wrap(text, width - 8.0, &mut wide);
+                place.h = lines.len() as f64 * NOTE_LINE + 12.0;
+                y += place.h;
+            }
+            Item::Picture { .. } => {
+                place.x += column * (picture + PICTURE_GAP);
+                (place.w, place.h) = (picture, picture * 0.625);
+                column += 1.0;
+                if column == columns {
+                    column = 0.0;
+                    y += place.h + PICTURE_GAP;
+                }
+            }
+            Item::Row {
+                note,
+                control: kind,
+                ..
+            } => {
+                was_row = true;
+                let inside = width - 2.0 * PAD.0;
+                let (size, below) = match kind {
+                    Control::Switch(_) => (SWITCH, false),
+                    Control::Remove => ((BUTTON, BUTTON), false),
+                    Control::Button => ((0.0, 0.0), false),
+                    Control::Slider { .. } => ((inside, SLIDER), true),
+                    // It has no more than half of the row, and may be cut.
+                    Control::Open(_) => ((inside * 0.55, TITLE_LINE), false),
+                    Control::Choice { labels, .. } => {
+                        let widest = labels.iter().map(|label| measure(label, LABEL));
+                        let widest = widest.fold(0.0, f64::max) + 28.0;
+                        let whole = widest * labels.len() as f64;
+                        if whole <= inside * 0.62 {
+                            ((whole, CHOICE), false)
+                        } else {
+                            ((inside, CHOICE), true)
+                        }
+                    }
+                };
+                let taken = if below || size.0 == 0.0 {
+                    0.0
+                } else {
+                    size.0 + 16.0
+                };
+                let mut wide = |text: &str| measure(text, NOTE);
+                lines = wrap(note, inside - taken, &mut wide);
+                let text = TITLE_LINE + lines.len() as f64 * NOTE_LINE;
+                let mut h = (text + 2.0 * PAD.1).max(ROW);
+                control = Rect {
+                    x: x + width - PAD.0 - size.0,
+                    y: y + (h - size.1) / 2.0,
+                    w: size.0,
+                    h: size.1,
+                };
+                if below {
+                    let between = if matches!(kind, Control::Slider { .. }) {
+                        4.0
+                    } else {
+                        10.0
+                    };
+                    control.y = y + PAD.1 + text + between;
+                    h = PAD.1 + text + between + size.1 + PAD.1;
+                }
+                place.h = h;
+                y += h + GAP;
+            }
+        }
+        cells.push(Cell {
+            item,
+            place,
+            control,
+            lines,
+            ends,
+        });
+    }
+    if column > 0.0 {
+        y += picture * 0.625;
+    }
+    (cells, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const WIDE: (f64, f64) = (1368.0, 912.0);
+
+    fn files() -> Files {
+        Files::new(Path::new("/nowhere"))
+    }
+
+    fn view(page: Page, size: (f64, f64)) -> View {
+        let mut view = View::new(Some(page));
+        update(&mut view, size);
+        view
+    }
+
+    fn update(view: &mut View, size: (f64, f64)) {
+        let mut measure =
+            |text: &str, (size, _): Style| text.chars().count() as f64 * f64::from(size) * 0.55;
+        view.update(size, &files(), &About::default(), &mut measure);
+    }
+
+    fn middle(place: Rect) -> (f64, f64) {
+        (place.x + place.w / 2.0, place.y + place.h / 2.0)
+    }
+
+    fn row(view: &View, wanted: &str) -> usize {
+        let is_it = |cell: &Cell| matches!(&cell.item, Item::Row { title, .. } if title == wanted);
+        view.cells.iter().position(is_it).expect(wanted)
+    }
+
+    fn ms(time: u64) -> Duration {
+        Duration::from_millis(time)
+    }
+
+    fn tap(view: &mut View, at: (f64, f64)) -> Option<Act> {
+        view.down(0, at, ms(0));
+        view.up(0, ms(50), &files())
+    }
+
+    /// Whether something reaches out of the page or into the next one.
+    #[test]
+    fn everything_fits_in_any_window() {
+        for size in [
+            WIDE,
+            (912.0, 1368.0),
+            (683.0, 912.0),
+            (360.0, 640.0),
+            (1368.0, 300.0),
+        ] {
+            for page in Page::ALL {
+                let view = view(page, size);
+                let room = view.page_place();
+                let mut bottom = 0.0;
+                for cell in &view.cells {
+                    let what = format!("{page:?} at {size:?}: {cell:?}");
+                    let place = cell.place;
+                    assert!(place.x >= room.x && place.right() <= room.right(), "{what}");
+                    assert!(place.w > 0.0 && place.h > 0.0, "{what}");
+                    assert!(place.y >= bottom, "{what}");
+                    bottom = place.y + place.h;
+                    let control = cell.control;
+                    if control.w > 0.0 {
+                        assert!(control.x >= place.x && control.right() <= place.right());
+                        assert!(control.y >= place.y, "{what}");
+                        assert!(control.y + control.h <= bottom, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_switches_and_chooses() {
+        let mut view = view(Page::Bar, WIDE);
+        let place = view.control(row(&view, "Start anywhere"));
+        let off = Some(Val::Bool(false));
+        assert_eq!(
+            tap(&mut view, middle(place)),
+            Some(Act::Set(Which::Shell, "start-anywhere", off))
+        );
+        let place = view.control(row(&view, "Time"));
+        let last = (place.right() - 5.0, middle(place).1);
+        let hours = Some(Val::Text("24".into()));
+        assert_eq!(
+            tap(&mut view, last),
+            Some(Act::Set(Which::Shell, "hours", hours))
+        );
+    }
+
+    #[test]
+    fn sliders_follow_sideways_and_pages_scroll_over_them() {
+        let mut view = view(Page::Touchpad, (1368.0, 400.0));
+        let index = row(&view, "Speed of the pointer");
+        let down = view.control(index).y - 200.0;
+        view.wheel((900.0, 200.0), down);
+        let place = view.control(index);
+        let (x, y) = middle(place);
+        view.down(3, (x, y), ms(0));
+        view.motion(3, (x + 30.0, y + 5.0), ms(10));
+        view.motion(3, (place.right() + 50.0, y + 90.0), ms(20));
+        assert_eq!(view.slider_value(index), Some(1.0));
+        view.motion(3, (x + place.w * 0.151, y), ms(30));
+        let act = view.up(3, ms(40), &files());
+        let value = Some(Val::Number(0.3));
+        assert_eq!(
+            act,
+            Some(Act::Set(Which::Tapwm, "touchpad.pointer-speed", value))
+        );
+
+        let before = view.scroll.at;
+        view.down(3, (x, y), ms(100));
+        view.motion(3, (x + 5.0, y + 30.0), ms(110));
+        view.motion(3, (x + 80.0, y + 60.0), ms(120));
+        assert_eq!(view.scroll.at, before - 30.0);
+        assert_eq!(view.up(3, ms(121), &files()), None);
+        assert!(view.tick(ms(16)) && view.scroll.at < before - 30.0);
+        // The next touch stops it, and does nothing else.
+        let place = view.control(index);
+        assert_eq!(tap(&mut view, middle(place)), None);
+        assert!(!view.tick(ms(16)));
+    }
+
+    #[test]
+    fn a_gesture_gets_an_action_or_a_command() {
+        let mut view = view(Page::Gestures, WIDE);
+        let slot = Slot::anywhere(3, "swipe", "left");
+        let index = row(&view, "Swipe left");
+        let at = middle(view.cells[index].place).down();
+        tap(&mut view, at);
+        let Some(Sheet {
+            body: Body::List { options, chosen },
+            ..
+        }) = &view.sheet
+        else {
+            panic!("no list");
+        };
+        assert_eq!(options[chosen.unwrap()].0, "Move along the strip");
+        let last = options.len() - 1;
+        update(&mut view, WIDE);
+        view.wheel((0.0, 0.0), 5000.0);
+        let at = middle(view.option_place(last));
+        assert_eq!(tap(&mut view, at), None);
+        for key in ["gram", " x"] {
+            view.key(&Key::Text(key.into()));
+        }
+        view.key(&Key::Back);
+        (0..4).for_each(|_| drop(view.key(&Key::Left)));
+        view.key(&Key::Back);
+        view.key(&Key::Text("ri".into()));
+        let act = view.key(&Key::Enter);
+        assert_eq!(act, Some(Act::Gesture(slot, Doing::Run("riram".into()))));
+        assert!(view.sheet.is_none());
+    }
+
+    #[test]
+    fn a_narrow_window_shows_one_thing_at_a_time() {
+        let mut view = View::new(None);
+        update(&mut view, (683.0, 912.0));
+        assert!(view.shows_list() && !view.shows_page());
+        let at = middle(view.list_row(3));
+        tap(&mut view, at);
+        update(&mut view, (683.0, 912.0));
+        assert_eq!(view.page, Page::Windows);
+        assert!(view.shows_page() && !view.shows_list());
+        let at = middle(view.back().unwrap());
+        tap(&mut view, at);
+        assert!(view.shows_list());
+        update(&mut view, WIDE);
+        assert!(view.shows_list() && view.shows_page());
+    }
+
+    #[test]
+    fn a_word_can_be_deleted() {
+        let mut text: Vec<char> = "one two  ".chars().collect();
+        let mut cursor = text.len();
+        edit(&mut text, &mut cursor, &Key::BackWord);
+        assert_eq!(text.iter().collect::<String>(), "one ");
+        edit(&mut text, &mut cursor, &Key::BackWord);
+        edit(&mut text, &mut cursor, &Key::BackWord);
+        assert!(text.is_empty() && cursor == 0);
+    }
+
+    trait Down {
+        fn down(self) -> Self;
+    }
+
+    impl Down for (f64, f64) {
+        /// From the page to the window.
+        fn down(self) -> Self {
+            (self.0, self.1 + HEADER)
+        }
+    }
+}

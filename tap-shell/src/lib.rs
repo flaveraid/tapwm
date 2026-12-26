@@ -26,5 +26,6 @@ pub mod tray;
 mod view;
 mod wayland;
 
+pub use memory::give_back as give_back_memory;
 pub use system::Sources;
 pub use wayland::run;
