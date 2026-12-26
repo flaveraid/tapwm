@@ -10,6 +10,9 @@ It needs three things that systemd would otherwise take care of:
 - `seatd` or `elogind`, to open them without being root.
 - `XDG_RUNTIME_DIR`. elogind sets it when you log in. With seatd, do that yourself.
 
+With elogind, the [power button](controls.md#the-power-button) works as it does with systemd. With
+only seatd, sleep and powering off are up to another program, such as acpid.
+
 ## Alpine
 
 ```sh

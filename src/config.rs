@@ -217,6 +217,17 @@ pub enum RightClick {
     TwoFingers,
 }
 
+/// What a short press of the power button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerButton {
+    Sleep,
+    Lock,
+    ScreenOff,
+    PowerOff,
+    Nothing,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Touchpad {
@@ -293,6 +304,7 @@ pub struct Config {
     pub lock_command: String,
     /// Lock before the tablet sleeps and when its cover closes.
     pub lock_on_sleep: bool,
+    pub power_button: PowerButton,
     /// Turn the screen along with the tablet.
     pub auto_rotate: bool,
     /// Programs to start along with tapwm.
@@ -339,6 +351,7 @@ struct File {
     launcher: Option<String>,
     lock_command: Option<String>,
     lock_on_sleep: Option<bool>,
+    power_button: Option<PowerButton>,
     auto_rotate: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
@@ -413,6 +426,7 @@ impl Default for Config {
             launcher: String::new(),
             lock_command: String::new(),
             lock_on_sleep: false,
+            power_button: PowerButton::Nothing,
             auto_rotate: false,
             startup: Vec::new(),
             wallpaper: String::new(),
@@ -486,6 +500,9 @@ impl Config {
         }
         if let Some(vertical) = file.vertical_split_in_portrait {
             self.vertical_split_in_portrait = vertical;
+        }
+        if let Some(action) = file.power_button {
+            self.power_button = action;
         }
         if let Some(show) = file.show_touches {
             self.show_touches = show;

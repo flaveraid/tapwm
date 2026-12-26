@@ -112,6 +112,7 @@ use smithay::{
 use crate::{
     input::Holder,
     limits::{may, Access, Feature, Limits},
+    power_button::Power,
     rotation::Rotation,
     sandbox::is_trusted,
     sleep::Sleep,
@@ -222,6 +223,7 @@ pub struct App {
     pub lock: Lock,
     pub idle: Idle,
     pub sleep: Sleep,
+    pub power: Power,
     pub x11: X11,
 
     pub compositor_state: CompositorState,
@@ -349,6 +351,7 @@ impl App {
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
             sleep: Sleep::default(),
+            power: Power::default(),
             layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, |client| {
                 may(client, Feature::Panels)
             }),

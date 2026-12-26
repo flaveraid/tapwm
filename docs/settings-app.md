@@ -28,7 +28,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Gestures | What each swipe, pinch and tap does |
 | Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview |
 | Animations | Their speed, and how each looks |
-| Display | Rotation, scale, external monitors, locking on sleep, showing touches |
+| Display | Rotation, scale, external monitors, locking on sleep, the power button, showing touches |
 | Touchpad | Tapping, scrolling and speeds |
 | On-screen keyboard | Height, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
