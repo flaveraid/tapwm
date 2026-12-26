@@ -7612,7 +7612,8 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
     use tap_settings::{
         files::{Files, Val, Which},
         gestures::{self, Doing},
-        pages::{Kind, SETTINGS},
+        pages::{Kind, FLOATING, SETTINGS},
+        regions::Area,
     };
     let dir = tempfile::tempdir().unwrap();
     let mut files = Files::new(dir.path());
@@ -7645,14 +7646,34 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
             check(&files, &format!("{}: {value:?}", setting.key));
         }
     }
-    for (_, slot) in gestures::groups(&[]).iter().flat_map(|group| &group.slots) {
+    files.add_region().unwrap();
+    let area = Area {
+        x: 33.3,
+        y: 0.0,
+        width: 66.7,
+        height: 5.0,
+    };
+    files.set_region("Region 1", area).unwrap();
+    files.rename_region("Region 1", "corner").unwrap();
+    let groups = gestures::groups(&[]);
+    let anywhere = groups.iter().flat_map(|group| &group.slots);
+    let slots = anywhere.map(|(_, slot)| slot.clone());
+    for slot in slots.chain(gestures::in_region("corner")) {
         for (action, _) in slot.actions() {
             files
-                .set_gesture(slot, &Doing::Action(action.to_string()))
+                .set_gesture(&slot, &Doing::Action(action.to_string()))
                 .unwrap();
             check(&files, &format!("{slot:?}: {action}"));
         }
     }
+    let floating = |files: &Files| {
+        let text = std::fs::read_to_string(files.dir(Which::Tapwm).join("config.toml"));
+        Config::parse(&text.unwrap()).0.floating_apps
+    };
+    files.add_to_list(Which::Tapwm, FLOATING, "maps").unwrap();
+    assert_eq!(floating(&files), ["maps"]);
+    files.remove_region("corner").unwrap();
+    check(&files, "no region");
     files.add_to_list(Which::Tapwm, "startup", "mako").unwrap();
     let picture = Val::Text("/a.jpg".into());
     files

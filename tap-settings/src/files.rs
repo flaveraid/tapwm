@@ -8,9 +8,14 @@ use std::{
 };
 
 use tapdraw::settings::replace;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{
+    Array, ArrayOfTables, Document, DocumentMut, Item, RawString, Table, TableLike, Value,
+};
 
-use crate::gestures::{Doing, Slot};
+use crate::{
+    gestures::{Doing, Slot},
+    regions::{self, Area, Region},
+};
 
 /// The program that a setting is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +64,10 @@ impl Val {
         }
     }
 
-    /// Some numbers have to be whole ones, and those are written without a point.
     fn write(&self) -> Value {
         match self {
             Self::Bool(value) => (*value).into(),
-            Self::Number(value) if value.fract() == 0.0 => (*value as i64).into(),
-            Self::Number(value) => (*value).into(),
+            Self::Number(value) => regions::write(*value),
             Self::Text(value) => value.as_str().into(),
         }
     }
@@ -291,7 +294,9 @@ impl Files {
                 .iter()
                 .last()
                 .map(|last| last.decor().prefix().cloned());
-            match last.flatten() {
+            // The first one of a line has nothing before it that could be copied.
+            let is_apart = |prefix: &RawString| prefix.as_str().is_some_and(|p| !p.is_empty());
+            match last.flatten().filter(is_apart) {
                 // Below the others if each has a line, but without their comments.
                 Some(prefix) => {
                     let prefix = prefix.as_str().unwrap_or(" ");
@@ -362,29 +367,26 @@ impl Files {
     }
 
     pub fn set_gesture(&mut self, slot: &Slot, doing: &Doing) -> Result<(), String> {
-        let now = |files: &Self| {
-            let all = files.gestures();
-            let found = all.into_iter().find(|(known, _)| known == slot);
-            found.map_or(Doing::nothing(), |(_, doing)| doing)
-        };
+        let is_it = |table: &dyn TableLike| Slot::read(table).is_some_and(|(it, _)| it == *slot);
+        let is_default = |(known, _): &(Slot, Doing)| known == slot;
+        if *doing == Doing::nothing() && !self.default_gestures().iter().any(is_default) {
+            // There is nothing to turn off, so it needs no line.
+            return self
+                .file_mut(Which::Tapwm)
+                .edit(|doc| remove_tables(doc, "gesture", is_it));
+        }
         self.file_mut(Which::Tapwm).load();
-        if now(self) == *doing {
+        if self
+            .gestures()
+            .iter()
+            .any(|(it, now)| it == slot && now == doing)
+        {
             return Ok(());
         }
         self.file_mut(Which::Tapwm).edit(|doc| {
-            let item = doc
-                .entry("gesture")
-                .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
-            if !item.is_array_of_tables() {
-                // They can be in one line as well.
-                let old = std::mem::take(item);
-                let tables = old.into_array_of_tables();
-                *item = Item::ArrayOfTables(tables.map_err(|_| "gesture is not a list")?);
-            }
-            let tables = item.as_array_of_tables_mut().expect("it is one now");
-            let is_it = |table: &Table| Slot::read(table).is_some_and(|(known, _)| known == *slot);
+            let tables = tables_mut(doc, "gesture")?;
             // The last one counts.
-            let found = tables.iter().enumerate().filter(|(_, table)| is_it(table));
+            let found = tables.iter().enumerate().filter(|(_, table)| is_it(*table));
             let index = found.map(|(index, _)| index).last();
             let table = match index {
                 Some(index) => tables.get_mut(index).expect("it was found there"),
@@ -403,6 +405,131 @@ impl Files {
             Ok(())
         })
     }
+
+    pub fn regions(&self) -> Vec<Region> {
+        let found = tables(self.file(Which::Tapwm).doc.get("region"));
+        found.into_iter().filter_map(Region::read).collect()
+    }
+
+    /// Add one with a name that is still free.
+    pub fn add_region(&mut self) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).load();
+        let used = self.regions();
+        let is_free = |name: &String| !used.iter().any(|region| region.name == *name);
+        let mut names = (1..).map(|number| format!("Region {number}"));
+        let region = Region {
+            name: names.find(is_free).expect("there is always another number"),
+            area: Area::CORNER,
+        };
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            tables_mut(doc, "region")?.push(region.table());
+            Ok(())
+        })
+    }
+
+    pub fn set_region(&mut self, name: &str, area: Area) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            let mut tables = tables_mut(doc, "region")?.iter_mut();
+            if let Some(table) = tables.find(|table| is_text(*table, "name", name)) {
+                for (name, number) in area.numbers() {
+                    put(table, name, regions::write(number));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Its gestures stay with it.
+    pub fn rename_region(&mut self, old: &str, new: &str) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).load();
+        if old == new {
+            return Ok(());
+        }
+        if self.regions().iter().any(|region| region.name == new) {
+            return Err(format!("There is already a region called {new}."));
+        }
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            for (key, name) in [("region", "name"), ("gesture", "region")] {
+                for table in tables_mut(doc, key)?.iter_mut() {
+                    if is_text(table, name, old) {
+                        put(table, name, new.into());
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Remove one with its gestures, which mean nothing without it.
+    pub fn remove_region(&mut self, name: &str) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            remove_tables(doc, "gesture", |table| is_text(table, "region", name))?;
+            remove_tables(doc, "region", |table| is_text(table, "name", name))
+        })
+    }
+}
+
+fn is_text(table: &dyn TableLike, key: &str, text: &str) -> bool {
+    table.get(key).and_then(Item::as_str) == Some(text)
+}
+
+/// A list of tables, which is added if it is missing.
+fn tables_mut<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOfTables, String> {
+    let item = doc
+        .entry(key)
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+    if !item.is_array_of_tables() {
+        // They can be in one line as well.
+        let tables = std::mem::take(item).into_array_of_tables();
+        *item = Item::ArrayOfTables(tables.map_err(|_| format!("{key} is not a list"))?);
+    }
+    Ok(item.as_array_of_tables_mut().expect("it is one now"))
+}
+
+/// Take tables out of a list. The comments above them stay, as those can be about more than that.
+fn remove_tables(
+    doc: &mut DocumentMut,
+    key: &str,
+    goes: impl Fn(&dyn TableLike) -> bool,
+) -> Result<(), String> {
+    if !tables(doc.get(key)).into_iter().any(&goes) {
+        return Ok(());
+    }
+    let mut text = {
+        tables_mut(doc, key)?;
+        doc.to_string()
+    };
+    // Only a document that was just read knows where in the text its tables are.
+    let read = Document::parse(text.clone()).map_err(|err| err.to_string())?;
+    let list = read.get(key).and_then(Item::as_array_of_tables);
+    let gone = list.into_iter().flatten().filter(|table| goes(*table));
+    // That of a table is only its first line.
+    let whole = |table: &Table| {
+        let head = table.span()?;
+        let values = table.iter().filter_map(|(_, item)| item.span());
+        let end = values.map(|span| span.end).max();
+        Some(head.start..end.unwrap_or(head.end))
+    };
+    let spans: Vec<_> = gone.filter_map(whole).collect();
+    for span in spans.into_iter().rev() {
+        // To the end of its last line, and with one of the empty lines around it.
+        let rest = &text[span.end..];
+        let mut end = span.end + rest.find('\n').map_or(rest.len(), |at| at + 1);
+        let before = &text[..span.start];
+        let is_apart = before.is_empty() || before.ends_with("\n\n");
+        let mut start = span.start;
+        if is_apart && text[end..].starts_with('\n') {
+            end += 1;
+        } else if is_apart && end == text.len() {
+            start = before.trim_end_matches('\n').len();
+            start += usize::from(start > 0);
+        }
+        text.replace_range(start..end, "");
+    }
+    *doc = text
+        .parse()
+        .map_err(|err: toml_edit::TomlError| err.to_string())?;
+    Ok(())
 }
 
 /// Remove something from a list. What comes first now goes where that was.
@@ -571,7 +698,8 @@ mod tests {
         assert_eq!(now, "startup = [\"mako\", \"b\"]\n");
         files.remove_startup(0, "mako").unwrap();
         files.add_to_list(TAPWM, "startup", "c").unwrap();
-        assert_eq!(files.list(TAPWM, "startup"), ["b", "c"]);
+        let now = fs::read_to_string(&path).unwrap();
+        assert_eq!(now, "startup = [\"b\", \"c\"]\n");
     }
 
     #[test]
@@ -614,8 +742,10 @@ mod tests {
             files.set_gesture(slot, &run).unwrap();
         }
         files.reset_gestures().unwrap();
-        let added = [(new, Doing::nothing()), (corner, run)];
-        assert_eq!(files.gestures(), [defaults, added.into()].concat());
+        assert_eq!(
+            files.gestures(),
+            [defaults, [(corner, run)].into()].concat()
+        );
     }
 
     #[test]
@@ -628,6 +758,64 @@ mod tests {
         assert_eq!(files.problems().count(), 0);
         let found = files.gestures().into_iter().find(|(slot, _)| *slot == tap);
         assert_eq!(found.unwrap().1, Doing::Run("y".into()));
+        assert_eq!(files.get(TAPWM, "scale"), Some(Val::Number(1.0)));
+    }
+
+    const REGIONS: &str = "# about all\n\n[[region]]\nname = 'a' # mine\nx = 1 # left\ny = 2.5\n\
+                           width = 30\nheight = 40\n\n# b\n[[region]]\nname = 'b'\nx = 0\n\
+                           y = 0\nwidth = 9\nheight = 9\n\n[[gesture]]\nfingers = 2\n\
+                           tap = true\nregion = 'a'\nrun = 'x' # y\n\n[touchpad]\n\
+                           pointer-speed = 1\n";
+
+    #[test]
+    fn regions_change_and_keep_their_comments() {
+        let (_dir, mut files, path) = files(REGIONS);
+        let area = Area {
+            x: 1.0,
+            y: 2.5,
+            width: 30.0,
+            height: 40.0,
+        };
+        assert_eq!(files.regions()[0].area, area);
+        files.set_region("a", Area { x: 7.0, ..area }).unwrap();
+        files.rename_region("a", "c").unwrap();
+        let now = fs::read_to_string(&path).unwrap();
+        let wanted = REGIONS.replace("x = 1 ", "x = 7 ").replace("'a'", "\"c\"");
+        assert_eq!(now, wanted);
+        assert!(files.rename_region("c", "b").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), now);
+    }
+
+    #[test]
+    fn a_region_goes_with_its_gestures_and_nothing_else() {
+        let (_dir, mut files, path) = files(REGIONS);
+        files.remove_region("a").unwrap();
+        let text = "# about all\n\n# b\n[[region]]\nname = 'b'\nx = 0\ny = 0\nwidth = 9\n\
+                    height = 9\n\n[touchpad]\npointer-speed = 1\n";
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        // What is added and removed again leaves nothing.
+        files.add_region().unwrap();
+        files.add_region().unwrap();
+        let names: Vec<_> = files.regions().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["b", "Region 1", "Region 2"]);
+        let slot = Slot {
+            region: Some("Region 2".into()),
+            ..Slot::anywhere(1, "tap", "")
+        };
+        files.set_gesture(&slot, &Doing::Run("x".into())).unwrap();
+        files.set_gesture(&slot, &Doing::nothing()).unwrap();
+        files.remove_region("Region 1").unwrap();
+        files.remove_region("Region 2").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn regions_in_one_line_work_as_well() {
+        let one = "region = [{ name = 'a', x = 0, y = 0, width = 9, height = 9 }]\nscale = 1\n";
+        let (_dir, mut files, _) = files(one);
+        files.add_region().unwrap();
+        files.remove_region("a").unwrap();
+        assert_eq!(files.regions().len(), 1);
         assert_eq!(files.get(TAPWM, "scale"), Some(Val::Number(1.0)));
     }
 }

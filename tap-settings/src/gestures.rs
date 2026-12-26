@@ -143,23 +143,49 @@ impl Slot {
             (_, Some(region)) => format!(" in region {region}"),
             _ => String::new(),
         };
-        format!(
-            "{}-finger {}{place}",
-            self.fingers,
-            self.label().to_lowercase()
-        )
+        format!("{}{place}", self.moves_label())
+    }
+
+    /// With its fingers, but without its place.
+    pub fn moves_label(&self) -> String {
+        format!("{}-finger {}", self.fingers, self.label().to_lowercase())
     }
 
     /// The actions that it can have.
     pub fn actions(&self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         let sideways = self.kind == "swipe" && ["left", "right"].contains(&self.way.as_str());
         let holds = self.kind == "hold";
+        let is_anywhere = self.region.is_none();
         ACTIONS.iter().filter(move |(name, _)| match *name {
             "scroll" => sideways,
             "previews" => holds,
+            // Without an action, there is no such gesture in a region.
+            "none" => is_anywhere,
             _ => true,
         })
     }
+}
+
+/// Everything that so many fingers can do.
+fn moves(fingers: i64) -> impl Iterator<Item = Slot> {
+    let swipes = WAYS.map(|way| Slot::anywhere(fingers, "swipe", way));
+    let pinches = ["in", "out"].map(|way| Slot::anywhere(fingers, "pinch", way));
+    let still = ["tap", "hold"].map(|kind| Slot::anywhere(fingers, kind, ""));
+    let all = swipes.into_iter().chain(pinches).chain(still);
+    all.filter(move |slot| match slot.kind.as_str() {
+        "pinch" => fingers >= 2,
+        // Apps have long presses of their own.
+        "hold" => fingers >= 3,
+        _ => true,
+    })
+}
+
+/// All that a region can have.
+pub fn in_region(name: &str) -> impl Iterator<Item = Slot> + '_ {
+    (1..=4).flat_map(moves).map(|slot| Slot {
+        region: Some(name.into()),
+        ..slot
+    })
 }
 
 /// Gestures that go together, with a title for them and one for each.
@@ -172,13 +198,9 @@ pub struct Group {
 pub fn groups(used: &[(Slot, Doing)]) -> Vec<Group> {
     let mut groups = Vec::new();
     for (fingers, title) in [(3, "3 fingers"), (4, "4 fingers")] {
-        let swipes = WAYS.map(|way| Slot::anywhere(fingers, "swipe", way));
-        let pinches = ["in", "out"].map(|way| Slot::anywhere(fingers, "pinch", way));
-        let still = ["tap", "hold"].map(|kind| Slot::anywhere(fingers, kind, ""));
-        let slots = swipes.into_iter().chain(pinches).chain(still);
         groups.push(Group {
             title: title.into(),
-            slots: slots.map(|slot| (slot.label(), slot)).collect(),
+            slots: moves(fingers).map(|slot| (slot.label(), slot)).collect(),
         });
     }
     for (edge, way) in [

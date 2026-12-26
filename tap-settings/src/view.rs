@@ -10,6 +10,7 @@ use crate::{
     files::{Files, Val, Which},
     gestures::{Doing, Slot},
     pages::{self, About, Control, Item, Kind, Page, Setting, Target},
+    regions::{Area, Part},
     theme::is_installed,
 };
 
@@ -40,6 +41,10 @@ const SWITCH: (f64, f64) = (52.0, 32.0);
 const CHOICE: f64 = 44.0;
 const SLIDER: f64 = 44.0;
 const BUTTON: f64 = 44.0;
+/// The picture of the screen that a region is on is no larger than this.
+const SCREEN: (f64, f64) = (440.0, 300.0);
+/// So far from a side of a region, a finger still holds that.
+const REACH: f64 = 20.0;
 /// A picture is about this wide.
 const PICTURE: f64 = 200.0;
 const PICTURE_GAP: f64 = 10.0;
@@ -113,6 +118,11 @@ pub struct Cell {
 pub enum Pick {
     Set(&'static Setting, String),
     Gesture(Slot, Doing),
+    /// Go on to what this new one does.
+    NewGesture(Slot),
+    /// Add an app that always floats.
+    Float(String),
+    RemoveRegion(String),
     Reset(Page),
     /// Write something instead.
     Write(Purpose),
@@ -124,6 +134,10 @@ pub enum Purpose {
     Program(&'static Setting),
     Gesture(Slot),
     Startup,
+    /// An app that always floats.
+    Float,
+    /// Another name for the region that has this one.
+    RegionName(String),
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +185,8 @@ pub enum Thing {
     /// One of the choices in it.
     Choice(usize, usize),
     Slider(usize),
+    /// A region on its picture of the screen, or a side of that.
+    Area(usize),
     Option(usize),
     Field,
     Cancel,
@@ -187,6 +203,13 @@ pub enum Act {
     Gesture(Slot, Doing),
     AddStartup(String),
     RemoveStartup(usize, String),
+    AddFloating(String),
+    RemoveFloating(String),
+    AddRegion,
+    MoveRegion(String, Area),
+    /// The old name and the new one.
+    RenameRegion(String, String),
+    RemoveRegion(String),
     Wallpaper(Option<PathBuf>),
     Colors(bool),
     Light(bool),
@@ -209,6 +232,8 @@ enum Grab {
     /// From where it was.
     Scroll(Pane, f64),
     Slide(usize),
+    /// What it holds of a region, and from where on.
+    Area(usize, Part, (f64, f64)),
     /// It moved in a way that means nothing.
     Nothing,
 }
@@ -237,6 +262,8 @@ pub struct View {
     finger: Option<Finger>,
     /// A slider that is held, and its value.
     slide: Option<(usize, f64)>,
+    /// A region that is held, and where it is now.
+    held_area: Option<(usize, Area)>,
 }
 
 fn moved(place: Rect, down: f64) -> Rect {
@@ -278,6 +305,7 @@ impl View {
             problem: None,
             finger: None,
             slide: None,
+            held_area: None,
         }
     }
 
@@ -368,6 +396,33 @@ impl View {
             .map(|(_, value)| value)
     }
 
+    /// The place of a region while a finger holds it.
+    pub fn held_area(&self, index: usize) -> Option<Area> {
+        self.held_area
+            .filter(|(held, _)| *held == index)
+            .map(|(_, area)| area)
+    }
+
+    /// What a finger at this place holds of a region.
+    fn area_part(&self, index: usize, at: (f64, f64)) -> Option<Part> {
+        let Item::Row {
+            control: Control::Area { area, .. },
+            ..
+        } = &self.cells.get(index)?.item
+        else {
+            return None;
+        };
+        let screen = self.control(index);
+        let percent = |length: f64, whole: f64| 100.0 * length / whole;
+        area.part_at(
+            (
+                percent(at.0 - screen.x, screen.w),
+                percent(at.1 - screen.y, screen.h),
+            ),
+            (percent(REACH, screen.w), percent(REACH, screen.h)),
+        )
+    }
+
     /// How to write that.
     pub fn slider_text(&self, index: usize, value: f64) -> String {
         match &self.cells[index].item {
@@ -399,6 +454,8 @@ impl View {
         let (cells, height) = lay_out(items, (x, width), measure);
         self.cells = cells;
         self.slide = self.slide.filter(|(index, _)| *index < self.cells.len());
+        let mut held = self.held_area;
+        self.held_area = held.take_if(|(index, _)| *index < self.cells.len());
         self.scroll.set_most(height + HEADER + SIDE - size.1);
         let rows = Page::ALL.len() as f64 * LIST_ROW;
         self.list.set_most(rows + HEADER + 12.0 - size.1);
@@ -532,6 +589,10 @@ impl View {
                     };
                     wide.contains(at).then_some(Thing::Slider(index))
                 }
+                Control::Area { .. } => {
+                    let part = self.area_part(index, at);
+                    part.map(|_| Thing::Area(index))
+                }
                 Control::Remove => control.contains(at).then_some(Thing::Item(index)),
                 _ => Some(Thing::Item(index)),
             },
@@ -594,6 +655,10 @@ impl View {
             let pane = self.pane_at(finger.start);
             finger.grab = match finger.thing {
                 Some(Thing::Slider(index)) if dx.abs() > dy.abs() => Grab::Slide(index),
+                Some(Thing::Area(index)) => match self.area_part(index, finger.start) {
+                    Some(part) => Grab::Area(index, part, at),
+                    None => Grab::Nothing,
+                },
                 _ if dy.abs() > dx.abs() => {
                     let from = self.pane(pane).map_or(0.0, |scroll| scroll.at);
                     // It starts where the finger is now, and does not jump there.
@@ -609,9 +674,27 @@ impl View {
                 }
             }
             Grab::Slide(index) => self.slide_to(index, at.0),
+            Grab::Area(index, part, from) => {
+                self.drag_area(index, part, (at.0 - from.0, at.1 - from.1));
+            }
             _ => {}
         }
         self.finger = Some(finger);
+    }
+
+    fn drag_area(&mut self, index: usize, part: Part, (dx, dy): (f64, f64)) {
+        let Some(cell) = self.cells.get(index) else {
+            return;
+        };
+        if let Item::Row {
+            control: Control::Area { area, .. },
+            ..
+        } = &cell.item
+        {
+            let screen = cell.control;
+            let by = (100.0 * dx / screen.w, 100.0 * dy / screen.h);
+            self.held_area = Some((index, area.dragged(part, by)));
+        }
     }
 
     fn slide_to(&mut self, index: usize, x: f64) {
@@ -643,6 +726,16 @@ impl View {
                 self.tap(finger.thing?, files)
             }
             Grab::Slide(_) => self.let_go(),
+            Grab::Area(..) => {
+                let (index, area) = self.held_area.take()?;
+                match &self.cells.get(index)?.item {
+                    Item::Row {
+                        target: Target::Region(name),
+                        ..
+                    } => Some(Act::MoveRegion(name.clone(), area)),
+                    _ => None,
+                }
+            }
             Grab::Scroll(pane, _) => {
                 let now = millis(now);
                 let trail: Vec<_> = finger.trail.iter().filter(|p| now - p.0 <= TRAIL).collect();
@@ -661,6 +754,7 @@ impl View {
     pub fn cancel(&mut self) {
         self.finger = None;
         self.slide = None;
+        self.held_area = None;
     }
 
     /// Set what the slider shows.
@@ -727,7 +821,7 @@ impl View {
             },
             Thing::Outside | Thing::Cancel => self.sheet = None,
             Thing::Save => return self.save(),
-            Thing::Option(index) => return self.pick(index),
+            Thing::Option(index) => return self.pick(index, files),
             Thing::Item(index) => return self.touch_item(index, files),
             Thing::Choice(index, choice) => {
                 let Item::Row { target, .. } = &self.cells.get(index)?.item else {
@@ -746,7 +840,7 @@ impl View {
                     _ => None,
                 };
             }
-            Thing::Slider(_) | Thing::Field => {}
+            Thing::Slider(_) | Thing::Area(_) | Thing::Field => {}
         }
         None
     }
@@ -775,6 +869,25 @@ impl View {
             Target::Gesture(slot) => self.choose_action(slot, files),
             Target::Startup(at) => return Some(Act::RemoveStartup(at, title)),
             Target::AddStartup => self.write(Purpose::Startup, ""),
+            Target::Floating(app_id) => return Some(Act::RemoveFloating(app_id)),
+            Target::AddFloating(apps) => {
+                let apps = apps.into_iter();
+                let mut options: Vec<_> = apps.map(|(name, id)| (name, Pick::Float(id))).collect();
+                options.push(("Custom app ID…".into(), Pick::Write(Purpose::Float)));
+                self.open_list("Add always-floating app".into(), options, None);
+            }
+            Target::AddGesture(slots) => {
+                let slots = slots.into_iter();
+                let options = slots.map(|slot| (slot.moves_label(), Pick::NewGesture(slot)));
+                self.open_list("Add gesture".into(), options.collect(), None);
+            }
+            Target::RegionName(name) => self.write(Purpose::RegionName(name.clone()), &name),
+            Target::RemoveRegion(name) => {
+                let title = format!("Remove \"{name}\"?");
+                let remove = "Remove region and its gestures".into();
+                self.open_list(title, vec![(remove, Pick::RemoveRegion(name))], None);
+            }
+            Target::AddRegion => return Some(Act::AddRegion),
             Target::Reset(page) => {
                 self.open_list(
                     format!("Reset \"{}\"?", page.title()),
@@ -835,7 +948,10 @@ impl View {
     fn choose_action(&mut self, slot: Slot, files: &Files) {
         let used = files.gestures();
         let now = used.into_iter().find(|(known, _)| *known == slot);
-        let now = now.map_or(Doing::nothing(), |(_, doing)| doing);
+        let now = now.map(|(_, doing)| doing);
+        // In a region, there are only those that were added.
+        let is_new = slot.region.is_some() && now.is_none();
+        let now = now.unwrap_or_else(Doing::nothing);
         let mut options: Vec<(String, Pick)> = slot
             .actions()
             .map(|(name, label)| {
@@ -845,13 +961,17 @@ impl View {
             .collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Gesture(_, d) if *d == now);
         let mut chosen = options.iter().position(is_now);
-        if chosen.is_none() {
+        if chosen.is_none() && !is_new {
             chosen = Some(options.len());
             options.push((now.label(), Pick::Gesture(slot.clone(), now)));
         }
         let title = slot.whole_label();
-        let other = Pick::Write(Purpose::Gesture(slot));
+        let other = Pick::Write(Purpose::Gesture(slot.clone()));
         options.push(("Custom command…".into(), other));
+        if slot.region.is_some() && !is_new {
+            let nothing = Pick::Gesture(slot, Doing::nothing());
+            options.push(("Remove gesture".into(), nothing));
+        }
         self.open_list(title, options, chosen);
     }
 
@@ -860,6 +980,8 @@ impl View {
             Purpose::Program(setting) => setting.title.into(),
             Purpose::Gesture(slot) => slot.whole_label(),
             Purpose::Startup => "Add startup program".into(),
+            Purpose::Float => "App ID".into(),
+            Purpose::RegionName(_) => "Region name".into(),
         };
         let text: Vec<char> = text.chars().collect();
         self.sheet = Some(Sheet {
@@ -873,7 +995,7 @@ impl View {
         });
     }
 
-    fn pick(&mut self, index: usize) -> Option<Act> {
+    fn pick(&mut self, index: usize, files: &Files) -> Option<Act> {
         let sheet = self.sheet.take()?;
         let Body::List { options, chosen } = sheet.body else {
             return None;
@@ -884,6 +1006,12 @@ impl View {
             Pick::Reset(page) => Act::Reset(page),
             Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
             Pick::Set(setting, command) => setting.set_program(command),
+            Pick::Float(app_id) => Act::AddFloating(app_id),
+            Pick::RemoveRegion(name) => Act::RemoveRegion(name),
+            Pick::NewGesture(slot) => {
+                self.choose_action(slot, files);
+                return None;
+            }
             Pick::Write(purpose) => {
                 // Changing the old one is often quicker than starting over.
                 let old = match now {
@@ -908,6 +1036,8 @@ impl View {
             _ if text.is_empty() => None,
             Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
             Purpose::Startup => Some(Act::AddStartup(text)),
+            Purpose::Float => Some(Act::AddFloating(text)),
+            Purpose::RegionName(old) => Some(Act::RenameRegion(old, text)),
         }
     }
 
@@ -1045,6 +1175,10 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     Control::Slider { .. } => ((inside, SLIDER), true),
                     // It has no more than half of the row, and may be cut.
                     Control::Open(_) => ((inside * 0.55, TITLE_LINE), false),
+                    Control::Area { shape, .. } => {
+                        let w = SCREEN.0.min(inside).min(SCREEN.1 / shape);
+                        ((w, w * shape), true)
+                    }
                     Control::Choice { labels, .. } => {
                         let widest = labels.iter().map(|label| measure(label, LABEL));
                         let widest = widest.fold(0.0, f64::max) + 28.0;
@@ -1077,6 +1211,8 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     } else {
                         10.0
                     };
+                    // Only the picture of a screen can be narrower than the row.
+                    control.x = x + (width - size.0) / 2.0;
                     control.y = y + PAD.1 + text + between;
                     h = PAD.1 + text + between + size.1 + PAD.1;
                 }
@@ -1085,6 +1221,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                         // The title gets what the value leaves.
                         Control::Open(value) => measure(value, LABEL).min(size.0) + 40.0,
                         Control::Slider { .. } => 90.0,
+                        Control::Area { area, .. } => measure(&area.label(), LABEL) + 16.0,
                         _ => taken,
                     };
                 if back.is_some() {
@@ -1167,6 +1304,9 @@ mod tests {
     /// Whether something reaches out of the page or into the next one.
     #[test]
     fn everything_fits_in_any_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        files.add_region().unwrap();
         for size in [
             WIDE,
             (912.0, 1368.0),
@@ -1175,7 +1315,8 @@ mod tests {
             (1368.0, 300.0),
         ] {
             for page in Page::ALL {
-                let view = view(page, size);
+                let mut view = View::new(Some(page));
+                update_with(&mut view, size, &files);
                 let room = view.page_place();
                 let mut bottom = 0.0;
                 for cell in &view.cells {
@@ -1316,11 +1457,90 @@ mod tests {
     }
 
     #[test]
+    fn a_region_follows_a_finger() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        files.add_region().unwrap();
+        for size in [WIDE, (912.0, 1368.0), (330.0, 600.0)] {
+            let mut view = View::new(Some(Page::Regions));
+            update_with(&mut view, size, &files);
+            let index = row(&view, "Area");
+            let screen = view.control(index);
+            let at = |x: f64, y: f64| (screen.x + screen.w * x, screen.y + screen.h * y);
+            let mut drag = |from: (f64, f64), to: (f64, f64)| {
+                view.down(0, from, ms(0));
+                // A finger that starts to move does not make it jump.
+                let start = (from.0 - 11.0, from.1);
+                view.motion(0, start, ms(10));
+                view.motion(0, (start.0 + to.0 - from.0, to.1), ms(20));
+                view.up(0, ms(30), &files)
+            };
+            let corner = Area::CORNER;
+            let act = |area| Some(Act::MoveRegion("Region 1".into(), area));
+            let moved = Area {
+                x: 30.0,
+                y: 40.0,
+                ..corner
+            };
+            assert_eq!(drag(at(0.9, 0.1), at(0.4, 0.5)), act(moved));
+            let larger = Area {
+                x: 50.0,
+                width: 50.0,
+                height: 60.0,
+                ..corner
+            };
+            assert_eq!(drag(at(0.8, 0.2), at(0.5, 0.6)), act(larger));
+            assert_eq!(drag(at(0.3, 0.8), at(0.5, 0.8)), None);
+            assert_eq!(view.held_area(index), None);
+        }
+    }
+
+    #[test]
+    fn a_region_gets_a_gesture_and_loses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        files.add_region().unwrap();
+        let mut view = View::new(Some(Page::Regions));
+        let choose = |view: &mut View, files: &Files, wanted: &str| {
+            update_with(view, WIDE, files);
+            let Some(Sheet {
+                body: Body::List { options, .. },
+                ..
+            }) = &view.sheet
+            else {
+                panic!("no list");
+            };
+            let is_it = |(label, _): &(String, Pick)| label == wanted;
+            let index = options.iter().position(is_it).expect(wanted);
+            view.pick(index, files)
+        };
+        update_with(&mut view, WIDE, &files);
+        let add = row(&view, "Add gesture");
+        view.touch_item(add, &files);
+        assert!(choose(&mut view, &files, "2-finger tap").is_none());
+        let slot = Slot {
+            region: Some("Region 1".into()),
+            ..Slot::anywhere(2, "tap", "")
+        };
+        let lock = Doing::Action("lock".into());
+        let act = choose(&mut view, &files, "Lock screen");
+        assert_eq!(act, Some(Act::Gesture(slot.clone(), lock.clone())));
+
+        files.set_gesture(&slot, &lock).unwrap();
+        update_with(&mut view, WIDE, &files);
+        let index = row(&view, "2-finger tap");
+        view.touch_item(index, &files);
+        let act = choose(&mut view, &files, "Remove gesture");
+        assert_eq!(act, Some(Act::Gesture(slot, Doing::nothing())));
+    }
+
+    #[test]
     fn a_narrow_window_shows_one_thing_at_a_time() {
         let mut view = View::new(None);
         update(&mut view, (683.0, 912.0));
         assert!(view.shows_list() && !view.shows_page());
-        let at = middle(view.list_row(3));
+        let windows = Page::ALL.iter().position(|page| *page == Page::Windows);
+        let at = middle(view.list_row(windows.unwrap()));
         tap(&mut view, at);
         update(&mut view, (683.0, 912.0));
         assert_eq!(view.page, Page::Windows);
