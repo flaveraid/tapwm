@@ -37,7 +37,7 @@ The keys use the sans-serif font of your system.
 
 ## Settings
 
-The height, theme, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
+The height, side margins, theme, colors and both layouts are set in `~/.config/tapboard/config.toml`. Start
 from the defaults, which explain every setting:
 
 ```sh
@@ -52,8 +52,11 @@ keyboard is dark. Set `theme` to `"dark"` or `"light"` to choose one yourself.
 Four colors are enough: `key`, `text`, `active` and `active-text`. The others are made from them, in
 the same way as in tap-shell, unless you set them.
 
-A new height, theme or colors show at once. New layouts wait until the next start. With tapwm, the
-[settings app](../docs/settings-app.md) can change the height and the theme.
+A new height, margin, theme or colors show at once. New layouts wait until the next start. With tapwm, the
+[settings app](../docs/settings-app.md) can change the height, the side margins and the theme.
+
+The side margins are empty space at the left and at the right of the keys. Touches there do nothing,
+so you can hold the tablet by its sides.
 
 ### Colors from the wallpaper
 

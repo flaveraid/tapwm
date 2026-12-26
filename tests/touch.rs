@@ -2352,7 +2352,12 @@ fn shows_tapboard(rig: &mut Rig) -> bool {
 /// Where a key is on the screen.
 fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
     let key = config.letters.find(name).unwrap();
-    let (x, y) = key.area(f64::from(WIDTH), 200.0).center();
+    let size = tapboard::layout::Size {
+        width: f64::from(WIDTH),
+        height: 200.0,
+        side_margin: f64::from(config.side_margin),
+    };
+    let (x, y) = key.area(size).center();
     (x, y + f64::from(HEIGHT) - 200.0)
 }
 
@@ -7174,7 +7179,7 @@ fn a_wallpaper_that_is_not_there_is_reported() {
 }
 
 #[test]
-fn tapboard_takes_a_new_height_while_it_shows() {
+fn tapboard_takes_a_new_size_while_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let settings = dir.path().join("config.toml");
     let mut rig = Rig::new(1);
@@ -7187,4 +7192,15 @@ fn tapboard_takes_a_new_height_while_it_shows() {
     let [blue, green, red, _] = colors.background();
     let light = u32::from_be_bytes([0, red, green, blue]);
     rig.until("the light colors", |rig| rig.color_at(300, 398) == light);
+
+    // The left end of a key with nothing written there.
+    assert_ne!(rig.color_at(45, 265), light);
+    std::fs::write(
+        &settings,
+        "height = 150\ntheme = 'light'\nside-margin = 100",
+    )
+    .unwrap();
+    rig.until("the new margins", |rig| {
+        rig.color_at(45, 265) == light && rig.color_at(115, 265) != light
+    });
 }

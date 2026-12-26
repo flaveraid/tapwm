@@ -43,6 +43,8 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub height: u32,
+    /// Empty space at the left and at the right of the keys.
+    pub side_margin: u32,
     pub theme: Theme,
     /// The dark ones.
     pub colors: Colors,
@@ -55,6 +57,7 @@ pub struct Config {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct File {
     height: Option<u32>,
+    side_margin: Option<u32>,
     theme: Option<Theme>,
     #[serde(default)]
     colors: RawColors,
@@ -119,6 +122,13 @@ impl Config {
             }
             height => height.or(defaults.height),
         };
+        let side_margin = match file.side_margin {
+            Some(margin) if margin > 1000 => {
+                problems.push(format!("side-margin must be from 0 to 1000, not {margin}"));
+                defaults.side_margin
+            }
+            margin => margin.or(defaults.side_margin),
+        };
         let mut all = |defaults: RawColors, user: RawColors| {
             let mut colors = Colors::default();
             colors.apply(defaults, &mut problems);
@@ -143,6 +153,7 @@ impl Config {
         }
         let config = Self {
             height: height.unwrap_or(300),
+            side_margin: side_margin.unwrap_or(0),
             theme: file.theme.or(defaults.theme).unwrap_or_default(),
             colors,
             light_colors,
@@ -379,6 +390,10 @@ mod tests {
         assert_eq!(config.light_colors, Config::default().light_colors);
         assert_eq!(config.letters, Config::default().letters);
         assert_eq!(config.height, 300);
+        assert_eq!(config.side_margin, 30);
+        assert_eq!(Config::parse("side-margin = 0").0.side_margin, 0);
+        let (config, problems) = Config::parse("side-margin = 1001");
+        assert_eq!((config.side_margin, problems.len()), (30, 1));
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
     }

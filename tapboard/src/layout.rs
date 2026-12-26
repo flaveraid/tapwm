@@ -122,6 +122,35 @@ pub enum Action {
 /// Space between the keys and the edges of the keyboard, in logical pixels.
 pub const RIM: f64 = 4.0;
 
+/// How far beside the keys a touch still counts for the nearest one, in logical pixels.
+/// Further away, hands that hold the tablet can rest on the screen.
+const NEAR: f64 = 12.0;
+/// The keys get at least this part of the width, also on narrow screens.
+const LEAST_KEYS: f64 = 0.5;
+
+/// The size of the keyboard, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+    /// Empty space at the left and at the right.
+    pub side_margin: f64,
+}
+
+impl Size {
+    /// The rectangle that the keys fill.
+    fn inner(&self) -> Area {
+        let most = self.width * (1.0 - LEAST_KEYS) / 2.0;
+        let x = RIM + self.side_margin.min(most).max(0.0);
+        Area {
+            x,
+            y: RIM,
+            width: self.width - 2.0 * x,
+            height: self.height - 2.0 * RIM,
+        }
+    }
+}
+
 /// A rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
@@ -240,13 +269,13 @@ impl Key {
     }
 
     /// Where it goes on a keyboard of this size.
-    pub fn area(&self, width: f64, height: f64) -> Area {
-        let (inner_width, inner_height) = (width - 2.0 * RIM, height - 2.0 * RIM);
+    pub fn area(&self, size: Size) -> Area {
+        let inner = size.inner();
         Area {
-            x: RIM + self.share.x * inner_width,
-            y: RIM + self.share.y * inner_height,
-            width: self.share.width * inner_width,
-            height: self.share.height * inner_height,
+            x: inner.x + self.share.x * inner.width,
+            y: inner.y + self.share.y * inner.height,
+            width: self.share.width * inner.width,
+            height: self.share.height * inner.height,
         }
     }
 }
@@ -285,14 +314,19 @@ impl Layout {
         Ok(Self { keys })
     }
 
-    /// The key at a point. There are no gaps between keys or around them, only
-    /// between the boxes that are drawn, so that near misses count.
-    pub fn at(&self, (x, y): (f64, f64), (width, height): (f64, f64)) -> Option<usize> {
-        let x = x.clamp(RIM, (width - RIM - 0.01).max(RIM));
-        let y = y.clamp(RIM, (height - RIM - 0.01).max(RIM));
+    /// The key at a point. There are no gaps between keys, only between the boxes that are
+    /// drawn, so that near misses count. Those next to the outer keys do, too.
+    pub fn at(&self, (x, y): (f64, f64), size: Size) -> Option<usize> {
+        let inner = size.inner();
+        let (left, right) = (inner.x, inner.x + inner.width);
+        if !(left - NEAR..right + NEAR).contains(&x) {
+            return None;
+        }
+        let x = x.clamp(left, (right - 0.01).max(left));
+        let y = y.clamp(RIM, (size.height - RIM - 0.01).max(RIM));
         self.keys
             .iter()
-            .position(|key| key.area(width, height).contains(x, y))
+            .position(|key| key.area(size).contains(x, y))
     }
 
     pub fn find(&self, name: &str) -> Option<&Key> {
@@ -311,9 +345,13 @@ mod tests {
     #[test]
     fn rows_fill_the_width() {
         let l = layout(&["a space:2 b", "enter"]).unwrap();
-        let size = (400.0 + 2.0 * RIM, 100.0 + 2.0 * RIM);
+        let size = Size {
+            width: 400.0 + 2.0 * RIM,
+            height: 100.0 + 2.0 * RIM,
+            side_margin: 0.0,
+        };
         assert_eq!(
-            l.find("space").unwrap().area(size.0, size.1),
+            l.find("space").unwrap().area(size),
             Area {
                 x: RIM + 100.0,
                 y: RIM,
@@ -327,7 +365,30 @@ mod tests {
         assert_eq!(name(399.0, 99.0), Some("enter"));
         // Fingers can slide off the edge.
         assert_eq!(name(-5.0, 10.0), Some("a"));
-        assert_eq!(name(size.0, size.1), Some("enter"));
+        assert_eq!(name(size.width, size.height), Some("enter"));
+    }
+
+    #[test]
+    fn hands_can_rest_beside_the_keys() {
+        let l = layout(&["a b"]).unwrap();
+        let mut size = Size {
+            width: 1000.0,
+            height: 100.0,
+            side_margin: 100.0,
+        };
+        let a = l.keys[0].area(size);
+        let b = l.keys[1].area(size);
+        assert_eq!((a.x, b.x + b.width), (RIM + 100.0, 900.0 - RIM));
+        assert_eq!(l.at((50.0, 50.0), size), None);
+        assert_eq!(l.at((950.0, 50.0), size), None);
+        // Just missed.
+        assert_eq!(l.at((a.x - 10.0, 50.0), size), Some(0));
+        assert_eq!(l.at((b.x + b.width + 10.0, 50.0), size), Some(1));
+
+        // There are always keys, however narrow the screen is.
+        size.width = 150.0;
+        assert_eq!(l.keys[0].area(size).x, RIM + 37.5);
+        assert!(l.keys[0].area(size).width > 30.0);
     }
 
     #[test]

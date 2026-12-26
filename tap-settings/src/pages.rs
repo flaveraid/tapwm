@@ -284,6 +284,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(SPEEDS, (Tapwm, "touchpad.swipe-speed"), ("Swipe speed", "Applies to swipes with 3 or 4 fingers."), slider(0.25, 3.0, 0.25, Times)),
     setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Shown while no physical keyboard is attached."), Switch),
     setting(KEYS, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)),
+    setting(KEYS, (Keyboard, "side-margin"), ("Side margins", "Empty space at the left and right of the keys."), slider(0.0, 300.0, 10.0, Pixels)),
     setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),

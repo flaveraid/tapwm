@@ -106,8 +106,8 @@ struct State {
     done: bool,
 }
 
-/// Show the keyboard until it is hidden or the compositor goes away. A new height, theme or
-/// color in the files of `watch` applies at once.
+/// Show the keyboard until it is hidden or the compositor goes away. A new height, margin,
+/// theme or color in the files of `watch` applies at once.
 pub fn run(
     connection: &Connection,
     config: Config,
@@ -186,7 +186,7 @@ pub fn run(
         outputs,
         shown_on: None,
         board: Board::new(config.letters, config.symbols),
-        canvas: Canvas::new(colors.clone()),
+        canvas: Canvas::new(colors.clone(), config.side_margin),
         layer: layer.clone(),
         connection: connection.clone(),
         theme: config.theme,
@@ -250,6 +250,7 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
 struct NewSettings {
     /// Only if this is what changed, as the command line can have another one.
     height: Option<u32>,
+    side_margin: u32,
     theme: Theme,
     colors: [Colors; 2],
 }
@@ -269,6 +270,7 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
         let before = std::mem::replace(&mut height, config.height);
         let settings = NewSettings {
             height: (height != before).then_some(height),
+            side_margin: config.side_margin,
             theme: config.theme,
             colors: [config.colors, config.light_colors],
         };
@@ -337,7 +339,7 @@ impl State {
         let Some((width, height)) = self.size else {
             return;
         };
-        let size = (f64::from(width), f64::from(height));
+        let size = self.canvas.key_space((width, height));
         if let Some(key) = self.board.layout().at(at, size) {
             let keys = self.board.press(by, key);
             self.send(&keys);
@@ -661,6 +663,7 @@ impl Dispatch<WlCallback, NewSettings> for State {
         if let Some(height) = settings.height {
             state.set_height(height);
         }
+        state.canvas.set_side_margin(settings.side_margin);
         state.use_colors();
     }
 }
