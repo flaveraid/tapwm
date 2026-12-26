@@ -19,7 +19,7 @@ use crate::{
     config::{Config, Mode},
     draw::{self, Canvas, Hover, Labels},
     finder,
-    map::{self, Look, Piece, Rect, Strip, Window, RESERVED},
+    map::{self, Corner, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
     popup::{Anchor, Popup, Side},
     protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
@@ -132,8 +132,8 @@ pub struct View {
 
     now: Option<Now>,
     clock_width: f64,
-    /// A finger on the clock.
-    on_clock: Option<i32>,
+    /// A finger on what is in the corner.
+    on_corner: Option<(i32, Corner)>,
 
     pub popup: Option<Popup>,
     pub asks: Vec<Ask>,
@@ -195,7 +195,7 @@ impl View {
             wheel: Duration::ZERO,
             now: None,
             clock_width: 0.0,
-            on_clock: None,
+            on_corner: None,
             popup: None,
             asks: Vec::new(),
             canvas: None,
@@ -571,6 +571,7 @@ impl View {
             } else {
                 0.0
             },
+            keys: config.keyboard_button && self.strip.show_keys.is_some(),
             units: self.units.now,
             need: map::widest_need(&self.strip, self.needs.as_deref().unwrap_or_default()),
         }
@@ -688,14 +689,17 @@ impl View {
             self.held.get_or_insert(self.height);
         }
         match part {
-            Part::Bar if self.is_on_clock(pos, config) && self.is_desktop(config) => {
-                self.on_clock = Some(id);
-                self.hover = None;
-            }
             Part::Bar => {
-                // In tablet mode, a slide can begin there as well.
-                if self.is_on_clock(pos, config) && !self.touch.is_down() {
-                    self.on_clock = Some(id);
+                if let Some(corner) = self.corner_at(pos, config) {
+                    if self.is_desktop(config) {
+                        self.on_corner = Some((id, corner));
+                        self.hover = None;
+                        return;
+                    }
+                    // In tablet mode, a slide can begin there as well.
+                    if !self.touch.is_down() {
+                        self.on_corner = Some((id, corner));
+                    }
                 }
                 self.touched(config, |touch, scene| touch.down(id, pos, at, now, scene));
             }
@@ -725,8 +729,11 @@ impl View {
         config: &Config,
     ) {
         match part {
-            Part::Bar if self.on_clock == Some(id) && self.is_desktop(config) => {}
             Part::Bar => {
+                let is_on_corner = self.on_corner.is_some_and(|(on, _)| on == id);
+                if is_on_corner && self.is_desktop(config) {
+                    return;
+                }
                 let pos = self.as_it_is_now(pos);
                 self.touched(config, |touch, scene| touch.motion(id, pos, at, now, scene));
             }
@@ -749,10 +756,12 @@ impl View {
         self.ticked = self.ticked.max(now);
         match part {
             Part::Bar => {
-                let on_clock = self.on_clock.take_if(|on| *on == id).is_some();
-                let is_desktop = self.is_desktop(config);
-                if on_clock && (is_desktop || (self.touch.is_tap(id) && !self.open)) {
-                    self.asks.push(Ask::Panel);
+                let on_corner = self.on_corner.take_if(|(on, _)| *on == id);
+                let is_tap = self.is_desktop(config) || (self.touch.is_tap(id) && !self.open);
+                match on_corner.filter(|_| is_tap) {
+                    Some((_, Corner::Clock)) => self.asks.push(Ask::Panel),
+                    Some((_, Corner::Keys)) => self.bar.run(Request::OnScreenKeyboard),
+                    None => {}
                 }
                 self.touched(config, |touch, scene| touch.up(id, at, scene));
             }
@@ -794,7 +803,7 @@ impl View {
 
     pub fn cancel(&mut self, config: &Config) {
         self.held = None;
-        self.on_clock = None;
+        self.on_corner = None;
         self.touched(config, |touch, scene| touch.cancel(scene));
         let acts = self.drag.cancel();
         self.dragged(acts, config);
@@ -802,14 +811,17 @@ impl View {
         self.sheet_act(act);
     }
 
-    fn is_on_clock(&self, pos: (f64, f64), config: &Config) -> bool {
-        let place = map::clock(&self.look(config));
+    fn corner_at(&self, pos: (f64, f64), config: &Config) -> Option<Corner> {
+        if self.open {
+            return None;
+        }
         // Down to the edge of the screen, which is easier to hit.
         let is_on = |place: Rect| {
             let h = self.height - place.y;
             Rect { h, ..place }.contains(pos)
         };
-        !self.open && place.is_some_and(is_on)
+        let mut corners = map::corners(&self.look(config)).into_iter();
+        corners.find_map(|(corner, place)| is_on(place).then_some(corner))
     }
 
     /// A finger moved the windows themselves.

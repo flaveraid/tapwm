@@ -86,6 +86,12 @@ The time and the battery are at the end of the bar then. A click on them opens t
 `hours` in the settings change or hide them. With `tablet-clock = true`, they also show without a keyboard,
 in the corner next to the bar. They go away there while you slide on the bar.
 
+## The keyboard button
+
+The button with a keyboard, to the left of the time, shows or hides the [on-screen keyboard](keyboards.md). Without
+the time, it is at the end of the bar. It does not change [when the keyboard comes up by itself](#auto-keyboard).
+`keyboard-button = false` removes it. It also goes away while you slide on the bar without a keyboard attached.
+
 ## Home
 
 After the last window comes Home, with your apps. The large part on the left has what you have pinned, and
@@ -233,7 +239,8 @@ some of them with the real BlueZ in a virtual machine.
 
 ### Mobile data
 
-A tap on "Mobile data" turns it on or off. While connected, it has the name of the network. The first time, the
+A tap on "Mobile data" turns it on or off. While connected, it has the name of the network, and its bars show how
+strong the signal is. If the modem does not report that, all bars are lit. The first time, the
 panel sets up a connection, and NetworkManager looks up what your provider needs. If it does not know your
 provider, set it up with another program, such as `nmcli` or `nm-connection-editor`.
 
@@ -251,7 +258,7 @@ can turn on each of them while it is on, such as Wi-Fi on a plane.
 
 This is whether the on-screen keyboard comes up by itself. A tap turns that off, and the next one sets it back to
 how it was. It changes "Show automatically" in the [settings app](settings-app.md), where you can choose when it
-comes up. The gesture for the keyboard always works.
+comes up. The gesture and the [button](#the-keyboard-button) for the keyboard always work.
 
 ### Power profile
 

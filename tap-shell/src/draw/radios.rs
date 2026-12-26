@@ -14,6 +14,8 @@ use crate::{
     radios::{Kind, Link, Lock},
 };
 
+/// How much shows of the bars that a signal does not reach.
+pub(super) const MISSING: f64 = 0.25;
 /// How strong a network is, from the weakest.
 const WAVES: [&str; 4] = [
     "M12 20h.01",
@@ -114,7 +116,13 @@ impl Canvas {
         })
     }
 
-    fn sign(&mut self, labels: &mut Labels, symbol: &'static str, at: (f64, f64), shown: f64) {
+    pub(super) fn sign(
+        &mut self,
+        labels: &mut Labels,
+        symbol: &'static str,
+        at: (f64, f64),
+        shown: f64,
+    ) {
         if let Some(symbol) = labels.symbol(symbol, SYMBOL, labels.colors.text, self.scale) {
             self.put(&symbol, at, None, shown);
         }
@@ -140,7 +148,7 @@ impl Canvas {
                     };
                     self.behind_row(labels, *place, network.link == Link::On, is_lit, behind);
                     let at = (place.x + 24.0, place.y + place.h / 2.0);
-                    self.sign(labels, WAVES[3], at, 0.25);
+                    self.sign(labels, WAVES[3], at, MISSING);
                     self.sign(labels, WAVES[usize::from(network.signal.min(3))], at, 1.0);
                     let mut room = place.w;
                     if network.lock != Lock::Open && !network.known {

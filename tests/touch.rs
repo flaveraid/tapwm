@@ -6651,6 +6651,8 @@ fn the_clock_can_show_in_tablet_mode() {
         row[CORNER as usize..].iter().any(|c| *c != BACKGROUND)
     };
     let mut rig = Rig::new(1);
+    // Its button would be there.
+    rig.app.config.on_screen_keyboard.clear();
     let bar = Bar::start(&mut rig, "");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
@@ -6677,6 +6679,42 @@ fn the_clock_can_show_in_tablet_mode() {
     // A tap opens the panel.
     rig.tap(on_clock);
     rig.until("the panel", |rig| rig.color_at(300, 100) != RED);
+}
+
+#[test]
+fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
+    let on_button = (f64::from(WIDTH) - 30.0, ON_BAR);
+    let has_button = |rig: &mut Rig| rig.color_at(WIDTH - 40, HEIGHT - 22) != BACKGROUND;
+    for mode in ["tablet", "desktop"] {
+        let mut rig = Rig::new(1);
+        rig.app.config.on_screen_keyboard = "sleep 100".into();
+        let settings = format!("mode = '{mode}'\nclock = false");
+        let bar = Bar::start(&mut rig, &settings);
+        rig.until("the button", has_button);
+        let when = rig.app.config.on_screen_keyboard_auto;
+        for wanted in [true, false, true, false] {
+            rig.tap(on_button);
+            rig.until("the keyboard to change", |rig| {
+                rig.app.is_on_screen_keyboard_wanted() == wanted
+            });
+        }
+        // It leaves alone when the keyboard comes up by itself.
+        assert_eq!(rig.app.config.on_screen_keyboard_auto, when);
+        drop(bar);
+
+        let bar = Bar::start(&mut rig, &format!("{settings}\nkeyboard-button = false"));
+        rig.until("a bar without the button", |rig| {
+            rig.color_at(300, HEIGHT - 22) != BACKGROUND && !has_button(rig)
+        });
+        drop(bar);
+
+        // Nor is there one without a keyboard to show.
+        rig.app.config.on_screen_keyboard.clear();
+        let _bar = Bar::start(&mut rig, &settings);
+        rig.until("a bar without the button", |rig| {
+            rig.color_at(300, HEIGHT - 22) != BACKGROUND && !has_button(rig)
+        });
+    }
 }
 
 #[test]

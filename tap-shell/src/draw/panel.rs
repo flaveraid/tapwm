@@ -4,7 +4,7 @@ use tapdraw::tiny_skia::PathBuilder;
 
 use super::{
     add_rounded, ink, mix,
-    radios::{speaker_symbol, BARS, KEYBOARD, MONITOR, MONITORS, POWER, TABLET},
+    radios::{speaker_symbol, BARS, KEYBOARD, MISSING, MONITOR, MONITORS, POWER, TABLET},
     Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
 };
 use crate::{
@@ -174,9 +174,11 @@ impl Canvas {
                     let on = around.mobile.on == Some(true);
                     let sim = around.mobile.connected().filter(|_| on);
                     let name = sim.map_or("Mobile data", |sim| sim.name.as_str());
-                    let bars = sim.map_or(3, |_| usize::from(around.mobile.signal.min(3)));
-                    let what = (name, BARS[bars]);
+                    // All of them as well if the modem does not say how strong the signal is.
+                    let signal = sim.and(around.mobile.signal).unwrap_or(3);
+                    let what = (name, BARS[usize::from(signal.min(3))]);
                     self.switch(labels, (*place, SPLIT_START), what, on, is_lit);
+                    self.sign(labels, BARS[3], switch_symbol(*place), MISSING);
                 }
                 Thing::Airplane => {
                     let on = plan.status.airplane.is_some();
@@ -407,11 +409,9 @@ impl Canvas {
             }
             return;
         }
-        let x = place.x + place.h * 0.32 + SYMBOL / 2.0;
-        if let Some(symbol) = labels.symbol(symbol, SYMBOL, colors.text, self.scale) {
-            self.put(&symbol, (x, middle), None, 1.0);
-        }
-        let left = x + SYMBOL / 2.0 + BETWEEN + 2.0;
+        let at = switch_symbol(place);
+        self.sign(labels, symbol, at, 1.0);
+        let left = at.0 + SYMBOL / 2.0 + BETWEEN + 2.0;
         self.write_within(
             labels,
             (name, NORMAL),
@@ -419,6 +419,14 @@ impl Canvas {
             place.right() - left - 6.0,
         );
     }
+}
+
+/// Where the symbol of a switch with a name goes.
+fn switch_symbol(place: Rect) -> (f64, f64) {
+    (
+        place.x + place.h * 0.32 + SYMBOL / 2.0,
+        place.y + place.h / 2.0,
+    )
 }
 
 /// The color of the panel itself, which is further away from the text than that of the pieces.
