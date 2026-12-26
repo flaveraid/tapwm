@@ -37,6 +37,7 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
+    shortcuts::Target,
     state::ClientState as Connected,
     App, Options,
 };
@@ -2639,6 +2640,94 @@ fn tapboard_keys_work_as_shortcuts() {
     rig.until("the typing", |_| codes(&red).len() == 2);
     assert_eq!(codes(&red), ["0 +28", "0 -28"]);
     assert_eq!(codes(&green), Vec::<String>::new());
+}
+
+impl Rig {
+    /// An app and a terminal, which has a file that says so.
+    fn open_app_and_terminal(&mut self, dir: &Path) -> (Client, Client) {
+        let apps = dir.join("applications");
+        std::fs::create_dir(&apps).unwrap();
+        let entry = "[Desktop Entry]\nName=Term\nCategories=System;TerminalEmulator;\n";
+        std::fs::write(apps.join("org.example.Term.desktop"), entry).unwrap();
+        self.app.terminals.library = tapdraw::Library::of(vec![dir.into()]);
+        let app = self.open(RED);
+        let terminal = Client::start_as(&self.app, GREEN, Kind::Of("org.example.Term"));
+        self.until("the terminal", |_| terminal.focused());
+        self.until("what it is", |rig| {
+            matches!(
+                rig.app.shortcut_target,
+                Target::App {
+                    is_terminal: true,
+                    ..
+                }
+            )
+        });
+        (app, terminal)
+    }
+}
+
+#[test]
+fn gestures_send_shortcuts_that_suit_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let gesture = |movement: &str, keys: &str| {
+        format!("[[gesture]]\nfingers = 2\n{movement}\nregion = 'r'\nshortcut = '{keys}'\n")
+    };
+    let settings = [
+        "[[region]]\nname = 'r'\nx = 40\ny = 20\nwidth = 60\nheight = 60\n".to_string(),
+        gesture("tap = true", "Paste"),
+        gesture("swipe = 'up'", "Undo"),
+        gesture("swipe = 'down'", "F5"),
+    ];
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, settings.concat()).unwrap();
+    rig.app.watch_config(path);
+    let (app, terminal) = rig.open_app_and_terminal(dir.path());
+    let typed = |client: &Client| std::mem::take(&mut client.log.lock().unwrap().keys);
+    let send = |rig: &mut Rig, client: &Client, dy: f64| {
+        for finger in 0..2 {
+            rig.down(finger, 350.0 + 40.0 * f64::from(finger), 200.0);
+        }
+        for step in 1..=10 {
+            for finger in 0..2 {
+                let y = 200.0 + dy * f64::from(step) / 10.0;
+                rig.motion(finger, 350.0 + 40.0 * f64::from(finger), y);
+            }
+        }
+        for finger in 0..2 {
+            rig.up(finger);
+        }
+        rig.settle();
+        typed(client)
+    };
+    let paste_in_terminal = ["0 +29", "4 +42", "5 +47", "5 -47", "5 -42", "4 -29"];
+    assert_eq!(send(&mut rig, &terminal, 0.0), paste_in_terminal);
+    // Ctrl+Z would stop what runs there.
+    assert_eq!(send(&mut rig, &terminal, -100.0), Vec::<String>::new());
+    let reload = ["0 +63", "0 -63"];
+    assert_eq!(send(&mut rig, &terminal, 100.0), reload);
+
+    rig.command(Command::FocusLeft);
+    rig.until("the app", |_| app.focused());
+    rig.settle();
+    let paste = ["0 +29", "4 +47", "4 -47", "4 -29"];
+    assert_eq!(send(&mut rig, &app, 0.0), paste);
+    let undo = ["0 +29", "4 +44", "4 -44", "4 -29"];
+    assert_eq!(send(&mut rig, &app, -100.0), undo);
+    assert_eq!(send(&mut rig, &app, 100.0), reload);
+    // No finger got through.
+    assert_eq!(app.events(), Vec::<String>::new());
+    assert_eq!(terminal.events(), Vec::<String>::new());
+
+    // The keys can be one of tapwm's own.
+    rig.command(Command::Shortcut("Super+Right".into()));
+    rig.until("the terminal", |_| terminal.focused());
+
+    let _shield = lock(&mut rig);
+    typed(&terminal);
+    rig.command(Command::Shortcut("Paste".into()));
+    rig.settle();
+    assert_eq!(typed(&terminal), Vec::<String>::new());
 }
 
 #[test]

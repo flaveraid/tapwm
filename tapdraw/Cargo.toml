@@ -3,7 +3,7 @@ name = "tapdraw"
 version = "0.6.0"
 edition = "2021"
 rust-version = "1.87"
-description = "What tapwm and its programs share: icons, names and changing settings files"
+description = "What tapwm and its programs share: icons, names, keyboard shortcuts and changing settings files"
 repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
 publish = false
@@ -12,6 +12,7 @@ publish = false
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 toml_edit = "0.25"
 tracing = "0.1"
+xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

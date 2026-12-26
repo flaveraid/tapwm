@@ -87,6 +87,7 @@ use crate::{
     problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
+    shortcuts::{Target, Terminals},
     strip::{Placed, Strip, Timings},
     text_input::{self, TextFields},
     toplevels::Toplevels,
@@ -270,6 +271,9 @@ pub struct App {
     pub cursor_status: CursorImageStatus,
     /// Keys whose press was a shortcut, so the release is not sent to the app.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    pub terminals: Terminals,
+    /// What gets the keys of a shortcut from the bar or a gesture.
+    pub shortcut_target: Target,
 }
 
 impl App {
@@ -439,6 +443,8 @@ impl App {
             active_line: Id::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
+            terminals: Terminals::default(),
+            shortcut_target: Target::default(),
             display: dh,
         };
         app.set_timings();
@@ -1047,6 +1053,7 @@ impl App {
         self.update_focus();
         self.update_toplevels();
         self.update_workspaces();
+        self.update_shortcut_target();
         self.on_each(Self::update_bar);
         let stale = |app: &mut Self| app.needs_redraw && !app.strip.is_dragging();
         if self.cursor.visible && self.on(self.pointer_on, stale) == Some(true) {

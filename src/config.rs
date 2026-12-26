@@ -13,6 +13,7 @@ use crate::{
     colors::{Colors, RawColors},
     labels::Style,
     monitors::Settings,
+    shortcuts::{RawShortcut, Shortcut},
 };
 
 /// The built-in settings, which double as the documentation for the file.
@@ -81,7 +82,7 @@ impl Command {
             Self::OnScreenKeyboard => "on-screen-keyboard",
             Self::Lock => "lock",
             Self::Quit => "quit",
-            Self::Run(command) => command,
+            Self::Shortcut(what) | Self::Run(what) => what,
         }
     }
 }
@@ -129,6 +130,8 @@ pub enum Command {
     OnScreenKeyboard,
     Lock,
     Quit,
+    /// The name of a shortcut from the settings, or its keys.
+    Shortcut(String),
     Run(String),
 }
 
@@ -406,6 +409,10 @@ pub struct Config {
     pub animations: Animations,
     pub colors: Colors,
     pub gestures: Gestures,
+    /// Shortcuts to send, each with a name of its own.
+    pub shortcuts: Vec<Shortcut>,
+    /// Terminals have keys of their own for them.
+    pub terminal_shortcuts: bool,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
     /// What to show below the windows in the overview.
@@ -441,11 +448,14 @@ struct File {
     active_line_width: Option<i32>,
     show_touches: Option<bool>,
     edge_size: Option<f64>,
+    terminal_shortcuts: Option<bool>,
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
     colors: Option<RawColors>,
     overview: Option<Style>,
     monitors: Option<Settings>,
+    #[serde(default)]
+    shortcut: Vec<RawShortcut>,
     #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
@@ -465,6 +475,7 @@ struct RawGesture {
     edge: Option<Edge>,
     region: Option<String>,
     action: Option<ActionName>,
+    shortcut: Option<String>,
     run: Option<String>,
 }
 
@@ -522,6 +533,8 @@ impl Default for Config {
             animations: Animations::default(),
             colors: Colors::default(),
             gestures: Gestures::default(),
+            shortcuts: Vec::new(),
+            terminal_shortcuts: false,
             floating_apps: Vec::new(),
             overview: Style::default(),
             monitors: Settings::default(),
@@ -582,6 +595,9 @@ impl Config {
         }
         if let Some(show) = file.show_touches {
             self.show_touches = show;
+        }
+        if let Some(differ) = file.terminal_shortcuts {
+            self.terminal_shortcuts = differ;
         }
         if let Some(names) = file.ignore_keyboards {
             self.ignore_keyboards = names;
@@ -682,8 +698,26 @@ impl Config {
             }
         }
 
+        let mut names = HashSet::new();
+        for (index, raw) in file.shortcut.into_iter().enumerate() {
+            match raw.check() {
+                Ok(shortcut) if !names.insert(shortcut.name.clone()) => {
+                    problems.push(format!(
+                        "there are two shortcuts called {:?}",
+                        shortcut.name
+                    ));
+                }
+                // One from before keeps its place in the list.
+                Ok(shortcut) => match self.shortcuts.iter_mut().find(|s| s.name == shortcut.name) {
+                    Some(known) => *known = shortcut,
+                    None => self.shortcuts.push(shortcut),
+                },
+                Err(problem) => problems.push(format!("shortcut {}: {problem}", index + 1)),
+            }
+        }
+
         for (index, raw) in file.gesture.into_iter().enumerate() {
-            match raw.check(&self.gestures.regions) {
+            match raw.check(&self.gestures.regions, &self.shortcuts) {
                 Ok((fingers, trigger, place, command)) => {
                     self.gestures
                         .bindings
@@ -702,10 +736,19 @@ impl Config {
         }
         problems
     }
+
+    /// One that has a name.
+    pub fn shortcut(&self, name: &str) -> Option<&Shortcut> {
+        self.shortcuts.iter().find(|shortcut| shortcut.name == name)
+    }
 }
 
 impl RawGesture {
-    fn check(self, regions: &[Region]) -> Result<(usize, Trigger, Place, Option<Command>), String> {
+    fn check(
+        self,
+        regions: &[Region],
+        shortcuts: &[Shortcut],
+    ) -> Result<(usize, Trigger, Place, Option<Command>), String> {
         if !(1..=4).contains(&self.fingers) {
             return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
         }
@@ -737,9 +780,15 @@ impl RawGesture {
             }
             (None, None) => Place::Anywhere,
         };
-        let command = match (self.action, self.run) {
-            (None, Some(run)) => Some(Command::Run(run)),
-            (Some(action), None) => match action {
+        let command = match (self.action, self.shortcut, self.run) {
+            (None, None, Some(run)) => Some(Command::Run(run)),
+            (None, Some(shortcut), None) => {
+                if !shortcuts.iter().any(|known| known.name == shortcut) {
+                    shortcut.parse::<tapdraw::Keys>()?;
+                }
+                Some(Command::Shortcut(shortcut))
+            }
+            (Some(action), None, None) => match action {
                 ActionName::Scroll => {
                     let sideways = [Direction::Left, Direction::Right].map(Trigger::Swipe);
                     if !sideways.contains(&trigger) {
@@ -771,7 +820,7 @@ impl RawGesture {
                 ActionName::Quit => Some(Command::Quit),
                 ActionName::None => None,
             },
-            _ => return Err("needs either an action or a command to run".into()),
+            _ => return Err("needs one of an action, a shortcut or a command to run".into()),
         };
         Ok((self.fingers, trigger, place, command))
     }
@@ -943,7 +992,7 @@ mod tests {
             ),
             (
                 "[[gesture]]\nfingers = 3\ntap = true",
-                "action or a command",
+                "a shortcut or a command",
             ),
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'scroll'",
@@ -982,6 +1031,16 @@ mod tests {
                 "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",
                 "line 3",
             ),
+            (
+                "[[gesture]]\nfingers = 3\ntap = true\nshortcut = 'Cpoy'",
+                "no key called",
+            ),
+            (
+                "[[shortcut]]\nname = 'A'\nkeys = 'B+C'",
+                "shortcut 1: \"B+C\" is not",
+            ),
+            ("[[shortcut]]\nname = 'A'\nkeys = ''", "no key called"),
+            ("[[shortcut]]\nname = ''\nkeys = 'A'", "needs a name"),
             ("not toml", "line 1"),
         ];
         for (text, expected) in cases {

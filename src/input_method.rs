@@ -114,10 +114,7 @@ impl App {
         if self.input_method.keymap == Keymap::Physical {
             return;
         }
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        // The same as in `App::new`.
-        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags);
+        let keymap = self.physical_keymap();
         let held = self.keyboard.modifier_state().serialized;
         let modifiers = (
             held.depressed,
@@ -128,6 +125,14 @@ impl App {
         if keymap.is_some_and(|keymap| self.send_keymap(&keymap, modifiers)) {
             self.input_method.keymap = Keymap::Physical;
         }
+    }
+
+    /// What Smithay has for the physical keyboard, which it does not share.
+    pub fn physical_keymap(&self) -> Option<xkb::Keymap> {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        // The same as in `App::new`.
+        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+        xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags)
     }
 
     /// An on-screen keyboard changed its keymap or went away.

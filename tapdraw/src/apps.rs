@@ -162,22 +162,46 @@ impl Library {
             .split(':')
             .filter(|name| !name.is_empty())
             .collect();
-        let mut seen = HashSet::new();
-        let mut apps = Vec::new();
-        for dir in self.app_dirs() {
-            let mut found = Vec::new();
-            files(&dir, "", 0, &mut found);
-            for (id, path) in found {
-                // One in a better place counts, even if that only hides the app.
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                let text = read_text(&path);
-                apps.extend(text.and_then(|text| parse(&id, &path, &text, self, &desktops)));
-            }
-        }
+        let found = self.app_files().into_iter();
+        let mut apps: Vec<App> = found
+            .filter_map(|(id, path)| parse(&id, &path, &read_text(&path)?, self, &desktops))
+            .collect();
         apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
         apps
+    }
+
+    /// The files of all apps, with what these are called. One in a better place counts, even if
+    /// that only hides the app.
+    fn app_files(&self) -> Vec<(String, PathBuf)> {
+        let mut found = Vec::new();
+        for dir in self.app_dirs() {
+            files(&dir, "", 0, &mut found);
+        }
+        let mut seen = HashSet::new();
+        found.retain(|(id, _)| seen.insert(id.clone()));
+        found
+    }
+
+    /// Whether windows that say that they are from `app_id` are those of a terminal. This counts
+    /// apps that are not in a list as well.
+    pub fn is_terminal(&self, app_id: &str) -> bool {
+        self.app_files().into_iter().any(|(id, path)| {
+            let text = read_text(&path).unwrap_or_default();
+            let is_kind = |value: &str| value.split(';').any(|kind| kind == "TerminalEmulator");
+            let mut app = App {
+                id,
+                ..App::default()
+            };
+            let mut is_terminal = false;
+            for (key, value) in own_lines(&text) {
+                match key {
+                    "Categories" => is_terminal = is_kind(value),
+                    "StartupWMClass" => app.class = Some(value.into()),
+                    _ => {}
+                }
+            }
+            is_terminal && app.is_called(app_id)
+        })
     }
 
     /// Changes when apps come or go, for telling whether to look again.
@@ -219,16 +243,55 @@ mod tests {
         }
     }
 
+    fn write(base: &Path, name: &str, rest: &str) {
+        let path = base.join("applications").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = format!("[Desktop Entry]\nType=Application\nExec=run\n{rest}\n");
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn terminals_say_what_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, shared) = (dir.path().join("own"), dir.path().join("shared"));
+        let kinds = "Name=x\nCategories=System;TerminalEmulator;";
+        write(&shared, "foot.desktop", kinds);
+        write(
+            &shared,
+            "hidden.desktop",
+            &format!("{kinds}\nNoDisplay=true"),
+        );
+        write(
+            &shared,
+            "x.desktop",
+            &format!("{kinds}\nStartupWMClass=Term"),
+        );
+        write(
+            &shared,
+            "editor.desktop",
+            "Name=TerminalEmulator\nCategories=Development;",
+        );
+        write(&shared, "own.desktop", kinds);
+        write(&own, "own.desktop", "Name=x\nCategories=Office;");
+        let library = Library::of(vec![own, shared]);
+        for (app_id, wanted) in [
+            ("foot", true),
+            ("Foot", true),
+            ("hidden", true),
+            ("term", true),
+            ("editor", false),
+            ("own", false),
+            ("unknown", false),
+            ("", false),
+        ] {
+            assert_eq!(library.is_terminal(app_id), wanted, "{app_id}");
+        }
+    }
+
     #[test]
     fn the_list_has_what_people_can_start() {
         let dir = tempfile::tempdir().unwrap();
         let (own, shared) = (dir.path().join("own"), dir.path().join("shared"));
-        let write = |base: &Path, name: &str, rest: &str| {
-            let path = base.join("applications").join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let text = format!("[Desktop Entry]\nType=Application\nExec=run\n{rest}\n");
-            fs::write(path, text).unwrap();
-        };
         write(
             &shared,
             "b.desktop",

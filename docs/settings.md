@@ -6,6 +6,7 @@ have some settings more.
 Those of tapwm are in `~/.config/tapwm/config.toml`:
 
 - gestures, and regions of the screen with gestures of their own
+- [shortcuts](tap-shell.md#shortcuts) for the bar and gestures, and their keys in terminals and single apps
 - whether the screen turns along with the tablet
 - what [external monitors](monitors.md) show, and where they are
 - what the [power button](controls.md#the-power-button) does

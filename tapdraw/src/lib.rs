@@ -1,5 +1,5 @@
-//! What tapwm and its programs share: the icons of apps, names in the fonts of the system, and
-//! changing the settings files.
+//! What tapwm and its programs share: the icons of apps, names in the fonts of the system,
+//! keyboard shortcuts as text, and changing the settings files.
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -16,9 +16,11 @@ use tracing::debug;
 mod apps;
 mod fonts;
 mod icons;
+mod keys;
 pub mod settings;
 pub use apps::App;
 pub use icons::{Entry, Library};
+pub use keys::{Keys, Modifier};
 
 /// Longer names are cut before looking at how wide they are.
 const LONGEST: usize = 200;

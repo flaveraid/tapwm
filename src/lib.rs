@@ -35,6 +35,7 @@ pub mod rotation;
 mod sandbox;
 mod screen;
 pub mod session;
+pub mod shortcuts;
 pub mod sleep;
 pub mod state;
 pub mod strip;
