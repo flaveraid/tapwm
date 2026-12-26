@@ -15,7 +15,7 @@ use tapdraw::{
 use crate::{
     clock::{Battery, Now},
     config::{Color, Colors, Config, Icons},
-    map::{self, Look, Piece, Rect, Strip, Window, FOOT, RIM},
+    map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     sheet::{Action, Row, Sheet, LINE, PADDING},
     tray::{Icon, Item, Mark},
 };
@@ -60,6 +60,8 @@ const CLOCK_ENDS: f64 = 14.0;
 const BATTERY: (f64, f64) = (20.0, 11.0);
 /// A battery with less than this gets another color.
 const LOW: u32 = 15;
+/// The symbol on the button for the on-screen keyboard.
+const KEYS: f64 = 20.0;
 const BOLT: &str = "M13 3L6 13h5l-1 8 8-11h-6z";
 
 /// Menus: how wide they can be, and what a row needs beside its name.
@@ -842,8 +844,14 @@ impl Canvas {
                 None => self.empty(labels, piece, look, lit),
             }
         }
-        if let (Some(now), Some(place)) = (scene.now, map::clock(look)) {
-            self.clock(labels, place, now, map::clock_shown(look));
+        for (corner, place) in map::corners(look) {
+            let shown = map::corner_shown(look);
+            self.corner_piece(labels, place, shown);
+            match (corner, scene.now) {
+                (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
+                (Corner::Clock, None) => {}
+                (Corner::Keys, _) => self.keys_button(labels, place, shown),
+            }
         }
         if look.open > 0.0 {
             self.search(labels, map::search(look), look.open);
@@ -1048,11 +1056,22 @@ impl Canvas {
         }
     }
 
-    fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
-        let colors = labels.colors;
+    /// What is behind each of the things in the corner.
+    fn corner_piece(&mut self, labels: &Labels, place: Rect, shown: f64) {
         let mut path = PathBuilder::new();
         add_rounded(&mut path, place, [CORNERS.0; 4]);
-        self.fill(path.finish(), ink(colors.piece, shown));
+        self.fill(path.finish(), ink(labels.colors.piece, shown));
+    }
+
+    fn keys_button(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
+        let color = labels.colors.text;
+        if let Some(symbol) = labels.symbol(radios::KEYBOARD, KEYS, color, self.scale) {
+            let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+            self.put(&symbol, middle, None, shown);
+        }
+    }
+
+    fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
         let middle = place.y + place.h / 2.0;
         // The time ends at the same place whatever it is, and the battery stays beside it.
         let room = labels.time_width(now, self.scale);

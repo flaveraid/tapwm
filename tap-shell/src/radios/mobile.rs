@@ -98,7 +98,7 @@ struct Work<'a> {
     /// The SIM card in use.
     sim: Option<OwnedObjectPath>,
     saved: HashMap<OwnedObjectPath, Saved>,
-    signal: u8,
+    signal: Option<u8>,
     sims: Vec<Sim>,
     /// It was turned on, and has to connect until then.
     wanted: Option<Instant>,
@@ -132,7 +132,7 @@ pub async fn run(
         modem: None,
         sim: None,
         saved: HashMap::new(),
-        signal: 0,
+        signal: None,
         sims: Vec::new(),
         wanted: None,
     };
@@ -268,12 +268,7 @@ impl Work<'_> {
             .get("SignalQuality")
             .and_then(|value| value.try_clone().ok())
             .and_then(|value| <(u32, bool)>::try_from(value).ok());
-        self.signal = match quality.map_or(0, |(percent, _)| percent) {
-            0..=20 => 0,
-            21..=45 => 1,
-            46..=70 => 2,
-            _ => 3,
-        };
+        self.signal = quality.and_then(bars);
         let is_there = |sim: &OwnedObjectPath| sim.as_str() != "/";
         let used: Option<OwnedObjectPath> = read(modem, "Sim").filter(is_there);
         self.sim = used.clone();
@@ -461,6 +456,18 @@ impl Work<'_> {
     }
 }
 
+/// How many bars there are for what ModemManager says: the percentage, and whether that is recent.
+/// Without a report from the modem, it says 0 and not recent.
+fn bars(quality: (u32, bool)) -> Option<u8> {
+    match quality {
+        (0, false) => None,
+        (0..=20, _) => Some(0),
+        (21..=45, _) => Some(1),
+        (46..=70, _) => Some(2),
+        _ => Some(3),
+    }
+}
+
 fn sim_lock(modem: &Properties) -> SimLock {
     let lock: u32 = read(modem, "UnlockRequired").unwrap_or_default();
     let tries = modem
@@ -492,7 +499,16 @@ fn kind(flags: u32) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::kind;
+    use super::{bars, kind};
+
+    #[test]
+    fn a_modem_that_reports_no_strength_is_not_a_weak_one() {
+        assert_eq!(bars((0, false)), None);
+        assert_eq!(bars((0, true)), Some(0));
+        // An old report is still the best there is.
+        assert_eq!(bars((15, false)), Some(0));
+        assert_eq!(bars((100, true)), Some(3));
+    }
 
     #[test]
     fn the_best_kind_of_network_counts() {

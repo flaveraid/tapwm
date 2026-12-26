@@ -89,8 +89,8 @@ pub struct Bluetooth {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Mobile {
     pub on: Option<bool>,
-    /// From 0 to 3.
-    pub signal: u8,
+    /// From 0 to 3. `None` if the modem does not say.
+    pub signal: Option<u8>,
     pub sims: Vec<Sim>,
     /// Whether it goes on abroad. `None` as long as there is no connection to ask.
     pub roams: Option<bool>,

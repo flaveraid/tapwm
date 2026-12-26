@@ -22,6 +22,11 @@ icon-theme = ""
 # Show the time and the battery in the corner next to the bar, in desktop mode and in tablet mode.
 clock = true
 tablet-clock = false
+
+# Show a button at the end of the bar, to the left of the time, that shows or hides the on-screen
+# keyboard.
+keyboard-button = true
+
 # "12", "24", or "auto" for what is usual in the region of the system's language settings.
 hours = "auto"
 

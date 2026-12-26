@@ -2,7 +2,8 @@
 
 When the keyboard is detached or folded back, tapwm shows the on-screen keyboard once you tap a text
 field, and hides it when you leave that. Swiping up from the bottom edge with two fingers shows
-or hides it at any time. If you open it that way, it stays until you close it.
+or hides it at any time, and so does the [button on the
+bar](tap-shell.md#the-keyboard-button). If you open it that way, it stays until you close it.
 
 `on-screen-keyboard-auto` sets when it shows by itself:
 
@@ -11,7 +12,7 @@ or hides it at any time. If you open it that way, it stays until you close it.
 | `"tap"` | When you tap a text field, until you leave that. This is the default |
 | `"focus"` | Whenever there is a text field to type in, also if the app chose it by itself |
 | `"auto"` | All the time |
-| `"never"` | Never, only with the gesture |
+| `"never"` | Never, only with the gesture or the button |
 
 Files from older versions keep working: `true` is `"auto"`, `false` is `"never"` and `"text-fields"` is
 `"tap"`.

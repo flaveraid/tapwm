@@ -113,6 +113,8 @@ pub struct Look {
     pub shift: f64,
     /// Width of the clock in the corner, or 0 without one.
     pub clock: f64,
+    /// Whether there is a button for the on-screen keyboard, to the left of the clock.
+    pub keys: bool,
     /// How many pieces there are, from `units`. With few, the bar is short. 0 is for no limit.
     pub units: f64,
     /// The width of a piece that all names fit on, in desktop mode.
@@ -125,6 +127,9 @@ const WIDEST: f64 = 76.0;
 const WIDEST_GROWN: f64 = 116.0;
 const WIDEST_OPEN: f64 = 230.0;
 const WIDEST_DESKTOP: (f64, f64) = (130.0, 260.0);
+
+/// The width of the button for the on-screen keyboard.
+const KEYS: f64 = 44.0;
 
 /// How many pieces a bar has room for, where that of the active window counts for more.
 pub fn units(strip: &Strip) -> f64 {
@@ -168,11 +173,7 @@ pub fn frame(look: &Look) -> Rect {
             f64::INFINITY
         }
     };
-    let beside = if look.clock > 0.0 {
-        look.clock + GAP
-    } else {
-        0.0
-    };
+    let beside: f64 = corner(look).iter().map(|(_, width)| width + GAP).sum();
     let (rest, grown) = if look.desktop {
         let piece = look.need.clamp(WIDEST_DESKTOP.0, WIDEST_DESKTOP.1);
         let width = (most - beside).clamp(1.0, 1100.0).min(up_to(piece));
@@ -198,39 +199,63 @@ pub fn frame(look: &Look) -> Rect {
     let below = part(rest.2, grown.2, open.2);
     let reach = ((most - w) / 2.0).max(0.0);
     let x = (look.width - w) / 2.0 + look.shift.clamp(-reach, reach);
-    // Where it is supposed to be, unless the clock is there.
+    // Where it is supposed to be, unless the corner needs that place.
     let over = (x + w - (look.width - SIDE - beside)).max(0.0);
     Rect {
-        x: x - over * clock_shown(look),
+        x: x - over * corner_shown(look),
         y: look.height - below - h,
         w,
         h,
     }
 }
 
-/// How much of the clock there is to see. It makes way for previews, and for a bar that grows.
-pub fn clock_shown(look: &Look) -> f64 {
-    let grown = if look.desktop { 0.0 } else { look.grown };
-    if look.clock > 0.0 {
-        ((1.0 - look.open) * (1.0 - grown)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
+/// What is in the corner beside the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corner {
+    /// The time and the battery.
+    Clock,
+    /// The button for the on-screen keyboard.
+    Keys,
 }
 
-/// The clock and the battery, on the right and as high as the bar.
-pub fn clock(look: &Look) -> Option<Rect> {
+/// What the corner has, from the right, and how wide that is.
+fn corner(look: &Look) -> Vec<(Corner, f64)> {
+    let keys = if look.keys { KEYS } else { 0.0 };
+    let mut all = vec![(Corner::Clock, look.clock), (Corner::Keys, keys)];
+    all.retain(|(_, width)| *width > 0.0);
+    all
+}
+
+/// How much of the corner there is to see. It makes way for previews, and for a bar that grows.
+pub fn corner_shown(look: &Look) -> f64 {
+    let grown = if look.desktop { 0.0 } else { look.grown };
+    ((1.0 - look.open) * (1.0 - grown)).clamp(0.0, 1.0)
+}
+
+/// Where the things in the corner are, on the right and as high as the bar.
+pub fn corners(look: &Look) -> Vec<(Corner, Rect)> {
+    if corner_shown(look) <= 0.0 {
+        return Vec::new();
+    }
     let (h, below) = if look.desktop {
         (34.0, 5.0)
     } else {
         (24.0, 10.0)
     };
-    (clock_shown(look) > 0.0).then_some(Rect {
-        x: look.width - SIDE - look.clock,
-        y: look.height - below - h,
-        w: look.clock,
-        h,
-    })
+    let y = look.height - below - h;
+    let mut right = look.width - SIDE;
+    let place = |(what, w)| {
+        let x = right - w;
+        right = x - GAP;
+        (what, Rect { x, y, w, h })
+    };
+    corner(look).into_iter().map(place).collect()
+}
+
+/// Where the clock is.
+pub fn clock(look: &Look) -> Option<Rect> {
+    let mut all = corners(look).into_iter();
+    all.find_map(|(what, place)| (what == Corner::Clock).then_some(place))
 }
 
 /// How far the bar can go to a finger at `x`.
@@ -492,35 +517,53 @@ pub mod tests {
     }
 
     #[test]
-    fn the_clock_gets_a_place_of_its_own() {
+    fn the_corner_gets_a_place_of_its_own() {
         for (desktop, width) in [true, false]
             .into_iter()
             .flat_map(|desktop| [500.0, 800.0, 1368.0, 2560.0].map(|width| (desktop, width)))
         {
             // Also while the bar is still where a finger was.
-            for shift in [0.0, 400.0] {
+            for (shift, clock, keys) in [
+                (0.0, 130.0, false),
+                (400.0, 130.0, false),
+                (400.0, 0.0, true),
+                (400.0, 130.0, true),
+            ] {
                 let look = Look {
                     width,
                     desktop,
                     shift,
-                    clock: 130.0,
+                    clock,
+                    keys,
                     ..look()
                 };
-                let clock = clock(&look).unwrap();
                 let map = frame(&look);
-                assert!(map.x >= SIDE && map.right() < clock.x);
-                assert_eq!(clock.right(), width - SIDE);
-                assert_eq!((clock.y, clock.h), (map.y, map.h));
+                let corners = corners(&look);
+                assert_eq!(corners.len(), usize::from(clock > 0.0) + usize::from(keys));
+                assert_eq!(corners[0].1.right(), width - SIDE);
+                let mut end = width;
+                for (_, place) in corners {
+                    assert!(place.right() < end);
+                    assert_eq!((place.y, place.h), (map.y, map.h));
+                    end = place.x;
+                }
+                assert!(map.x >= SIDE && map.right() < end);
             }
         }
         // Fingers need the whole width for a slide.
         let look = Look {
             clock: 130.0,
+            keys: true,
             grown: 1.0,
             ..look()
         };
-        assert_eq!(clock(&look), None);
-        assert_eq!(frame(&look), frame(&Look { clock: 0.0, ..look }));
+        assert_eq!(corners(&look), []);
+        let without = Look {
+            clock: 0.0,
+            keys: false,
+            ..look
+        };
+        assert_eq!(frame(&look), frame(&without));
     }
 
     #[test]

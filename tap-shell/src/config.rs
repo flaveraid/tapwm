@@ -59,6 +59,7 @@ pub struct Config {
     pub icon_theme: String,
     pub clock: bool,
     pub tablet_clock: bool,
+    pub keyboard_button: bool,
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
@@ -77,6 +78,7 @@ struct File {
     icon_theme: Option<String>,
     clock: Option<bool>,
     tablet_clock: Option<bool>,
+    keyboard_button: Option<bool>,
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
@@ -113,6 +115,7 @@ impl Default for Config {
             icon_theme: String::new(),
             clock: true,
             tablet_clock: false,
+            keyboard_button: true,
             hours: Hours::Auto,
             tray: true,
             notifications: true,
@@ -157,6 +160,7 @@ impl Config {
         self.icons = file.icons.unwrap_or(self.icons);
         self.clock = file.clock.unwrap_or(self.clock);
         self.tablet_clock = file.tablet_clock.unwrap_or(self.tablet_clock);
+        self.keyboard_button = file.keyboard_button.unwrap_or(self.keyboard_button);
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);

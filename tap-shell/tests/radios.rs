@@ -226,7 +226,7 @@ fn mobile_data_connects_and_sim_cards_change() {
     let first = wait("the modem", &|mobile| mobile.sims.len() == 2);
     assert_eq!(
         (first.on, first.roams, first.signal),
-        (Some(false), None, 2)
+        (Some(false), None, Some(2))
     );
     let names: Vec<_> = first.sims.iter().map(|sim| sim.name.as_str()).collect();
     assert_eq!(names, ["Nordcell", "SIM 2"]);
