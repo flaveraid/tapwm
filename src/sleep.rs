@@ -13,12 +13,12 @@ use std::{
 use smithay::reexports::calloop::channel::{self, Event, Sender};
 use tracing::{debug, info, warn};
 use zbus::{
-    blocking::{proxy, Connection, Proxy},
+    blocking::{connection, proxy, Connection, Proxy},
     proxy::CacheProperties,
     zvariant,
 };
 
-use crate::{backend::tty, state::App};
+use crate::{backend::tty, power_button::Logind, state::App};
 
 /// Keyboard covers and touchscreens can take this long to connect again after waking.
 const RECONNECT_TIME: Duration = Duration::from_secs(10);
@@ -53,21 +53,25 @@ impl Sleep {
 #[derive(Debug)]
 enum Message {
     MayDelay(OwnedFd),
+    PowerButton(Logind),
     Sleeping,
     Woke { lid_closed: bool },
 }
 
-/// Start listening. Only for tapwm on a real screen.
-pub fn watch(app: &App) {
+/// Start listening, and take over the power button. Only for tapwm on a real screen. An address of
+/// a D-Bus takes the place of the one of the system.
+pub fn watch(app: &App, bus: Option<String>) {
     let (sender, messages) = channel::channel();
     let source = app
         .loop_handle
         .insert_source(messages, |event, _, app| match event {
             Event::Msg(Message::MayDelay(delay)) => app.sleep.delay = Some(delay),
+            Event::Msg(Message::PowerButton(logind)) => app.power.set_logind(logind),
             Event::Msg(Message::Sleeping) => {
                 info!("the tablet is about to sleep");
                 app.sleep.waiting = true;
                 app.sleep.set_asleep(true);
+                app.power.set_asleep(true);
                 app.lock_before_sleep();
             }
             Event::Msg(Message::Woke { lid_closed }) => app.woke_up(lid_closed),
@@ -79,16 +83,19 @@ pub fn watch(app: &App) {
     }
     // This waits for messages all the time, so it gets a thread.
     std::thread::spawn(move || {
-        if let Err(err) = listen(&sender) {
+        if let Err(err) = listen(&sender, bus.as_deref()) {
             // Normal with only seatd.
             info!("neither systemd-logind nor elogind announces sleep: {err}");
         }
     });
 }
 
-fn listen(sender: &Sender<Message>) -> zbus::Result<()> {
-    let bus = Connection::system()?;
-    let logind: Proxy = proxy::Builder::new(&bus)
+fn listen(sender: &Sender<Message>, bus: Option<&str>) -> zbus::Result<()> {
+    let bus = match bus {
+        Some(address) => connection::Builder::address(address)?.build()?,
+        None => Connection::system()?,
+    };
+    let logind: Proxy<'static> = proxy::Builder::new(&bus)
         .destination("org.freedesktop.login1")?
         .path("/org/freedesktop/login1")?
         .interface("org.freedesktop.login1.Manager")?
@@ -104,6 +111,11 @@ fn listen(sender: &Sender<Message>) -> zbus::Result<()> {
         Ok(())
     };
     ask_for_delay()?;
+    match Logind::take_button(&logind) {
+        // Fails only while tapwm ends.
+        Ok(logind) => drop(sender.send(Message::PowerButton(logind))),
+        Err(err) => warn!(%err, "logind does not leave the power button to tapwm"),
+    }
     for announcement in announcements {
         if announcement.body().deserialize::<bool>()? {
             let _ = sender.send(Message::Sleeping);
@@ -149,6 +161,7 @@ impl App {
     fn woke_up(&mut self, lid_closed: bool) {
         self.sleep.waiting = false;
         self.sleep.set_asleep(lid_closed);
+        self.power.set_asleep(false);
         if !lid_closed {
             // The lid may have been opened while nothing was there to notice it.
             self.switch_screen(true);

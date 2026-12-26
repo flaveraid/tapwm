@@ -32,7 +32,7 @@ use smithay::{
     reexports::{
         drm::control::{connector, crtc, property, Device as _, ModeTypeFlags},
         input::{
-            event::keyboard::KeyboardEventTrait,
+            event::keyboard::{KeyState, KeyboardEventTrait},
             event::{
                 switch::{Switch, SwitchState},
                 DeviceEvent, EventTrait, SwitchEvent,
@@ -52,6 +52,7 @@ use crate::{
     closing::Pictures,
     config::{RightClick, Touchpad},
     monitors::MonitorId,
+    power_button,
     render::{self, Drawable, PointerIn},
     screen::plain_ramps,
     state::App,
@@ -526,6 +527,7 @@ impl App {
     }
 
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
+        self.power.check_clocks();
         match event {
             InputEvent::DeviceAdded { device } => self.device_added(device),
             InputEvent::DeviceRemoved { device } => self.device_removed(&device),
@@ -536,6 +538,9 @@ impl App {
                     Some(Switch::Lid) => self.lid_moved(on),
                     _ => {}
                 }
+            }
+            InputEvent::Keyboard { event } if event.key() == power_button::KEY => {
+                self.power_button(event.key_state() == KeyState::Pressed);
             }
             event => {
                 if let InputEvent::Keyboard { event } = &event {

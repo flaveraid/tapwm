@@ -31,6 +31,7 @@
 | `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
+| `src/power_button.rs` | Does what the settings say when the power button is pressed |
 | `src/monitors.rs` | The screens: swapping between them, plugging in, mirroring, and moving windows |
 | `src/rotation.rs` | Turns the screen along with the tablet |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |

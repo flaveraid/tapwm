@@ -8,6 +8,7 @@ Those of tapwm are in `~/.config/tapwm/config.toml`:
 - gestures, and regions of the screen with gestures of their own
 - whether the screen turns along with the tablet
 - what [external monitors](monitors.md) show, and where they are
+- what the [power button](controls.md#the-power-button) does
 - touchpad options, such as natural scrolling, tapping and speeds
 - the width of the line between two windows, and of the one that marks the active window
 - apps whose windows always [float](floating-windows.md)

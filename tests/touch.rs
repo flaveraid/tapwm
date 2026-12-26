@@ -5613,6 +5613,113 @@ fn touches_do_not_show_on_the_lock_screen() {
     assert!(rig.all(RED));
 }
 
+// ---- The power button ----
+
+/// Stands in for systemd-logind.
+struct Logind(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Logind {
+    fn inhibit(&self, what: &str, _who: &str, _why: &str, mode: &str) -> zbus::zvariant::OwnedFd {
+        self.0.lock().unwrap().push(format!("{mode} {what}"));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        std::os::fd::OwnedFd::from(file).into()
+    }
+
+    fn suspend(&self, may_ask: bool) {
+        self.0.lock().unwrap().push(format!("suspend {may_ask}"));
+    }
+
+    fn power_off(&self, may_ask: bool) {
+        self.0.lock().unwrap().push(format!("power off {may_ask}"));
+    }
+
+    #[zbus(property)]
+    fn lid_closed(&self) -> bool {
+        false
+    }
+}
+
+impl Rig {
+    fn press_power_button(&mut self) {
+        self.app.power_button(true);
+        self.app.power_button(false);
+        self.settle();
+    }
+}
+
+#[test]
+fn the_power_button_does_what_the_settings_say() {
+    use tapwm::config::PowerButton;
+    let bus = pretend::Bus::new();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let logind = zbus::blocking::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .serve_at("/org/freedesktop/login1", Logind(calls.clone()))
+        .unwrap()
+        .name("org.freedesktop.login1")
+        .unwrap()
+        .build()
+        .unwrap();
+    let announce = |sleeps: bool| {
+        let path = "/org/freedesktop/login1";
+        let manager = "org.freedesktop.login1.Manager";
+        logind
+            .emit_signal(None::<&str>, path, manager, "PrepareForSleep", &sleeps)
+            .unwrap();
+    };
+    let last = || calls.lock().unwrap().last().cloned().unwrap_or_default();
+
+    let mut rig = Rig::new(1);
+    rig.app.config.lock_on_sleep = false;
+    let _red = rig.open(RED);
+    // Without logind, this is up to others.
+    assert_eq!(rig.app.config.power_button, PowerButton::Sleep);
+    rig.press_power_button();
+    tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
+    rig.until("the button", |_| last() == "block handle-power-key");
+    rig.settle();
+    rig.press_power_button();
+    rig.until("sleep", |_| last() == "suspend false");
+
+    // The press that wakes the tablet does nothing else, no matter when it arrives.
+    announce(true);
+    rig.until("sleep to begin", |rig| rig.app.sleep.is_asleep());
+    rig.app.config.power_button = PowerButton::ScreenOff;
+    rig.press_power_button();
+    announce(false);
+    rig.until("it to wake", |rig| !rig.app.sleep.is_asleep());
+    rig.press_power_button();
+    assert!(!rig.app.screen.is_off());
+    std::thread::sleep(Duration::from_millis(2100));
+
+    rig.press_power_button();
+    assert!(rig.app.screen.is_off());
+    rig.press_power_button();
+    assert!(!rig.app.screen.is_off());
+
+    // Whoever holds it wants something else.
+    rig.app.power_button(true);
+    std::thread::sleep(Duration::from_millis(2100));
+    rig.app.power_button(false);
+    assert!(!rig.app.screen.is_off());
+
+    let count = calls.lock().unwrap().len();
+    rig.app.config.power_button = PowerButton::Nothing;
+    rig.press_power_button();
+    assert_eq!(calls.lock().unwrap().len(), count);
+    rig.app.config.power_button = PowerButton::PowerOff;
+    rig.press_power_button();
+    rig.until("it to power off", |_| last() == "power off false");
+
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    rig.app.config.lock_command = format!("touch {}", locked.display());
+    rig.app.config.power_button = PowerButton::Lock;
+    rig.press_power_button();
+    rig.until("the lock program", |_| locked.exists());
+}
+
 // ---- The bar of tap-shell ----
 
 /// The real bar, on a thread instead of in a program of its own.

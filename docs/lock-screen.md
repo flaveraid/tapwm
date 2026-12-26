@@ -83,7 +83,7 @@ Opening it, or waking the tablet, turns the screen on again. Putting the tablet 
 is up to the system. systemd-logind ignores the cover for the first 30 seconds after
 starting or waking up (`HoldoffTimeoutSec` in `logind.conf`), so it can take a while.
 With only seatd, also run the lock program from whatever puts the tablet to sleep in
-other ways, such as the power button.
+other ways, such as acpid when you press the power button.
 
 Set `lock-on-sleep = false` to not lock in either case.
 

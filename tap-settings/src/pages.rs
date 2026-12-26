@@ -412,6 +412,18 @@ pub static SETTINGS: &[Setting] = &[
     ),
     setting(
         TABLET,
+        (Tapwm, "power-button"),
+        ("Power button", "Applies to a short press."),
+        Choice(&[
+            ("Sleep", Text("sleep")),
+            ("Lock", Text("lock")),
+            ("Screen off", Text("screen-off")),
+            ("Power off", Text("power-off")),
+            ("Nothing", Text("nothing")),
+        ]),
+    ),
+    setting(
+        TABLET,
         (Tapwm, "show-touches"),
         ("Show touches", "A dot below every finger, for demos and recordings."),
         Switch,

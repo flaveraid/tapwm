@@ -64,6 +64,35 @@ tapwm runs in a window, use Alt in place of Super.
 
 `tapwm --help` lists the command-line options.
 
+## The power button
+
+A short press puts the tablet to sleep. You can choose something else in the
+[settings app](settings-app.md), on the page "Screen", or in the [settings](settings.md):
+
+```toml
+power-button = "sleep"
+```
+
+| Value | A short press |
+|---|---|
+| `"sleep"` | Puts the tablet to sleep. It [locks](lock-screen.md#sleep-and-closing-the-cover) before that, unless you turned that off |
+| `"lock"` | Locks the screen, and leaves it on |
+| `"screen-off"` | Turns the screen off without locking it. A touch or a key turns it on again |
+| `"power-off"` | Powers the tablet off at once, without asking |
+| `"nothing"` | Does nothing |
+
+- While the screen is off, a press only turns it on. The press that wakes the tablet does nothing else
+  either.
+- It acts when you let go. If you hold it for two seconds or more, tapwm does nothing. Holding it for
+  much longer usually forces a tablet off, which tapwm has no part in.
+- This needs systemd-logind or elogind, which otherwise act on the button themselves. tapwm asks them to
+  leave it alone while it runs, so `HandlePowerKey` in `logind.conf` does not count then. It still does on
+  the login screen, on other virtual terminals and in other desktops.
+- With only seatd, `"sleep"` and `"power-off"` do nothing. The others work, but tapwm cannot keep a
+  program such as acpid from acting on the button as well.
+
+This has been tried in a virtual machine with systemd, not on a tablet yet.
+
 ## On a touchpad
 
 Three and four finger swipes and pinches work the same on a touchpad, except that pinching does

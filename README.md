@@ -51,7 +51,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 **Using it**
 
-- [Gestures and shortcuts](docs/controls.md), and showing touches in recordings
+- [Gestures and shortcuts](docs/controls.md), the power button, and showing touches in recordings
 - [Floating windows](docs/floating-windows.md): which windows float, and how to change it
 - [Picture-in-picture](docs/picture-in-picture.md): a video that stays in a corner
 - [Keyboards](docs/keyboards.md): detaching, the on-screen keyboard and input methods
