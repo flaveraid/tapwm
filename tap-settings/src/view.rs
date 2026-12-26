@@ -49,6 +49,9 @@ pub const SHEET_TITLE: f64 = 68.0;
 const SHEET_ROW: f64 = 54.0;
 pub const SHEET_END: f64 = 72.0;
 const FIELD: f64 = 54.0;
+/// Around the arrow that sets something back, and the cross that closes the window.
+const REVERT: f64 = 40.0;
+pub const CLOSE: f64 = 44.0;
 
 /// Before a finger does something else than a tap.
 const SLOP: f64 = 10.0;
@@ -95,6 +98,10 @@ pub struct Cell {
     pub place: Rect,
     /// Where its switch or the like is.
     pub control: Rect,
+    /// The part for its title.
+    pub title_room: f64,
+    /// What sets it back, behind the title. Empty if there is nothing to set back.
+    pub revert: Rect,
     /// The note in lines, or those of a text.
     pub lines: Vec<String>,
     /// Whether it begins and ends a group of rows.
@@ -155,6 +162,10 @@ pub struct SheetPlaces {
 pub enum Thing {
     Page(usize),
     Back,
+    /// The cross in the corner.
+    Close,
+    /// What sets an item back.
+    Revert(usize),
     /// A whole item.
     Item(usize),
     /// One of the choices in it.
@@ -180,6 +191,8 @@ pub enum Act {
     Colors(bool),
     Light(bool),
     Reset(Page),
+    /// Close the window.
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -319,6 +332,16 @@ impl View {
         })
     }
 
+    /// The cross that closes the window.
+    pub fn close(&self) -> Rect {
+        Rect {
+            x: self.size.0 - CLOSE - 12.0,
+            y: (HEADER - CLOSE) / 2.0,
+            w: CLOSE,
+            h: CLOSE,
+        }
+    }
+
     /// The items that show, and how far they are from their places.
     pub fn shown(&self) -> impl Iterator<Item = (usize, &Cell, Rect)> {
         let down = HEADER - self.scroll.at;
@@ -331,6 +354,10 @@ impl View {
 
     pub fn control(&self, index: usize) -> Rect {
         moved(self.cells[index].control, HEADER - self.scroll.at)
+    }
+
+    pub fn revert(&self, index: usize) -> Rect {
+        moved(self.cells[index].revert, HEADER - self.scroll.at)
     }
 
     /// The value that a slider shows.
@@ -468,6 +495,9 @@ impl View {
         if self.back().is_some_and(|back| back.contains(at)) {
             return Some(Thing::Back);
         }
+        if self.close().contains(at) {
+            return Some(Thing::Close);
+        }
         if at.1 < HEADER {
             return None;
         }
@@ -480,6 +510,9 @@ impl View {
             .shown()
             .filter(|_| self.shows_page())
             .find(|(_, _, place)| place.contains(at))?;
+        if self.revert(index).contains(at) {
+            return Some(Thing::Revert(index));
+        }
         let control = self.control(index);
         match &cell.item {
             Item::Picture { .. } => Some(Thing::Item(index)),
@@ -684,6 +717,13 @@ impl View {
         match thing {
             Thing::Page(index) => self.go_to(Page::ALL[index]),
             Thing::Back => self.is_open = false,
+            Thing::Close => return Some(Act::Close),
+            Thing::Revert(index) => match &self.cells.get(index)?.item {
+                Item::Row {
+                    back: Some(back), ..
+                } => return Some((**back).clone()),
+                _ => return None,
+            },
             Thing::Outside | Thing::Cancel => self.sheet = None,
             Thing::Save => return self.save(),
             Thing::Option(index) => return self.pick(index),
@@ -735,8 +775,8 @@ impl View {
             Target::AddStartup => self.write(Purpose::Startup, ""),
             Target::Reset(page) => {
                 self.open_list(
-                    format!("Set everything in \"{}\" back?", page.title()),
-                    vec![("Go back to the defaults".into(), Pick::Reset(page))],
+                    format!("Reset \"{}\"?", page.title()),
+                    vec![("Reset page to defaults".into(), Pick::Reset(page))],
                     None,
                 );
             }
@@ -786,7 +826,7 @@ impl View {
             options.push((now.clone(), Pick::Set(setting, now)));
         }
         let other = Pick::Write(Purpose::Program(setting));
-        options.push(("Another command…".into(), other));
+        options.push(("Custom command…".into(), other));
         self.open_list(setting.title.into(), options, chosen);
     }
 
@@ -809,7 +849,7 @@ impl View {
         }
         let title = slot.whole_label();
         let other = Pick::Write(Purpose::Gesture(slot));
-        options.push(("Run a command…".into(), other));
+        options.push(("Custom command…".into(), other));
         self.open_list(title, options, chosen);
     }
 
@@ -817,7 +857,7 @@ impl View {
         let title = match &purpose {
             Purpose::Program(setting) => setting.title.into(),
             Purpose::Gesture(slot) => slot.whole_label(),
-            Purpose::Startup => "Start along with tapwm".into(),
+            Purpose::Startup => "Add startup program".into(),
         };
         let text: Vec<char> = text.chars().collect();
         self.sheet = Some(Sheet {
@@ -841,7 +881,7 @@ impl View {
         Some(match pick {
             Pick::Reset(page) => Act::Reset(page),
             Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
-            Pick::Set(setting, command) => set_program(setting, command),
+            Pick::Set(setting, command) => setting.set_program(command),
             Pick::Write(purpose) => {
                 // Changing the old one is often quicker than starting over.
                 let old = match now {
@@ -862,7 +902,7 @@ impl View {
         let text: String = text.into_iter().collect();
         let text = text.trim().to_string();
         match purpose {
-            Purpose::Program(setting) => Some(set_program(setting, text)),
+            Purpose::Program(setting) => Some(setting.set_program(text)),
             _ if text.is_empty() => None,
             Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
             Purpose::Startup => Some(Act::AddStartup(text)),
@@ -899,17 +939,6 @@ impl View {
             _ => {}
         }
         None
-    }
-}
-
-fn set_program(setting: &'static Setting, command: String) -> Act {
-    let Kind::Program(programs) = setting.kind else {
-        unreachable!("only these have a command");
-    };
-    let known = programs.iter().find(|p| p.command == command);
-    match known.filter(|p| !p.before_apps.is_empty()) {
-        Some(known) => Act::Terminal(command, known.before_apps),
-        None => Act::Set(setting.which, setting.key, Some(Val::Text(command))),
     }
 }
 
@@ -973,6 +1002,8 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
             h: 0.0,
         };
         let mut control = Rect::default();
+        let mut revert = Rect::default();
+        let mut title_room = width;
         let mut lines = Vec::new();
         let ends = (!was_row, !is_next);
         was_row = false;
@@ -997,8 +1028,10 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                 }
             }
             Item::Row {
+                title,
                 note,
                 control: kind,
+                back,
                 ..
             } => {
                 was_row = true;
@@ -1045,6 +1078,24 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     control.y = y + PAD.1 + text + between;
                     h = PAD.1 + text + between + size.1 + PAD.1;
                 }
+                title_room = inside
+                    - match kind {
+                        // The title gets what the value leaves.
+                        Control::Open(value) => measure(value, LABEL).min(size.0) + 40.0,
+                        Control::Slider { .. } => 90.0,
+                        _ => taken,
+                    };
+                if back.is_some() {
+                    title_room -= REVERT;
+                    let end = measure(title, TITLE).min(title_room);
+                    let top = if below { PAD.1 } else { (h - text) / 2.0 };
+                    revert = Rect {
+                        x: x + PAD.0 + end,
+                        y: y + top + (TITLE_LINE - REVERT) / 2.0,
+                        w: REVERT,
+                        h: REVERT,
+                    };
+                }
                 place.h = h;
                 y += h + GAP;
             }
@@ -1053,6 +1104,8 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
             item,
             place,
             control,
+            title_room,
+            revert,
             lines,
             ends,
         });
@@ -1075,6 +1128,12 @@ mod tests {
         Files::new(Path::new("/nowhere"))
     }
 
+    fn update_with(view: &mut View, size: (f64, f64), files: &Files) {
+        let mut measure =
+            |text: &str, (size, _): Style| text.chars().count() as f64 * f64::from(size) * 0.55;
+        view.update(size, files, &About::default(), &mut measure);
+    }
+
     fn view(page: Page, size: (f64, f64)) -> View {
         let mut view = View::new(Some(page));
         update(&mut view, size);
@@ -1082,9 +1141,7 @@ mod tests {
     }
 
     fn update(view: &mut View, size: (f64, f64)) {
-        let mut measure =
-            |text: &str, (size, _): Style| text.chars().count() as f64 * f64::from(size) * 0.55;
-        view.update(size, &files(), &About::default(), &mut measure);
+        update_with(view, size, &files());
     }
 
     fn middle(place: Rect) -> (f64, f64) {
@@ -1140,13 +1197,13 @@ mod tests {
     #[test]
     fn a_tap_switches_and_chooses() {
         let mut view = view(Page::Bar, WIDE);
-        let place = view.control(row(&view, "Start anywhere"));
+        let place = view.control(row(&view, "Slide from anywhere on the bottom edge"));
         let off = Some(Val::Bool(false));
         assert_eq!(
             tap(&mut view, middle(place)),
             Some(Act::Set(Which::Shell, "start-anywhere", off))
         );
-        let place = view.control(row(&view, "Time"));
+        let place = view.control(row(&view, "Time format"));
         let last = (place.right() - 5.0, middle(place).1);
         let hours = Some(Val::Text("24".into()));
         assert_eq!(
@@ -1156,9 +1213,45 @@ mod tests {
     }
 
     #[test]
+    fn one_setting_goes_back_to_its_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        let title = "Slide from anywhere on the bottom edge";
+        let key = "start-anywhere";
+        files
+            .set(Which::Shell, key, Some(&Val::Bool(false)))
+            .unwrap();
+        for size in [WIDE, (400.0, 600.0), (330.0, 600.0)] {
+            let mut view = View::new(Some(Page::Bar));
+            update_with(&mut view, size, &files);
+            let index = row(&view, title);
+            let (back, place) = (view.revert(index), view.cells[index].place);
+            assert!(back.x > place.x && back.right() <= view.control(index).x);
+            let on = Some(Val::Bool(true));
+            let act = Act::Set(Which::Shell, key, on);
+            assert_eq!(tap(&mut view, middle(back)), Some(act));
+            let other = row(&view, "Short slide distance");
+            assert_eq!(view.revert(other).w, 0.0);
+        }
+    }
+
+    #[test]
+    fn the_cross_closes_the_window_but_not_through_a_sheet() {
+        for size in [WIDE, (400.0, 600.0)] {
+            let mut view = view(Page::Gestures, size);
+            let cross = middle(view.close());
+            assert_eq!(tap(&mut view, cross), Some(Act::Close));
+            let at = middle(view.cells[row(&view, "Swipe left")].place).down();
+            tap(&mut view, at);
+            assert!(view.sheet.is_some());
+            assert_eq!(tap(&mut view, cross), None);
+        }
+    }
+
+    #[test]
     fn sliders_follow_sideways_and_pages_scroll_over_them() {
         let mut view = view(Page::Touchpad, (1368.0, 400.0));
-        let index = row(&view, "Speed of the pointer");
+        let index = row(&view, "Pointer speed");
         let down = view.control(index).y - 200.0;
         view.wheel((900.0, 200.0), down);
         let place = view.control(index);
@@ -1202,7 +1295,7 @@ mod tests {
         else {
             panic!("no list");
         };
-        assert_eq!(options[chosen.unwrap()].0, "Move along the strip");
+        assert_eq!(options[chosen.unwrap()].0, "Scroll windows");
         let last = options.len() - 1;
         update(&mut view, WIDE);
         view.wheel((0.0, 0.0), 5000.0);

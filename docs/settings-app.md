@@ -24,16 +24,22 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Page | What is on it |
 |---|---|
 | Wallpaper and colors | The picture, whether the colors follow it, dark or light |
-| Bar and panel | "Start anywhere", "short slides", icons, the clock, and which parts of tap-shell to use |
+| Bar and notifications | Where slides start and how long they are, layout, icons, the clock, and which parts of tap-shell to use |
 | Gestures | What each swipe, pinch and tap does |
 | Windows | The lines between and above windows, icons and names in the overview |
 | Animations | Their speed, and how each looks |
-| Screen | Size, turning along, external monitors, locking before sleep, showing touches |
+| Display | Rotation, scale, external monitors, locking on sleep, showing touches |
 | Touchpad | Tapping, scrolling and speeds |
 | On-screen keyboard | Height, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
 
-Most changes show at once. Where one has to wait for the next login, it says so.
+Most changes show at once. Those that wait for the next login say "Requires a new login".
+
+A setting that differs from its default has a line on its left side and an arrow behind its name. Tap the
+arrow to set just this one back. "Reset page to defaults" at the end of a page does it for all of them,
+except for programs that start along with tapwm and gestures in [regions](settings.md).
+
+The X in the top right corner closes the app.
 
 ## Your files stay yours
 
