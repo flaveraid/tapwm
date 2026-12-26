@@ -211,7 +211,8 @@ curve = "ease-in-out"
 # Gestures
 #
 #   fingers  1 to 4
-#   swipe    "left", "right", "up" or "down"; or write tap = true instead
+#   swipe    "left", "right", "up" or "down"; or write tap = true instead,
+#            or hold = true for three or four fingers that stay in place for 0.4 seconds
 #   pinch    "in" or "out" instead of a swipe, with two fingers or more
 #   edge     "left", "right", "top" or "bottom": the swipe has to start there
 #   region   the name of a region from the end of this file, instead of an edge
@@ -227,6 +228,9 @@ curve = "ease-in-out"
 #                              opens it and out goes back, and windows follow your fingers
 #              "control-panel" show or hide the panel of tap-shell. A swipe down pulls it
 #                              along. Without tap-shell, such a gesture is off
+#              "previews"      show the previews of tap-shell, only with hold = true. Slide the
+#                              fingers to move along the windows, and lift them to stay.
+#                              Without tap-shell, such a gesture is off
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there
 #              "mirror"        let monitors show the same as the tablet, or stop that
@@ -269,6 +273,11 @@ action = "overview"
 fingers = 3
 swipe = "up"
 action = "split"
+
+[[gesture]]
+fingers = 3
+hold = true
+action = "previews"
 
 [[gesture]]
 fingers = 4

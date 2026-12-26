@@ -740,6 +740,22 @@ impl View {
         (x, y + self.height - self.held.unwrap_or(self.height))
     }
 
+    /// Fingers hold still on the windows, with their middle here.
+    pub fn hold(&mut self, x: f64, now: Duration, config: &Config) {
+        self.ticked = self.ticked.max(now);
+        self.close_popup();
+        self.touched(config, |touch, scene| touch.hold(x, scene));
+    }
+
+    pub fn hold_to(&mut self, distance: f64, config: &Config) {
+        self.touched(config, |touch, scene| touch.hold_to(distance, scene));
+    }
+
+    pub fn hold_end(&mut self, now: Duration, config: &Config) {
+        self.ticked = self.ticked.max(now);
+        self.touched(config, |touch, scene| touch.hold_end(scene));
+    }
+
     pub fn cancel(&mut self, config: &Config) {
         self.held = None;
         self.on_clock = None;

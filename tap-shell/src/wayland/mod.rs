@@ -921,6 +921,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
         qh: &QueueHandle<Self>,
     ) {
         let now = state.now();
+        let config = state.config.clone();
         let Some(view) = state.view(*id) else { return };
         match event {
             tapwm_bar_v1::Event::Window {
@@ -986,6 +987,23 @@ impl Dispatch<TapwmBarV1, u32> for State {
             tapwm_bar_v1::Event::PullEnd { speed } => {
                 if let Some(panel) = &mut state.panel {
                     panel.let_go(speed);
+                }
+            }
+            tapwm_bar_v1::Event::Hold { x } => {
+                state.drop_panel();
+                state.drop_search();
+                if let Some(view) = state.view(*id) {
+                    view.hold(x, now, &config);
+                }
+            }
+            tapwm_bar_v1::Event::HoldTo { distance } => {
+                if let Some(view) = state.view(*id) {
+                    view.hold_to(distance, &config);
+                }
+            }
+            tapwm_bar_v1::Event::HoldEnd => {
+                if let Some(view) = state.view(*id) {
+                    view.hold_end(now, &config);
                 }
             }
         }

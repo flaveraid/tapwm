@@ -260,6 +260,7 @@ pub struct App {
     pub touchpad: Recognizer<TouchSlot>,
     /// Runs out when fingers have been held back from the app for too long.
     pub hold_timer: Option<RegistrationToken>,
+    pub long_hold_timer: Option<RegistrationToken>,
     pub cursor: Cursor,
     /// Marks the active one of two windows.
     pub active_line: Id,
@@ -328,6 +329,7 @@ impl App {
             recognizer: Recognizer::new(config.gestures.clone()),
             touchpad: Recognizer::new(config.gestures.clone()),
             hold_timer: None,
+            long_hold_timer: None,
             config,
             limits: Limits::default(),
             wallpaper: Wallpaper::default(),

@@ -55,6 +55,20 @@ These take the place of the gestures of tapwm at the bottom edge, along the whol
 While the previews show, slide over them or tap one to go to a window. You can also swipe the
 windows above them, or tap one. A tap beside the previews closes them.
 
+### Three fingers on the windows
+
+Hold three fingers still anywhere on the screen for 0.4 seconds to show the same previews. This works on a
+touchpad too.
+
+- Keep holding and slide left or right to move along the windows, then lift to go to the one in the
+  middle.
+- Lift without sliding, and the previews stay open, to tap one.
+
+To turn this off or give it to four fingers, change "Hold" on the page "Gestures" of the
+[settings app](settings-app.md). This is new, and has not been tried on a tablet yet.
+
+### Room for the bar
+
 Windows get smaller to make room for the bar while you use it, so it never covers them. Apps do not
 notice this, only their picture shrinks.
 

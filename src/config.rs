@@ -48,6 +48,8 @@ pub enum Pinch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
     Tap,
+    /// Fingers that land and stay where they are.
+    Hold,
     Swipe(Direction),
     Pinch(Pinch),
 }
@@ -67,6 +69,7 @@ impl Command {
             Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
             Self::ControlPanel => "control-panel",
+            Self::Previews => "previews",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
             Self::Mirror => "mirror",
@@ -108,6 +111,8 @@ pub enum Command {
     Overview,
     /// Show or hide the panel of tap-shell. It can follow a finger that comes down.
     ControlPanel,
+    /// Show the previews of tap-shell. The strip then moves along with the fingers.
+    Previews,
     /// Use the other screen.
     NextMonitor,
     /// Take the window there.
@@ -149,8 +154,8 @@ pub struct Gestures {
     bindings: Vec<Binding>,
     regions: Vec<Region>,
     edge_size: f64,
-    /// Something shows a control panel. Without that, gestures for it do not count, so that
-    /// nothing is kept from apps.
+    /// There is a bar with a control panel and previews. Without that, gestures for them do
+    /// not count, so that nothing is kept from apps.
     pub has_panel: bool,
 }
 
@@ -205,7 +210,8 @@ impl Gestures {
     }
 
     fn is_on(&self, binding: &Binding) -> bool {
-        self.has_panel || binding.command != Command::ControlPanel
+        let needs_bar = [Command::ControlPanel, Command::Previews];
+        self.has_panel || !needs_bar.contains(&binding.command)
     }
 }
 
@@ -388,6 +394,8 @@ struct RawGesture {
     pinch: Option<Pinch>,
     #[serde(default)]
     tap: bool,
+    #[serde(default)]
+    hold: bool,
     edge: Option<Edge>,
     region: Option<String>,
     action: Option<ActionName>,
@@ -408,6 +416,7 @@ enum ActionName {
     PictureInPicture,
     Overview,
     ControlPanel,
+    Previews,
     NextMonitor,
     MoveToMonitor,
     Mirror,
@@ -612,14 +621,23 @@ impl RawGesture {
         if !(1..=4).contains(&self.fingers) {
             return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
         }
-        let trigger = match (self.swipe, self.pinch, self.tap) {
-            (Some(direction), None, false) => Trigger::Swipe(direction),
-            (None, Some(_), false) if self.fingers < 2 => {
+        let trigger = match (self.swipe, self.pinch, self.tap, self.hold) {
+            (Some(direction), None, false, false) => Trigger::Swipe(direction),
+            (None, Some(_), false, false) if self.fingers < 2 => {
                 return Err("a pinch needs two fingers or more".into())
             }
-            (None, Some(pinch), false) => Trigger::Pinch(pinch),
-            (None, None, true) => Trigger::Tap,
-            _ => return Err("needs one of a swipe direction, a pinch or tap = true".into()),
+            (None, Some(pinch), false, false) => Trigger::Pinch(pinch),
+            (None, None, true, false) => Trigger::Tap,
+            // Apps have long presses of their own.
+            (None, None, false, true) if self.fingers < 3 => {
+                return Err("hold = true needs three or four fingers".into())
+            }
+            (None, None, false, true) => Trigger::Hold,
+            _ => {
+                return Err(
+                    "needs one of a swipe direction, a pinch, tap = true or hold = true".into(),
+                )
+            }
         };
         let place = match (self.edge, self.region) {
             (Some(_), Some(_)) => return Err("can have an edge or a region, not both".into()),
@@ -651,6 +669,10 @@ impl RawGesture {
                 ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
                 ActionName::ControlPanel => Some(Command::ControlPanel),
+                ActionName::Previews if trigger != Trigger::Hold => {
+                    return Err("previews only works with hold = true".into());
+                }
+                ActionName::Previews => Some(Command::Previews),
                 ActionName::NextMonitor => Some(Command::NextMonitor),
                 ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
                 ActionName::Mirror => Some(Command::Mirror),
@@ -788,7 +810,7 @@ mod tests {
             ),
             (
                 "[[gesture]]\nfingers = 3\naction = 'quit'",
-                "swipe direction, a pinch or tap",
+                "a pinch, tap = true or hold",
             ),
             (
                 "[[gesture]]\nfingers = 1\npinch = 'in'\nedge = 'left'\naction = 'quit'",
@@ -805,6 +827,14 @@ mod tests {
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'scroll'",
                 "left or right",
+            ),
+            (
+                "[[gesture]]\nfingers = 2\nhold = true\naction = 'overview'",
+                "three or four fingers",
+            ),
+            (
+                "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'previews'",
+                "hold = true",
             ),
             (
                 "[[gesture]]\nfingers = 1\ntap = true\nregion = 'x'\nrun = 'y'",

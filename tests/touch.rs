@@ -6035,6 +6035,71 @@ fn holding_the_bar_shows_previews() {
 }
 
 #[test]
+fn holding_three_fingers_shows_previews_and_moves_along_them() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    let hold = |rig: &mut Rig| {
+        for finger in 0..3 {
+            rig.down(finger, 300.0 + 40.0 * f64::from(finger), 150.0);
+        }
+        rig.until("the previews", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+        });
+    };
+    let lift = |rig: &mut Rig| (0..3).for_each(|finger| rig.up(finger));
+
+    // They stay open for a tap.
+    hold(&mut rig);
+    lift(&mut rig);
+    rig.wait(Duration::from_millis(300));
+    assert!(rig.app.shrunk().is_some());
+
+    rig.tap((300.0, 80.0));
+    rig.until("the window again", |rig| {
+        rig.colors() == [BLUE] && rig.app.shrunk().is_none()
+    });
+    rig.settle();
+
+    // Or the same fingers go on to a window.
+    hold(&mut rig);
+    for step in 1..=20 {
+        for finger in 0..3 {
+            let x = 300.0 + 40.0 * f64::from(finger) - 9.0 * f64::from(step);
+            rig.motion(finger, x, 150.0);
+        }
+    }
+    rig.until("the first window", |rig| rig.color_at(300, 80) == RED);
+    lift(&mut rig);
+    rig.until("only that", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+    });
+
+    // On a touchpad, a hold ends when the fingers move, and a swipe begins.
+    rig.settle();
+    rig.app.touchpad_begin(3, false, rig.time);
+    rig.until("the previews", |rig| {
+        rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+    });
+    rig.app.touchpad_end(true, rig.time);
+    rig.app.touchpad_begin(3, true, rig.time);
+    for _ in 0..10 {
+        rig.app.touchpad_motion((10.0, 0.0).into(), rig.time);
+    }
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the next window", |rig| {
+        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+    });
+    // The app below gets nothing out of it, as with all gestures.
+    assert_eq!(blue.events().last().unwrap(), "cancel");
+    assert!(!blue.events().iter().any(|event| event.starts_with("up")));
+    assert_eq!(red.events(), Vec::<String>::new());
+    assert_eq!(green.events(), Vec::<String>::new());
+}
+
+#[test]
 fn a_tap_on_one_of_two_small_windows_in_a_stack_goes_there() {
     let mut rig = Rig::new(1);
     let _bar = Bar::start(&mut rig, "");

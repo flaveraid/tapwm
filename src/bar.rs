@@ -482,6 +482,30 @@ impl App {
         }
     }
 
+    /// Fingers hold still on the windows. `x` is their middle, if that is known.
+    pub fn hold_bar(&mut self, x: Option<f64>) {
+        if self.overview.is_open() {
+            return;
+        }
+        self.dismiss_popups();
+        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
+        if let Some(link) = &self.bar.link {
+            link.bar.hold(x);
+        }
+    }
+
+    pub fn move_held_bar(&self, distance: f64) {
+        if let Some(link) = &self.bar.link {
+            link.bar.hold_to(distance);
+        }
+    }
+
+    pub fn let_go_of_held_bar(&self) {
+        if let Some(link) = &self.bar.link {
+            link.bar.hold_end();
+        }
+    }
+
     /// Strip pixels for one that a finger moves over windows, which are smaller with a bar.
     fn bar_scale(&self) -> f64 {
         let stride = f64::from(self.usable.size.w + self.config.separator_width);

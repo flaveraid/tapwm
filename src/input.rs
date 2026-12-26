@@ -30,7 +30,7 @@ use crate::{
     backend::Backend,
     bar::LAUNCHER_ON_BAR,
     config::Command,
-    gesture::{Action, HOLD_TIME},
+    gesture::{Action, HOLD_TIME, LONG_HOLD},
     layers::ABOVE,
     overview::{self, Outcome},
     state::App,
@@ -229,7 +229,9 @@ impl App {
             } else {
                 self.in_use
             };
-            self.touchpad.touchpad_begin(fingers as usize, moving, time);
+            let action = self.touchpad.touchpad_begin(fingers as usize, moving, time);
+            self.touchpad_gesture(action, time);
+            self.start_long_hold_timer(true);
         }
     }
 
@@ -454,6 +456,7 @@ impl App {
             Action::TakeOver => self.cancel_app_touches(slot, time),
             action => self.gesture(action, time),
         }
+        self.start_long_hold_timer(false);
     }
 
     /// Fast typing can put many fingers on an on-screen keyboard at once. They
@@ -847,7 +850,10 @@ impl App {
         let now = self.now();
         let is_for_this = match &action {
             Action::Trigger(command) => !leaves_monitor(command),
-            Action::ScrollBegin | Action::PullBegin(_) | Action::PinchBegin(_) => true,
+            Action::ScrollBegin
+            | Action::PullBegin(_)
+            | Action::PinchBegin(_)
+            | Action::PreviewsBegin(_) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
@@ -878,6 +884,9 @@ impl App {
             Action::PullBegin(x) => self.pull_control_panel(x),
             Action::PullUpdate(distance) => self.move_control_panel(distance),
             Action::PullEnd(speed) => self.let_go_of_control_panel(speed),
+            Action::PreviewsBegin(x) => self.hold_bar(x),
+            Action::PreviewsUpdate(distance) => self.move_held_bar(distance),
+            Action::PreviewsEnd => self.let_go_of_held_bar(),
             Action::PinchBegin(pinch) => self.begin_overview_pinch(pinch),
             Action::PinchUpdate(part) => self.overview.pinch_to(part),
             Action::PinchEnd(enough) => self.end_overview_pinch(enough),
@@ -919,6 +928,35 @@ impl App {
             TimeoutAction::Drop
         });
         self.hold_timer = timer.ok();
+    }
+
+    /// Fingers that landed may stay where they are, which can be a gesture as well.
+    fn start_long_hold_timer(&mut self, on_touchpad: bool) {
+        if let Some(timer) = self.long_hold_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let recognizer = if on_touchpad {
+            &self.touchpad
+        } else {
+            &self.recognizer
+        };
+        if !recognizer.may_hold() {
+            return;
+        }
+        let timer = Timer::from_duration(LONG_HOLD);
+        let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
+            app.long_hold_timer = None;
+            let now = app.now();
+            if on_touchpad {
+                let action = app.touchpad.held_still();
+                app.touchpad_gesture(action, now);
+            } else {
+                let action = app.recognizer.held_still();
+                app.on(app.tablet, |app| app.gesture(action, now));
+            }
+            TimeoutAction::Drop
+        });
+        self.long_hold_timer = timer.ok();
     }
 
     /// Touching anything that is not part of the app with an open menu closes
@@ -984,7 +1022,7 @@ impl App {
         }
         match command {
             // Handled while the fingers move.
-            Command::Scroll => {}
+            Command::Scroll | Command::Previews => {}
             Command::FocusLeft => self.move_focus(-1),
             Command::FocusRight => self.move_focus(1),
             Command::CloseWindow => {

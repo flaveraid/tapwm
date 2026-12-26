@@ -25,6 +25,9 @@ const FLICK_DISTANCE: f64 = 18.0;
 const FLICK_PEEK: f64 = 0.6;
 /// Finger movement for one window: with short slides, and before others grow the bar.
 const SHORT_STEP: f64 = 44.0;
+/// The same for fingers that hold on to the windows, and the space that they need at the sides.
+const HOLD_STEP: f64 = 84.0;
+const HOLD_EDGE: f64 = 70.0;
 const PEEK_STEP: f64 = 90.0;
 /// Shortest step near the edge of the screen, and the space left there.
 const LEAST_STEP: f64 = 12.0;
@@ -109,11 +112,16 @@ impl Scene<'_> {
             };
             map::frame(&large).w / (self.last() + 1.0)
         };
-        // All windows on that side have to be in reach before the screen ends.
+        self.stepped(way, x0, from, step, EDGE)
+    }
+
+    /// How far `way` goes in steps of this size, or shorter ones so that all windows on that
+    /// side are in reach before the screen ends.
+    fn stepped(&self, way: f64, x0: f64, from: f64, step: f64, edge: f64) -> f64 {
         let (windows, room) = if way < 0.0 {
-            (from, x0 - EDGE)
+            (from, x0 - edge)
         } else {
-            (self.last() - from, self.look.width - x0 - EDGE)
+            (self.last() - from, self.look.width - x0 - edge)
         };
         let step = if windows > 0.0 {
             (room / windows).clamp(LEAST_STEP, step.max(LEAST_STEP))
@@ -160,9 +168,20 @@ struct Finger {
     on_map: bool,
 }
 
+/// Fingers that hold on to the windows, not the bar.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    x: f64,
+    /// How far they had gone when they began to slide, and the page then.
+    slide: Option<(f64, f64)>,
+    /// Where the strip was last sent.
+    to: f64,
+}
+
 /// Follows the first finger, or the mouse.
 #[derive(Debug, Default)]
 pub struct Touch {
+    hold: Option<Hold>,
     finger: Option<Finger>,
     /// A second one is there, too.
     second: Option<i32>,
@@ -170,7 +189,7 @@ pub struct Touch {
 
 impl Touch {
     pub fn is_down(&self) -> bool {
-        self.finger.is_some()
+        self.finger.is_some() || self.hold.is_some()
     }
 
     /// Whether this finger has only touched the bar so far.
@@ -181,9 +200,50 @@ impl Touch {
 
     /// The page that a finger selects while the previews are open.
     pub fn selected(&self) -> Option<f64> {
-        self.finger
-            .filter(|finger| finger.way == Way::Sideways)
-            .map(|finger| finger.to)
+        let hold = self.hold.filter(|hold| hold.slide.is_some());
+        let finger = self.finger.filter(|finger| finger.way == Way::Sideways);
+        hold.map(|hold| hold.to).or(finger.map(|finger| finger.to))
+    }
+
+    /// Fingers hold still on the windows. This opens the previews.
+    pub fn hold(&mut self, x: f64, scene: &Scene) -> Vec<Act> {
+        self.finger = None;
+        self.second = None;
+        self.hold = Some(Hold {
+            x,
+            slide: None,
+            to: scene.strip.focus as f64,
+        });
+        if scene.open {
+            return Vec::new();
+        }
+        let comes = scene.options.start_anywhere && !scene.look.desktop;
+        vec![Act::Open(comes.then_some(x))]
+    }
+
+    /// They went so far sideways since.
+    pub fn hold_to(&mut self, distance: f64, scene: &Scene) -> Vec<Act> {
+        let Some(hold) = self.hold.as_mut().filter(|_| scene.open) else {
+            return Vec::new();
+        };
+        if hold.slide.is_none() && distance.abs() > OPEN_SLOP {
+            hold.slide = Some((distance, scene.strip.focus as f64));
+        }
+        let Some((began, from)) = hold.slide else {
+            return Vec::new();
+        };
+        let x = hold.x + began;
+        hold.to = scene.stepped(distance - began, x, from, HOLD_STEP, HOLD_EDGE);
+        vec![Act::Slide(hold.to)]
+    }
+
+    /// They let go. Without a slide the previews stay open, to tap one.
+    pub fn hold_end(&mut self, scene: &Scene) -> Vec<Act> {
+        let hold = self.hold.take().filter(|hold| hold.slide.is_some());
+        match hold {
+            Some(hold) if scene.open => vec![Act::Page(hold.to.round() as usize), Act::Close],
+            _ => Vec::new(),
+        }
     }
 
     /// The bar's surface got higher by this much. It grows at the top, so everything on it is
@@ -203,6 +263,9 @@ impl Touch {
         now: Duration,
         scene: &Scene,
     ) -> Vec<Act> {
+        if self.hold.is_some() {
+            return Vec::new();
+        }
         if let Some(finger) = &mut self.finger {
             if finger.way == Way::None && !scene.open {
                 self.second = Some(id);
@@ -636,6 +699,46 @@ mod tests {
             bar.go((x, Y), (end, Y), 600.0);
             assert_eq!(bar.up()[0], Act::Page(page));
         }
+    }
+
+    #[test]
+    fn fingers_on_the_windows_can_hold_the_bar() {
+        let hold = |bar: &mut Bar, x: f64| {
+            let acts = bar.with(|touch, scene| touch.hold(x, scene));
+            bar.open = true;
+            acts
+        };
+        let mut bar = Bar::new(true, true);
+        assert_eq!(hold(&mut bar, 600.0), [Act::Open(Some(600.0))]);
+        // Without a slide, the previews stay for a tap.
+        assert_eq!(bar.with(|touch, scene| touch.hold_to(9.0, scene)), []);
+        assert_eq!(bar.with(|touch, scene| touch.hold_end(scene)), []);
+        assert!(!bar.touch.is_down());
+
+        // They can go on from there.
+        assert_eq!(hold(&mut bar, 600.0), []);
+        bar.with(|touch, scene| touch.hold_to(13.0, scene));
+        let to = 13.0 + 2.0 * HOLD_STEP;
+        let acts = bar.with(|touch, scene| touch.hold_to(to, scene));
+        assert_eq!(acts, [Act::Slide(5.0)]);
+        assert_eq!(bar.touch.selected(), Some(5.0));
+        let acts = bar.with(|touch, scene| touch.hold_end(scene));
+        assert_eq!(acts, [Act::Page(5), Act::Close]);
+
+        // All windows are in reach.
+        for (x, end, page) in [(200.0, 60.0, 0), (1100.0, 1310.0, 8)] {
+            let mut bar = Bar::new(true, true);
+            hold(&mut bar, x);
+            let side = f64::copysign(13.0, end - x);
+            bar.with(|touch, scene| touch.hold_to(side, scene));
+            bar.with(|touch, scene| touch.hold_to(end - x, scene));
+            let acts = bar.with(|touch, scene| touch.hold_end(scene));
+            assert_eq!(acts[0], Act::Page(page));
+        }
+
+        // The bar stays where it is when it should.
+        let mut bar = Bar::new(false, true);
+        assert_eq!(hold(&mut bar, 600.0), [Act::Open(None)]);
     }
 
     #[test]

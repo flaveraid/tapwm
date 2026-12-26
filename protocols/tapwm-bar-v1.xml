@@ -184,5 +184,21 @@
       <description summary="the finger let go"/>
       <arg name="speed" type="fixed" summary="logical pixels per second, positive downwards"/>
     </event>
+
+    <event name="hold">
+      <description summary="fingers hold still on the windows, so show the previews">
+        hold_to and hold_end follow.
+      </description>
+      <arg name="x" type="fixed" summary="the middle of the fingers, from the left of the screen, in logical pixels"/>
+    </event>
+
+    <event name="hold_to">
+      <description summary="the fingers are here now"/>
+      <arg name="distance" type="fixed" summary="since hold, in logical pixels, positive to the right"/>
+    </event>
+
+    <event name="hold_end">
+      <description summary="the fingers let go"/>
+    </event>
   </interface>
 </protocol>

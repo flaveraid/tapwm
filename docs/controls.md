@@ -6,6 +6,7 @@
 |---|---|
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
+| Hold three fingers still, with [tap-shell](tap-shell.md#three-fingers-on-the-windows) | Show previews of all windows. Slide the fingers to choose one |
 | Drag the line between two windows, or its handle | Resize them |
 | Drag the handle above a [floating window](floating-windows.md) | Move it |
 | Drag the handle above a [picture-in-picture video](picture-in-picture.md) | Move it to another corner |
@@ -113,7 +114,7 @@ This has been tried in a virtual machine with systemd, not on a tablet yet.
 
 ## On a touchpad
 
-Three and four finger swipes and pinches work the same on a touchpad, except that pinching does
+Three and four finger swipes, pinches and holds work the same on a touchpad, except that pinching does
 not resize a video. Swipes from an edge need the
 touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
 
