@@ -85,7 +85,7 @@ tapwm runs in a window, use Alt in place of Super.
 ## The power button
 
 A short press puts the tablet to sleep. You can choose something else in the
-[settings app](settings-app.md), on the page "Screen", or in the [settings](settings.md):
+[settings app](settings-app.md), on the page "Display", or in the [settings](settings.md):
 
 ```toml
 power-button = "sleep"
