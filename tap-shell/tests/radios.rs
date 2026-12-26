@@ -1,13 +1,13 @@
 //! Joins networks and pairs devices of a pretend NetworkManager and BlueZ.
 
 use tap_shell::radios::{
-    bluetooth::{self, Need},
-    wifi, Around, Link, Lock, Radios, Secret, Update,
+    bluetooth::{self, Need, Trouble},
+    mobile, wifi, Around, Link, Lock, Radios, Secret, SimLock, Update,
 };
 
 mod pretend;
 
-use pretend::{radio, until, Bus};
+use pretend::{modem, radio, until, Bus};
 
 struct Rig {
     radios: Radios,
@@ -38,6 +38,7 @@ impl Rig {
                 match update {
                     Update::Wifi(wifi) => self.around.wifi = wifi,
                     Update::Bluetooth(bluetooth) => self.around.bluetooth = bluetooth,
+                    Update::Mobile(mobile) => self.around.mobile = mobile,
                 }
             }
             is_it(&self.around).then_some(())
@@ -167,4 +168,101 @@ fn devices_are_paired_after_a_question() {
         "remove",
     ];
     assert_eq!(events, wanted);
+}
+
+#[test]
+fn failures_with_a_device_have_a_reason() {
+    let mut rig = Rig::new();
+    let page_timeout = radio::BlueError::ConnectionAttemptFailed("Page Timeout".into());
+    *rig.radio.trouble.lock().unwrap() = Some(page_timeout);
+    rig.radios.bluetooth(bluetooth::Command::Look(true));
+    rig.until_device(Link::Off, false);
+    let id = rig.around.bluetooth.devices[0].id;
+    rig.radios.bluetooth(bluetooth::Command::Connect(id));
+    rig.until_device(Link::Failed, false);
+    let trouble = |rig: &Rig| rig.around.bluetooth.devices[0].trouble.clone();
+    assert_eq!(trouble(&rig), Some(Trouble::Silent { is_near: true }));
+    // The reason stays, even though BlueZ does not know the device any more.
+    rig.until_event("gone");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    rig.until_device(Link::Failed, false);
+    rig.radios.bluetooth(bluetooth::Command::Look(false));
+    rig.until("nothing", |around| around.bluetooth.devices.is_empty());
+
+    *rig.radio.trouble.lock().unwrap() = None;
+    rig.radios.bluetooth(bluetooth::Command::Look(true));
+    rig.until_device(Link::Off, false);
+    rig.radios.bluetooth(bluetooth::Command::Connect(id));
+    rig.until("the question", |around| around.bluetooth.question.is_some());
+    let yes = bluetooth::Command::Answer(Some(String::new()));
+    rig.radios.bluetooth(yes);
+    rig.until_device(Link::On, true);
+    assert_eq!(trouble(&rig), None);
+    rig.radios.bluetooth(bluetooth::Command::Disconnect(id));
+    rig.until_device(Link::Off, true);
+    let no_key = radio::BlueError::Failed("br-connection-key-missing".into());
+    *rig.radio.trouble.lock().unwrap() = Some(no_key);
+    rig.radios.bluetooth(bluetooth::Command::Connect(id));
+    rig.until_device(Link::Failed, true);
+    assert_eq!(trouble(&rig), Some(Trouble::Forgotten));
+}
+
+#[test]
+fn mobile_data_connects_and_sim_cards_change() {
+    let bus = Bus::new();
+    let (phone, _services) = modem::Phone::start(&bus);
+    let radios = Radios::start(Some(&bus.address)).unwrap();
+    let mut now = tap_shell::radios::Mobile::default();
+    let mut wait = |what: &str, is_it: &dyn Fn(&tap_shell::radios::Mobile) -> bool| {
+        until(what, || {
+            for update in radios.updates() {
+                if let Update::Mobile(mobile) = update {
+                    now = mobile;
+                }
+            }
+            is_it(&now).then(|| now.clone())
+        })
+    };
+    let first = wait("the modem", &|mobile| mobile.sims.len() == 2);
+    assert_eq!(
+        (first.on, first.roams, first.signal),
+        (Some(false), None, 2)
+    );
+    let names: Vec<_> = first.sims.iter().map(|sim| sim.name.as_str()).collect();
+    assert_eq!(names, ["Nordcell", "SIM 2"]);
+    assert_eq!(first.sims[0].lock, SimLock::Pin(Some(3)));
+    assert!(first.sims[0].is_used && first.sims[1].is_esim);
+
+    for pin in ["9999", modem::PIN] {
+        radios.mobile(mobile::Command::Unlock(Secret(pin.into())));
+    }
+    wait("an open card", &|mobile| {
+        mobile.sims[0].lock == SimLock::Open
+    });
+    // Nothing is set up yet, so this has to do that.
+    radios.mobile(mobile::Command::Turn(true));
+    let on = wait("a connection", &|mobile| mobile.connected().is_some());
+    assert_eq!((on.on, on.roams), (Some(true), Some(false)));
+    assert_eq!(on.sims[0].kind, Some("5G"));
+    radios.mobile(mobile::Command::Roam(true));
+    wait("roaming", &|mobile| {
+        mobile.roams == Some(true) && mobile.connected().is_some()
+    });
+    radios.mobile(mobile::Command::Use(2));
+    wait("the other card", &|mobile| mobile.sims[1].is_used);
+    radios.mobile(mobile::Command::Turn(false));
+    wait("nothing", &|mobile| mobile.on == Some(false));
+    let wanted = [
+        "pin 9999",
+        "pin 1234",
+        "turn true",
+        "add, stays home: true",
+        "connect",
+        "stays home: false, password: secret",
+        "disconnect",
+        "connect",
+        "slot 2",
+        "turn false",
+    ];
+    assert_eq!(phone.events(), wanted);
 }

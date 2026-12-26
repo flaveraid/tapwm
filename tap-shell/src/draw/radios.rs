@@ -1,4 +1,4 @@
-//! Draws the pages of the panel for Wi-Fi and Bluetooth.
+//! Draws the pages of the panel.
 
 use tapdraw::tiny_skia::PathBuilder;
 
@@ -10,16 +10,23 @@ use super::{
 use crate::{
     config::Color,
     map::Rect,
-    panel::{device_state, network_state, Button, Page, Places, Plan, Thing},
+    panel::{device_state, network_state, Button, Deed, Page, Pick, Places, Plan, Thing},
     radios::{Kind, Link, Lock},
 };
 
 /// How strong a network is, from the weakest.
-const BARS: [&str; 4] = [
+const WAVES: [&str; 4] = [
     "M12 20h.01",
     "M9.5 16.5a4 4 0 015 0M12 20h.01",
     "M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01",
     super::panel::WIFI,
+];
+/// The same for mobile data.
+pub(super) const BARS: [&str; 4] = [
+    "M4 20v-3",
+    "M4 20v-3M9.3 20v-7",
+    "M4 20v-3M9.3 20v-7M14.6 20v-11",
+    "M4 20v-3M9.3 20v-7M14.6 20v-11M20 20V5",
 ];
 const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3";
 const BACK: &str = "M15 5l-7 7 7 7";
@@ -31,6 +38,17 @@ const POINTER: &str = "M12 3a5 5 0 015 5v8a5 5 0 01-10 0V8a5 5 0 015-5M12 7v3";
 const PHONE: &str = "M7 2h10v20H7zM11 18h2";
 const COMPUTER: &str = "M3 5h18v11H3zM8 20h8";
 const GAMEPAD: &str = "M7 7h10a5 5 0 010 10l-3-2h-4l-3 2A5 5 0 017 7M8 10v4M6 12h4M16 12h.01";
+
+pub(super) const TABLET: &str = "M2 5h20v14H2zM10 16h4";
+pub(super) const MONITOR: &str = "M3 4h18v12H3zM8 20h8M12 16v4";
+pub(super) const MONITORS: &str = "M8 4h13v9H8zM5 9H3v9h13v-2";
+const SIM: &str = "M6 3h8l5 5v13H6zM9 12h6v6H9z";
+const GLOBE: &str =
+    "M12 3a9 9 0 100 18 9 9 0 000-18M3 12h18M12 3c3 3 4 6 4 9s-1 6-4 9c-3-3-4-6-4-9s1-6 4-9";
+const MOON: &str = "M20 14A8.5 8.5 0 0110 4a8.5 8.5 0 1010 10z";
+const LEAVE: &str = "M10 4H5v16h5M9 12h11M16 8l4 4-4 4";
+const AGAIN: &str = "M20 12a8 8 0 11-2.4-5.7L20 8.5M20 4v4.5h-4.5";
+pub(super) const POWER: &str = "M12 3v9M6.5 6.5a8 8 0 1011 0";
 
 const TITLE: Style = (18, 600);
 const TYPED: Style = (16, 500);
@@ -50,6 +68,29 @@ fn symbol_of(kind: Kind) -> &'static str {
         Kind::Computer => COMPUTER,
         Kind::Gamepad => GAMEPAD,
         Kind::Other => BLUETOOTH,
+    }
+}
+
+/// PipeWire only has a name to go by.
+pub(super) fn speaker_symbol(name: &str) -> &'static str {
+    let name = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["hdmi", "displayport", "monitor"]) {
+        MONITOR
+    } else if has(&["head", "buds", "pods", "wh-", "wf-"]) {
+        HEADPHONES
+    } else {
+        super::panel::SPEAKER
+    }
+}
+
+fn deed(deed: Deed) -> (&'static str, &'static str) {
+    match deed {
+        Deed::Lock => ("Lock", LOCK),
+        Deed::Sleep => ("Sleep", MOON),
+        Deed::LogOut => ("Log out", LEAVE),
+        Deed::Reboot => ("Reboot", AGAIN),
+        Deed::PowerOff => ("Power off", POWER),
     }
 }
 
@@ -79,7 +120,7 @@ impl Canvas {
         }
     }
 
-    /// The networks or devices. What sticks out of the list gets covered later.
+    /// What there is to choose from. What sticks out of the list gets covered later.
     pub(super) fn radio_list(
         &mut self,
         labels: &mut Labels,
@@ -99,8 +140,8 @@ impl Canvas {
                     };
                     self.behind_row(labels, *place, network.link == Link::On, is_lit, behind);
                     let at = (place.x + 24.0, place.y + place.h / 2.0);
-                    self.sign(labels, BARS[3], at, 0.25);
-                    self.sign(labels, BARS[usize::from(network.signal.min(3))], at, 1.0);
+                    self.sign(labels, WAVES[3], at, 0.25);
+                    self.sign(labels, WAVES[usize::from(network.signal.min(3))], at, 1.0);
                     let mut room = place.w;
                     if network.lock != Lock::Open && !network.known {
                         room -= 34.0;
@@ -122,6 +163,38 @@ impl Canvas {
                     self.sign(labels, symbol_of(device.kind), at, 1.0);
                     let text = (device.name.as_str(), device_state(device));
                     self.row(labels, text, *place, place.w);
+                }
+                Thing::Monitor(_)
+                | Thing::Speaker(_)
+                | Thing::Microphone(_)
+                | Thing::Sim(_)
+                | Thing::Roaming => {
+                    let Some(choice) = plan.choice(*thing) else {
+                        continue;
+                    };
+                    let symbol = match thing {
+                        Thing::Monitor(Pick::Own) => TABLET,
+                        Thing::Monitor(Pick::All) => MONITORS,
+                        Thing::Monitor(_) => MONITOR,
+                        Thing::Speaker(_) => speaker_symbol(&choice.name),
+                        Thing::Microphone(_) => super::panel::MICROPHONE,
+                        Thing::Sim(_) => SIM,
+                        _ => GLOBE,
+                    };
+                    self.behind_row(labels, *place, choice.is_used, is_lit, behind);
+                    let at = (place.x + 24.0, place.y + place.h / 2.0);
+                    self.sign(labels, symbol, at, 1.0);
+                    let mut room = place.w;
+                    if *thing == Thing::Roaming {
+                        room -= TRACK.0 + 12.0;
+                        let end = Rect {
+                            w: place.w - 12.0,
+                            ..*place
+                        };
+                        let on = plan.status.around.mobile.roams == Some(true);
+                        self.power(labels, end, on, is_lit);
+                    }
+                    self.row(labels, (&choice.name, choice.state), *place, room);
                 }
                 Thing::NetworkMore(_) | Thing::DeviceMore(_) => {
                     if is_lit {
@@ -166,10 +239,12 @@ impl Canvas {
                     let around = &plan.status.around;
                     let on = match plan.page() {
                         Page::Devices => around.bluetooth.on,
+                        Page::Mobile => around.mobile.on,
                         _ => around.wifi.on,
                     };
                     self.power(labels, *place, on == Some(true), is_lit);
                 }
+                Thing::Deed(what) => self.deed(labels, plan, *what, *place, behind),
                 Thing::Field => self.password(labels, plan, *place),
                 Thing::Eye => {
                     let shown = if plan.field.is_shown { 1.0 } else { FAINT };
@@ -182,6 +257,9 @@ impl Canvas {
                         Button::Forget => ("Forget", false),
                         Button::Yes => ("Pair", true),
                         Button::No => ("Cancel", false),
+                        Button::Close => ("Close", false),
+                        Button::Retry => ("Try again", true),
+                        Button::Unlock => ("Unlock", true),
                     };
                     let is_off = is_main && !plan.is_complete();
                     let (mut color, ink) = if is_main && !is_off {
@@ -203,7 +281,7 @@ impl Canvas {
         }
         let title = (places.title.x, places.title.y + places.title.h / 2.0);
         self.write_within(labels, (&plan.title(), TITLE), title, places.title.w);
-        if let Some((text, place)) = &places.text {
+        for (text, place) in &places.texts {
             let at = (place.x + 4.0, place.y + place.h / 2.0);
             self.write(labels, (text, SMALL), at, 0.85);
         }
@@ -222,6 +300,37 @@ impl Canvas {
         if let Some(label) = labels.text(text, style, labels.colors.text, self.scale) {
             self.put(&label.picture, at, None, shown);
         }
+    }
+
+    /// Something that the power page does. What takes a hold fills up meanwhile.
+    fn deed(&mut self, labels: &mut Labels, plan: &Plan, what: Deed, place: Rect, behind: Color) {
+        let colors = labels.colors;
+        let is_lit = plan.lit() == Some(Thing::Deed(what));
+        let inner = Rect {
+            y: place.y + 2.0,
+            h: place.h - 4.0,
+            ..place
+        };
+        let corner = inner.h * 0.35;
+        let mut state = String::new();
+        if what.takes_a_hold() {
+            state = "Press and hold".into();
+            self.block(inner, [corner; 4], mix(behind, colors.piece, 0.8));
+            let held = plan.held_for.filter(|(held, _)| *held == what);
+            if let Some((_, part)) = held {
+                let filled = Rect {
+                    w: (inner.w * part).max(2.0 * corner),
+                    ..inner
+                };
+                self.block(filled, [corner; 4], mix(colors.piece, colors.active, ON));
+            }
+        } else {
+            self.behind_row(labels, place, false, is_lit, behind);
+        }
+        let (name, symbol) = deed(what);
+        let at = (place.x + 24.0, place.y + place.h / 2.0);
+        self.sign(labels, symbol, at, 1.0);
+        self.row(labels, (name, state), place, place.w);
     }
 
     fn behind_row(&mut self, labels: &Labels, place: Rect, on: bool, lit: bool, behind: Color) {
@@ -297,7 +406,8 @@ impl Canvas {
         let text = plan.field.text.0.as_str();
         let (left, middle) = (place.x + 18.0, place.y + place.h / 2.0);
         let room = place.w - 36.0;
-        let is_shown = plan.field.is_shown || !matches!(plan.page(), Page::Password(_));
+        let is_shown =
+            plan.field.is_shown || !matches!(plan.page(), Page::Password(_) | Page::Pin(_));
         let mut width = 0.0;
         if is_shown {
             // The end counts while typing.

@@ -10,7 +10,7 @@ use crate::{
     clock::Now,
     map::Rect,
     notices::Note,
-    radios::{bluetooth, wifi, Around},
+    radios::{bluetooth, mobile, wifi, Around},
     system::{Change, Levels},
     tray::Item,
 };
@@ -38,18 +38,71 @@ pub struct Status {
     pub notes: Option<Vec<Line>>,
     /// Do not disturb.
     pub is_quiet: bool,
+    /// Which monitor the slider for the brightness is for.
+    pub pick: Pick,
+    /// What airplane mode turned off, while it is on.
+    pub airplane: Option<WasOn>,
+    /// There is a settings app.
+    pub has_settings: bool,
+}
+
+/// Which monitors to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pick {
+    /// The tablet's own screen.
+    #[default]
+    Own,
+    Monitor(u32),
+    All,
+}
+
+/// Wi-Fi, Bluetooth and mobile data were on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WasOn {
+    pub wifi: bool,
+    pub bluetooth: bool,
+    pub mobile: bool,
+}
+
+/// What the page behind the power button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deed {
+    Lock,
+    Sleep,
+    LogOut,
+    Reboot,
+    PowerOff,
+}
+
+impl Deed {
+    /// These end what is open, so a tap is not enough.
+    pub fn takes_a_hold(self) -> bool {
+        matches!(self, Self::LogOut | Self::Reboot | Self::PowerOff)
+    }
 }
 
 /// Something to touch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thing {
+    /// Next to the time.
+    Settings,
+    PowerMenu,
     Brightness,
+    /// At the end of a slider, to choose what it is for.
+    BrightnessMore,
     Volume,
+    VolumeMore,
+    /// The volume of the microphone.
+    Input,
+    InputMore,
     Wifi,
     /// Next to the switch, to choose a network or device.
     WifiMore,
     Bluetooth,
     BluetoothMore,
+    Mobile,
+    MobileMore,
+    Airplane,
     Rotation,
     Quiet,
     /// One of `Status::running`.
@@ -62,13 +115,20 @@ pub enum Thing {
     Grip,
     /// To the page before this one.
     Back,
-    /// Wi-Fi or Bluetooth as a whole, on its page.
+    /// Wi-Fi, Bluetooth or mobile data as a whole, on its page.
     Power,
     /// These have the numbers of a network or device.
     Network(u32),
     NetworkMore(u32),
     Device(u32),
     DeviceMore(u32),
+    Monitor(Pick),
+    Speaker(u32),
+    Microphone(u32),
+    Sim(u32),
+    /// Whether to use mobile data abroad.
+    Roaming,
+    Deed(Deed),
     /// To type in, and to see what was typed.
     Field,
     Eye,
@@ -77,7 +137,7 @@ pub enum Thing {
 
 impl Thing {
     fn is_slider(self) -> bool {
-        matches!(self, Self::Brightness | Self::Volume)
+        matches!(self, Self::Brightness | Self::Volume | Self::Input)
     }
 
     /// It is in a list that can be longer than what shows of it.
@@ -89,6 +149,11 @@ impl Thing {
                 | Self::NetworkMore(_)
                 | Self::Device(_)
                 | Self::DeviceMore(_)
+                | Self::Monitor(_)
+                | Self::Speaker(_)
+                | Self::Microphone(_)
+                | Self::Sim(_)
+                | Self::Roaming
         )
     }
 }
@@ -101,10 +166,15 @@ pub struct Sizes {
     pub pad: f64,
     pub time: u32,
     pub(super) header: f64,
+    /// The round buttons in it.
+    round: f64,
+    /// The top of a page.
+    pub(super) title: f64,
     pub slider: f64,
     pub toggle: f64,
-    /// The part of a switch that opens a page.
+    /// The part of a switch that opens a page, and that of a slider.
     more: f64,
+    slider_more: f64,
     pub(super) gap: f64,
     pub(super) heading: f64,
     pub app: f64,
@@ -115,14 +185,17 @@ pub struct Sizes {
 }
 
 const TOUCH: Sizes = Sizes {
-    width: 400.0,
+    width: 450.0,
     corner: 32.0,
     pad: 18.0,
     time: 34,
-    header: 54.0,
+    header: 68.0,
+    round: 46.0,
+    title: 54.0,
     slider: 48.0,
     toggle: 60.0,
     more: 46.0,
+    slider_more: 76.0,
     gap: 10.0,
     heading: 34.0,
     app: 56.0,
@@ -131,14 +204,17 @@ const TOUCH: Sizes = Sizes {
     grip: 38.0,
 };
 const MOUSE: Sizes = Sizes {
-    width: 340.0,
+    width: 390.0,
     corner: 22.0,
     pad: 14.0,
     time: 28,
-    header: 44.0,
+    header: 56.0,
+    round: 36.0,
+    title: 44.0,
     slider: 38.0,
     toggle: 42.0,
     more: 34.0,
+    slider_more: 62.0,
     gap: 8.0,
     heading: 28.0,
     app: 44.0,
@@ -152,6 +228,8 @@ const SIDE: f64 = 10.0;
 const SLOP: f64 = 10.0;
 /// A finger that rests this long on an app gets its menu.
 const HOLD: Duration = Duration::from_millis(450);
+/// What ends everything that is open takes this long.
+const LONG_HOLD: Duration = Duration::from_millis(900);
 /// The speed at the end is measured over this many milliseconds.
 const TRAIL: f64 = 80.0;
 /// Between a switch and what opens its page.
@@ -182,8 +260,9 @@ pub struct Places {
     pub(super) whole: f64,
     /// Beside the way back.
     pub title: Rect,
-    /// Small text, and a number to compare or type.
-    pub text: Option<(String, Rect)>,
+    /// Small text, line by line.
+    pub texts: Vec<(String, Rect)>,
+    /// A number to compare or type.
     pub code: Option<(String, Rect)>,
 }
 
@@ -194,6 +273,11 @@ pub enum Act {
     Change(Change),
     Wifi(wifi::Command),
     Bluetooth(bluetooth::Command),
+    Mobile(mobile::Command),
+    /// Remember what airplane mode turned off, or that it is off.
+    Airplane(Option<WasOn>),
+    Settings,
+    Deed(Deed),
     /// There has to be something to type with.
     Type,
     Rotation,
@@ -216,6 +300,8 @@ enum Grab {
     Slider(Thing),
     /// On something, or beside everything, since then.
     Tap(Option<Thing>, Duration),
+    /// On something that takes a hold, since then.
+    Hold(Deed, Duration),
     Pull,
     /// The list goes along, from where it was.
     Scroll(f64),
@@ -230,6 +316,8 @@ struct Finger {
     id: i32,
     start: (f64, f64),
     grab: Grab,
+    /// It began in a list that is all there is on a page, so it moves nothing else.
+    is_in_page: bool,
     /// Recent heights with their times.
     trail: Vec<(f64, f64)>,
 }
@@ -244,9 +332,17 @@ pub struct Plan {
     /// How far the list is scrolled, and how fast it goes on, in pixels per second.
     pub(super) scroll: f64,
     pub(super) speed: f64,
+    /// Where the list was before another page came up over it.
+    pub(super) kept_scroll: f64,
+    /// The device that was tapped last, and whether it is known to have begun since then.
+    pub(super) awaited: Option<(u32, bool)>,
+    /// What is new since a finger is on the list. It would move things under the finger.
+    pub(super) held: Option<Around>,
     /// How far a notification is pushed aside.
     pub aside: Option<(u32, f64)>,
     finger: Option<Finger>,
+    /// How much of a hold is over, from 0 to 1.
+    pub held_for: Option<(Deed, f64)>,
     /// What the mouse is on.
     pub pointed: Option<Thing>,
     /// What was opened last. `page()` is what shows.
@@ -304,19 +400,57 @@ impl Plan {
             },
             ..Places::default()
         };
+        let round = |index: f64| Rect {
+            x: left + room - (index + 1.0) * sizes.round - index * sizes.gap,
+            // As far from the right end as from the top.
+            y: sizes.pad - 2.0,
+            w: sizes.round,
+            h: sizes.round,
+        };
+        places.things.push((Thing::PowerMenu, round(0.0)));
+        places.header.w = round(0.0).x - sizes.gap - left;
+        if self.status.has_settings {
+            places.things.push((Thing::Settings, round(1.0)));
+            places.header.w = round(1.0).x - sizes.gap - left;
+        }
         let mut y = sizes.pad + sizes.header;
         let levels = &self.status.levels;
-        for (thing, level) in [
-            (Thing::Brightness, levels.brightness),
-            (Thing::Volume, levels.volume),
+        for (thing, level, more, choices) in [
+            (
+                Thing::Brightness,
+                self.brightness(),
+                Thing::BrightnessMore,
+                self.picks().len(),
+            ),
+            (
+                Thing::Volume,
+                levels.volume,
+                Thing::VolumeMore,
+                levels.speakers.len(),
+            ),
+            (
+                Thing::Input,
+                levels.input,
+                Thing::InputMore,
+                levels.microphones.len(),
+            ),
         ] {
             if level.is_some() {
-                let place = Rect {
+                let mut place = Rect {
                     x: left,
                     y,
                     w: room,
                     h: sizes.slider,
                 };
+                if choices > 1 {
+                    let end = Rect {
+                        x: place.right() - sizes.slider_more,
+                        w: sizes.slider_more,
+                        ..place
+                    };
+                    place.w -= sizes.slider_more + SPLIT;
+                    places.things.push((more, end));
+                }
                 places.things.push((thing, place));
                 y += sizes.slider + sizes.gap;
             }
@@ -325,6 +459,8 @@ impl Plan {
         let toggles = [
             (Thing::Wifi, around.wifi.on.is_some()),
             (Thing::Bluetooth, around.bluetooth.on.is_some()),
+            (Thing::Mobile, around.mobile.on.is_some()),
+            (Thing::Airplane, self.has_radio()),
             (Thing::Quiet, self.status.notes.is_some()),
             (Thing::Rotation, !self.status.keyboard),
         ];
@@ -343,6 +479,7 @@ impl Plan {
                 let more = match thing {
                     Thing::Wifi => Some(Thing::WifiMore),
                     Thing::Bluetooth => Some(Thing::BluetoothMore),
+                    Thing::Mobile => Some(Thing::MobileMore),
                     _ => None,
                 };
                 if let Some(more) = more {
@@ -458,19 +595,28 @@ impl Plan {
     pub fn lit(&self) -> Option<Thing> {
         match self.finger.as_ref().map(|finger| finger.grab) {
             Some(Grab::Tap(thing, _)) => thing,
+            Some(Grab::Hold(deed, _)) => Some(Thing::Deed(deed)),
             Some(_) => None,
             None => self.pointed,
         }
     }
 
+    /// Whether something has to stay where it is, as a finger is on the list or it still goes on.
+    pub(super) fn holds_list(&self) -> bool {
+        let finger = self.finger.as_ref();
+        self.speed != 0.0 || finger.is_some_and(|finger| finger.is_in_page)
+    }
+
     /// New levels, except for a slider that a finger is on.
     pub fn set_levels(&mut self, levels: Levels) {
-        let before = self.status.levels;
-        self.status.levels = levels;
+        let before = std::mem::replace(&mut self.status.levels, levels);
         let grab = self.finger.as_ref().map(|finger| finger.grab);
         let levels = &mut self.status.levels;
         match grab {
-            Some(Grab::Slider(Thing::Brightness)) => levels.brightness = before.brightness,
+            Some(Grab::Slider(Thing::Brightness)) => {
+                (levels.brightness, levels.monitors) = (before.brightness, before.monitors);
+            }
+            Some(Grab::Slider(Thing::Input)) => levels.input = before.input,
             Some(Grab::Slider(_)) => levels.volume = before.volume,
             _ => {}
         }
@@ -482,28 +628,47 @@ impl Plan {
             return Vec::new();
         };
         let level = ((x - place.x) / place.w).clamp(0.0, 1.0);
-        let levels = &mut self.status.levels;
-        let change = if thing == Thing::Brightness {
-            levels.brightness = Some(level);
-            Change::Brightness(level)
+        let changes = if thing == Thing::Brightness {
+            self.set_brightness(level)
         } else {
-            levels.volume = Some(level);
-            Change::Volume(level)
+            let levels = &mut self.status.levels;
+            let (volume, all, used, change) = if thing == Thing::Input {
+                let all = &mut levels.microphones;
+                let change = Change::Input(level);
+                (&mut levels.input, all, levels.microphone, change)
+            } else {
+                let all = &mut levels.speakers;
+                let change = Change::Volume(level);
+                (&mut levels.volume, all, levels.speaker, change)
+            };
+            *volume = Some(level);
+            if let Some(own) = all.iter_mut().find(|it| Some(it.id) == used) {
+                own.level = level;
+            }
+            vec![change]
         };
-        vec![Act::Redraw, Act::Change(change)]
+        let changes = changes.into_iter().map(Act::Change);
+        [Act::Redraw].into_iter().chain(changes).collect()
     }
 
     pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64, now: Duration) -> Vec<Act> {
         if self.finger.is_some() {
             return Vec::new();
         }
-        let thing = self.at(pos);
+        // On a list that still moves, a finger only stops it.
+        let stops = std::mem::take(&mut self.speed) != 0.0;
+        let thing = self.at(pos).filter(|thing| !(stops && thing.is_in_list()));
         let slider = thing.filter(|thing| thing.is_slider());
-        self.speed = 0.0;
+        let is_in_page = self.is_list() && self.places().list.contains(pos);
         self.finger = Some(Finger {
             id,
             start: pos,
-            grab: slider.map_or(Grab::Tap(thing, now), Grab::Slider),
+            grab: match thing {
+                Some(slider) if slider.is_slider() => Grab::Slider(slider),
+                Some(Thing::Deed(deed)) if deed.takes_a_hold() => Grab::Hold(deed, now),
+                thing => Grab::Tap(thing, now),
+            },
+            is_in_page,
             trail: vec![(at, pos.1)],
         });
         match slider {
@@ -515,26 +680,48 @@ impl Plan {
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
         let is_corner = self.is_corner;
         let places = self.places();
-        let can_scroll = places.whole > places.list.h;
+        let most = (places.whole - places.list.h).max(0.0);
+        let scroll = self.scroll.clamp(0.0, most);
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return Vec::new();
         };
         finger.trail.retain(|(time, _)| at - time <= TRAIL);
         finger.trail.push((at, pos.1));
         let way = (pos.0 - finger.start.0, pos.1 - finger.start.1);
+        if let Grab::Hold(_, since) = finger.grab {
+            if way.0.hypot(way.1) <= SLOP {
+                return Vec::new();
+            }
+            finger.grab = Grab::Tap(None, since);
+            self.held_for = None;
+        }
         match finger.grab {
             Grab::Slider(thing) => self.slide(thing, pos.0),
             Grab::Tap(Some(Thing::Note(id)), _) if way.0.abs() > SLOP.max(way.1.abs()) => {
                 finger.grab = Grab::Swipe(id);
                 vec![Act::Redraw]
             }
-            Grab::Tap(Some(thing), _) if thing.is_in_list() && can_scroll && way.1.abs() > SLOP => {
-                finger.grab = Grab::Scroll(self.scroll);
-                finger.start = pos;
+            Grab::Tap(thing, _)
+                if way.1.abs() > SLOP
+                    && (finger.is_in_page
+                        || most > 0.0
+                            && places.list.contains(finger.start)
+                            && thing.is_none_or(Thing::is_in_list)) =>
+            {
+                // A fast finger is already far away the first time that it moves.
+                finger.start.1 += SLOP.copysign(way.1);
+                finger.grab = Grab::Scroll(scroll);
+                self.scroll = (scroll - (pos.1 - finger.start.1)).clamp(0.0, most);
                 vec![Act::Redraw]
             }
+            // It may still go up or down, but it is no tap any more.
+            Grab::Tap(_, since) if finger.is_in_page && way.0.abs() > SLOP => {
+                finger.grab = Grab::Tap(None, since);
+                vec![Act::Redraw]
+            }
+            Grab::Tap(..) if finger.is_in_page => Vec::new(),
             Grab::Scroll(from) => {
-                self.scroll = (from - way.1).clamp(0.0, places.whole - places.list.h);
+                self.scroll = (from - way.1).clamp(0.0, most);
                 vec![Act::Redraw]
             }
             Grab::Swipe(id) => {
@@ -559,6 +746,10 @@ impl Plan {
         let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
             return Vec::new();
         };
+        if !matches!(finger.grab, Grab::Scroll(_)) {
+            self.let_in();
+        }
+        self.held_for = None;
         match finger.grab {
             Grab::Tap(Some(thing), _) => self.tap(thing),
             Grab::Swipe(id) => {
@@ -576,6 +767,9 @@ impl Plan {
                 };
                 if let Grab::Scroll(_) = finger.grab {
                     self.speed = -speed;
+                    if speed == 0.0 {
+                        self.let_in();
+                    }
                     return vec![Act::Redraw];
                 }
                 vec![Act::LetGo(speed)]
@@ -585,8 +779,10 @@ impl Plan {
     }
 
     pub fn cancel(&mut self) -> Vec<Act> {
-        self.aside = None;
-        match self.finger.take().map(|finger| finger.grab) {
+        (self.aside, self.held_for) = (None, None);
+        let finger = self.finger.take();
+        self.let_in();
+        match finger.map(|finger| finger.grab) {
             Some(Grab::Pull) => vec![Act::LetGo(0.0)],
             Some(_) => vec![Act::Redraw],
             None => Vec::new(),
@@ -611,7 +807,12 @@ impl Plan {
                 Some(item) => Act::Activate(item.key.clone()),
                 None => return Vec::new(),
             },
-            Thing::Brightness | Thing::Volume | Thing::Grip => return vec![Act::Redraw],
+            Thing::Settings => Act::Settings,
+            Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
+            Thing::Airplane => return self.tap_airplane(),
+            Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip => {
+                return vec![Act::Redraw]
+            }
             thing => return self.tap_radio(thing),
         };
         vec![Act::Redraw, act]
@@ -632,11 +833,24 @@ impl Plan {
     pub fn deadline(&self) -> Option<Duration> {
         match self.finger.as_ref()?.grab {
             Grab::Tap(thing, since) => self.menu_at(thing).map(|_| since + HOLD),
+            Grab::Hold(_, since) => Some(since + LONG_HOLD),
             _ => None,
         }
     }
 
     pub fn wait(&mut self, now: Duration) -> Vec<Act> {
+        if let Some(Grab::Hold(deed, since)) = self.finger.as_ref().map(|finger| finger.grab) {
+            let part = now.saturating_sub(since).as_secs_f64() / LONG_HOLD.as_secs_f64();
+            if part < 1.0 {
+                self.held_for = Some((deed, part));
+                return Vec::new();
+            }
+            self.held_for = None;
+            if let Some(finger) = &mut self.finger {
+                finger.grab = Grab::Nothing;
+            }
+            return vec![Act::Redraw, Act::Deed(deed)];
+        }
         if self.deadline().is_none_or(|time| now < time) {
             return Vec::new();
         }
@@ -660,6 +874,9 @@ impl Plan {
         self.speed *= (-FRICTION * passed).exp();
         if self.scroll != wanted || self.speed.abs() < SLOW {
             self.speed = 0.0;
+            if self.finger.is_none() {
+                self.let_in();
+            }
         }
         true
     }
@@ -667,7 +884,7 @@ impl Plan {
     pub fn wheel(&mut self, way: f64) -> Vec<Act> {
         let places = self.places();
         let most = (places.whole - places.list.h).max(0.0);
-        let to = (self.scroll + 3.0 * way).clamp(0.0, most);
+        let to = (self.scroll.clamp(0.0, most) + 3.0 * way).clamp(0.0, most);
         let is_new = std::mem::replace(&mut self.scroll, to) != to;
         is_new.then_some(Act::Redraw).into_iter().collect()
     }
@@ -690,7 +907,10 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::radios::{Bluetooth, Wifi};
+    use crate::{
+        radios::{Bluetooth, Wifi},
+        system::Output,
+    };
 
     fn line(id: u32) -> Line {
         let note = Note {
@@ -713,6 +933,7 @@ mod tests {
             levels: Levels {
                 brightness: Some(0.5),
                 volume: Some(0.5),
+                ..Levels::default()
             },
             around: Around {
                 wifi: Wifi {
@@ -723,6 +944,7 @@ mod tests {
                     on: Some(false),
                     ..Bluetooth::default()
                 },
+                ..Around::default()
             },
             running: vec![app("a"), app("b")],
             notes: Some((1..=2).map(line).collect()),
@@ -764,7 +986,7 @@ mod tests {
         }
         let few = Plan::new(Status::default(), false, (1368.0, 912.0)).places();
         let things: Vec<_> = few.things.iter().map(|(thing, _)| *thing).collect();
-        assert_eq!(things, [Thing::Rotation, Thing::Grip]);
+        assert_eq!(things, [Thing::PowerMenu, Thing::Rotation, Thing::Grip]);
         assert_eq!(few.running, None);
     }
 
@@ -774,7 +996,7 @@ mod tests {
         let (_, y) = middle(&plan, Thing::Volume);
         plan.down(1, (18.0, y), 0.0, START);
         assert_eq!(plan.status.levels.volume, Some(0.0));
-        let acts = plan.motion(1, (400.0, y - 90.0), 10.0);
+        let acts = plan.motion(1, (450.0, y - 90.0), 10.0);
         assert_eq!(acts[1], Act::Change(Change::Volume(1.0)));
         // What the sound system says comes late.
         plan.set_levels(Levels {
@@ -830,7 +1052,7 @@ mod tests {
         let (x, y) = middle(&plan, Thing::Note(1));
         plan.down(1, (x, y), 0.0, START);
         plan.motion(1, (x, y - 12.0), 8.0);
-        plan.motion(1, (x, y - 112.0), 16.0);
+        plan.motion(1, (x, y - 110.0), 16.0);
         assert_eq!(plan.scroll, 100.0);
         plan.up(1, 17.0);
         while plan.coast(Duration::from_millis(16)) {}
@@ -851,5 +1073,132 @@ mod tests {
             assert_eq!(plan.aside, Some((id, way)));
             assert_eq!(plan.up(1, 9.0).contains(&Act::Dismiss(id)), goes);
         }
+    }
+
+    fn tap(plan: &mut Plan, thing: Thing) -> Vec<Act> {
+        plan.down(1, middle(plan, thing), 0.0, START);
+        plan.up(1, 9.0)
+    }
+
+    fn output(id: u32, level: f64) -> Output {
+        let name = format!("output {id}");
+        Output { id, name, level }
+    }
+
+    #[test]
+    fn the_brightness_slider_is_for_the_chosen_monitor() {
+        let mut plan = plan();
+        assert_eq!(plan.picks(), [Pick::Own]);
+        plan.status.levels.monitors = vec![output(5, 0.2), output(6, 0.3)];
+        assert_eq!(plan.brightness(), Some(0.5));
+        let at = |plan: &Plan| middle(plan, Thing::Brightness);
+
+        tap(&mut plan, Thing::BrightnessMore);
+        assert_eq!(plan.page(), Page::Monitors);
+        tap(&mut plan, Thing::Monitor(Pick::Monitor(6)));
+        assert_eq!((plan.page(), plan.brightness()), (Page::Home, Some(0.3)));
+        let acts = plan.down(1, at(&plan), 0.0, START);
+        assert_eq!(acts[1..], [Act::Change(Change::Monitor(6, 0.5))]);
+        plan.up(1, 9.0);
+
+        tap(&mut plan, Thing::BrightnessMore);
+        tap(&mut plan, Thing::Monitor(Pick::All));
+        let acts = plan.down(1, at(&plan), 0.0, START);
+        let changes = [
+            Change::Brightness(0.5),
+            Change::Monitor(5, 0.5),
+            Change::Monitor(6, 0.5),
+        ];
+        assert_eq!(acts[1..], changes.map(Act::Change));
+        plan.up(1, 9.0);
+
+        // It may go at any time.
+        plan.status.pick = Pick::Monitor(6);
+        plan.status.levels.monitors.pop();
+        assert_eq!(plan.pick(), Some(Pick::Own));
+    }
+
+    #[test]
+    fn another_speaker_or_microphone_brings_its_volume() {
+        let mut plan = plan();
+        let levels = &mut plan.status.levels;
+        levels.speakers = vec![output(1, 0.5), output(2, 0.9)];
+        levels.speaker = Some(1);
+        tap(&mut plan, Thing::VolumeMore);
+        let acts = tap(&mut plan, Thing::Speaker(2));
+        assert_eq!(acts[1..], [Act::Change(Change::Sound(2))]);
+        assert_eq!(plan.page(), Page::Home);
+        assert_eq!(plan.status.levels.volume, Some(0.9));
+
+        // Without a microphone, there is nothing for it.
+        let has = |plan: &Plan, thing| plan.places().things.iter().any(|(it, _)| *it == thing);
+        assert!(!has(&plan, Thing::Input));
+        let levels = &mut plan.status.levels;
+        (levels.input, levels.microphone) = (Some(0.4), Some(3));
+        levels.microphones = vec![output(3, 0.4)];
+        assert!(has(&plan, Thing::Input) && !has(&plan, Thing::InputMore));
+        plan.status.levels.microphones.push(output(4, 0.7));
+        tap(&mut plan, Thing::InputMore);
+        let acts = tap(&mut plan, Thing::Microphone(4));
+        assert_eq!(acts[1..], [Act::Change(Change::Sound(4))]);
+        let levels = &plan.status.levels;
+        assert_eq!((levels.input, levels.volume), (Some(0.7), Some(0.9)));
+        plan.down(1, middle(&plan, Thing::Input), 0.0, START);
+        assert_eq!(plan.status.levels.microphones[1].level, 0.5);
+    }
+
+    #[test]
+    fn airplane_mode_turns_on_again_what_was_on() {
+        let mut plan = plan();
+        plan.status.around.mobile.on = Some(true);
+        let was = WasOn {
+            wifi: true,
+            bluetooth: false,
+            mobile: true,
+        };
+        let turn = |on: bool| {
+            [
+                Act::Wifi(wifi::Command::Turn(on)),
+                Act::Mobile(mobile::Command::Turn(on)),
+            ]
+        };
+        let acts = tap(&mut plan, Thing::Airplane);
+        assert_eq!(acts[1], Act::Airplane(Some(was)));
+        assert!(turn(false).iter().all(|act| acts.contains(act)));
+        // Wi-Fi alone can go on, and this stays.
+        tap(&mut plan, Thing::Wifi);
+        assert_eq!(plan.status.airplane, Some(was));
+        let acts = tap(&mut plan, Thing::Airplane);
+        assert_eq!(acts[1], Act::Airplane(None));
+        assert_eq!(acts[2..], turn(true));
+        assert_eq!(plan.status.around.bluetooth.on, Some(false));
+    }
+
+    #[test]
+    fn only_a_long_hold_turns_the_computer_off() {
+        let mut plan = plan();
+        plan.status.levels.can.power_off = true;
+        tap(&mut plan, Thing::PowerMenu);
+        assert_eq!(plan.deeds(), [Deed::Lock, Deed::LogOut, Deed::PowerOff]);
+        let off = Thing::Deed(Deed::PowerOff);
+        assert_eq!(tap(&mut plan, off), [Act::Redraw]);
+        let at = middle(&plan, off);
+        plan.down(1, at, 0.0, START);
+        assert_eq!(plan.deadline(), Some(LONG_HOLD));
+        assert_eq!(plan.wait(LONG_HOLD / 2), []);
+        assert_eq!(plan.held_for, Some((Deed::PowerOff, 0.5)));
+        assert_eq!(
+            plan.wait(LONG_HOLD),
+            [Act::Redraw, Act::Deed(Deed::PowerOff)]
+        );
+        assert_eq!(plan.up(1, 950.0), [Act::Redraw]);
+        // A finger that moves on wants something else.
+        plan.down(1, at, 0.0, START);
+        plan.motion(1, (at.0, at.1 - 30.0), 10.0);
+        assert_eq!(plan.wait(LONG_HOLD), []);
+        plan.up(1, 950.0);
+
+        let acts = tap(&mut plan, Thing::Deed(Deed::Lock));
+        assert_eq!(acts, [Act::Redraw, Act::Deed(Deed::Lock)]);
     }
 }

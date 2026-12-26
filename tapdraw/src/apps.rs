@@ -20,12 +20,25 @@ pub struct App {
     pub name: String,
     /// What else it can be found by: what kind of app it is, and keywords.
     pub words: String,
+    /// The kinds of app that it is, each with a semicolon after it.
+    pub categories: String,
+    /// What its windows may be called instead.
+    pub class: Option<String>,
     /// The program and what to tell it.
     pub command: Vec<String>,
     /// It is for a terminal.
     pub terminal: bool,
     /// Where to start it, if that matters.
     pub dir: Option<PathBuf>,
+}
+
+impl App {
+    /// Whether a window that says that it is from `app_id` is from this app.
+    pub fn is_called(&self, app_id: &str) -> bool {
+        let class = self.class.as_deref().unwrap_or_default();
+        let is_it = |name: &str| !name.is_empty() && name.eq_ignore_ascii_case(app_id);
+        is_it(&self.id) || is_it(class)
+    }
 }
 
 /// What one of these files says, for a desktop that calls itself by one of `desktops`.
@@ -51,6 +64,8 @@ fn parse(id: &str, path: &Path, text: &str, library: &Library, desktops: &[&str]
             "Terminal" => app.terminal = is_true,
             "Path" => app.dir = Some(value.into()).filter(|path: &PathBuf| path.is_absolute()),
             "Exec" => exec = Some(value),
+            "Categories" => app.categories = value.into(),
+            "StartupWMClass" => app.class = Some(value.into()),
             _ => {
                 let key = key.split('[').next().unwrap_or_default();
                 if ["GenericName", "Keywords"].contains(&key) {
@@ -217,7 +232,7 @@ mod tests {
         write(
             &shared,
             "b.desktop",
-            "Name=beta\nKeywords=Mail;Post;\n[Other]\nHidden=true",
+            "Name=beta\nKeywords=Mail;Post;\nCategories=Network;Email;\nStartupWMClass=Beta Mail\n[Other]\nHidden=true",
         );
         write(&shared, "a.desktop", "Name=Alpha\nTerminal=true");
         write(&shared, "kde/c.desktop", "Name=Gamma");
@@ -235,6 +250,9 @@ mod tests {
         assert_eq!(ids, ["a", "b", "kde-c"]);
         assert!(apps[0].terminal && !apps[1].terminal);
         assert_eq!(apps[1].words, "Mail;Post;;");
+        assert_eq!(apps[1].categories, "Network;Email;");
+        assert!(apps[1].is_called("B") && apps[1].is_called("beta mail"));
+        assert!(!apps[0].is_called("b") && !apps[0].is_called(""));
         assert_eq!(library.apps_changed(), before);
     }
 }

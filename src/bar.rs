@@ -119,6 +119,7 @@ struct Listed {
     number: u32,
     page: u32,
     width: i32,
+    height: i32,
     process: u32,
     app_id: String,
     title: String,
@@ -295,6 +296,7 @@ impl App {
                 number: number(placed.item),
                 page: page as u32,
                 width: placed.width,
+                height: placed.height,
                 process: this.process_of(placed.item),
                 app_id: app_id(placed.item),
                 title: window_title(placed.item),
@@ -320,6 +322,7 @@ impl App {
                 window.number,
                 window.page,
                 window.width,
+                window.height,
                 window.process,
                 app_id,
                 title,
@@ -390,6 +393,13 @@ impl App {
                     self.bar_goes_to(page);
                 }
             }
+            Request::Pair { first, second } => {
+                if let (Some(first), Some(second)) = (self.numbered(first), self.numbered(second)) {
+                    if let Some(page) = self.strip.pair(&first, &second, now) {
+                        self.bar_goes_to(page);
+                    }
+                }
+            }
             Request::CloseWindow { window } => {
                 if let Some(window) = self.numbered(window) {
                     self.close_window(&window);
@@ -433,6 +443,8 @@ impl App {
                     Ok(tapwm_bar_v1::Command::Launcher) => Command::Launcher,
                     Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => Command::OnScreenKeyboard,
                     Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
+                    Ok(tapwm_bar_v1::Command::Lock) => Command::Lock,
+                    Ok(tapwm_bar_v1::Command::LogOut) => Command::Quit,
                     Ok(tapwm_bar_v1::Command::Type) => return self.show_on_screen_keyboard(),
                     Ok(tapwm_bar_v1::Command::StopTyping) => {
                         return self.hide_on_screen_keyboard();
@@ -451,6 +463,14 @@ impl App {
         if let Some(link) = &self.bar.link {
             link.bar.toggle_panel();
         }
+    }
+
+    /// The same for its page to turn the computer off. Returns whether there is one.
+    pub fn toggle_power_menu(&self) -> bool {
+        if let Some(link) = &self.bar.link {
+            link.bar.toggle_power_menu();
+        }
+        self.bar.link.is_some()
     }
 
     /// So it does for a launcher.
@@ -476,6 +496,30 @@ impl App {
     pub fn let_go_of_control_panel(&self, speed: f64) {
         if let Some(link) = &self.bar.link {
             link.bar.pull_end(speed.clamp(-FASTEST, FASTEST));
+        }
+    }
+
+    /// Fingers hold still on the windows. `x` is their middle, if that is known.
+    pub fn hold_bar(&mut self, x: Option<f64>) {
+        if self.overview.is_open() {
+            return;
+        }
+        self.dismiss_popups();
+        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
+        if let Some(link) = &self.bar.link {
+            link.bar.hold(x);
+        }
+    }
+
+    pub fn move_held_bar(&self, distance: f64) {
+        if let Some(link) = &self.bar.link {
+            link.bar.hold_to(distance);
+        }
+    }
+
+    pub fn let_go_of_held_bar(&self) {
+        if let Some(link) = &self.bar.link {
+            link.bar.hold_end();
         }
     }
 

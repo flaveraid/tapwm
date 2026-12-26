@@ -1,4 +1,5 @@
-//! The scrolling strip: windows laid out side by side, one screen each.
+//! The scrolling strip: windows laid out side by side, one screen each. Two can share a
+//! screen, side by side or one above the other.
 //!
 //! This is plain arithmetic with no Wayland types, so it can be tested on its
 //! own. Time is always passed in rather than read from a clock.
@@ -61,19 +62,19 @@ const STEP: f64 = 0.002;
 const LONGEST_FRAME: Duration = Duration::from_millis(40);
 
 /// Separators this far outside the screen still count as on it, because their
-/// handle is wider than they are.
-const HANDLE_ROOM: f64 = 10.0;
+/// handle reaches that far from its centre.
+const HANDLE_ROOM: f64 = 50.0;
 
-/// Narrowest a window can get next to another one, as a fraction of the screen.
+/// Least a window can get next to another one, as a fraction of the screen.
 const MIN_SHARE: f64 = 0.2;
 
-/// One screenful: a single window, or two side by side.
+/// One screenful: a single window, or two that share it.
 #[derive(Debug)]
 pub struct Page<T> {
     windows: Vec<T>,
     /// Which of the windows has focus.
     active: usize,
-    /// How much of the width goes to the left one of two windows.
+    /// How much of the room goes to the first of two windows, on the left or on top.
     share: f64,
 }
 
@@ -99,9 +100,40 @@ impl<T> Page<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed<'a, T> {
     pub item: &'a T,
-    /// Left edge, relative to the screen.
+    /// Left and top edge, relative to the screen.
     pub x: f64,
+    pub y: f64,
     pub width: i32,
+    pub height: i32,
+}
+
+impl<T> Placed<'_, T> {
+    fn area(&self) -> Area {
+        Area {
+            x: self.x,
+            y: self.y,
+            w: self.width.into(),
+            h: self.height.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Area {
+    /// The same, further to the right.
+    fn shifted(self, by: f64) -> Self {
+        Self {
+            x: self.x + by,
+            ..self
+        }
+    }
 }
 
 /// Windows that get more room only take it once their app has drawn at the new size, so
@@ -123,25 +155,22 @@ pub struct Timings {
 #[derive(Debug)]
 struct Closing<T> {
     item: T,
-    /// Left edge on the strip, where 0 is the first page.
-    x: f64,
-    width: f64,
+    /// Where it is on the strip, where 0 is the left edge of the first page.
+    area: Area,
     since: Duration,
     /// It shared its page with another window, which grows over it.
     shared: bool,
 }
-
-/// A left edge on the strip and a width.
-type Span = (f64, f64);
 
 /// A window on its way to a new place, because it was put next to another one or got
 /// its room.
 #[derive(Debug)]
 struct Flight<T> {
     item: T,
-    from: Span,
-    /// Where it goes to get off the screen. Others go to their place on the strip.
-    out: Option<Span>,
+    /// Both are on the strip.
+    from: Area,
+    /// Where it goes to get off the screen. Others go to their place.
+    out: Option<Area>,
 }
 
 #[derive(Debug)]
@@ -163,7 +192,10 @@ pub struct Strip<T> {
     view: f64,
     motion: Motion,
     width: f64,
+    height: f64,
     gap: f64,
+    /// Two windows that share a page are one above the other.
+    stacked: bool,
     closing: Vec<Closing<T>>,
     /// Windows that have just opened, and when.
     opening: Vec<(T, Duration)>,
@@ -174,14 +206,16 @@ pub struct Strip<T> {
 }
 
 impl<T: PartialEq + Clone> Strip<T> {
-    pub fn new(width: i32, gap: i32) -> Self {
+    pub fn new((width, height): (i32, i32), gap: i32) -> Self {
         Self {
             pages: Vec::new(),
             focus: 0,
             view: 0.0,
             motion: Motion::Idle,
             width: width.into(),
+            height: height.into(),
             gap: gap.into(),
+            stacked: false,
             closing: Vec::new(),
             opening: Vec::new(),
             rearranging: None,
@@ -257,35 +291,51 @@ impl<T: PartialEq + Clone> Strip<T> {
         page as f64 * self.stride() - self.view
     }
 
-    /// Width of the left window on a split page.
-    fn left_width(&self, page: &Page<T>) -> f64 {
-        ((self.width - self.gap) * page.share).round().max(1.0)
+    /// The size of the screen in the direction in which two windows share it.
+    fn length(&self) -> f64 {
+        if self.stacked {
+            self.height
+        } else {
+            self.width
+        }
     }
 
-    /// Every window with its position and width.
+    /// How much of that the first window on a split page gets.
+    fn first_length(&self, page: &Page<T>) -> f64 {
+        ((self.length() - self.gap) * page.share).round().max(1.0)
+    }
+
+    /// Every window with its position and size.
     pub fn placed(&self) -> impl Iterator<Item = Placed<'_, T>> {
         self.pages
             .iter()
             .enumerate()
             .flat_map(move |(index, page)| {
                 let x = self.offset(index);
-                let left = self.left_width(page);
+                let first = self.first_length(page);
                 page.windows.iter().enumerate().map(move |(side, item)| {
-                    let (x, width) = match (page.is_split(), side) {
-                        (false, _) => (x, self.width),
-                        (true, 0) => (x, left),
-                        (true, _) => (x + left + self.gap, self.width - self.gap - left),
+                    let (start, length) = match (page.is_split(), side) {
+                        (false, _) => (0.0, self.length()),
+                        (true, 0) => (0.0, first),
+                        (true, _) => (first + self.gap, self.length() - self.gap - first),
+                    };
+                    let (x, y, width, height) = if self.stacked {
+                        (x, start, self.width, length)
+                    } else {
+                        (x + start, 0.0, length, self.height)
                     };
                     Placed {
                         item,
                         x,
+                        y,
                         width: width.max(1.0) as i32,
+                        height: height.max(1.0) as i32,
                     }
                 })
             })
     }
 
-    /// The windows of every page, with their left edge and width on it.
+    /// The windows of every page, with their places on it.
     pub fn pages(&self) -> Vec<Vec<Placed<'_, T>>> {
         let mut pages: Vec<Vec<_>> = self.pages.iter().map(|_| Vec::new()).collect();
         for mut placed in self.placed() {
@@ -344,6 +394,11 @@ impl<T: PartialEq + Clone> Strip<T> {
             .is_some_and(|(index, _)| self.pages[index].is_split())
     }
 
+    /// Whether another window on the same page is below this one.
+    pub fn is_above_another(&self, item: &T) -> bool {
+        self.stacked && self.shares_page(item) && self.find(item).is_some_and(|(_, side)| side == 0)
+    }
+
     /// The position for a new page.
     pub fn next_page(&self) -> usize {
         self.pages.len().min(self.focus + 1)
@@ -397,8 +452,15 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.stop_moving();
     }
 
+    fn shows(&self, area: Area) -> bool {
+        area.x < self.width
+            && area.x + area.w > 0.0
+            && area.y < self.height
+            && area.y + area.h > 0.0
+    }
+
     fn is_on_screen(&self, placed: &Placed<T>) -> bool {
-        placed.x < self.width && placed.x + f64::from(placed.width) > 0.0
+        self.shows(placed.area())
     }
 
     /// Windows that are at least partly on screen, in their places on the strip.
@@ -434,16 +496,20 @@ impl<T: PartialEq + Clone> Strip<T> {
         let Some(flight) = self.flight(placed.item) else {
             return placed;
         };
+        let from = flight.from;
         let to = flight
             .out
-            .unwrap_or((placed.x + self.view, placed.width.into()));
+            .unwrap_or_else(|| placed.area().shifted(self.view));
         let done = self.arranged();
         let between = |a: f64, b: f64| a + (b - a) * done;
+        // Better a bit of overlap than a gap.
+        let size = |a: f64, b: f64| between(a, b).ceil().max(1.0) as i32;
         Placed {
             item: placed.item,
-            x: between(flight.from.0, to.0) - self.view,
-            // Better a bit of overlap than a gap.
-            width: between(flight.from.1, to.1).ceil().max(1.0) as i32,
+            x: between(from.x, to.x) - self.view,
+            y: between(from.y, to.y),
+            width: size(from.w, to.w),
+            height: size(from.h, to.h),
         }
     }
 
@@ -452,7 +518,8 @@ impl<T: PartialEq + Clone> Strip<T> {
     pub fn old_look(&self, item: &T) -> Option<f64> {
         let flight = self.flight(item).filter(|flight| flight.out.is_none())?;
         let placed = self.placed().find(|placed| placed.item == item)?;
-        let shrinks = flight.from.1 > placed.width.into();
+        let to = placed.area();
+        let shrinks = flight.from.w > to.w || flight.from.h > to.h;
         let left = (1.0 - self.arranged()) / (1.0 - NEW_LOOK);
         shrinks.then_some(left.min(1.0))
     }
@@ -476,9 +543,10 @@ impl<T: PartialEq + Clone> Strip<T> {
 
     fn grows(&self, flight: &Flight<T>) -> bool {
         flight.out.is_none()
-            && self
-                .placed()
-                .any(|p| *p.item == flight.item && f64::from(p.width) > flight.from.1)
+            && self.placed().any(|placed| {
+                let to = placed.area();
+                *placed.item == flight.item && (to.w > flight.from.w || to.h > flight.from.h)
+            })
     }
 
     /// The windows have drawn at their new sizes, so the movement can start.
@@ -491,13 +559,10 @@ impl<T: PartialEq + Clone> Strip<T> {
     /// Do something that changes how windows share pages, and let them move from where
     /// they show now to where they are afterwards.
     fn rearrange<O>(&mut self, now: Duration, change: impl FnOnce(&mut Self) -> O) -> O {
-        let edge = self.stride();
-        let width = self.width;
-        let on_screen = move |(x, w): Span| x < width && x + w > 0.0;
-        let before: Vec<(T, Span)> = self
+        let before: Vec<(T, Area)> = self
             .placed()
             .map(|placed| self.in_flight(placed))
-            .map(|placed| (placed.item.clone(), (placed.x, placed.width.into())))
+            .map(|placed| (placed.item.clone(), placed.area()))
             .collect();
         let result = change(self);
         let mut flights = Vec::new();
@@ -505,17 +570,35 @@ impl<T: PartialEq + Clone> Strip<T> {
             let Some((_, from)) = before.iter().find(|(item, _)| item == placed.item) else {
                 continue;
             };
-            let to = (placed.x, f64::from(placed.width));
-            // One that comes in or goes out keeps its width. It has none to spare there.
-            let beside =
-                |(x, _): Span, width: f64| (if x < 0.0 { -width - self.gap } else { edge }, width);
-            let (from, out) = match (on_screen(*from), on_screen(to)) {
+            let to = placed.area();
+            // One that comes in or goes out keeps its size. It has none to spare there. On the
+            // screen it is at `place`, and from there it goes to the side that is nearest to
+            // `away`, or up or down in a stack.
+            let beside = |away: Area, place: Area| match (self.stacked, away.x < 0.0) {
+                (false, true) => Area {
+                    x: -place.w - self.gap,
+                    ..place
+                },
+                (false, false) => Area {
+                    x: self.width + self.gap,
+                    ..place
+                },
+                (true, true) => Area {
+                    y: -place.h - self.gap,
+                    ..place
+                },
+                (true, false) => Area {
+                    y: self.height + self.gap,
+                    ..place
+                },
+            };
+            let (from, out) = match (self.shows(*from), self.shows(to)) {
                 (true, true) if *from != to => (*from, None),
-                (false, true) => (beside(*from, to.1), None),
-                (true, false) => (*from, Some(beside(to, from.1))),
+                (false, true) => (beside(*from, to), None),
+                (true, false) => (*from, Some(beside(to, *from))),
                 _ => continue,
             };
-            let on_strip = |(x, width): Span| (x + self.view, width);
+            let on_strip = |area: Area| area.shifted(self.view);
             flights.push(Flight {
                 item: placed.item.clone(),
                 from: on_strip(from),
@@ -545,13 +628,29 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.shift_held(moved);
     }
 
-    /// Left edges of the gaps on screen, between windows that share a page and
-    /// between pages.
-    pub fn gaps(&self) -> impl Iterator<Item = f64> + '_ {
-        self.placed()
-            .skip(1)
-            .map(|placed| self.in_flight(placed).x - self.gap)
-            .filter(|x| *x > -self.gap && *x < self.width)
+    /// The gaps on screen, between windows that share a page and between pages.
+    pub fn gaps(&self) -> impl Iterator<Item = Area> + '_ {
+        let areas = || self.placed().map(|placed| self.in_flight(placed).area());
+        areas()
+            .zip(areas().skip(1))
+            .map(|(before, area)| {
+                // Below the one before rather than next to it.
+                if self.stacked && area.x < before.x + before.w / 2.0 {
+                    Area {
+                        y: area.y - self.gap,
+                        h: self.gap,
+                        ..area
+                    }
+                } else {
+                    Area {
+                        x: area.x - self.gap,
+                        y: 0.0,
+                        w: self.gap,
+                        h: self.height,
+                    }
+                }
+            })
+            .filter(|gap| self.shows(*gap))
     }
 
     /// Closed windows that are still showing, and how much there is to see of them, from
@@ -560,8 +659,10 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.closing.iter().map(|closing| {
             let placed = Placed {
                 item: &closing.item,
-                x: closing.x - self.view,
-                width: closing.width.max(1.0) as i32,
+                x: closing.area.x - self.view,
+                y: closing.area.y,
+                width: closing.area.w.max(1.0) as i32,
+                height: closing.area.h.max(1.0) as i32,
             };
             let gone = self.timings.close.progress(closing.since, self.now);
             (placed, 1.0 - gone)
@@ -575,12 +676,19 @@ impl<T: PartialEq + Clone> Strip<T> {
 
     /// Centres of the separators between windows that share a page, for pages
     /// on screen.
-    pub fn separators(&self) -> impl Iterator<Item = f64> + '_ {
+    pub fn separators(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         let right = self.pages.iter().filter_map(|page| page.windows.get(1));
         right
             .filter_map(|item| self.placed().find(|placed| placed.item == item))
-            .map(|placed| self.in_flight(placed).x - self.gap / 2.0)
-            .filter(|x| *x > -HANDLE_ROOM && *x < self.width + HANDLE_ROOM)
+            .map(|placed| {
+                let area = self.in_flight(placed).area();
+                if self.stacked {
+                    (area.x + area.w / 2.0, area.y - self.gap / 2.0)
+                } else {
+                    (area.x - self.gap / 2.0, area.h / 2.0)
+                }
+            })
+            .filter(|(x, _)| *x > -HANDLE_ROOM && *x < self.width + HANDLE_ROOM)
     }
 
     /// The window that has focus, or gets it once its page does, on each page on screen
@@ -594,31 +702,59 @@ impl<T: PartialEq + Clone> Strip<T> {
         })
     }
 
-    /// Centre of the separator that can be dragged right now.
+    /// Whether two windows that share a page are one above the other.
+    pub fn is_stacked(&self) -> bool {
+        self.stacked
+    }
+
+    /// Centre of the separator that can be dragged right now, from the left or from the top.
     pub fn separator(&self) -> Option<f64> {
         if self.motion != Motion::Idle || self.rearranging.is_some() {
             return None;
         }
         let page = self.pages.get(self.focus).filter(|page| page.is_split())?;
-        Some(self.left_width(page) + self.gap / 2.0)
+        Some(self.first_length(page) + self.gap / 2.0)
     }
 
-    /// Move the centre of the focused page's separator to `x`.
-    pub fn move_separator(&mut self, x: f64) {
-        let share = (x - self.gap / 2.0) / (self.width - self.gap).max(1.0);
+    /// Move the centre of the focused page's separator to `at`.
+    pub fn move_separator(&mut self, at: f64) {
+        let share = (at - self.gap / 2.0) / (self.length() - self.gap).max(1.0);
         if let Some(page) = self.pages.get_mut(self.focus) {
             page.share = share.clamp(MIN_SHARE, 1.0 - MIN_SHARE);
         }
     }
 
-    pub fn resize(&mut self, width: i32) {
-        if self.width == f64::from(width) {
+    /// Fit everything to a screen of this size, with two windows that share it one above the
+    /// other if `stacked`.
+    pub fn resize(&mut self, (width, height): (i32, i32), stacked: bool) {
+        self.set_height(height.into());
+        if self.width == f64::from(width) && self.stacked == stacked {
             return;
         }
         self.width = width.into();
+        self.stacked = stacked;
         self.stop_moving();
         self.motion = Motion::Idle;
         self.view = self.target();
+    }
+
+    /// Movements to the side go on, for example while the on-screen keyboard comes up.
+    fn set_height(&mut self, height: f64) {
+        if self.height == height {
+            return;
+        }
+        if self.stacked {
+            self.rearranging = None;
+        }
+        let before = std::mem::replace(&mut self.height, height);
+        let flights = self.rearranging.iter_mut().flat_map(|r| &mut r.flights);
+        let flights = flights.flat_map(|flight| [Some(&mut flight.from), flight.out.as_mut()]);
+        let closing = self.closing.iter_mut().map(|closing| &mut closing.area);
+        for area in flights.flatten().chain(closing) {
+            if area.h == before {
+                area.h = height;
+            }
+        }
     }
 
     /// Insert a window to the right of the focused page and move to it, or put it on the
@@ -648,11 +784,10 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.opening.retain(|(opening, _)| opening != item);
         if self.pages[index].is_split() {
             let shown = self.drawn().find(|placed| placed.item == item);
-            if let Some(Placed { item, x, width }) = shown {
+            if let Some(placed) = shown {
                 let closing = Closing {
-                    item: item.clone(),
-                    x: x + self.view,
-                    width: width.into(),
+                    item: placed.item.clone(),
+                    area: placed.area().shifted(self.view),
                     since: now,
                     shared: true,
                 };
@@ -686,8 +821,12 @@ impl<T: PartialEq + Clone> Strip<T> {
             }
             self.closing.push(Closing {
                 item,
-                x,
-                width: self.width,
+                area: Area {
+                    x,
+                    y: 0.0,
+                    w: self.width,
+                    h: self.height,
+                },
                 since: now,
                 shared: false,
             });
@@ -703,12 +842,12 @@ impl<T: PartialEq + Clone> Strip<T> {
         self.focus = self.focus.saturating_add_signed(by);
         self.view += distance;
         for closing in &mut self.closing {
-            closing.x += distance;
+            closing.area.x += distance;
         }
         for flight in self.rearranging.iter_mut().flat_map(|r| &mut r.flights) {
-            flight.from.0 += distance;
-            if let Some((x, _)) = &mut flight.out {
-                *x += distance;
+            flight.from.x += distance;
+            if let Some(out) = &mut flight.out {
+                out.x += distance;
             }
         }
         self.shift_held(distance);
@@ -788,6 +927,55 @@ impl<T: PartialEq + Clone> Strip<T> {
             }
         }
         true
+    }
+
+    /// Have two windows share a page, whatever pages they were on, and make that the one with
+    /// focus. Returns which page it is.
+    pub fn pair(&mut self, first: &T, second: &T, now: Duration) -> Option<usize> {
+        let ((page, side), (other, _)) = (self.find(first)?, self.find(second)?);
+        if first == second {
+            return None;
+        }
+        if page == other && side == 0 {
+            self.focus(first, now);
+            return Some(page);
+        }
+        self.stop_moving();
+        let page = self.rearrange(now, |strip| {
+            strip.take_out(second);
+            let (page, was_alone) = strip.take_out(first)?;
+            let page = page + usize::from(!was_alone);
+            let both = Page {
+                windows: vec![first.clone(), second.clone()],
+                active: 0,
+                share: 0.5,
+            };
+            strip.pages.insert(page, both);
+            if page <= strip.focus {
+                strip.pages_shifted(1);
+            }
+            Some(page)
+        })?;
+        self.focus = page;
+        self.follow_focus(now);
+        Some(page)
+    }
+
+    /// Take a window off its page without letting go of it. Returns which page that was, and
+    /// whether it is gone.
+    fn take_out(&mut self, item: &T) -> Option<(usize, bool)> {
+        let (index, side) = self.find(item)?;
+        let page = &mut self.pages[index];
+        page.windows.remove(side);
+        (page.active, page.share) = (0, 0.5);
+        let is_gone = page.windows.is_empty();
+        if is_gone {
+            self.pages.remove(index);
+            if index < self.focus {
+                self.pages_shifted(-1);
+            }
+        }
+        Some((index, is_gone))
     }
 
     /// Move focus by `step` windows, stopping at the first one and at the empty screen
@@ -1097,7 +1285,7 @@ mod tests {
     }
 
     fn strip(n: u32) -> Strip<u32> {
-        let mut s = Strip::new(1000, 20);
+        let mut s = Strip::new((1000, 500), 20);
         s.set_timings(timings());
         for i in 0..n {
             s.insert(i, T0);
@@ -1365,7 +1553,7 @@ mod tests {
 
     #[test]
     fn empty_strip_survives_everything() {
-        let mut s: Strip<u32> = Strip::new(1000, 20);
+        let mut s: Strip<u32> = Strip::new((1000, 500), 20);
         s.move_focus(1, T0);
         s.move_focus(-1, T0);
         s.drag_begin();
@@ -1379,12 +1567,16 @@ mod tests {
     #[test]
     fn resize_keeps_the_focused_window_on_screen() {
         let mut s = strip(3);
-        s.resize(600);
+        s.resize((600, 500), false);
         assert_eq!(on_screen(&s), [(2, 0.0)]);
     }
 
     fn widths(s: &Strip<u32>) -> Vec<(u32, f64, i32)> {
         s.visible().map(|p| (*p.item, p.x, p.width)).collect()
+    }
+
+    fn gaps(s: &Strip<u32>) -> Vec<f64> {
+        s.gaps().map(|gap| gap.x).collect()
     }
 
     #[test]
@@ -1402,6 +1594,34 @@ mod tests {
         assert!(s.toggle_split(T0));
         assert_eq!(widths(&s), [(1, 0.0, 1000)]);
         assert_eq!(s.items().collect::<Vec<_>>(), [&0, &1, &2]);
+    }
+
+    #[test]
+    fn any_two_windows_can_be_put_together() {
+        // From the empty screen after them.
+        let mut s = strip(4);
+        s.focus_page(4, T0);
+        settle(&mut s);
+        assert_eq!(s.pair(&2, &0, T0), Some(1));
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(2, 0.0), (0, 510.0)]);
+        assert_eq!((s.pages().len(), s.focused_page()), (3, 1));
+        // Out of a pair that one of them is in already, which the other then has for itself.
+        assert_eq!(s.pair(&0, &3, T0), Some(2));
+        settle(&mut s);
+        let pages = |s: &Strip<u32>| -> Vec<Vec<u32>> {
+            let page = |page: Vec<Placed<u32>>| page.iter().map(|placed| *placed.item).collect();
+            s.pages().into_iter().map(page).collect()
+        };
+        assert_eq!(pages(&s), [vec![1], vec![2], vec![0, 3]]);
+        // To the other side, or as they are.
+        assert_eq!(s.pair(&3, &0, T0), Some(2));
+        s.focus(&1, T0);
+        assert_eq!(s.pair(&3, &0, T0), Some(2));
+        settle(&mut s);
+        assert_eq!(on_screen(&s), [(3, 0.0), (0, 510.0)]);
+        assert_eq!(pages(&s), [vec![1], vec![2], vec![3, 0]]);
+        assert_eq!((s.pair(&3, &3, T0), s.pair(&3, &9, T0)), (None, None));
     }
 
     #[test]
@@ -1446,11 +1666,11 @@ mod tests {
         s.toggle_split(T0);
         settle(&mut s);
         assert_eq!(widths(&s), [(1, 0.0, 499), (2, 501.0, 499)]);
-        assert_eq!(s.gaps().collect::<Vec<_>>(), [499.0]);
+        assert_eq!(gaps(&s), [499.0]);
         // On the way to the next page, the one between the two comes into view.
         s.drag_begin();
         s.drag_to(-600.0);
-        assert_eq!(s.gaps().collect::<Vec<_>>(), [400.0]);
+        assert_eq!(gaps(&s), [400.0]);
     }
 
     fn closing(s: &Strip<u32>) -> Vec<(u32, f64)> {
@@ -1549,7 +1769,7 @@ mod tests {
         assert_eq!(s.old_look(&1), None);
         assert_eq!(at(&mut s, 150), [(0, 0.0, 618), (1, 637.5, 490)]);
         assert!((s.old_look(&0).unwrap() - 0.5).abs() < 1e-6);
-        assert_eq!(s.gaps().collect::<Vec<_>>(), [617.5]);
+        assert_eq!(gaps(&s), [617.5]);
         assert_eq!(s.separator(), None);
         assert_eq!(at(&mut s, 200), [(0, 0.0, 490), (1, 510.0, 490)]);
         assert_eq!(s.old_look(&0), None);
@@ -1575,6 +1795,96 @@ mod tests {
         s.stop_waiting(T0);
         assert_eq!(at(&mut s, 100), [(0, -255.0, 490), (1, 255.0, 745)]);
         assert_eq!(at(&mut s, 200), [(1, 0.0, 1000)]);
+    }
+
+    /// Tick to this long after `T0`. Returns the top edges and heights.
+    fn stack_at(s: &mut Strip<u32>, millis: u64) -> Vec<(u32, f64, i32)> {
+        s.tick(T0 + Duration::from_millis(millis));
+        assert!(s.drawn().all(|p| (p.x, p.width) == (0.0, 1000)));
+        s.drawn().map(|p| (*p.item, p.y, p.height)).collect()
+    }
+
+    #[test]
+    fn two_windows_can_be_stacked() {
+        let mut s = strip(3);
+        s.toggle_split(T0);
+        settle(&mut s);
+        s.move_separator(304.0);
+        s.resize((1000, 1520), true);
+        // They keep their shares of the screen.
+        assert_eq!(stack_at(&mut s, 0), [(1, 0.0, 450), (2, 470.0, 1050)]);
+        assert!(s.is_above_another(&1) && !s.is_above_another(&2) && !s.is_above_another(&0));
+        s.move_separator(760.0);
+        assert_eq!(s.separator(), Some(760.0));
+        assert_eq!(stack_at(&mut s, 0), [(1, 0.0, 750), (2, 770.0, 750)]);
+        assert_eq!(s.separators().collect::<Vec<_>>(), [(500.0, 760.0)]);
+        let line = |x, y, w, h| Area { x, y, w, h };
+        let gaps = |s: &Strip<u32>| s.gaps().collect::<Vec<_>>();
+        assert_eq!(gaps(&s), [line(0.0, 750.0, 1000.0, 20.0)]);
+
+        // They still slide to the side together.
+        s.drag_begin();
+        s.drag_to(400.0);
+        let lines = [
+            line(380.0, 0.0, 20.0, 1520.0),
+            line(400.0, 750.0, 1000.0, 20.0),
+        ];
+        assert_eq!(gaps(&s), lines);
+        s.drag_cancel(T0);
+        settle(&mut s);
+
+        // The on-screen keyboard takes some of the height.
+        s.resize((1000, 1020), true);
+        assert_eq!(stack_at(&mut s, 0), [(1, 0.0, 500), (2, 520.0, 500)]);
+        s.resize((1000, 500), false);
+        assert_eq!(widths(&s), [(1, 0.0, 490), (2, 510.0, 490)]);
+    }
+
+    #[test]
+    fn stacked_windows_come_and_go_up_and_down() {
+        // The neighbour on the right comes from below, and goes there again.
+        let mut s = strip(2);
+        s.resize((1000, 1020), true);
+        s.move_focus(-1, T0);
+        settle(&mut s);
+        s.toggle_split(T0);
+        assert_eq!(stack_at(&mut s, 0), [(0, 0.0, 1020)]);
+        assert_eq!(s.old_look(&0), Some(1.0));
+        assert_eq!(stack_at(&mut s, 100), [(0, 0.0, 760), (1, 780.0, 500)]);
+        assert_eq!(s.gaps().map(|gap| gap.y).collect::<Vec<_>>(), [760.0]);
+        assert_eq!(stack_at(&mut s, 200), [(0, 0.0, 500), (1, 520.0, 500)]);
+        s.toggle_split(T0);
+        assert_eq!(s.waiting_for().collect::<Vec<_>>(), [&0]);
+        s.stop_waiting(T0);
+        assert_eq!(stack_at(&mut s, 100), [(0, 0.0, 760), (1, 780.0, 500)]);
+        assert_eq!(stack_at(&mut s, 200), [(0, 0.0, 1020)]);
+
+        // The one on the left does the same above.
+        s.move_focus(1, T0);
+        settle(&mut s);
+        s.toggle_split(T0);
+        assert_eq!(stack_at(&mut s, 100), [(0, -260.0, 500), (1, 260.0, 760)]);
+        settle(&mut s);
+
+        // A closed one stays until the other has grown over it.
+        s.remove(&0, T0);
+        s.stop_waiting(T0);
+        assert_eq!(stack_at(&mut s, 100), [(1, 260.0, 760)]);
+        let closed = s.closing().map(|(p, _)| (*p.item, p.y, p.height));
+        assert_eq!(closed.collect::<Vec<_>>(), [(0, 0.0, 500)]);
+        assert_eq!(stack_at(&mut s, 200), [(1, 0.0, 1020)]);
+        assert!(!s.is_moving());
+    }
+
+    #[test]
+    fn a_new_height_does_not_stop_a_movement_to_the_side() {
+        let mut s = strip(2);
+        s.toggle_split(T0);
+        at(&mut s, 100);
+        s.resize((1000, 300), false);
+        assert!(s.is_moving());
+        assert!(s.drawn().all(|p| p.height == 300));
+        assert_eq!(drawn(&s), [(0, -255.0, 490), (1, 255.0, 745)]);
     }
 
     #[test]

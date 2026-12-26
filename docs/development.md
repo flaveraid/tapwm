@@ -31,6 +31,7 @@
 | `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
+| `src/power_button.rs` | Does what the settings say when the power button is pressed |
 | `src/monitors.rs` | The screens: swapping between them, plugging in, mirroring, and moving windows |
 | `src/rotation.rs` | Turns the screen along with the tablet |
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
@@ -70,19 +71,21 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
-| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages for Wi-Fi and Bluetooth, `mod.rs` moves it |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages, `choices.rs` for choosing monitors, audio outputs and SIM cards, airplane mode and the power menu, `mod.rs` moves it |
 | `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
+| `home/` | Home: `mod.rs` has what fingers do there, `places.rs` where everything goes, `pins.rs` what is pinned, `fan.rs` the fan, `category.rs` what kind of app something is |
 | `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
-| `page.rs` | Shows that list, on the empty screen or over the windows |
+| `page.rs` | Shows Home, and the search there or over the windows |
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |
-| `system.rs` | Brightness and volume, on a thread that only runs along with the panel |
-| `radios/` | Wi-Fi networks and Bluetooth devices, on another such thread |
+| `system.rs`, `system/` | Brightness, volume, monitors and turning the computer off, on threads that only run along with the panel |
+| `radios/` | Wi-Fi networks, Bluetooth devices and mobile data, on another such thread |
+| `airplane.rs` | Remembers what airplane mode turned off |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
@@ -90,7 +93,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 
 | File in `tap-settings/src/` | What it does |
 |---|---|
-| `pages.rs` | What is on each page. A new setting goes here |
+| `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there |
 | `files.rs` | Changes the settings files and leaves the rest of them alone |
 | `gestures.rs` | The gestures and what they can do |
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |

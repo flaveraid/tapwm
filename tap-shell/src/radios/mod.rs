@@ -1,7 +1,7 @@
-//! Wi-Fi and Bluetooth: what is around, and connecting to it.
+//! Wi-Fi, Bluetooth and mobile data: what is around, and connecting to it.
 //!
-//! This only runs while the panel is open, on a thread of its own. NetworkManager and BlueZ do
-//! the work and tell when something changes.
+//! This only runs while the panel is open, on a thread of its own. NetworkManager,
+//! ModemManager and BlueZ do the work and tell when something changes.
 
 use std::{
     collections::HashMap,
@@ -26,10 +26,12 @@ use zbus::{
 
 use crate::bus::{self, owner_changes, Inbox, Which, BUS, BUS_PATH};
 
-pub use bluetooth::{Device, Kind, Question};
+pub use bluetooth::{Device, Kind, Question, Trouble};
+pub use mobile::{Sim, SimLock};
 pub use wifi::{Lock, Network};
 
 pub mod bluetooth;
+pub mod mobile;
 pub mod wifi;
 
 /// A service that does not answer for this long is stuck.
@@ -68,6 +70,7 @@ impl fmt::Debug for Secret {
 pub struct Around {
     pub wifi: Wifi,
     pub bluetooth: Bluetooth,
+    pub mobile: Mobile,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -83,16 +86,35 @@ pub struct Bluetooth {
     pub question: Option<Question>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mobile {
+    pub on: Option<bool>,
+    /// From 0 to 3.
+    pub signal: u8,
+    pub sims: Vec<Sim>,
+    /// Whether it goes on abroad. `None` as long as there is no connection to ask.
+    pub roams: Option<bool>,
+}
+
+impl Mobile {
+    /// The one that is connected.
+    pub fn connected(&self) -> Option<&Sim> {
+        self.sims.iter().find(|sim| sim.link == Link::On)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Wifi(Wifi),
     Bluetooth(Bluetooth),
+    Mobile(Mobile),
 }
 
 /// It ends when this is dropped.
 pub struct Radios {
     wifi: Sender<wifi::Command>,
     bluetooth: Sender<bluetooth::Command>,
+    mobile: Sender<mobile::Command>,
     updates: Inbox<Update>,
 }
 
@@ -100,6 +122,7 @@ impl Radios {
     pub fn start(address: Option<&str>) -> Result<Self, Box<dyn Error>> {
         let (wifi, for_wifi) = async_channel::unbounded();
         let (bluetooth, for_bluetooth) = async_channel::unbounded();
+        let (mobile, for_mobile) = async_channel::unbounded();
         let which = Which::System(address);
         let updates = bus::start("radios", which, move |connection, outbox| async move {
             let wifi = wifi::run(&connection, for_wifi, |wifi| {
@@ -108,13 +131,17 @@ impl Radios {
             let bluetooth = bluetooth::run(&connection, for_bluetooth, |bluetooth| {
                 outbox.send(Update::Bluetooth(bluetooth));
             });
-            // One of them goes on without the other.
-            let (wifi, bluetooth) = future::join(wifi, bluetooth).await;
-            wifi.and(bluetooth)
+            let mobile = mobile::run(&connection, for_mobile, |mobile| {
+                outbox.send(Update::Mobile(mobile));
+            });
+            // Each of them goes on without the others.
+            let (wifi, bluetooth, mobile) = future::join3(wifi, bluetooth, mobile).await;
+            wifi.and(bluetooth).and(mobile)
         })?;
         Ok(Self {
             wifi,
             bluetooth,
+            mobile,
             updates,
         })
     }
@@ -125,6 +152,10 @@ impl Radios {
 
     pub fn bluetooth(&self, command: bluetooth::Command) {
         let _ = self.bluetooth.try_send(command);
+    }
+
+    pub fn mobile(&self, command: mobile::Command) {
+        let _ = self.mobile.try_send(command);
     }
 
     pub fn updates(&self) -> Vec<Update> {

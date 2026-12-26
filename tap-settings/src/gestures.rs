@@ -6,9 +6,9 @@ use toml_edit::{value, Table, TableLike};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
     pub fingers: i64,
-    /// "swipe", "pinch" or "tap".
+    /// "swipe", "pinch", "hold" or "tap".
     pub kind: String,
-    /// Such as "left", or "in" for a pinch. Empty for a tap.
+    /// Such as "left", or "in" for a pinch. Empty for a tap and a hold.
     pub way: String,
     pub edge: Option<String>,
     pub region: Option<String>,
@@ -22,26 +22,30 @@ pub enum Doing {
 }
 
 /// The name in the settings file, and what to call it.
-pub const ACTIONS: [(&str, &str); 20] = [
-    ("none", "Nothing"),
-    ("scroll", "Move along the strip"),
-    ("focus-left", "Go to the window on the left"),
-    ("focus-right", "Go to the window on the right"),
-    ("overview", "Show all windows"),
-    ("split", "Put two windows side by side"),
-    ("close-window", "Close the window"),
-    ("float", "Let the window float"),
-    ("picture-in-picture", "Move the video to the next corner"),
-    ("control-panel", "Open the control panel"),
-    ("launcher", "Open the launcher"),
-    ("terminal", "Open a terminal"),
-    ("on-screen-keyboard", "Show or hide the keyboard"),
-    ("lock", "Lock the screen"),
-    ("rotate", "Turn the screen"),
-    ("rotation-lock", "Lock the rotation"),
-    ("next-monitor", "Go to the next monitor"),
-    ("move-to-monitor", "Move the window to the next monitor"),
-    ("mirror", "Show the same on all monitors"),
+pub const ACTIONS: [(&str, &str); 21] = [
+    ("none", "None"),
+    ("scroll", "Scroll windows"),
+    ("focus-left", "Focus window on the left"),
+    ("focus-right", "Focus window on the right"),
+    ("overview", "Overview"),
+    ("previews", "Window previews"),
+    ("split", "Toggle split view"),
+    ("close-window", "Close window"),
+    ("float", "Toggle floating window"),
+    (
+        "picture-in-picture",
+        "Move picture-in-picture to next corner",
+    ),
+    ("control-panel", "Toggle control panel"),
+    ("launcher", "Open launcher"),
+    ("terminal", "Open terminal"),
+    ("on-screen-keyboard", "Toggle on-screen keyboard"),
+    ("lock", "Lock screen"),
+    ("rotate", "Rotate screen by 90°"),
+    ("rotation-lock", "Toggle rotation lock"),
+    ("next-monitor", "Focus next monitor"),
+    ("move-to-monitor", "Move window to next monitor"),
+    ("mirror", "Toggle screen mirroring"),
     ("quit", "Quit tapwm"),
 ];
 
@@ -56,7 +60,7 @@ impl Doing {
                 let known = ACTIONS.iter().find(|(known, _)| known == name);
                 known.map_or(name.as_str(), |(_, label)| label).into()
             }
-            Self::Run(command) => format!("Run {command}"),
+            Self::Run(command) => format!("Run: {command}"),
         }
     }
 }
@@ -81,8 +85,8 @@ impl Slot {
         } else if let Some(way) = text("pinch") {
             ("pinch", way)
         } else {
-            table.get("tap")?.as_bool().filter(|tap| *tap)?;
-            ("tap", String::new())
+            let is_on = |kind: &&str| table.get(kind).and_then(|on| on.as_bool()) == Some(true);
+            (["tap", "hold"].into_iter().find(is_on)?, String::new())
         };
         let doing = text("run").map(Doing::Run);
         let doing = doing.or_else(|| text("action").map(Doing::Action))?;
@@ -100,7 +104,7 @@ impl Slot {
         let mut table = Table::new();
         table["fingers"] = value(self.fingers);
         match self.kind.as_str() {
-            "tap" => table["tap"] = value(true),
+            kind @ ("tap" | "hold") => table[kind] = value(true),
             kind => table[kind] = value(self.way.as_str()),
         }
         if let Some(edge) = &self.edge {
@@ -116,31 +120,32 @@ impl Slot {
     pub fn label(&self) -> String {
         match (self.kind.as_str(), self.way.as_str()) {
             ("tap", _) => "Tap".into(),
-            ("pinch", "in") => "Pinch together".into(),
-            ("pinch", _) => "Spread apart".into(),
+            ("hold", _) => "Hold".into(),
+            ("pinch", "in") => "Pinch in".into(),
+            ("pinch", _) => "Pinch out".into(),
             (_, way) => format!("Swipe {way}"),
         }
     }
 
     fn fingers_label(&self) -> &'static str {
         match self.fingers {
-            1 => "One finger",
-            2 => "Two fingers",
-            3 => "Three fingers",
-            _ => "Four fingers",
+            1 => "1 finger",
+            2 => "2 fingers",
+            3 => "3 fingers",
+            _ => "4 fingers",
         }
     }
 
     /// With everything that tells it apart from others.
     pub fn whole_label(&self) -> String {
         let place = match (&self.edge, &self.region) {
-            (Some(edge), _) => format!(", from the {edge} edge"),
-            (_, Some(region)) => format!(", in the region {region}"),
+            (Some(edge), _) => format!(" from {edge} edge"),
+            (_, Some(region)) => format!(" in region {region}"),
             _ => String::new(),
         };
         format!(
-            "{}, {}{place}",
-            self.fingers_label(),
+            "{}-finger {}{place}",
+            self.fingers,
             self.label().to_lowercase()
         )
     }
@@ -148,9 +153,12 @@ impl Slot {
     /// The actions that it can have.
     pub fn actions(&self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         let sideways = self.kind == "swipe" && ["left", "right"].contains(&self.way.as_str());
-        ACTIONS
-            .iter()
-            .filter(move |(name, _)| *name != "scroll" || sideways)
+        let holds = self.kind == "hold";
+        ACTIONS.iter().filter(move |(name, _)| match *name {
+            "scroll" => sideways,
+            "previews" => holds,
+            _ => true,
+        })
     }
 }
 
@@ -163,11 +171,11 @@ pub struct Group {
 /// All that make sense, in groups. Others that are in use come last.
 pub fn groups(used: &[(Slot, Doing)]) -> Vec<Group> {
     let mut groups = Vec::new();
-    for (fingers, title) in [(3, "Three fingers"), (4, "Four fingers")] {
+    for (fingers, title) in [(3, "3 fingers"), (4, "4 fingers")] {
         let swipes = WAYS.map(|way| Slot::anywhere(fingers, "swipe", way));
         let pinches = ["in", "out"].map(|way| Slot::anywhere(fingers, "pinch", way));
-        let tap = Slot::anywhere(fingers, "tap", "");
-        let slots = swipes.into_iter().chain(pinches).chain([tap]);
+        let still = ["tap", "hold"].map(|kind| Slot::anywhere(fingers, kind, ""));
+        let slots = swipes.into_iter().chain(pinches).chain(still);
         groups.push(Group {
             title: title.into(),
             slots: slots.map(|slot| (slot.label(), slot)).collect(),
@@ -187,7 +195,7 @@ pub fn groups(used: &[(Slot, Doing)]) -> Vec<Group> {
             (slot.fingers_label().to_string(), slot)
         });
         groups.push(Group {
-            title: format!("Swipe in from the {edge} edge"),
+            title: format!("Swipe from {edge} edge"),
             slots: slots.collect(),
         });
     }
@@ -201,7 +209,7 @@ pub fn groups(used: &[(Slot, Doing)]) -> Vec<Group> {
         .collect();
     if !others.is_empty() {
         groups.push(Group {
-            title: "Others".into(),
+            title: "Other gestures".into(),
             slots: others,
         });
     }
@@ -230,7 +238,7 @@ mod tests {
                 Some((slot.clone(), Doing::Run("x".into())))
             );
         }
-        let label = "Two fingers, tap, in the region corner";
+        let label = "2-finger tap in region corner";
         assert_eq!(corner.whole_label(), label);
     }
 }

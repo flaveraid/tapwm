@@ -8,6 +8,7 @@ use super::{
     add_rounded, ink, mix, panel::behind, Canvas, Labels, Rows, Style, BETWEEN, HIGHLIGHT,
 };
 use crate::{
+    config::Color,
     finder::{Finder, Found, Places, Thing},
     map::Rect,
 };
@@ -18,7 +19,7 @@ const CARD_CORNER: f64 = 30.0;
 /// How much of the color of the active window the first match has.
 const CHOSEN: f64 = 0.32;
 /// Icons take a while to read, so the rest of them comes with the next frames.
-const PATIENCE: Duration = Duration::from_millis(5);
+pub(super) const PATIENCE: Duration = Duration::from_millis(5);
 /// For a window among the apps.
 const FRAME: &str = "M4 6h16v12H4zM4 10h16";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -71,7 +72,7 @@ impl Canvas {
                 let label = labels.text(text, style, colors.text, self.scale);
                 label.map_or(0.0, |label| label.width)
             };
-            let time = width(labels, &now.time, (size, 500));
+            let (_, time) = labels.steady(&now.time, (size, 500), self.scale);
             let date = width(labels, &now.date, (17, 500));
             // On something of its own, because the wallpaper can have any color.
             let block = Rect {
@@ -81,7 +82,7 @@ impl Canvas {
             };
             self.block(block, [28.0; 4], colors.piece);
             let middle = block.y + block.h / 2.0;
-            self.write(
+            self.write_steady(
                 labels,
                 (&now.time, (size, 500)),
                 (place.x + 22.0, middle),
@@ -115,21 +116,8 @@ impl Canvas {
         let size = finder.sizes().icon;
         let middle = place.y + place.h / 2.0;
         let x = place.x + (place.h - size) / 2.0;
-        let is_known = labels.has_icon(app_id, size, self.scale);
-        let has_time = patience.is_some_and(|patience| !patience.is_zero());
-        let started = Instant::now();
-        if is_known || has_time {
-            if let Some(icon) = labels.icon(app_id, size, self.scale, false) {
-                self.put(&icon, (x + size / 2.0, middle), Some(size), 1.0);
-            }
-            // Icons that are there already do not count, or a slow computer would never finish.
-            if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
-                // There is at least one more each time, however long it takes.
-                *patience = patience.saturating_sub(started.elapsed());
-            }
-        } else {
-            *patience = None;
-        }
+        let at = (x + size / 2.0, middle);
+        self.listed(labels, (app_id, size), (at, size), patience);
         let left = x + size + BETWEEN + 3.0;
         let mut room = place.right() - left - 10.0;
         if let Found::Window(_) = found {
@@ -148,18 +136,88 @@ impl Canvas {
         }
     }
 
+    /// The icon of an app, painted in one size and shown in another.
+    pub(super) fn listed(
+        &mut self,
+        labels: &mut Labels,
+        (app_id, painted): (&str, f64),
+        (at, size): ((f64, f64), f64),
+        patience: &mut Option<Duration>,
+    ) {
+        let is_known = labels.has_listed_icon(app_id, painted, self.scale);
+        let has_time = patience.is_some_and(|patience| !patience.is_zero());
+        let started = Instant::now();
+        if is_known || has_time {
+            if let Some(icon) = labels.listed_icon(app_id, painted, self.scale) {
+                self.put(&icon, at, Some(size), 1.0);
+            }
+            // Icons that are there already do not count, or a slow computer would never finish.
+            if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
+                // There is at least one more each time, however long it takes.
+                *patience = patience.saturating_sub(started.elapsed());
+            }
+        } else {
+            *patience = None;
+        }
+    }
+
+    /// Where the next letter goes.
+    pub(super) fn caret(&mut self, color: Color, (x, middle): (f64, f64)) {
+        let caret = Rect {
+            x,
+            y: middle - 12.0,
+            w: 2.0,
+            h: 24.0,
+        };
+        self.block(caret, [1.0; 4], color);
+    }
+
     fn field(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) {
         let (colors, place) = (labels.colors, places.field);
-        self.block(place, [place.h / 2.0; 4], colors.piece);
+        let color = if finder.is_field_lit() {
+            mix(colors.piece, colors.text, HIGHLIGHT)
+        } else {
+            colors.piece
+        };
+        self.block(place, [place.h / 2.0; 4], color);
+        if finder.is_active() {
+            let line = 2.0;
+            let inside = Rect {
+                x: place.x + line / 2.0,
+                y: place.y + line / 2.0,
+                w: place.w - line,
+                h: place.h - line,
+            };
+            let mut ring = PathBuilder::new();
+            add_rounded(&mut ring, inside, [inside.h / 2.0; 4]);
+            self.stroke(ring.finish(), line, ink(colors.active, 1.0));
+        }
         self.glass((place.x + 28.0, place.y + place.h / 2.0), 1.0, colors.text);
         let (left, middle) = (place.x + 52.0, place.y + place.h / 2.0);
+        if finder.can_clear() {
+            let at = (places.clear.x + places.clear.w / 2.0, middle);
+            if finder.pointed == Some(Thing::Clear) {
+                let mut round = PathBuilder::new();
+                round.push_circle(at.0 as f32, at.1 as f32, 17.0);
+                let light = mix(colors.piece, colors.text, HIGHLIGHT);
+                self.fill(round.finish(), ink(light, 1.0));
+            }
+            if let Some(cross) = labels.symbol(CROSS, 20.0, colors.text, self.scale) {
+                self.put(&cross, at, None, 1.0);
+            }
+        }
         if finder.text.is_empty() && finder.draft.is_empty() {
             let hint = if finder.is_over {
                 "Search windows and apps"
             } else {
                 "Search apps"
             };
-            self.write(labels, (hint, TYPED), (left, middle), 0.7);
+            let mut at = left;
+            if finder.has_caret() {
+                self.caret(colors.active, (left, middle));
+                at += 8.0;
+            }
+            self.write(labels, (hint, TYPED), (at, middle), 0.7);
             return;
         }
         let room = (places.clear.x - left - 60.0, self.scale);
@@ -174,24 +232,6 @@ impl Canvas {
             }
             x += spaces as f64 * 5.0;
         }
-        let caret = Rect {
-            x: x + 2.0,
-            y: middle - 12.0,
-            w: 2.0,
-            h: 24.0,
-        };
-        self.block(caret, [1.0; 4], colors.active);
-        if !finder.text.is_empty() {
-            let at = (places.clear.x + places.clear.w / 2.0, middle);
-            if finder.pointed == Some(Thing::Clear) {
-                let mut round = PathBuilder::new();
-                round.push_circle(at.0 as f32, at.1 as f32, 17.0);
-                let light = mix(colors.piece, colors.text, HIGHLIGHT);
-                self.fill(round.finish(), ink(light, 1.0));
-            }
-            if let Some(cross) = labels.symbol(CROSS, 20.0, colors.text, self.scale) {
-                self.put(&cross, at, None, 1.0);
-            }
-        }
+        self.caret(colors.active, (x + 2.0, middle));
     }
 }

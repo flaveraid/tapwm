@@ -28,7 +28,7 @@
     one version of tapwm to the next, and nothing else should use it.
 
     tapwm shows windows on a strip, in pages as wide as the screen. A page has
-    one window, or two side by side. After the last page there is an empty one
+    one window, or two side by side or one above the other. After the last page there is an empty one
     for the next window. Pages are numbered from 0, from the left.
   </description>
 
@@ -56,6 +56,8 @@
       <entry name="rotation_lock" value="3" summary="keep the screen as it is, or let it turn"/>
       <entry name="type" value="4" summary="show the on-screen keyboard"/>
       <entry name="stop_typing" value="5" summary="hide it"/>
+      <entry name="lock" value="6" summary="lock the screen"/>
+      <entry name="log_out" value="7" summary="end tapwm"/>
     </enum>
 
     <request name="destroy" type="destructor"/>
@@ -125,18 +127,27 @@
       </description>
     </request>
 
+    <request name="pair">
+      <description summary="have two windows share a page, and go there">
+        They leave the pages that they were on.
+      </description>
+      <arg name="first" type="uint" summary="the window on the left or on top"/>
+      <arg name="second" type="uint" summary="the other one"/>
+    </request>
+
     <request name="run">
       <arg name="command" type="uint" enum="command"/>
     </request>
 
     <event name="window">
-      <description summary="a window on the strip, from left to right">
+      <description summary="a window on the strip, from left to right and top to bottom">
         When anything about the strip changes, there is one such event for each
         window that is on it then, followed by strip.
       </description>
       <arg name="window" type="uint" summary="a number that stays the same"/>
       <arg name="page" type="uint"/>
       <arg name="width" type="int" summary="in logical pixels"/>
+      <arg name="height" type="int" summary="in logical pixels"/>
       <arg name="process" type="uint" summary="the process that it is from, or 0"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>
@@ -182,6 +193,26 @@
     <event name="pull_end">
       <description summary="the finger let go"/>
       <arg name="speed" type="fixed" summary="logical pixels per second, positive downwards"/>
+    </event>
+
+    <event name="hold">
+      <description summary="fingers hold still on the windows, so show the previews">
+        hold_to and hold_end follow.
+      </description>
+      <arg name="x" type="fixed" summary="the middle of the fingers, from the left of the screen, in logical pixels"/>
+    </event>
+
+    <event name="hold_to">
+      <description summary="the fingers are here now"/>
+      <arg name="distance" type="fixed" summary="since hold, in logical pixels, positive to the right"/>
+    </event>
+
+    <event name="hold_end">
+      <description summary="the fingers let go"/>
+    </event>
+
+    <event name="toggle_power_menu">
+      <description summary="show or hide the page of the control panel to turn the computer off"/>
     </event>
   </interface>
 </protocol>

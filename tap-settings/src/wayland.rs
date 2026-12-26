@@ -61,7 +61,7 @@ use wayland_protocols::{
 use crate::{
     draw::{is_light, Canvas, Scene, Texts},
     files::{Files, Val, Which},
-    pages::{self, About, Control, Fixed, Item, Kind, Page},
+    pages::{self, About, Control, Item, Page},
     pictures::{self, Pictures},
     theme,
     view::{self, Act, View},
@@ -290,6 +290,9 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
             let act = state.view.key(&key);
             state.act(act);
         }
+        if state.done {
+            break;
+        }
         state.draw()?;
         state.wait(&mut queue, changes.as_ref())?;
     }
@@ -481,7 +484,19 @@ impl State {
                 thread::spawn(move || theme::tell_apps(light));
                 Ok(())
             }
-            Act::Reset(page) => reset(files, page),
+            Act::Reset(page) => {
+                for setting in view::settings_of(page) {
+                    self.try_to(setting.go_back(&self.files))?;
+                }
+                if page == Page::Gestures {
+                    self.files.reset_gestures()?;
+                }
+                Ok(())
+            }
+            Act::Close => {
+                self.done = true;
+                Ok(())
+            }
         }
     }
 
@@ -626,20 +641,6 @@ impl State {
         let act = self.view.up(id, self.started.elapsed(), &self.files);
         self.act(act);
     }
-}
-
-fn reset(files: &mut Files, page: Page) -> Result<(), String> {
-    for setting in view::settings_of(page) {
-        let default = match setting.kind {
-            Kind::Choice(choices) if choices[0].1 == Fixed::Unset => None,
-            _ => files.default(setting.which, setting.key),
-        };
-        files.set(setting.which, setting.key, default.as_ref())?;
-    }
-    if page == Page::Gestures {
-        files.reset_gestures()?;
-    }
-    Ok(())
 }
 
 impl Dispatch<XdgWmBase, ()> for State {

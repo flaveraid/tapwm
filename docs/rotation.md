@@ -10,6 +10,9 @@ sudo dnf install iio-sensor-proxy
 Without systemd, the service has to be started like any other, and may only accept
 programs of a user that logged in through elogind.
 
+In portrait mode, two windows that share the screen are [one above the
+other](controls.md#two-windows-on-the-screen).
+
 ## Keep it, or turn it by hand
 
 Super+Shift+R keeps the screen as it is, for example to read in bed, and lets it turn

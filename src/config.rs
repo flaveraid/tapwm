@@ -48,6 +48,8 @@ pub enum Pinch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
     Tap,
+    /// Fingers that land and stay where they are.
+    Hold,
     Swipe(Direction),
     Pinch(Pinch),
 }
@@ -67,6 +69,7 @@ impl Command {
             Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
             Self::ControlPanel => "control-panel",
+            Self::Previews => "previews",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
             Self::Mirror => "mirror",
@@ -98,7 +101,7 @@ pub enum Command {
     CloseWindow,
     Terminal,
     Launcher,
-    /// Put two windows side by side, or back on their own.
+    /// Let two windows share the screen, or put them back on their own.
     Split,
     /// Let a window float over the others, or put it on the strip.
     Float,
@@ -108,6 +111,8 @@ pub enum Command {
     Overview,
     /// Show or hide the panel of tap-shell. It can follow a finger that comes down.
     ControlPanel,
+    /// Show the previews of tap-shell. The strip then moves along with the fingers.
+    Previews,
     /// Use the other screen.
     NextMonitor,
     /// Take the window there.
@@ -149,8 +154,8 @@ pub struct Gestures {
     bindings: Vec<Binding>,
     regions: Vec<Region>,
     edge_size: f64,
-    /// Something shows a control panel. Without that, gestures for it do not count, so that
-    /// nothing is kept from apps.
+    /// There is a bar with a control panel and previews. Without that, gestures for them do
+    /// not count, so that nothing is kept from apps.
     pub has_panel: bool,
 }
 
@@ -205,7 +210,8 @@ impl Gestures {
     }
 
     fn is_on(&self, binding: &Binding) -> bool {
-        self.has_panel || binding.command != Command::ControlPanel
+        let needs_bar = [Command::ControlPanel, Command::Previews];
+        self.has_panel || !needs_bar.contains(&binding.command)
     }
 }
 
@@ -215,6 +221,19 @@ impl Gestures {
 pub enum RightClick {
     Corner,
     TwoFingers,
+}
+
+/// What a short press of the power button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerButton {
+    Sleep,
+    /// The page of tap-shell with what there is to choose.
+    PowerMenu,
+    Lock,
+    ScreenOff,
+    PowerOff,
+    Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -293,6 +312,7 @@ pub struct Config {
     pub lock_command: String,
     /// Lock before the tablet sleeps and when its cover closes.
     pub lock_on_sleep: bool,
+    pub power_button: PowerButton,
     /// Turn the screen along with the tablet.
     pub auto_rotate: bool,
     /// Programs to start along with tapwm.
@@ -315,6 +335,8 @@ pub struct Config {
     pub scale: Option<i32>,
     /// Width of the line between two windows. May be 0.
     pub separator_width: i32,
+    /// Two windows that share a portrait screen are one above the other.
+    pub vertical_split_in_portrait: bool,
     /// Height of the line on top of the active one of two windows, in logical pixels.
     pub active_line_width: i32,
     /// Draw a dot below every finger, for demos and recordings.
@@ -337,6 +359,7 @@ struct File {
     launcher: Option<String>,
     lock_command: Option<String>,
     lock_on_sleep: Option<bool>,
+    power_button: Option<PowerButton>,
     auto_rotate: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
@@ -350,6 +373,7 @@ struct File {
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
+    vertical_split_in_portrait: Option<bool>,
     active_line_width: Option<i32>,
     show_touches: Option<bool>,
     edge_size: Option<f64>,
@@ -372,6 +396,8 @@ struct RawGesture {
     pinch: Option<Pinch>,
     #[serde(default)]
     tap: bool,
+    #[serde(default)]
+    hold: bool,
     edge: Option<Edge>,
     region: Option<String>,
     action: Option<ActionName>,
@@ -392,6 +418,7 @@ enum ActionName {
     PictureInPicture,
     Overview,
     ControlPanel,
+    Previews,
     NextMonitor,
     MoveToMonitor,
     Mirror,
@@ -410,6 +437,7 @@ impl Default for Config {
             launcher: String::new(),
             lock_command: String::new(),
             lock_on_sleep: false,
+            power_button: PowerButton::Nothing,
             auto_rotate: false,
             startup: Vec::new(),
             wallpaper: String::new(),
@@ -422,6 +450,7 @@ impl Default for Config {
             keyboard_detached: String::new(),
             scale: None,
             separator_width: 0,
+            vertical_split_in_portrait: false,
             active_line_width: 0,
             show_touches: false,
             touchpad: Touchpad::default(),
@@ -479,6 +508,12 @@ impl Config {
         }
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
+        }
+        if let Some(vertical) = file.vertical_split_in_portrait {
+            self.vertical_split_in_portrait = vertical;
+        }
+        if let Some(action) = file.power_button {
+            self.power_button = action;
         }
         if let Some(show) = file.show_touches {
             self.show_touches = show;
@@ -588,14 +623,23 @@ impl RawGesture {
         if !(1..=4).contains(&self.fingers) {
             return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
         }
-        let trigger = match (self.swipe, self.pinch, self.tap) {
-            (Some(direction), None, false) => Trigger::Swipe(direction),
-            (None, Some(_), false) if self.fingers < 2 => {
+        let trigger = match (self.swipe, self.pinch, self.tap, self.hold) {
+            (Some(direction), None, false, false) => Trigger::Swipe(direction),
+            (None, Some(_), false, false) if self.fingers < 2 => {
                 return Err("a pinch needs two fingers or more".into())
             }
-            (None, Some(pinch), false) => Trigger::Pinch(pinch),
-            (None, None, true) => Trigger::Tap,
-            _ => return Err("needs one of a swipe direction, a pinch or tap = true".into()),
+            (None, Some(pinch), false, false) => Trigger::Pinch(pinch),
+            (None, None, true, false) => Trigger::Tap,
+            // Apps have long presses of their own.
+            (None, None, false, true) if self.fingers < 3 => {
+                return Err("hold = true needs three or four fingers".into())
+            }
+            (None, None, false, true) => Trigger::Hold,
+            _ => {
+                return Err(
+                    "needs one of a swipe direction, a pinch, tap = true or hold = true".into(),
+                )
+            }
         };
         let place = match (self.edge, self.region) {
             (Some(_), Some(_)) => return Err("can have an edge or a region, not both".into()),
@@ -627,6 +671,10 @@ impl RawGesture {
                 ActionName::PictureInPicture => Some(Command::PictureInPicture),
                 ActionName::Overview => Some(Command::Overview),
                 ActionName::ControlPanel => Some(Command::ControlPanel),
+                ActionName::Previews if trigger != Trigger::Hold => {
+                    return Err("previews only works with hold = true".into());
+                }
+                ActionName::Previews => Some(Command::Previews),
                 ActionName::NextMonitor => Some(Command::NextMonitor),
                 ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
                 ActionName::Mirror => Some(Command::Mirror),
@@ -764,7 +812,7 @@ mod tests {
             ),
             (
                 "[[gesture]]\nfingers = 3\naction = 'quit'",
-                "swipe direction, a pinch or tap",
+                "a pinch, tap = true or hold",
             ),
             (
                 "[[gesture]]\nfingers = 1\npinch = 'in'\nedge = 'left'\naction = 'quit'",
@@ -781,6 +829,14 @@ mod tests {
             (
                 "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'scroll'",
                 "left or right",
+            ),
+            (
+                "[[gesture]]\nfingers = 2\nhold = true\naction = 'overview'",
+                "three or four fingers",
+            ),
+            (
+                "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'previews'",
+                "hold = true",
             ),
             (
                 "[[gesture]]\nfingers = 1\ntap = true\nregion = 'x'\nrun = 'y'",

@@ -1,7 +1,8 @@
-//! What the lists of apps need from everything else, and the keyboard for them.
+//! What Home and the lists of apps need from everything else, and the keyboard for them.
 
 use std::{error::Error, rc::Rc, time::Duration};
 
+use tapdraw::App;
 use wayland_client::{
     protocol::wl_keyboard::{self, WlKeyboard},
     Connection, Dispatch, QueueHandle, WEnum,
@@ -13,15 +14,30 @@ use wayland_protocols::wp::text_input::zv3::client::{
 
 use super::State;
 use crate::{
+    clock,
     finder::{Act, Finder, Key, Open},
+    home::{Home, Pin},
     launch,
-    page::Page,
+    map::Window,
+    page::{self, Page},
     panel::Panel,
     view::{Part, View},
 };
 
 pub(super) fn is_page(part: Part) -> bool {
     matches!(part, Part::New | Part::Finder)
+}
+
+/// How long two apps have to show their windows.
+const PAIR_WAIT: Duration = Duration::from_secs(20);
+
+/// Two apps that were started, to share a page.
+pub(super) struct Pairing {
+    view: u32,
+    apps: [App; 2],
+    /// The windows that were there before.
+    known: Vec<u32>,
+    until: Duration,
 }
 
 /// What tells the program that something was typed.
@@ -84,17 +100,26 @@ impl State {
         }
     }
 
-    fn add_page(&mut self, view: u32, is_over: bool, qh: &QueueHandle<Self>) {
+    /// The installed apps, as they are now.
+    fn installed(&mut self) -> Rc<Vec<App>> {
         let library = &self.sources.apps;
         let changed = library.apps_changed();
         if self.apps.as_ref().is_none_or(|(then, _)| *then != changed) {
             self.apps = Some((changed, Rc::new(library.apps())));
+            // An update can come with another icon.
+            self.labels.forget_listed();
         }
         let apps = self.apps.as_ref().map(|(_, apps)| apps.clone());
-        let finder = Finder::new(apps.unwrap_or_default(), self.recent.ids.clone(), is_over);
+        apps.unwrap_or_default()
+    }
+
+    fn add_page(&mut self, view: u32, is_over: bool, qh: &QueueHandle<Self>) {
+        let apps = self.installed();
+        let finder = Finder::new(apps.clone(), self.recent.ids.clone(), is_over);
+        let home = (!is_over).then(|| Home::new(apps, self.pins.all.clone(), self.by_category));
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
             let screen = (view.id, &view.output, view.scale);
-            let page = Page::new(screen, finder, &self.globals, qh);
+            let page = Page::new(screen, (finder, home), &self.globals, qh);
             self.pages.push(page);
         }
         self.listen(qh);
@@ -119,8 +144,11 @@ impl State {
         }
         if !gone.is_empty() {
             self.is_untidy = true;
-            // Most icons were only for the list.
             self.labels.keep(self.views.iter().map(|view| &view.strip));
+            // Those stay for the next time, but only in the size of now.
+            let last = &gone[gone.len() - 1];
+            self.labels
+                .keep_listed(&last.finder.apps, &last.icon_sizes(), last.scale);
         }
         self.stop_listening_if_idle();
     }
@@ -167,7 +195,7 @@ impl State {
             let now = self.now();
             self.on_panel(Part::Panel, now, qh, |plan| plan.key(key));
         } else if let Some((view, part)) = self.typing.focus {
-            self.on_page(view, part, qh, |finder| finder.key(key));
+            self.on_page(view, part, qh, |page| page.key(key));
         }
     }
 
@@ -210,21 +238,33 @@ impl State {
         } else {
             windows.collect()
         };
+        let open = |app: &App| windows.iter().any(|window| app.is_called(&window.app_id));
         for page in &mut self.pages {
             let Some(view) = self.views.iter().find(|view| view.id == page.view) else {
                 continue;
             };
+            let part = page.part();
             let finder = &mut page.finder;
             let is_dense = view.is_desktop(&self.config);
             let time = self.clock.as_ref().filter(|_| !finder.is_over);
             let time = time.map(|clock| clock.now.clone());
             let mut is_new = finder.set_windows(windows.clone());
             is_new |= finder.set_room((view.screen().0, view.strip.height));
+            let is_typed_in = self.typing.focus == Some((page.view, part));
+            is_new |= finder.set_focus(is_typed_in, view.strip.keyboard);
             is_new |= finder.is_dense != is_dense || finder.now != time;
             (finder.is_dense, finder.now) = (is_dense, time);
+            if let Some(home) = &mut page.home {
+                let recents = recents(&home.apps, &self.recent, open);
+                is_new |= home.set_recents(recents);
+                is_new |= home.set_pins(&self.pins.all) | home.wait(now);
+                is_new |= home.set_room((view.screen().0, view.strip.height - page::BELOW));
+                is_new |= home.now != page.finder.now;
+                home.now.clone_from(&page.finder.now);
+            }
             page.card.needs_draw |= is_new || page.scale != view.scale;
             page.scale = view.scale;
-            let (middle, lift) = if finder.is_over {
+            let (middle, lift) = if page.finder.is_over {
                 (view.screen().0 / 2.0, 0.0)
             } else {
                 view.new_page().unwrap_or_default()
@@ -241,13 +281,16 @@ impl State {
         view: u32,
         part: Part,
         qh: &QueueHandle<Self>,
-        what: impl FnOnce(&mut Finder) -> Vec<Act>,
+        what: impl FnOnce(&mut Page) -> Vec<Act>,
     ) {
         let Some(page) = self.page(view, part) else {
             return;
         };
-        let acts = what(&mut page.finder);
+        let acts = what(page);
         page.card.needs_draw |= !acts.is_empty();
+        if let Some(home) = &page.home {
+            self.by_category = home.by_category;
+        }
         for act in acts {
             match act {
                 Act::Redraw => {}
@@ -255,11 +298,25 @@ impl State {
                     let page = self.page(view, part);
                     let app = page.and_then(|page| page.finder.apps.get(app).cloned());
                     let Some(app) = app else { continue };
-                    if let Err(err) = launch::start(&app, &self.config.terminal) {
-                        eprintln!("tap-shell: could not start {}: {err}", app.name);
-                    }
-                    self.recent.add(&app.id);
+                    self.pairing = None;
+                    self.start_app(&app);
                     self.leave_page(view, part);
+                }
+                Act::Pair(apps) => {
+                    let page = self.page(view, part);
+                    let all = page.map(|page| page.finder.apps.clone());
+                    let app = |index: usize| all.as_ref()?.get(index).cloned();
+                    if let [Some(first), Some(second)] = apps.map(app) {
+                        self.start_pair(view, [first, second]);
+                    }
+                    self.leave_page(view, part);
+                }
+                Act::Pins(pins) => self.pins.set(pins),
+                Act::Search => {
+                    if let Some(page) = self.page(view, part) {
+                        page.search();
+                    }
+                    self.show_keys(view);
                 }
                 Act::Window(window) => {
                     if let Some(view) = self.view(view) {
@@ -269,6 +326,7 @@ impl State {
                 }
                 Act::Close => self.leave_page(view, part),
                 Act::Type => self.show_keys(view),
+                Act::StopTyping => self.hide_keys(),
                 Act::Grab | Act::Drag(_) | Act::Fling(_) => {
                     if let Some(view) = self.view(view) {
                         view.drag_strip(&act);
@@ -279,6 +337,117 @@ impl State {
         self.listen(qh);
     }
 
+    fn start_app(&mut self, app: &App) {
+        if let Err(err) = launch::start(app, &self.config.terminal) {
+            eprintln!("tap-shell: could not start {}: {err}", app.name);
+        }
+        self.recent.add(&app.id, clock::seconds());
+    }
+
+    /// Have two apps next to each other. Those that have a window already move there.
+    fn start_pair(&mut self, view: u32, apps: [App; 2]) {
+        let Some(on) = self.views.iter().find(|known| known.id == view) else {
+            return;
+        };
+        let windows = &on.strip.windows;
+        let missing = apps.iter().filter(|app| {
+            let mut windows = windows.iter();
+            !windows.any(|window| app.is_called(&window.app_id))
+        });
+        let missing: Vec<App> = missing.cloned().collect();
+        self.pairing = Some(Pairing {
+            view,
+            known: windows.iter().map(|window| window.id).collect(),
+            until: self.now() + PAIR_WAIT,
+            apps,
+        });
+        for app in missing {
+            self.start_app(&app);
+        }
+        self.pair_windows();
+    }
+
+    /// Put both next to each other once they are there.
+    fn pair_windows(&mut self) {
+        let now = self.now();
+        let Some(pairing) = self.pairing.take_if(|pairing| now < pairing.until) else {
+            self.pairing = None;
+            return;
+        };
+        let Some(view) = self.views.iter().find(|view| view.id == pairing.view) else {
+            return;
+        };
+        let windows = &view.strip.windows;
+        let own = |app: &App| {
+            let mut own = windows.iter().filter(|w| app.is_called(&w.app_id));
+            // The newest has the highest number, and the active one is what people mean.
+            let active = own.clone().find(|w| w.id == view.strip.active);
+            active.or_else(|| own.by_ref().max_by_key(|w| w.id))
+        };
+        // Some apps give their windows a name that nobody else knows.
+        let all = self.apps.as_ref().map(|(_, apps)| apps.clone());
+        let stranger = || {
+            let is_known = |id: &str| {
+                all.iter()
+                    .flat_map(|all| all.iter())
+                    .any(|a| a.is_called(id))
+            };
+            let mut new = windows.iter().filter(|w| !pairing.known.contains(&w.id));
+            new.find(|w| !is_known(&w.app_id))
+        };
+        let both = match [own(&pairing.apps[0]), own(&pairing.apps[1])] {
+            [Some(first), None] => stranger().map(|second| (first.id, second.id)),
+            [None, Some(second)] => stranger().map(|first| (first.id, second.id)),
+            [first, second] => first.zip(second).map(|(a, b)| (a.id, b.id)),
+        };
+        match both {
+            Some((first, second)) => view.pair(first, second),
+            None => self.pairing = Some(pairing),
+        }
+    }
+
+    /// Pin a window and the one that shares its page.
+    pub(super) fn pin_pair(&mut self, view: u32, window: u32) {
+        let apps = self.installed();
+        let view = self.views.iter().find(|known| known.id == view);
+        let Some(both) = view.and_then(|view| view.beside(window)) else {
+            return;
+        };
+        let app = |window: &Window| apps.iter().find(|app| app.is_called(&window.app_id));
+        let [Some(first), Some(second)] = both.map(app) else {
+            return eprintln!("tap-shell: these windows are not from apps that can be pinned");
+        };
+        let pin = Pin::Pair([first.id.clone(), second.id.clone()]);
+        if !self.pins.all.contains(&pin) {
+            let mut pins = self.pins.all.to_vec();
+            pins.push(pin);
+            self.pins.set(pins);
+        }
+    }
+
+    /// The windows of a screen are new. `before` has those that it had.
+    pub(super) fn windows_changed(&mut self, before: &[Window]) {
+        let all = || self.views.iter().flat_map(|view| &view.strip.windows);
+        let is_open = |app_id: &str| all().any(|window| window.app_id == app_id);
+        let mut closed: Vec<String> = Vec::new();
+        for window in before {
+            let app_id = &window.app_id;
+            if !app_id.is_empty() && !is_open(app_id) && !closed.contains(app_id) {
+                closed.push(app_id.clone());
+            }
+        }
+        for app_id in closed {
+            // Known by the name of its file, if someone has looked at the apps before.
+            let apps = self.apps.as_ref().map(|(_, apps)| apps);
+            let app = apps.and_then(|apps| apps.iter().find(|app| app.is_called(&app_id)));
+            let id = app.map_or(app_id, |app| app.id.clone());
+            self.recent.add(&id, clock::seconds());
+        }
+        if self.pairing.is_some() {
+            self.pair_windows();
+        }
+    }
+
     /// Something was chosen.
     fn leave_page(&mut self, view: u32, part: Part) {
         if part == Part::Finder {
@@ -287,7 +456,7 @@ impl State {
             self.hide_keys();
             let recent = self.recent.ids.clone();
             if let Some(page) = self.page(view, part) {
-                page.finder.start_over(recent);
+                page.start_over(recent);
                 page.card.needs_draw = true;
             }
         }
@@ -409,11 +578,31 @@ impl State {
                 ""
             };
             if page.finder.draft != own {
-                page.finder.draft = own.into();
+                page.draft(own);
                 page.card.needs_draw = true;
             }
         }
     }
+}
+
+/// The apps for Recents, and when they were last used. Those with a window are on the bar.
+fn recents(
+    apps: &[App],
+    recent: &launch::Recent,
+    open: impl Fn(&App) -> bool,
+) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for id in &recent.ids {
+        let app = apps.iter().position(|app| app.is_called(id));
+        let Some(app) = app.filter(|app| !open(&apps[*app])) else {
+            continue;
+        };
+        if !found.iter().any(|(known, _)| *known == app) {
+            let time = recent.time_of(id).map(clock::ago);
+            found.push((app, time.unwrap_or_default()));
+        }
+    }
+    found
 }
 
 wayland_client::delegate_noop!(State: ZwpTextInputManagerV3);

@@ -5,7 +5,7 @@ Each of these can be turned off, or given another duration and curve:
 | Table | What moves | Styles |
 | --- | --- | --- |
 | `slide` | Windows, after a swipe and when one opens or closes | |
-| `split` | Two windows that go side by side, or back | |
+| `split` | Two windows that begin to share the screen, or stop | |
 | `window-open`, `window-close` | The window itself, on top of the sliding | yes |
 | `overview` | All windows, when the overview opens and closes | |
 | `panel-open`, `panel-close` | Launchers, panels and notifications | yes |

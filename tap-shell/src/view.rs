@@ -81,6 +81,8 @@ pub enum Ask {
     Panel,
     /// Search among windows and apps.
     Search,
+    /// Pin this window and the one beside it to Home.
+    PinPair(u32),
 }
 
 pub struct View {
@@ -364,7 +366,7 @@ impl View {
         &mut self,
         (window, anchor): (Option<u32>, Anchor),
         key: Option<String>,
-        entries: Vec<Entry>,
+        (entries, has_home): (Vec<Entry>, bool),
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
@@ -377,12 +379,15 @@ impl View {
             Side::Above(bottom) => self.strip.height - bottom,
             Side::Below(top) => self.screen().1 - top,
         };
-        let sheet = Sheet::new(
+        let mut sheet = Sheet::new(
             entries,
             window.is_some(),
             anchor.mouse,
             (room - MENU_GAP).max(MENU_LEAST),
         );
+        if has_home && window.is_some_and(|window| self.beside(window).is_some()) {
+            sheet.offer_pair();
+        }
         let screen = ((&self.output, self.id), self.screen().0);
         let popup = Popup::new(window, key, sheet, anchor, screen, globals, qh);
         self.popup = Some(popup);
@@ -410,6 +415,10 @@ impl View {
             }
             sheet::Act::Choose(entry) => {
                 self.asks.extend(key.map(|key| Ask::Choose(key, entry)));
+                self.leave_popup();
+            }
+            sheet::Act::PinPair => {
+                self.asks.extend(window.map(Ask::PinPair));
                 self.leave_popup();
             }
             sheet::Act::CloseWindow => {
@@ -465,6 +474,19 @@ impl View {
         self.bar.go_to_window(window);
     }
 
+    /// The two windows that share a page with this one, from the left or the top.
+    pub fn beside(&self, window: u32) -> Option<[&Window; 2]> {
+        let windows = &self.strip.windows;
+        let page = windows.iter().find(|own| own.id == window)?.page;
+        let mut both = windows.iter().filter(|own| own.page == page);
+        Some([both.next()?, both.next()?])
+    }
+
+    /// Have these two share a page.
+    pub fn pair(&self, first: u32, second: u32) {
+        self.bar.pair(first, second);
+    }
+
     /// Show the on-screen keyboard, or hide it.
     pub fn show_keys(&self, show: bool) {
         self.bar.run(if show {
@@ -505,6 +527,14 @@ impl View {
         self.bar.run(Request::RotationLock);
     }
 
+    pub fn lock(&self) {
+        self.bar.run(Request::Lock);
+    }
+
+    pub fn log_out(&self) {
+        self.bar.run(Request::LogOut);
+    }
+
     /// Whether there are names on the bar.
     pub fn is_desktop(&self, config: &Config) -> bool {
         match config.mode {
@@ -530,7 +560,11 @@ impl View {
             grown: self.grown.now,
             open: self.opened.now,
             shift: self.shift.now,
-            clock: if is_desktop { self.clock_width } else { 0.0 },
+            clock: if config.has_clock(is_desktop) {
+                self.clock_width
+            } else {
+                0.0
+            },
             units: self.units.now,
             need: map::widest_need(&self.strip, self.needs.as_deref().unwrap_or_default()),
         }
@@ -648,11 +682,15 @@ impl View {
             self.held.get_or_insert(self.height);
         }
         match part {
-            Part::Bar if self.is_on_clock(pos, config) => {
+            Part::Bar if self.is_on_clock(pos, config) && self.is_desktop(config) => {
                 self.on_clock = Some(id);
                 self.hover = None;
             }
             Part::Bar => {
+                // In tablet mode, a slide can begin there as well.
+                if self.is_on_clock(pos, config) && !self.touch.is_down() {
+                    self.on_clock = Some(id);
+                }
                 self.touched(config, |touch, scene| touch.down(id, pos, at, now, scene));
             }
             Part::Cover => {
@@ -681,7 +719,7 @@ impl View {
         config: &Config,
     ) {
         match part {
-            Part::Bar if self.on_clock == Some(id) => {}
+            Part::Bar if self.on_clock == Some(id) && self.is_desktop(config) => {}
             Part::Bar => {
                 let pos = self.as_it_is_now(pos);
                 self.touched(config, |touch, scene| touch.motion(id, pos, at, now, scene));
@@ -704,10 +742,14 @@ impl View {
     pub fn up(&mut self, part: Part, id: i32, at: f64, now: Duration, config: &Config) {
         self.ticked = self.ticked.max(now);
         match part {
-            Part::Bar if self.on_clock.take_if(|on| *on == id).is_some() => {
-                self.asks.push(Ask::Panel);
+            Part::Bar => {
+                let on_clock = self.on_clock.take_if(|on| *on == id).is_some();
+                let is_desktop = self.is_desktop(config);
+                if on_clock && (is_desktop || (self.touch.is_tap(id) && !self.open)) {
+                    self.asks.push(Ask::Panel);
+                }
+                self.touched(config, |touch, scene| touch.up(id, at, scene));
             }
-            Part::Bar => self.touched(config, |touch, scene| touch.up(id, at, scene)),
             Part::Cover => {
                 let acts = self.drag.up(id, at);
                 self.dragged(acts, config);
@@ -728,6 +770,22 @@ impl View {
         (x, y + self.height - self.held.unwrap_or(self.height))
     }
 
+    /// Fingers hold still on the windows, with their middle here.
+    pub fn hold(&mut self, x: f64, now: Duration, config: &Config) {
+        self.ticked = self.ticked.max(now);
+        self.close_popup();
+        self.touched(config, |touch, scene| touch.hold(x, scene));
+    }
+
+    pub fn hold_to(&mut self, distance: f64, config: &Config) {
+        self.touched(config, |touch, scene| touch.hold_to(distance, scene));
+    }
+
+    pub fn hold_end(&mut self, now: Duration, config: &Config) {
+        self.ticked = self.ticked.max(now);
+        self.touched(config, |touch, scene| touch.hold_end(scene));
+    }
+
     pub fn cancel(&mut self, config: &Config) {
         self.held = None;
         self.on_clock = None;
@@ -740,7 +798,12 @@ impl View {
 
     fn is_on_clock(&self, pos: (f64, f64), config: &Config) -> bool {
         let place = map::clock(&self.look(config));
-        place.is_some_and(|place| !self.open && place.contains(pos))
+        // Down to the edge of the screen, which is easier to hit.
+        let is_on = |place: Rect| {
+            let h = self.height - place.y;
+            Rect { h, ..place }.contains(pos)
+        };
+        !self.open && place.is_some_and(is_on)
     }
 
     /// A finger moved the windows themselves.
@@ -750,17 +813,17 @@ impl View {
                 DragAct::Grab => self.bar.grab(),
                 DragAct::Move(distance) => self.bar.drag(distance),
                 DragAct::Fling(speed) => self.bar.fling(speed),
-                DragAct::Tap(x, _) => {
+                DragAct::Tap(x, y) => {
                     let look = self.look(config);
-                    self.tap_window(x, &look);
+                    self.tap_window((x, y), &look);
                     self.close();
                 }
             }
         }
     }
 
-    /// Go to the small window at `x`.
-    fn tap_window(&mut self, x: f64, look: &Look) {
+    /// Go to the small window at this place.
+    fn tap_window(&mut self, (x, y): (f64, f64), look: &Look) {
         let strip = &self.strip;
         let zoom = 1.0 - f64::from(map::ROOM_OPEN) / strip.height.max(1.0);
         let pitch = (strip.page_width * zoom.max(0.1)).max(1.0);
@@ -768,10 +831,15 @@ impl View {
         let page = at.round().clamp(0.0, strip.pages as f64);
         let windows: Vec<_> = strip.on_page(page as usize).collect();
         match windows[..] {
-            [left, right] => {
-                let split = f64::from(left.width) / f64::from(left.width + right.width).max(1.0);
-                let on_left = at - page + 0.5 < split;
-                let window = if on_left { left } else { right };
+            [first, second] => {
+                let part = |a: i32, b: i32| f64::from(a) / f64::from(a + b).max(1.0);
+                // Side by side, both have the whole height.
+                let is_first = if f64::from(first.height) < strip.height {
+                    y / (strip.height * zoom).max(1.0) < part(first.height, second.height)
+                } else {
+                    at - page + 0.5 < part(first.width, second.width)
+                };
+                let window = if is_first { first } else { second };
                 self.bar.go_to_window(window.id);
             }
             _ => self.bar.go_to_page(page as u32),

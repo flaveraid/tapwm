@@ -4,7 +4,8 @@ A touch-first scrolling Wayland compositor for Linux tablets, written in Rust on
 [Smithay](https://github.com/Smithay/smithay). It is an early prototype.
 
 Each window fills the screen, and windows sit side by side on a strip. Swipe left
-or right with three fingers to move along it, or up to put two of them side by side.
+or right with three fingers to move along it, or up to put two of them side by side, or one
+above the other in portrait mode.
 Dialogs and password prompts float over the window that they belong to.
 
 ## Try it
@@ -32,7 +33,7 @@ To use it on a tablet, see [Install and run](docs/install.md#run-it-on-the-table
 | Gesture | Action |
 |---|---|
 | Three-finger swipe left or right | Move between windows |
-| Three-finger swipe up | Put two windows side by side, or undo it |
+| Three-finger swipe up | Split the screen between two windows, or undo it |
 | Three-finger swipe down, four-finger pinch, or swipe in from the left edge | Show all windows at once; swipe one up there to close it |
 | Swipe up from the bottom edge | Open the launcher |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
@@ -51,7 +52,7 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 **Using it**
 
-- [Gestures and shortcuts](docs/controls.md), and showing touches in recordings
+- [Gestures and shortcuts](docs/controls.md), the power button, and showing touches in recordings
 - [Floating windows](docs/floating-windows.md): which windows float, and how to change it
 - [Picture-in-picture](docs/picture-in-picture.md): a video that stays in a corner
 - [Keyboards](docs/keyboards.md): detaching, the on-screen keyboard and input methods

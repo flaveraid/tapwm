@@ -17,6 +17,12 @@ lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 # then starts the lock program.
 lock-on-sleep = true
 
+# What a short press of the power button does: "sleep", "power-menu", "lock", "screen-off",
+# "power-off" or "nothing". While the screen is off, a press only turns it on. "power-menu" is the
+# one of tap-shell. Without tap-shell, and on the lock screen, it puts the tablet to sleep instead.
+# "sleep" and "power-off" need systemd-logind or elogind.
+power-button = "sleep"
+
 # Turn the screen along with the tablet, while no keyboard is attached. This needs
 # iio-sensor-proxy.
 auto-rotate = true
@@ -80,6 +86,10 @@ floating-apps = []
 # Width of the line between two windows, in logical pixels. With 0 there is no line, but
 # you can still drag the handle in the middle.
 separator-width = 2
+
+# While the screen is in portrait mode, split it vertically: two windows that share it are one
+# above the other. With false they are side by side, as in landscape mode.
+vertical-split-in-portrait = true
 
 # When two windows share the screen, a line at the top of one shows that it is the active
 # one, which gets what you type. This is how thick it is, in logical pixels. It has the color
@@ -150,7 +160,7 @@ enabled = true
 duration = 400
 curve = "spring"
 
-# Putting two windows side by side, and back.
+# Letting two windows share the screen, and back.
 [animations.split]
 enabled = true
 duration = 250
@@ -202,7 +212,8 @@ curve = "ease-in-out"
 # Gestures
 #
 #   fingers  1 to 4
-#   swipe    "left", "right", "up" or "down"; or write tap = true instead
+#   swipe    "left", "right", "up" or "down"; or write tap = true instead,
+#            or hold = true for three or four fingers that stay in place for 0.4 seconds
 #   pinch    "in" or "out" instead of a swipe, with two fingers or more
 #   edge     "left", "right", "top" or "bottom": the swipe has to start there
 #   region   the name of a region from the end of this file, instead of an edge
@@ -211,13 +222,16 @@ curve = "ease-in-out"
 #              "focus-left"    go to the window on the left
 #              "focus-right"   go to the window on the right
 #              "close-window"
-#              "split"         put the window next to its neighbour, or back on its own
+#              "split"         let the window share the screen with its neighbour, or stop that
 #              "float"         let the window float over the others, or stop that
 #              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back; with a pinch, in
 #                              opens it and out goes back, and windows follow your fingers
 #              "control-panel" show or hide the panel of tap-shell. A swipe down pulls it
 #                              along. Without tap-shell, such a gesture is off
+#              "previews"      show the previews of tap-shell, only with hold = true. Slide the
+#                              fingers to move along the windows, and lift them to stay.
+#                              Without tap-shell, such a gesture is off
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there
 #              "mirror"        let monitors show the same as the tablet, or stop that
@@ -260,6 +274,11 @@ action = "overview"
 fingers = 3
 swipe = "up"
 action = "split"
+
+[[gesture]]
+fingers = 3
+hold = true
+action = "previews"
 
 [[gesture]]
 fingers = 4

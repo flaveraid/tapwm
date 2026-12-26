@@ -6,6 +6,7 @@ use crate::{
     files::{Files, Val, Which},
     gestures::{self, Doing, Slot},
     pictures::Folder,
+    view::Act,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,11 +38,11 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::Wallpaper => "Wallpaper and colors",
-            Self::Bar => "Bar and panel",
+            Self::Bar => "Bar and notifications",
             Self::Gestures => "Gestures",
             Self::Windows => "Windows",
             Self::Animations => "Animations",
-            Self::Screen => "Screen",
+            Self::Screen => "Display",
             Self::Touchpad => "Touchpad",
             Self::Keyboard => "On-screen keyboard",
             Self::Programs => "Programs",
@@ -135,7 +136,7 @@ pub struct Setting {
     pub kind: Kind,
 }
 
-const LATER: &str = "Takes effect after the next login.";
+const LATER: &str = "Requires a new login.";
 
 const fn program(title: &'static str, command: &'static str) -> Program {
     Program {
@@ -166,7 +167,7 @@ const TERMINALS: &[Program] = &[
 ];
 
 const LAUNCHERS: &[Program] = &[
-    program("The search of tap-shell", "bar"),
+    program("tap-shell search", "bar"),
     program("fuzzel", "fuzzel"),
     program("wofi", "wofi --show drun"),
     program("rofi", "rofi -show drun"),
@@ -215,306 +216,78 @@ use Kind::{Choice, Switch};
 use Unit::{Pixels, Plain, Times};
 use Which::{Keyboard, Shell, Tapwm};
 
-const ON_BAR: (Page, &str) = (Page::Bar, "With fingers");
-const LOOK: (Page, &str) = (Page::Bar, "Look");
-const PARTS: (Page, &str) = (Page::Bar, "Parts");
-const EDGES: (Page, &str) = (Page::Gestures, "Edges");
-const SIDES: (Page, &str) = (Page::Windows, "Side by side");
-const OVERVIEW: (Page, &str) = (Page::Windows, "When all windows show");
-const ALL_MOVES: (Page, &str) = (Page::Animations, "");
+const TOUCH: (Page, &str) = (Page::Bar, "Touch");
+const APPEARANCE: (Page, &str) = (Page::Bar, "Appearance");
+const FEATURES: (Page, &str) = (Page::Bar, "Features");
+const EDGES: (Page, &str) = (Page::Gestures, "Edge swipes");
+const SPLIT: (Page, &str) = (Page::Windows, "Split view");
+const OVERVIEW: (Page, &str) = (Page::Windows, "Overview");
+const ALL_MOVES: (Page, &str) = (Page::Animations, "General");
 const WINDOW_MOVES: (Page, &str) = (Page::Animations, "Windows");
-const OTHER_MOVES: (Page, &str) = (Page::Animations, "Everything else");
-const TABLET: (Page, &str) = (Page::Screen, "Tablet");
+const OTHER_MOVES: (Page, &str) = (Page::Animations, "Panels, keyboard and screen");
+const TABLET: (Page, &str) = (Page::Screen, "Tablet screen");
 const MONITORS: (Page, &str) = (Page::Screen, "External monitors");
-const TAPS: (Page, &str) = (Page::Touchpad, "Taps and clicks");
-const SPEEDS: (Page, &str) = (Page::Touchpad, "Movement");
-const KEYS: (Page, &str) = (Page::Keyboard, "");
-const PROGRAMS: (Page, &str) = (Page::Programs, "");
+const TAPS: (Page, &str) = (Page::Touchpad, "Tapping and clicking");
+const SPEEDS: (Page, &str) = (Page::Touchpad, "Scrolling and speed");
+const KEYS: (Page, &str) = (Page::Keyboard, "General");
+const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 
 /// All settings that have a row of their own.
+///
+/// A title names the thing that is set, as literally as possible: a noun, or what a switch does while
+/// it is on. A note is for what the title cannot say: limits, units and what happens when it is off.
 pub static SETTINGS: &[Setting] = &[
-    setting(
-        ON_BAR,
-        (Shell, "start-anywhere"),
-        ("Start anywhere", "Slide from anywhere on the bottom edge, and the bar comes to your finger."),
-        Switch,
-    ),
-    setting(
-        ON_BAR,
-        (Shell, "short-slides"),
-        ("Short slides", "A short way with the finger is enough for each window."),
-        Switch,
-    ),
-    setting(
-        LOOK,
-        (Shell, "mode"),
-        ("Made for", "The keyboard decides, unless you choose one. For the mouse, the bar has names and a clock."),
-        Choice(&[
-            ("Automatic", Text("auto")),
-            ("Fingers", Text("tablet")),
-            ("Mouse", Text("desktop")),
-        ]),
-    ),
-    setting(
-        LOOK,
-        (Shell, "icons"),
-        ("Icons", ""),
-        Choice(&[("In the colors of the bar", Text("themed")), ("As they are", Text("color"))]),
-    ),
-    setting(LOOK, (Shell, "clock"), ("Clock and battery on the bar", "While it shows names."), Switch),
-    setting(
-        LOOK,
-        (Shell, "hours"),
-        ("Time", ""),
-        Choice(&[
-            ("Automatic", Text("auto")),
-            ("12 hours", Text("12")),
-            ("24 hours", Text("24")),
-        ]),
-    ),
-    setting(
-        PARTS,
-        (Shell, "search"),
-        ("Apps and search", "On the empty screen after the last window."),
-        Switch,
-    ),
-    setting(PARTS, (Shell, "tray"), ("Menus of apps in the tray", LATER), Switch),
-    setting(PARTS, (Shell, "notifications"), ("Notifications", LATER), Switch),
-    setting(
-        EDGES,
-        (Tapwm, "edge-size"),
-        ("Width of the edges", "How close to the edge a swipe has to start."),
-        slider(5.0, 60.0, 5.0, Pixels),
-    ),
-    setting(
-        SIDES,
-        (Tapwm, "separator-width"),
-        ("Line between two windows", "Without it, you can still drag the handle."),
-        slider(0.0, 20.0, 1.0, Pixels),
-    ),
-    setting(
-        SIDES,
-        (Tapwm, "active-line-width"),
-        ("Line on top of the active one", ""),
-        slider(0.0, 10.0, 1.0, Pixels),
-    ),
-    setting(OVERVIEW, (Tapwm, "overview.icons"), ("Icons", ""), Switch),
-    setting(
-        OVERVIEW,
-        (Tapwm, "overview.names"),
-        ("Names", ""),
-        Choice(&[
-            ("Of windows", Text("title")),
-            ("Of apps", Text("app")),
-            ("None", Text("none")),
-        ]),
-    ),
-    setting(
-        OVERVIEW,
-        (Tapwm, "overview.icon-size"),
-        ("Size of the icons", ""),
-        slider(16.0, 64.0, 4.0, Pixels),
-    ),
-    setting(
-        OVERVIEW,
-        (Tapwm, "overview.text-size"),
-        ("Size of the names", ""),
-        slider(10.0, 24.0, 1.0, Pixels),
-    ),
-    setting(
-        ALL_MOVES,
-        (Tapwm, "animations.enabled"),
-        ("Animations", "Without them, windows still follow your fingers."),
-        Switch,
-    ),
-    setting(
-        ALL_MOVES,
-        (Tapwm, "animations.speed"),
-        ("Speed", ""),
-        slider(0.25, 3.0, 0.25, Times),
-    ),
-    setting(
-        WINDOW_MOVES,
-        (Tapwm, "animations.window-open.style"),
-        ("A window opens", ""),
-        Choice(STYLES),
-    ),
-    setting(
-        WINDOW_MOVES,
-        (Tapwm, "animations.window-close.style"),
-        ("A window closes", ""),
-        Choice(STYLES),
-    ),
-    setting(
-        WINDOW_MOVES,
-        (Tapwm, "animations.slide.enabled"),
-        ("Slide along the strip", "After a swipe, and when a window opens or closes."),
-        Switch,
-    ),
-    setting(
-        WINDOW_MOVES,
-        (Tapwm, "animations.split.enabled"),
-        ("Go side by side", ""),
-        Switch,
-    ),
-    setting(
-        WINDOW_MOVES,
-        (Tapwm, "animations.overview.enabled"),
-        ("Show all windows", ""),
-        Switch,
-    ),
-    setting(
-        OTHER_MOVES,
-        (Tapwm, "animations.panel-open.style"),
-        ("A launcher or panel opens", ""),
-        Choice(STYLES),
-    ),
-    setting(
-        OTHER_MOVES,
-        (Tapwm, "animations.panel-close.style"),
-        ("A launcher or panel closes", ""),
-        Choice(STYLES),
-    ),
-    setting(
-        OTHER_MOVES,
-        (Tapwm, "animations.on-screen-keyboard.enabled"),
-        ("On-screen keyboard", ""),
-        Switch,
-    ),
-    setting(
-        OTHER_MOVES,
-        (Tapwm, "animations.rotation.enabled"),
-        ("Turn the screen", ""),
-        Switch,
-    ),
-    setting(
-        TABLET,
-        (Tapwm, "auto-rotate"),
-        ("Turn along with the tablet", "While no keyboard is attached."),
-        Switch,
-    ),
-    setting(
-        TABLET,
-        (Tapwm, "scale"),
-        ("Size of everything", LATER),
-        Choice(&[
-            ("Automatic", Unset),
-            ("1×", Number(1.0)),
-            ("2×", Number(2.0)),
-            ("3×", Number(3.0)),
-        ]),
-    ),
-    setting(
-        TABLET,
-        (Tapwm, "lock-on-sleep"),
-        ("Lock before sleep", "And when the cover closes."),
-        Switch,
-    ),
-    setting(
-        TABLET,
-        (Tapwm, "show-touches"),
-        ("Show touches", "A dot below every finger, for demos and recordings."),
-        Switch,
-    ),
-    setting(
-        MONITORS,
-        (Tapwm, "monitors.mode"),
-        ("Show", ""),
-        Choice(&[
-            ("Windows of their own", Text("extend")),
-            ("The same as the tablet", Text("mirror")),
-        ]),
-    ),
-    setting(
-        MONITORS,
-        (Tapwm, "monitors.position"),
-        ("Where they are", "Seen from the tablet."),
-        Choice(&[
-            ("Left", Text("left")),
-            ("Right", Text("right")),
-            ("Above", Text("above")),
-            ("Below", Text("below")),
-        ]),
-    ),
-    setting(
-        MONITORS,
-        (Tapwm, "monitors.scale"),
-        ("Size of everything", ""),
-        Choice(&[
-            ("Automatic", Unset),
-            ("1×", Number(1.0)),
-            ("1.25×", Number(1.25)),
-            ("1.5×", Number(1.5)),
-            ("2×", Number(2.0)),
-            ("3×", Number(3.0)),
-        ]),
-    ),
-    setting(TAPS, (Tapwm, "touchpad.tap-to-click"), ("Tap to click", "Two fingers right-click, three middle-click."), Switch),
+    setting(TOUCH, (Shell, "start-anywhere"), ("Slide from anywhere on the bottom edge", "Off: a slide has to start on the bar."), Switch),
+    setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),
+    setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
+    setting(APPEARANCE, (Shell, "icons"), ("App icon colors", "Themed icons use the colors of the bar."), Choice(&[("Themed", Text("themed")), ("Original", Text("color"))])),
+    setting(APPEARANCE, (Shell, "clock"), ("Time and battery in the desktop layout", "Shown at the right end of the bar."), Switch),
+    setting(APPEARANCE, (Shell, "tablet-clock"), ("Time and battery in the tablet layout", "Shown in the bottom right corner."), Switch),
+    setting(APPEARANCE, (Shell, "hours"), ("Time format", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("12-hour", Text("12")), ("24-hour", Text("24"))])),
+    setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch),
+    setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
+    setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
+    setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)),
+    setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch),
+    setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)),
+    setting(SPLIT, (Tapwm, "active-line-width"), ("Active window line width", "Line at the top edge of the active window. 0 px hides it."), slider(0.0, 10.0, 1.0, Pixels)),
+    setting(OVERVIEW, (Tapwm, "overview.icons"), ("App icons", ""), Switch),
+    setting(OVERVIEW, (Tapwm, "overview.names"), ("Labels", ""), Choice(&[("Window title", Text("title")), ("App name", Text("app")), ("None", Text("none"))])),
+    setting(OVERVIEW, (Tapwm, "overview.icon-size"), ("Icon size", ""), slider(16.0, 64.0, 4.0, Pixels)),
+    setting(OVERVIEW, (Tapwm, "overview.text-size"), ("Label text size", ""), slider(10.0, 24.0, 1.0, Pixels)),
+    setting(ALL_MOVES, (Tapwm, "animations.enabled"), ("Animations", "Off: disables all animations below."), Switch),
+    setting(ALL_MOVES, (Tapwm, "animations.speed"), ("Animation speed", ""), slider(0.25, 3.0, 0.25, Times)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.window-open.style"), ("Window opening", ""), Choice(STYLES)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.window-close.style"), ("Window closing", ""), Choice(STYLES)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.slide.enabled"), ("Window scrolling", "Movement after a swipe, and when a window opens or closes."), Switch),
+    setting(WINDOW_MOVES, (Tapwm, "animations.split.enabled"), ("Split view", ""), Switch),
+    setting(WINDOW_MOVES, (Tapwm, "animations.overview.enabled"), ("Overview", ""), Switch),
+    setting(OTHER_MOVES, (Tapwm, "animations.panel-open.style"), ("Panel opening", "Applies to launchers, panels and notifications."), Choice(STYLES)),
+    setting(OTHER_MOVES, (Tapwm, "animations.panel-close.style"), ("Panel closing", "Applies to launchers, panels and notifications."), Choice(STYLES)),
+    setting(OTHER_MOVES, (Tapwm, "animations.on-screen-keyboard.enabled"), ("On-screen keyboard", ""), Switch),
+    setting(OTHER_MOVES, (Tapwm, "animations.rotation.enabled"), ("Screen rotation", ""), Switch),
+    setting(TABLET, (Tapwm, "auto-rotate"), ("Auto-rotate", "Active while no keyboard is attached."), Switch),
+    setting(TABLET, (Tapwm, "scale"), ("Scale", LATER), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
+    setting(TABLET, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch),
+    setting(TABLET, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Show power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
+    setting(TABLET, (Tapwm, "show-touches"), ("Show touches", "Displays a dot under each finger."), Switch),
+    setting(MONITORS, (Tapwm, "monitors.mode"), ("Mode", "Extend: separate windows. Mirror: same picture as the tablet."), Choice(&[("Extend", Text("extend")), ("Mirror", Text("mirror"))])),
+    setting(MONITORS, (Tapwm, "monitors.position"), ("Position", "Relative to the tablet."), Choice(&[("Left", Text("left")), ("Right", Text("right")), ("Above", Text("above")), ("Below", Text("below"))])),
+    setting(MONITORS, (Tapwm, "monitors.scale"), ("Scale", ""), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("125%", Number(1.25)), ("150%", Number(1.5)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
+    setting(TAPS, (Tapwm, "touchpad.tap-to-click"), ("Tap to click", "1 finger: left click. 2 fingers: right click. 3 fingers: middle click."), Switch),
     setting(TAPS, (Tapwm, "touchpad.tap-and-drag"), ("Tap and drag", "Tap, then touch again and move."), Switch),
-    setting(
-        TAPS,
-        (Tapwm, "touchpad.right-click"),
-        ("Right-click by pressing", ""),
-        Choice(&[
-            ("In the right corner", Text("corner")),
-            ("With two fingers", Text("two-fingers")),
-        ]),
-    ),
-    setting(TAPS, (Tapwm, "touchpad.disable-while-typing"), ("Off while you type", ""), Switch),
-    setting(
-        SPEEDS,
-        (Tapwm, "touchpad.natural-scrolling"),
-        ("Natural scrolling", "The page follows your fingers."),
-        Switch,
-    ),
-    setting(
-        SPEEDS,
-        (Tapwm, "touchpad.pointer-speed"),
-        ("Speed of the pointer", ""),
-        slider(-1.0, 1.0, 0.1, Plain),
-    ),
-    setting(
-        SPEEDS,
-        (Tapwm, "touchpad.scroll-speed"),
-        ("Speed of scrolling", ""),
-        slider(0.25, 3.0, 0.25, Times),
-    ),
-    setting(
-        SPEEDS,
-        (Tapwm, "touchpad.swipe-speed"),
-        ("Speed of swipes", "With three or four fingers."),
-        slider(0.25, 3.0, 0.25, Times),
-    ),
-    setting(
-        KEYS,
-        (Tapwm, "on-screen-keyboard-auto"),
-        ("Show it without a keyboard", "Whenever the real one is detached or folded back."),
-        Switch,
-    ),
-    setting(
-        KEYS,
-        (Keyboard, "height"),
-        ("Height", ""),
-        slider(200.0, 500.0, 10.0, Pixels),
-    ),
-    setting(
-        KEYS,
-        (Keyboard, "theme"),
-        ("Style", "Automatic is that of the desktop, if it tells."),
-        Choice(&[
-            ("Automatic", Text("auto")),
-            ("Dark", Text("dark")),
-            ("Light", Text("light")),
-        ]),
-    ),
+    setting(TAPS, (Tapwm, "touchpad.right-click"), ("Right-click area", "Where to press the touchpad for a right click."), Choice(&[("Bottom right corner", Text("corner")), ("Two fingers anywhere", Text("two-fingers"))])),
+    setting(TAPS, (Tapwm, "touchpad.disable-while-typing"), ("Disable while typing", ""), Switch),
+    setting(SPEEDS, (Tapwm, "touchpad.natural-scrolling"), ("Natural scrolling", "Content moves in the same direction as the fingers."), Switch),
+    setting(SPEEDS, (Tapwm, "touchpad.pointer-speed"), ("Pointer speed", ""), slider(-1.0, 1.0, 0.1, Plain)),
+    setting(SPEEDS, (Tapwm, "touchpad.scroll-speed"), ("Scroll speed", ""), slider(0.25, 3.0, 0.25, Times)),
+    setting(SPEEDS, (Tapwm, "touchpad.swipe-speed"), ("Swipe speed", "Applies to swipes with 3 or 4 fingers."), slider(0.25, 3.0, 0.25, Times)),
+    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Shown while no physical keyboard is attached."), Switch),
+    setting(KEYS, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)),
+    setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),
-    setting(
-        PROGRAMS,
-        (Tapwm, "lock-command"),
-        ("Lock screen", ""),
-        Kind::Program(LOCKERS),
-    ),
+    setting(PROGRAMS, (Tapwm, "lock-command"), ("Lock screen", ""), Kind::Program(LOCKERS)),
 ];
 
 impl Setting {
@@ -532,6 +305,31 @@ impl Setting {
         };
         let now = files.get(self.which, self.key).and_then(number);
         now.or_else(|| files.default(self.which, self.key).and_then(number))
+    }
+
+    /// What sets it to a command. A terminal has to be known to tap-shell as well.
+    pub fn set_program(&'static self, command: String) -> Act {
+        let programs = match self.kind {
+            Kind::Program(programs) => programs,
+            _ => &[],
+        };
+        let known = programs.iter().find(|p| p.command == command);
+        match known.filter(|p| !p.before_apps.is_empty()) {
+            Some(known) => Act::Terminal(command, known.before_apps),
+            None => Act::Set(self.which, self.key, Some(Val::Text(command))),
+        }
+    }
+
+    /// What sets it to its default.
+    pub fn go_back(&'static self, files: &Files) -> Act {
+        match (self.kind, files.default(self.which, self.key)) {
+            (Kind::Program(_), Some(Val::Text(command))) => self.set_program(command),
+            (_, default) => Act::Set(self.which, self.key, default),
+        }
+    }
+
+    pub fn is_changed(&self, files: &Files) -> bool {
+        files.get(self.which, self.key) != files.default(self.which, self.key)
     }
 }
 
@@ -581,6 +379,8 @@ pub enum Item {
         note: String,
         control: Control,
         target: Target,
+        /// What sets it back to its default, if it differs from that.
+        back: Option<Box<Act>>,
     },
     Picture {
         path: Option<PathBuf>,
@@ -634,7 +434,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
     let mut items = Vec::new();
     for (path, problem) in files.problems() {
         items.push(Item::Text(format!(
-            "There is a mistake in {}, so nothing in it can be changed here. {}",
+            "{} contains an error. Its settings cannot be changed here. {}",
             path.display(),
             problem.lines().next().unwrap_or_default()
         )));
@@ -653,13 +453,23 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         Page::Programs => add_startup(&mut items, files),
         _ => {}
     }
-    if page != Page::Wallpaper && page != Page::Programs {
+    if page != Page::Wallpaper {
+        let is_changed = |item: &&Item| matches!(item, Item::Row { back: Some(_), .. });
+        let mut note: String = match items.iter().filter(is_changed).count() {
+            0 => "All settings on this page have their default values.".into(),
+            1 => "1 setting on this page is changed.".into(),
+            count => format!("{count} settings on this page are changed."),
+        };
+        if page == Page::Programs {
+            note.push_str(" Startup programs are not reset.");
+        }
         items.push(Item::Heading(String::new()));
         items.push(Item::Row {
-            title: "Go back to the defaults".into(),
-            note: String::new(),
+            title: "Reset page to defaults".into(),
+            note,
             control: Control::Button,
             target: Target::Reset(page),
+            back: None,
         });
     }
     items
@@ -703,35 +513,49 @@ fn row(setting: &'static Setting, files: &Files) -> Item {
         note: setting.note.into(),
         control,
         target: Target::Setting(setting),
+        back: setting
+            .is_changed(files)
+            .then(|| setting.go_back(files).into()),
     }
 }
 
 fn add_gestures(items: &mut Vec<Item>, files: &Files) {
     let used = files.gestures();
+    let defaults = files.default_gestures();
     for group in gestures::groups(&used) {
         let is_bottom = group.title.contains("bottom");
         items.push(Item::Heading(group.title));
         if is_bottom {
             items.push(Item::Text(
-                "While tap-shell runs, these belong to its bar, and what you set here does not count."
-                    .into(),
+                "Not used while tap-shell is running. The bar has its own gestures.".into(),
             ));
         }
         for (title, slot) in group.slots {
-            let doing = used.iter().find(|(known, _)| *known == slot);
-            let doing = doing.map_or(Doing::nothing(), |(_, doing)| doing.clone());
+            let find = |all: &[(Slot, Doing)]| {
+                let found = all.iter().find(|(known, _)| *known == slot);
+                found.map_or(Doing::nothing(), |(_, doing)| doing.clone())
+            };
+            let (doing, default) = (find(&used), find(&defaults));
+            let back = if slot.region.is_some() {
+                // Somebody wrote these into the file, and a tap must not lose them.
+                None
+            } else {
+                let is_changed = doing != default;
+                is_changed.then(|| Act::Gesture(slot.clone(), default).into())
+            };
             items.push(Item::Row {
                 title,
                 note: String::new(),
                 control: Control::Open(doing.label()),
                 target: Target::Gesture(slot),
+                back,
             });
         }
     }
 }
 
 fn add_startup(items: &mut Vec<Item>, files: &Files) {
-    items.push(Item::Heading("Start along with tapwm".into()));
+    items.push(Item::Heading("Startup programs".into()));
     items.push(Item::Text(LATER.into()));
     let startup = files.list(Which::Tapwm, "startup");
     for (index, command) in startup.into_iter().enumerate() {
@@ -740,13 +564,15 @@ fn add_startup(items: &mut Vec<Item>, files: &Files) {
             note: String::new(),
             control: Control::Remove,
             target: Target::Startup(index),
+            back: None,
         });
     }
     items.push(Item::Row {
-        title: "Add a command".into(),
+        title: "Add command".into(),
         note: String::new(),
         control: Control::Button,
         target: Target::AddStartup,
+        back: None,
     });
 }
 
@@ -754,25 +580,27 @@ fn add_pictures(items: &mut Vec<Item>, files: &Files, about: &About) {
     let follow = colors_follow(files);
     if about.has_matugen {
         items.push(Item::Row {
-            title: "Colors from the wallpaper".into(),
-            note: "For the bar, the keyboard, the line between windows and this app.".into(),
+            title: "Colors from wallpaper".into(),
+            note: "Applies to the bar, on-screen keyboard, window divider and this app.".into(),
             control: Control::Switch(follow),
             target: Target::Colors,
+            back: follow.then(|| Act::Colors(false).into()),
         });
         if follow {
             items.push(Item::Row {
-                title: "Style".into(),
-                note: "Apps are asked to use the same.".into(),
+                title: "Theme".into(),
+                note: "Also applies to apps that follow the desktop theme.".into(),
                 control: Control::Choice {
                     labels: vec!["Dark", "Light"],
                     chosen: Some(about.is_light.into()),
                 },
                 target: Target::Style,
+                back: about.is_light.then(|| Act::Light(false).into()),
             });
         }
     } else {
         items.push(Item::Text(
-            "Install matugen to have the colors follow the wallpaper.".into(),
+            "Colors from wallpaper: requires matugen, which is not installed.".into(),
         ));
     }
     let now = wallpaper(files);
@@ -787,7 +615,7 @@ fn add_pictures(items: &mut Vec<Item>, files: &Files, about: &About) {
         }
         if folder.pictures.is_empty() {
             items.push(Item::Text(format!(
-                "Pictures that you put in {} show up here.",
+                "No pictures in {}.",
                 folder.path.display()
             )));
         }
@@ -826,6 +654,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// How many rows are marked as changed, and what sets the first one back.
+    fn changed(page: Page, files: &Files) -> (usize, Option<Act>) {
+        let items = items(page, files, &About::default());
+        let mut backs = items.into_iter().filter_map(|item| match item {
+            Item::Row {
+                back: Some(back), ..
+            } => Some(*back),
+            _ => None,
+        });
+        let first = backs.next();
+        (backs.count() + usize::from(first.is_some()), first)
+    }
+
+    #[test]
+    fn what_differs_from_the_defaults_is_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        for page in Page::ALL {
+            assert_eq!(changed(page, &files), (0, None), "{page:?}");
+        }
+        let two = Val::Number(2.0);
+        files.set(Which::Tapwm, "scale", Some(&two)).unwrap();
+        let back = Act::Set(Which::Tapwm, "scale", None);
+        assert_eq!(changed(Page::Screen, &files), (1, Some(back)));
+
+        let slot = Slot::anywhere(3, "swipe", "down");
+        files.set_gesture(&slot, &Doing::nothing()).unwrap();
+        let back = Act::Gesture(slot, Doing::Action("overview".into()));
+        assert_eq!(changed(Page::Gestures, &files), (1, Some(back)));
+        // A tap must not lose a gesture that somebody wrote into the file.
+        let corner = Slot {
+            region: Some("corner".into()),
+            ..Slot::anywhere(2, "tap", "")
+        };
+        files.set_gesture(&corner, &Doing::Run("x".into())).unwrap();
+        assert_eq!(changed(Page::Gestures, &files).0, 1);
+
+        // Apps that need a terminal have to get the default one, too.
+        let kitty = Val::Text("kitty".into());
+        files.set(Which::Tapwm, "terminal", Some(&kitty)).unwrap();
+        let back = Act::Terminal("foot".into(), "foot");
+        assert_eq!(changed(Page::Programs, &files), (1, Some(back)));
     }
 
     #[test]

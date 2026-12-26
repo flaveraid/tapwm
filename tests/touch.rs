@@ -192,6 +192,8 @@ struct Log {
 #[derive(Clone, Copy)]
 enum Kind {
     Window,
+    /// A window of the app with this ID.
+    Of(&'static str),
     /// A window with a text field.
     Writer,
     /// A window that chooses its own size.
@@ -437,13 +439,14 @@ fn run_client(
         state.pip = Some(pip);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
-    } else if let Kind::Window | Kind::Writer | Kind::Dialog(_) = kind {
+    } else if let Kind::Window | Kind::Of(_) | Kind::Writer | Kind::Dialog(_) = kind {
         let wm_base = state.wm_base.as_ref().unwrap();
         let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
         toplevel.set_title(format!("{color:06x}"));
         toplevel.set_app_id("org.example.App".into());
         match kind {
+            Kind::Of(app_id) => toplevel.set_app_id(app_id.into()),
             Kind::Dialog(Dialog::Fixed | Dialog::TitleBar) => {
                 toplevel.set_min_size(200, 100);
                 toplevel.set_max_size(200, 100);
@@ -2166,6 +2169,107 @@ fn a_line_marks_the_active_one_of_two_windows() {
 
     std::fs::write(&path, format!("active-line-width = 0\n{settings}")).unwrap();
     rig.until("no line", |rig| !rig.row_at(0).contains(&LINE));
+}
+
+#[test]
+fn a_portrait_screen_is_split_vertically() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| red.size() == (299, HEIGHT));
+    let sizes = || (red.size(), green.size());
+    rig.app.tablet_turned("left-up");
+    rig.until("one above the other", |_| {
+        sizes() == ((HEIGHT, 299), (HEIGHT, 299))
+    });
+    rig.settle();
+    // From the top down, a little left of the middle. The line between them is above the one
+    // that marks the active window.
+    let column = rig.row_at(HEIGHT / 2 + 60);
+    assert!(column[..299].iter().all(|color| *color == RED));
+    assert!(column[303..].iter().all(|color| *color == GREEN));
+    let (line, mark) = (column[300], column[301]);
+    assert!(![RED, GREEN, mark].contains(&line) && ![RED, GREEN].contains(&mark));
+    // The handle lies on its side.
+    assert_eq!(rig.color_at(298, 200 - 30), mark);
+
+    // It is dragged down, from slightly off its centre.
+    rig.down(0, 170.0, 305.0);
+    for step in 1..=10 {
+        rig.motion(0, 170.0, 305.0 + 10.0 * f64::from(step));
+    }
+    rig.up(0);
+    rig.until("the new sizes", |_| {
+        sizes() == ((HEIGHT, 399), (HEIGHT, 199))
+    });
+    assert_eq!(red.events(), Vec::<String>::new(), "it saw the drag");
+    rig.settle();
+    rig.down(0, 100.0, 50.0);
+    rig.up(0);
+    rig.until("the tap", |_| red.events() == ["down 0 100 50", "up 0"]);
+    assert!(red.focused());
+    let before = green.events().len();
+    rig.down(0, 100.0, 451.0);
+    rig.up(0);
+    rig.until("the other tap", |_| {
+        green.events()[before..] == ["down 0 100 50", "up 0"]
+    });
+    assert!(green.focused());
+
+    // An on-screen keyboard leaves a part that is wide, but the screen is not.
+    rig.app.usable.size.h = 300;
+    rig.app.resize_windows();
+    assert!(rig.app.strip.is_stacked());
+
+    rig.app.tablet_turned("normal");
+    rig.until("side by side again", |_| {
+        sizes() == ((399, HEIGHT), (199, HEIGHT))
+    });
+}
+
+#[test]
+fn the_vertical_split_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.three_finger_swipe_up();
+    rig.app.tablet_turned("left-up");
+    rig.until("one above the other", |_| red.size() == (HEIGHT, 299));
+    std::fs::write(&path, "vertical-split-in-portrait = false").unwrap();
+    rig.until("side by side", |_| red.size() == (199, WIDTH));
+}
+
+#[test]
+fn stacked_windows_slide_apart_without_a_hole() {
+    let mut rig = Rig::new(1);
+    rig.animate("[animations.split]\nduration = 400");
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.app.tablet_turned("left-up");
+    rig.until("the turned screen", |_| green.size() == (HEIGHT, WIDTH));
+    rig.settle();
+    for wanted in [299, WIDTH] {
+        rig.command(Command::Split);
+        let mut places = Vec::new();
+        rig.until("the new places", |rig| {
+            let column = rig.row_at(9);
+            let hole = column.iter().filter(|c| mix(**c)[2] > 25).count();
+            // One line between them and one that marks the active window.
+            assert!(hole <= 4, "{hole} pixels of wallpaper");
+            places.push(column.iter().filter(|c| **c == RED).count());
+            let sizes = (red.size().1, green.size().1) == (wanted, wanted);
+            sizes && !rig.app.is_moving()
+        });
+        let between = |red: &usize| (50..250).contains(red);
+        assert!(places.iter().filter(|p| between(p)).count() > 3);
+        assert_eq!(*places.last().unwrap(), if wanted == 299 { 299 } else { 0 });
+    }
 }
 
 #[test]
@@ -5613,6 +5717,133 @@ fn touches_do_not_show_on_the_lock_screen() {
     assert!(rig.all(RED));
 }
 
+// ---- The power button ----
+
+/// Stands in for systemd-logind.
+struct Logind(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Logind {
+    fn inhibit(&self, what: &str, _who: &str, _why: &str, mode: &str) -> zbus::zvariant::OwnedFd {
+        self.0.lock().unwrap().push(format!("{mode} {what}"));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        std::os::fd::OwnedFd::from(file).into()
+    }
+
+    fn suspend(&self, may_ask: bool) {
+        self.0.lock().unwrap().push(format!("suspend {may_ask}"));
+    }
+
+    fn power_off(&self, may_ask: bool) {
+        self.0.lock().unwrap().push(format!("power off {may_ask}"));
+    }
+
+    fn can_suspend(&self) -> &str {
+        "yes"
+    }
+
+    fn can_reboot(&self) -> &str {
+        "challenge"
+    }
+
+    fn can_power_off(&self) -> &str {
+        "yes"
+    }
+
+    #[zbus(property)]
+    fn lid_closed(&self) -> bool {
+        false
+    }
+}
+
+impl Logind {
+    /// It stays for as long as the connection.
+    fn start(bus: &pretend::Bus) -> (Arc<Mutex<Vec<String>>>, zbus::blocking::Connection) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .serve_at("/org/freedesktop/login1", Self(calls.clone()))
+            .unwrap()
+            .name("org.freedesktop.login1")
+            .unwrap()
+            .build()
+            .unwrap();
+        (calls, connection)
+    }
+}
+
+impl Rig {
+    fn press_power_button(&mut self) {
+        self.app.power_button(true);
+        self.app.power_button(false);
+        self.settle();
+    }
+}
+
+#[test]
+fn the_power_button_does_what_the_settings_say() {
+    use tapwm::config::PowerButton;
+    let bus = pretend::Bus::new();
+    let (calls, logind) = Logind::start(&bus);
+    let announce = |sleeps: bool| {
+        let path = "/org/freedesktop/login1";
+        let manager = "org.freedesktop.login1.Manager";
+        logind
+            .emit_signal(None::<&str>, path, manager, "PrepareForSleep", &sleeps)
+            .unwrap();
+    };
+    let last = || calls.lock().unwrap().last().cloned().unwrap_or_default();
+
+    let mut rig = Rig::new(1);
+    rig.app.config.lock_on_sleep = false;
+    let _red = rig.open(RED);
+    // Without logind, this is up to others.
+    assert_eq!(rig.app.config.power_button, PowerButton::Sleep);
+    rig.press_power_button();
+    tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
+    rig.until("the button", |_| last() == "block handle-power-key");
+    rig.settle();
+    rig.press_power_button();
+    rig.until("sleep", |_| last() == "suspend false");
+
+    // The press that wakes the tablet does nothing else, no matter when it arrives.
+    announce(true);
+    rig.until("sleep to begin", |rig| rig.app.sleep.is_asleep());
+    rig.app.config.power_button = PowerButton::ScreenOff;
+    rig.press_power_button();
+    announce(false);
+    rig.until("it to wake", |rig| !rig.app.sleep.is_asleep());
+    rig.press_power_button();
+    assert!(!rig.app.screen.is_off());
+    std::thread::sleep(Duration::from_millis(2100));
+
+    rig.press_power_button();
+    assert!(rig.app.screen.is_off());
+    rig.press_power_button();
+    assert!(!rig.app.screen.is_off());
+
+    // Whoever holds it wants something else.
+    rig.app.power_button(true);
+    std::thread::sleep(Duration::from_millis(2100));
+    rig.app.power_button(false);
+    assert!(!rig.app.screen.is_off());
+
+    let count = calls.lock().unwrap().len();
+    rig.app.config.power_button = PowerButton::Nothing;
+    rig.press_power_button();
+    assert_eq!(calls.lock().unwrap().len(), count);
+    rig.app.config.power_button = PowerButton::PowerOff;
+    rig.press_power_button();
+    rig.until("it to power off", |_| last() == "power off false");
+
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    rig.app.config.lock_command = format!("touch {}", locked.display());
+    rig.app.config.power_button = PowerButton::Lock;
+    rig.press_power_button();
+    rig.until("the lock program", |_| locked.exists());
+}
+
 // ---- The bar of tap-shell ----
 
 /// The real bar, on a thread instead of in a program of its own.
@@ -5646,9 +5877,14 @@ impl Bar {
             backlights: "/nowhere".into(),
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
+            connectors: "/nowhere".into(),
+            ddcutil: "/nowhere".into(),
+            settings: "/nowhere".into(),
+            airplane: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
+            pinned: None,
         }
     }
 
@@ -5827,6 +6063,96 @@ fn holding_the_bar_shows_previews() {
 }
 
 #[test]
+fn holding_three_fingers_shows_previews_and_moves_along_them() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+    let hold = |rig: &mut Rig| {
+        for finger in 0..3 {
+            rig.down(finger, 300.0 + 40.0 * f64::from(finger), 150.0);
+        }
+        rig.until("the previews", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+        });
+    };
+    let lift = |rig: &mut Rig| (0..3).for_each(|finger| rig.up(finger));
+
+    // They stay open for a tap.
+    hold(&mut rig);
+    lift(&mut rig);
+    rig.wait(Duration::from_millis(300));
+    assert!(rig.app.shrunk().is_some());
+
+    rig.tap((300.0, 80.0));
+    rig.until("the window again", |rig| {
+        rig.colors() == [BLUE] && rig.app.shrunk().is_none()
+    });
+    rig.settle();
+
+    // Or the same fingers go on to a window.
+    hold(&mut rig);
+    for step in 1..=20 {
+        for finger in 0..3 {
+            let x = 300.0 + 40.0 * f64::from(finger) - 9.0 * f64::from(step);
+            rig.motion(finger, x, 150.0);
+        }
+    }
+    rig.until("the first window", |rig| rig.color_at(300, 80) == RED);
+    lift(&mut rig);
+    rig.until("only that", |rig| {
+        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+    });
+
+    // On a touchpad, a hold ends when the fingers move, and a swipe begins.
+    rig.settle();
+    rig.app.touchpad_begin(3, false, rig.time);
+    rig.until("the previews", |rig| {
+        rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+    });
+    rig.app.touchpad_end(true, rig.time);
+    rig.app.touchpad_begin(3, true, rig.time);
+    for _ in 0..10 {
+        rig.app.touchpad_motion((10.0, 0.0).into(), rig.time);
+    }
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the next window", |rig| {
+        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+    });
+    // The app below gets nothing out of it, as with all gestures.
+    assert_eq!(blue.events().last().unwrap(), "cancel");
+    assert!(!blue.events().iter().any(|event| event.starts_with("up")));
+    assert_eq!(red.events(), Vec::<String>::new());
+    assert_eq!(green.events(), Vec::<String>::new());
+}
+
+#[test]
+fn a_tap_on_one_of_two_small_windows_in_a_stack_goes_there() {
+    let mut rig = Rig::new(1);
+    let _bar = Bar::start(&mut rig, "");
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.app.tablet_turned("left-up");
+    rig.command(Command::Split);
+    rig.until("the split", |_| red.size().1 == green.size().1);
+    rig.settle();
+    for (wanted, y) in [(&red, 60.0), (&green, 300.0), (&red, 60.0)] {
+        rig.down(0, 200.0, f64::from(WIDTH) - 15.0);
+        rig.until("the small windows", |rig| {
+            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.8) && !rig.app.is_moving()
+        });
+        rig.up(0);
+        rig.wait(Duration::from_millis(300));
+        rig.tap((200.0, y));
+        rig.until("the window", |rig| {
+            wanted.focused() && rig.app.shrunk().is_none()
+        });
+        rig.settle();
+    }
+}
+
+#[test]
 fn swiping_up_on_the_bar_shows_the_overview() {
     let mut rig = Rig::new(1);
     let _bar = Bar::start(&mut rig, "");
@@ -5970,6 +6296,43 @@ fn clicks_on_the_bar_count_without_leaving_it() {
 }
 
 #[test]
+fn the_clock_can_show_in_tablet_mode() {
+    // From here on is the corner at the right, and the bar does not get there by itself.
+    const CORNER: i32 = 560;
+    let in_corner = |rig: &mut Rig| {
+        let row = rig.row_at(HEIGHT - 22);
+        row[CORNER as usize..].iter().any(|c| *c != BACKGROUND)
+    };
+    let mut rig = Rig::new(1);
+    let bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.until("the bar", |rig| {
+        rig.color_at(300, HEIGHT - 22) != BACKGROUND && !rig.app.is_moving()
+    });
+    rig.wait(Duration::from_millis(500));
+    assert!(!in_corner(&mut rig));
+    drop(bar);
+
+    let _bar = Bar::start(&mut rig, "tablet-clock = true");
+    rig.until("the clock", in_corner);
+    rig.wait(Duration::from_millis(300));
+    // A slide can still begin there.
+    let on_clock = (f64::from(CORNER), ON_BAR);
+    rig.down(0, on_clock.0, on_clock.1);
+    rig.slide(on_clock, (on_clock.0 - 200.0, on_clock.1));
+    rig.up(0);
+    rig.until("the window before", |rig| {
+        rig.color_at(300, 100) == RED && !rig.app.is_moving()
+    });
+    rig.wait(Duration::from_millis(1500));
+    assert_eq!(rig.color_at(300, 100), RED);
+    // A tap opens the panel.
+    rig.tap(on_clock);
+    rig.until("the panel", |rig| rig.color_at(300, 100) != RED);
+}
+
+#[test]
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
@@ -6090,7 +6453,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
     };
-    let _bar = Bar::with_sources(&mut rig, "search = false", sources);
+    let _bar = Bar::with_sources(&mut rig, "search = false\nnotifications = false", sources);
     app.sign_up();
     let bare = rig.pixels();
     // Rows with something of the panel on them. Everything beside it is darker.
@@ -6119,30 +6482,37 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.wait(Duration::from_millis(300));
     };
     open(&mut rig);
-    rig.tap((200.0, 168.0));
+    rig.tap((200.0, 182.0));
     rig.until("Wi-Fi", |_| *radio.wifi.lock().unwrap());
-    rig.tap((400.0, 168.0));
+    rig.tap((400.0, 182.0));
     rig.until("Bluetooth", |_| *radio.bluetooth.lock().unwrap());
-    rig.tap((200.0, 168.0));
+    rig.tap((200.0, 182.0));
     rig.until("no Wi-Fi", |_| !*radio.wifi.lock().unwrap());
     let brightness = || std::fs::read_to_string(light.join("brightness")).unwrap();
-    rig.down(0, 150.0, 104.0);
-    rig.slide((150.0, 104.0), (490.0, 104.0));
+    rig.down(0, 150.0, 118.0);
+    rig.slide((150.0, 118.0), (510.0, 118.0));
     rig.until("a bright screen", |_| brightness() == "100");
-    rig.slide((490.0, 104.0), (300.0, 104.0));
+    rig.slide((510.0, 118.0), (300.0, 118.0));
     rig.up(0);
     rig.until("half of that", |_| brightness() == "25");
-    rig.tap((400.0, 238.0));
+    rig.tap((400.0, 252.0));
     rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
+    // Bluetooth is on, and Wi-Fi is not.
+    let airplane = (200.0, 252.0);
+    rig.tap(airplane);
+    rig.until("silence", |_| !*radio.bluetooth.lock().unwrap());
+    rig.tap(airplane);
+    rig.until("Bluetooth again", |_| *radio.bluetooth.lock().unwrap());
+    assert!(!*radio.wifi.lock().unwrap());
 
     // Its app has no window, so this is the place for its icon.
-    let icon = (146.0, 340.0);
+    let icon = (121.0, 354.0);
     rig.down(0, icon.0, icon.1);
     rig.wait(Duration::from_millis(800));
     rig.up(0);
     // There is more room for the menu above it.
     rig.wait(Duration::from_millis(300));
-    rig.tap((icon.0, 312.0 - 6.0 - 8.0 - 23.0));
+    rig.tap((icon.0, 326.0 - 6.0 - 8.0 - 23.0));
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("nothing", |rig| rig.pixels() == bare);
     open(&mut rig);
@@ -6160,6 +6530,59 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.tap((20.0, 200.0));
     rig.until("nothing", |rig| rig.pixels() == bare);
     assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_power_button_can_open_a_menu() {
+    use tapwm::config::PowerButton;
+    let bus = pretend::Bus::new();
+    let (calls, _logind) = Logind::start(&bus);
+    let has = |what: &str| calls.lock().unwrap().iter().any(|call| call == what);
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    let mut rig = Rig::new(1);
+    rig.app.config.lock_on_sleep = false;
+    rig.app.config.lock_command = format!("touch {}", locked.display());
+    rig.app.config.power_button = PowerButton::PowerMenu;
+    tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
+    rig.until("the button", |_| has("block handle-power-key"));
+    rig.settle();
+    // Without tap-shell, there is none.
+    rig.press_power_button();
+    rig.until("sleep", |_| has("suspend false"));
+
+    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
+    let _red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED]);
+    rig.wait(Duration::from_millis(500));
+    let bare = rig.pixels();
+    let open = |rig: &mut Rig| {
+        rig.press_power_button();
+        rig.until("the menu", |rig| rig.color_at(300, 340) != RED);
+        rig.wait(Duration::from_millis(600));
+    };
+    open(&mut rig);
+    rig.press_power_button();
+    rig.until("no menu", |rig| rig.pixels() == bare);
+
+    // The rows of the page, from the top.
+    let row = |index: f64| (300.0, 80.0 + (index + 0.5) * 56.0);
+    open(&mut rig);
+    rig.tap(row(0.0));
+    rig.until("the lock program", |_| locked.exists());
+    rig.until("no menu", |rig| rig.pixels() == bare);
+
+    // A tap is not enough to turn it off.
+    open(&mut rig);
+    let (x, y) = row(4.0);
+    rig.tap((x, y));
+    rig.wait(Duration::from_millis(300));
+    assert!(!has("power off true"));
+    rig.down(0, x, y);
+    rig.until("the end", |_| has("power off true"));
+    rig.up(0);
+    rig.until("no menu", |rig| rig.pixels() == bare);
 }
 
 #[test]
@@ -6308,7 +6731,7 @@ fn notifications_come_out_of_the_bar() {
     };
     open(&mut rig);
     // Below the time, two switches and the heading.
-    let first_line = (300.0, 80.0 + 70.0 + 34.0 + 33.0);
+    let first_line = (300.0, 94.0 + 70.0 + 34.0 + 33.0);
     rig.tap(first_line);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     assert_eq!(app.hear().0, "NotificationClosed");
@@ -6343,15 +6766,20 @@ fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
     tap_shell::Sources {
         apps: tapdraw::Library::of(vec![dir.into()]),
         recent: Some(dir.join("recent")),
+        pinned: Some(dir.join("pinned.toml")),
         ..Bar::sources(None)
     }
 }
 
 /// Without what would look for the real ones.
 const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
-/// The second app in the list, and the field below that.
+/// The second app in the list over the windows.
 const SECOND_APP: (f64, f64) = (300.0, 230.0);
-const FIELD: (f64, f64) = (300.0, 300.0);
+/// On Home, while nothing is pinned: the second app, the button to search, and where the fan
+/// starts.
+const SECOND_ON_HOME: (f64, f64) = (148.0, 250.0);
+const TO_SEARCH: (f64, f64) = (480.0, 34.0);
+const FAN: (f64, f64) = (300.0, 314.0);
 
 impl Rig {
     fn press(&mut self, code: u32) {
@@ -6380,11 +6808,15 @@ fn the_empty_screen_has_apps_to_start() {
     let has_list = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
     rig.until("the list", has_list);
     rig.wait(Duration::from_millis(200));
-    rig.tap(SECOND_APP);
+    rig.tap(SECOND_ON_HOME);
     rig.until_started(dir.path(), "Beta");
     // It is noted right after the start, which can be later than the app is done.
-    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
-    rig.until("the note", |_| recent() == "Beta\n");
+    let recent = || {
+        let text = std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+        let name = |line: &str| line.split('\t').next().unwrap_or_default().to_string();
+        text.lines().map(name).collect::<Vec<_>>()
+    };
+    rig.until("the note", |_| recent() == ["Beta"]);
 
     // There is nothing else that wants the keys. G and Enter.
     rig.until("the keyboard", |rig| {
@@ -6394,10 +6826,11 @@ fn the_empty_screen_has_apps_to_start() {
     rig.press(34);
     rig.press(28);
     rig.until_started(dir.path(), "Gamma");
-    rig.until("the note", |_| recent() == "Gamma\nBeta\n");
-    // Without a keyboard, there is one on the screen for the field.
+    rig.until("the note", |_| recent() == ["Gamma", "Beta"]);
+    // Without a keyboard, there is one on the screen for the search.
     assert!(!shown.exists());
-    rig.tap(FIELD);
+    rig.wait(Duration::from_millis(200));
+    rig.tap(TO_SEARCH);
     rig.until("the on-screen keyboard", |_| shown.exists());
     // The list and the field make way for that.
     let above = |rig: &mut Rig| rig.color_at(300, HEIGHT - 44 - 120 - 40);
@@ -6417,11 +6850,145 @@ fn the_empty_screen_has_apps_to_start() {
     rig.down(0, 200.0, 230.0);
     rig.slide((200.0, 230.0), (400.0, 230.0));
     rig.until("part of the window", |rig| rig.color_at(60, 100) == RED);
-    assert_eq!(rig.color_at(500, 100), BACKGROUND);
+    assert!(rig.color_at(500, 100) != RED);
     rig.slide((400.0, 230.0), (560.0, 230.0));
     rig.up(0);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn home_makes_way_for_the_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let settings = format!("{ONLY_SEARCH}\nmode = 'desktop'\nclock = false");
+    let _bar = Bar::with_sources(&mut rig, &settings, sources);
+    // Where the fan starts, or else the field.
+    let below = |rig: &mut Rig| {
+        let rows = rig.pixels();
+        let from = (HEIGHT - 44 - 12 - 60) * WIDTH;
+        rows[from as usize..(from + 60 * WIDTH) as usize].to_vec()
+    };
+    rig.until("the keyboard", |rig| {
+        rig.app.keyboard.current_focus().is_some()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.mouse_to(300.0, 20.0);
+    rig.wait(Duration::from_millis(100));
+    let before = below(&mut rig);
+    let click = |rig: &mut Rig| {
+        rig.mouse_to(TO_SEARCH.0, TO_SEARCH.1);
+        rig.mouse_button(ButtonState::Pressed);
+        rig.mouse_button(ButtonState::Released);
+        rig.mouse_to(300.0, 20.0);
+    };
+    click(&mut rig);
+    rig.until("the field", |rig| below(rig) != before);
+    rig.wait(Duration::from_millis(200));
+    rig.press(34);
+    rig.press(28);
+    rig.until_started(dir.path(), "Gamma");
+    rig.until("Home", |rig| below(rig) == before);
+    // Escape leads back as well.
+    rig.wait(Duration::from_millis(200));
+    click(&mut rig);
+    rig.until("the field", |rig| below(rig) != before);
+    rig.press(1);
+    rig.until("Home", |rig| below(rig) == before);
+}
+
+#[test]
+fn home_remembers_what_is_pinned_and_has_a_fan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let is_home = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("Home", is_home);
+    rig.wait(Duration::from_millis(300));
+    let pinned = || std::fs::read_to_string(dir.path().join("pinned.toml")).unwrap_or_default();
+
+    // Hold an app, and take it to the pins.
+    rig.down(0, SECOND_ON_HOME.0, SECOND_ON_HOME.1);
+    rig.wait(Duration::from_millis(600));
+    rig.slide(SECOND_ON_HOME, (100.0, 140.0));
+    rig.up(0);
+    rig.until("the pin", |_| pinned() == "[[pin]]\napp = \"Beta\"\n");
+    rig.wait(Duration::from_millis(200));
+    rig.tap((63.0, 150.0));
+    rig.until_started(dir.path(), "Beta");
+
+    // From the pad to the only category, to its last app, and let go.
+    rig.wait(Duration::from_millis(200));
+    rig.down(0, FAN.0, FAN.1);
+    rig.slide(FAN, (300.0, 172.0));
+    rig.slide((300.0, 172.0), (372.0, 73.0));
+    rig.wait(Duration::from_millis(200));
+    assert!(!dir.path().join("Gamma").exists());
+    rig.up(0);
+    rig.until_started(dir.path(), "Gamma");
+    assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn two_apps_open_side_by_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let pinned = dir.path().join("pinned.toml");
+    std::fs::write(&pinned, "[[pin]]\npair = ['Alpha', 'Beta']\n").unwrap();
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let is_home = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    rig.until("Home", is_home);
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until_started(dir.path(), "Alpha");
+    rig.until_started(dir.path(), "Beta");
+    // Whichever is faster, the first one is on the left.
+    let _beta = Client::start_as(&rig.app, RED, Kind::Of("Beta"));
+    rig.until("Beta", |rig| rig.windows_at(100) == [RED]);
+    rig.wait(Duration::from_millis(200));
+    let alpha = Client::start_as(&rig.app, GREEN, Kind::Of("Alpha"));
+    let are_together = |rig: &mut Rig| {
+        !rig.app.is_moving()
+            && rig.windows_at(100) == [GREEN, RED]
+            && rig.app.strip.pages().len() == 1
+    };
+    rig.until("both", are_together);
+
+    // From Home, they only come back.
+    rig.wait(Duration::from_millis(300));
+    rig.command(Command::FocusRight);
+    rig.command(Command::FocusRight);
+    rig.until("Home", |rig| {
+        !rig.app.is_moving() && rig.windows_at(100).is_empty()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until("both", are_together);
+    assert!(!dir.path().join("Alpha").exists() && !dir.path().join("Beta").exists());
+
+    // What was closed is in Recents, which also start it.
+    drop(alpha);
+    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
+    rig.until("the note", |_| recent().starts_with("Alpha\t"));
+    rig.until("the other", |rig| rig.windows_at(100) == [RED]);
+    rig.command(Command::FocusRight);
+    rig.until("Home", |rig| {
+        !rig.app.is_moving() && rig.windows_at(100).is_empty()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.tap((480.0, 140.0));
+    rig.until_started(dir.path(), "Alpha");
+
+    // The other one is there already, and this one gives its window a name of its own.
+    rig.wait(Duration::from_millis(300));
+    rig.tap((100.0, 150.0));
+    rig.until_started(dir.path(), "Alpha");
+    let _alpha = Client::start(&rig.app, GREEN);
+    rig.until("both", are_together);
+    assert!(!dir.path().join("Beta").exists());
 }
 
 #[test]
@@ -6565,9 +7132,8 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     let base = dir.path().to_path_buf();
     let mut rig = Rig::new(1);
     let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
-    std::thread::spawn(move || {
+    let app = std::thread::spawn(move || {
         let connection = Connection::from_socket(stream).unwrap();
-        // It ends with an error when the test does.
         let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Bar));
     });
     // The first row is below the header and a heading, in a window that has no list beside it.
@@ -6589,6 +7155,12 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     rig.until("the second change", |_| {
         std::fs::read_to_string(&path).unwrap() == "start-anywhere = false # mine\n"
     });
+
+    // The cross in the corner.
+    rig.settle();
+    rig.down(0, f64::from(WIDTH) - 30.0, 36.0);
+    rig.up(0);
+    rig.until("the end", |_| app.is_finished());
 }
 
 #[test]

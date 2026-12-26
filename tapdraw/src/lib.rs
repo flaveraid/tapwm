@@ -83,6 +83,12 @@ impl Painter {
             .clone()
     }
 
+    /// Forget the icons. The list of fonts stays, because it takes long to make and is small.
+    pub fn rest(&mut self) {
+        self.entries = HashMap::new();
+        self.icons = HashMap::new();
+    }
+
     fn load_fonts(&mut self) {
         if std::mem::replace(&mut self.has_fonts, true) {
             return;

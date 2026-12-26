@@ -28,6 +28,7 @@ pub mod overview;
 mod panels;
 pub mod pip;
 pub mod pip_shell;
+mod power_button;
 mod problems;
 pub mod render;
 pub mod rotation;

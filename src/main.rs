@@ -169,7 +169,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         backend::tty::init(&mut app)?;
         x11::listen(&mut app, Path::new("/tmp"));
         session::announce(&app.socket_name, app.x11.display().as_deref());
-        sleep::watch(&app);
+        sleep::watch(&app, None);
         rotation::watch(&app);
     } else {
         backend::winit::init(&mut app)?;

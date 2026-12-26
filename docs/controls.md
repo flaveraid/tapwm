@@ -6,6 +6,7 @@
 |---|---|
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe up | Put the window next to its neighbour, or back on its own |
+| Hold three fingers still, with [tap-shell](tap-shell.md#three-fingers-on-the-windows) | Show previews of all windows. Slide the fingers to choose one |
 | Drag the line between two windows, or its handle | Resize them |
 | Drag the handle above a [floating window](floating-windows.md) | Move it |
 | Drag the handle above a [picture-in-picture video](picture-in-picture.md) | Move it to another corner |
@@ -36,6 +37,24 @@ swipe = "down"
 action = "close-window"
 ```
 
+## Two windows on the screen
+
+Swipe up with three fingers to split the screen between a window and its neighbour, and again to undo
+it. Drag the handle between them to resize them.
+
+In landscape mode, they are side by side. In portrait mode, the split is vertical: one is above the
+other. They change over when the screen turns, and keep their shares of it. To have them side by side
+in portrait mode too, turn off "Vertical split in portrait mode" in
+[the settings app](settings-app.md), or put this in the [settings](settings.md), above the first
+line in square brackets:
+
+```toml
+vertical-split-in-portrait = false
+```
+
+The same goes for an [external monitor](monitors.md) in portrait mode. This is new, and has not been tried on
+a tablet yet.
+
 ## On a keyboard
 
 | Shortcut | Action |
@@ -43,9 +62,9 @@ action = "close-window"
 | Super+Left, Super+Right | Move between windows |
 | Super+Tab | Show all windows at once, or go back |
 | Super+Return | Open a terminal |
-| Super+D | Open the launcher, or the [search](tap-shell.md#apps-and-search) of tap-shell if you set that |
+| Super+D | Open the launcher, or the [search](tap-shell.md#search) of tap-shell if you set that |
 | Super+C | Show or hide the [panel](tap-shell.md#the-panel) of tap-shell |
-| Super+S | Put two windows side by side, or undo it |
+| Super+S | [Split the screen](#two-windows-on-the-screen) between two windows, or undo it |
 | Super+F | Let the window float, or put it on the strip |
 | Super+V | Send a [picture-in-picture video](picture-in-picture.md) to the next corner |
 | Super+K | Show or hide the on-screen keyboard |
@@ -64,13 +83,43 @@ tapwm runs in a window, use Alt in place of Super.
 
 `tapwm --help` lists the command-line options.
 
+## The power button
+
+A short press puts the tablet to sleep. You can choose something else in the
+[settings app](settings-app.md), on the page "Display", or in the [settings](settings.md):
+
+```toml
+power-button = "sleep"
+```
+
+| Value | A short press |
+|---|---|
+| `"sleep"` | Puts the tablet to sleep. It [locks](lock-screen.md#sleep-and-closing-the-cover) before that, unless you turned that off |
+| `"power-menu"` | Shows the [power menu](tap-shell.md#the-power-menu) of tap-shell. Without tap-shell, and on the lock screen, it puts the tablet to sleep |
+| `"lock"` | Locks the screen, and leaves it on |
+| `"screen-off"` | Turns the screen off without locking it. A touch or a key turns it on again |
+| `"power-off"` | Powers the tablet off at once, without asking |
+| `"nothing"` | Does nothing |
+
+- While the screen is off, a press only turns it on. The press that wakes the tablet does nothing else
+  either.
+- It acts when you let go. If you hold it for two seconds or more, tapwm does nothing. Holding it for
+  much longer usually forces a tablet off, which tapwm has no part in.
+- This needs systemd-logind or elogind, which otherwise act on the button themselves. tapwm asks them to
+  leave it alone while it runs, so `HandlePowerKey` in `logind.conf` does not count then. It still does on
+  the login screen, on other virtual terminals and in other desktops.
+- With only seatd, `"sleep"` and `"power-off"` do nothing. The others work, but tapwm cannot keep a
+  program such as acpid from acting on the button as well.
+
+This has been tried in a virtual machine with systemd, not on a tablet yet.
+
 ## On a touchpad
 
-Three and four finger swipes and pinches work the same on a touchpad, except that pinching does
+Three and four finger swipes, pinches and holds work the same on a touchpad, except that pinching does
 not resize a video. Swipes from an edge need the
 touchscreen. A four-finger tap on a touchpad has to last about a fifth of a second.
 
-## An empty screen
+## An empty screen, or Home
 
 Move on past the last window for an empty screen. The next window opens there, and it goes away
 when you move back.
@@ -88,7 +137,7 @@ arrow keys choose a window, and Return or Escape goes to it.
 
 To rearrange windows, hold one for a moment until it gets a little larger, or pull it down. Then drag
 it to its new place, and the others make room. At the left or right side, the strip moves along. Two
-windows side by side
+windows that share the screen
 move together, and dialogs come along with their window. All of this works with the mouse too.
 
 An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.

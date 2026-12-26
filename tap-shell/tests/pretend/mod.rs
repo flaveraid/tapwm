@@ -20,6 +20,7 @@ use zbus::{
     Connection, MatchRule,
 };
 
+pub mod modem;
 pub mod radio;
 
 pub const WATCHER: &str = "org.kde.StatusNotifierWatcher";

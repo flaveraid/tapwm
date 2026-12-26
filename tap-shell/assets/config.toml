@@ -19,8 +19,9 @@ icons = "themed"
 # Name of an icon theme. Empty for the one that GTK apps use.
 icon-theme = ""
 
-# Show the time and the battery at the end of the bar while it shows names.
+# Show the time and the battery in the corner next to the bar, in desktop mode and in tablet mode.
 clock = true
+tablet-clock = false
 # "12", "24", or "auto" for what is usual in the region of the system's language settings.
 hours = "auto"
 
@@ -32,8 +33,8 @@ tray = true
 # takes a restart of tap-shell as well.
 notifications = true
 
-# Show apps to start on the empty screen after the last window, and search in the bar itself. Without
-# this, both open the launcher that is set in tapwm.
+# Show apps to start on Home, which comes after the last window, and search in the bar itself. Without
+# this, Home is empty, and both open the launcher that is set in tapwm.
 search = true
 # The command for apps that need a terminal, which comes before theirs. Some terminals want a "-e" at
 # the end of it.
@@ -46,5 +47,5 @@ text = "#eae0e7"
 # The window that is showing
 active = "#e7b6f1"
 active-text = "#462151"
-# Around the piece for a new window
+# Around the piece for Home
 outline = "#cfc3cd"

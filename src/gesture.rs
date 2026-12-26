@@ -42,6 +42,11 @@ const TAP_TIME: Duration = Duration::from_millis(300);
 const TAP_WANDER: f64 = 24.0;
 /// Fingers resting at an edge go to the app after this long.
 pub const HOLD_TIME: Duration = Duration::from_millis(250);
+/// Three or four fingers that stay in place for this long make a gesture of their own.
+pub const LONG_HOLD: Duration = Duration::from_millis(400);
+/// Fingers on a touchpad that begin to move make a new gesture there. When that comes this soon,
+/// it goes on with what they held.
+const RESUME: Duration = Duration::from_millis(100);
 /// Release velocity is measured over this much of the end of the swipe.
 const VELOCITY_WINDOW: Duration = Duration::from_millis(80);
 
@@ -77,6 +82,11 @@ pub enum Action {
     PullUpdate(f64),
     /// Fingers lifted, with this speed in pixels per second, positive downwards.
     PullEnd(f64),
+    /// The previews open for fingers that are here horizontally, if that is known.
+    PreviewsBegin(Option<f64>),
+    /// How far they went sideways since then.
+    PreviewsUpdate(f64),
+    PreviewsEnd,
     /// A pinch for the overview, which follows the fingers.
     PinchBegin(Pinch),
     /// How far along it is, from 0 to 1.
@@ -98,6 +108,10 @@ enum Phase {
     },
     /// The same for the control panel, vertically.
     Pulling {
+        origin: f64,
+    },
+    /// The same for the previews, horizontally.
+    Previewing {
         origin: f64,
     },
     /// The same for a pinch and how large it was.
@@ -153,6 +167,8 @@ pub struct Recognizer<S> {
     /// Built up in the same way.
     spread: f64,
     zoom: f64,
+    /// When a touchpad ended a hold that showed the previews, and with how many fingers.
+    paused: Option<(Duration, usize)>,
     /// The time of the last movement, and whether the fingers went different ways before it.
     /// Fingers that move at the same time are still reported one after the other.
     moved_at: Duration,
@@ -178,6 +194,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             travel: (0.0, 0.0),
             spread: 0.0,
             zoom: 1.0,
+            paused: None,
             moved_at: Duration::ZERO,
             was_apart: false,
             report: None,
@@ -223,6 +240,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             self.phase,
             Phase::Scrolling { .. }
                 | Phase::Pulling { .. }
+                | Phase::Previewing { .. }
                 | Phase::Pinching { .. }
                 | Phase::Pinched(_)
         ) {
@@ -316,6 +334,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
                 self.remember(time, dx - origin);
                 Action::ScrollUpdate(dx - origin)
             }
+            Phase::Previewing { origin } => Action::PreviewsUpdate(dx - origin),
             Phase::Pulling { origin } => {
                 self.remember(time, dy - origin);
                 Action::PullUpdate(dy - origin)
@@ -339,6 +358,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         match std::mem::replace(&mut self.phase, Phase::Forwarding) {
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
             Phase::Pulling { .. } => Action::PullEnd(self.velocity(time)),
+            Phase::Previewing { .. } => Action::PreviewsEnd,
             Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
             Phase::Pinched(pinch) => self.pinched(pinch),
             Phase::Held => self.finished(time).unwrap_or(Action::ReleaseTap),
@@ -349,7 +369,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
 
     /// Fingers landed on a touchpad, which reports a movement for all of them
     /// together and not where each one is. `moving` is false while they rest.
-    pub fn touchpad_begin(&mut self, fingers: usize, moving: bool, time: Duration) {
+    pub fn touchpad_begin(&mut self, fingers: usize, moving: bool, time: Duration) -> Action {
         self.fingers.clear();
         self.landed.clear();
         self.places.clear();
@@ -358,6 +378,14 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         // Fingers that moved do not make a tap, however little it was.
         self.wander = if moving { f64::INFINITY } else { 0.0 };
         self.capture();
+        let goes_on = self.paused.take().is_some_and(|(ended, before)| {
+            moving && before == fingers && time.saturating_sub(ended) <= RESUME
+        });
+        if goes_on {
+            self.phase = Phase::Previewing { origin: 0.0 };
+            return Action::PreviewsBegin(None);
+        }
+        Action::Swallow
     }
 
     /// How large a pinch on a touchpad is, compared to when the fingers landed. The touchpad
@@ -389,6 +417,10 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             // windows go on from where they are.
             Phase::Scrolling { .. } => Action::ScrollEnd(self.velocity(time)),
             Phase::Pulling { .. } => Action::PullEnd(self.velocity(time)),
+            Phase::Previewing { .. } => {
+                self.paused = cancelled.then_some((time, self.most));
+                Action::PreviewsEnd
+            }
             Phase::Pinching { pinch, origin } => self.end_pinch(pinch, origin),
             Phase::Pinched(pinch) if !cancelled => self.pinched(pinch),
             Phase::Captured if !cancelled => self.finished(time).unwrap_or(Action::Swallow),
@@ -411,6 +443,41 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
     }
 
+    /// Whether fingers may be about to make a gesture by staying where they are. If so, call
+    /// [`Recognizer::held_still`] after [`LONG_HOLD`].
+    pub fn may_hold(&self) -> bool {
+        self.phase == Phase::Captured
+            && self.wander <= TAP_WANDER
+            && self
+                .gestures
+                .find(self.most, Trigger::Hold, &self.places)
+                .is_some()
+    }
+
+    /// So much time has passed since the last finger landed.
+    pub fn held_still(&mut self) -> Action {
+        let (dx, dy) = self.travel;
+        let moves = dx.hypot(dy) >= SLOP || self.spread.abs() >= SLOP;
+        // A lost finger may come back, but with one left they are lifting.
+        let lifts = !self.landed.is_empty() && self.fingers.len() < 2;
+        if !self.may_hold() || moves || lifts {
+            return Action::Swallow;
+        }
+        let found = self.gestures.find(self.most, Trigger::Hold, &self.places);
+        let Some(command) = found.cloned() else {
+            return Action::Swallow;
+        };
+        self.report = Some(self.describe("hold", Some(&command)));
+        if command != Command::Previews {
+            self.phase = Phase::Draining;
+            return Action::Trigger(command);
+        }
+        self.phase = Phase::Previewing { origin: dx };
+        let count = self.fingers.len() as f64;
+        let sum: f64 = self.fingers.values().map(|finger| finger.pos.0).sum();
+        Action::PreviewsBegin((count > 0.0).then_some(sum / count))
+    }
+
     /// Whether the app is not getting the current touches.
     pub fn is_captured(&self) -> bool {
         self.phase != Phase::Forwarding
@@ -423,6 +490,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             Phase::Scrolling { .. } => Action::ScrollCancel,
             // Back up.
             Phase::Pulling { .. } => Action::PullEnd(-f64::MAX),
+            Phase::Previewing { .. } => Action::PreviewsEnd,
             Phase::Pinching { .. } => Action::PinchEnd(false),
             _ => Action::Swallow,
         }
@@ -658,6 +726,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         if found.is_some() || self.most >= FINGERS {
             let movement = match trigger {
                 Trigger::Tap => "tap".to_string(),
+                Trigger::Hold => "hold".to_string(),
                 Trigger::Swipe(direction) => format!("swipe {direction:?}").to_lowercase(),
                 Trigger::Pinch(pinch) => pinch_name(pinch).to_string(),
             };
@@ -756,6 +825,85 @@ mod tests {
         assert_eq!(r.up(0, ms(1050)), Action::ReleaseTap);
         r.down(0, (300.0, 3.0), ms(2000));
         assert_eq!(r.motion(0, (400.0, 8.0), ms(2010)), Action::Release);
+    }
+
+    #[test]
+    fn three_fingers_that_stay_bring_the_previews_along() {
+        let mut r = three_down();
+        // Without a bar, there are none.
+        assert!(!r.may_hold());
+        assert_eq!(r.held_still(), Action::Swallow);
+        for i in 0..3 {
+            r.up(i, ms(900));
+        }
+
+        let down = |r: &mut Recognizer<u32>| {
+            r.set_has_panel(true);
+            for i in 0..3 {
+                r.down(i, (100.0 * f64::from(i + 1), 100.0), ms(1000));
+            }
+            assert!(r.may_hold());
+        };
+        down(&mut r);
+        // Fingers are never quite still.
+        drag(&mut r, 6.0, 3.0, 1100);
+        assert_eq!(r.held_still(), Action::PreviewsBegin(Some(206.0)));
+        // It counts from there, and they can go up and down as they like.
+        assert_eq!(drag(&mut r, 96.0, 80.0, 1500), Action::PreviewsUpdate(90.0));
+        assert_eq!(r.up(0, ms(1600)), Action::Swallow);
+        assert_eq!(r.up(1, ms(1600)), Action::Swallow);
+        assert_eq!(r.up(2, ms(1600)), Action::PreviewsEnd);
+
+        // A swipe that takes long is still a swipe.
+        down(&mut r);
+        let moved = drag(&mut r, 30.0, 0.0, 1200);
+        assert!(matches!(moved, Action::ScrollUpdate(_)));
+        assert_eq!(r.held_still(), Action::Swallow);
+        for i in 0..3 {
+            r.up(i, ms(1700));
+        }
+
+        // Fingers that lift are a slow tap at most.
+        let mut r = three_down();
+        r.set_has_panel(true);
+        r.up(0, ms(350));
+        r.up(1, ms(360));
+        assert_eq!(r.held_still(), Action::Swallow);
+    }
+
+    #[test]
+    fn a_hold_can_do_other_things_too() {
+        let mut r = with("[[gesture]]\nfingers = 4\nhold = true\naction = \"lock\"");
+        for i in 0..4 {
+            r.down(i, (100.0 * f64::from(i), 100.0), ms(0));
+        }
+        assert_eq!(r.held_still(), Action::Trigger(Command::Lock));
+        // Once is enough.
+        assert_eq!(r.held_still(), Action::Swallow);
+        for i in 0..4 {
+            assert_eq!(r.up(i, ms(500)), Action::Swallow);
+        }
+    }
+
+    #[test]
+    fn a_hold_on_a_touchpad_goes_on_when_the_fingers_move() {
+        let mut r = recognizer();
+        r.set_has_panel(true);
+        r.touchpad_begin(3, false, ms(0));
+        assert_eq!(r.held_still(), Action::PreviewsBegin(None));
+        // libinput ends the hold as soon as they move, and starts a swipe.
+        assert_eq!(r.touchpad_end(true, ms(900)), Action::PreviewsEnd);
+        let again = r.touchpad_begin(3, true, ms(900));
+        assert_eq!(again, Action::PreviewsBegin(None));
+        let moved = r.touchpad_motion((50.0, 0.0), ms(910));
+        assert_eq!(moved, Action::PreviewsUpdate(50.0));
+        assert_eq!(r.touchpad_end(false, ms(1000)), Action::PreviewsEnd);
+        // The next swipe is one again.
+        assert_eq!(r.touchpad_begin(3, true, ms(1100)), Action::Swallow);
+        assert_eq!(
+            r.touchpad_motion((50.0, 0.0), ms(1110)),
+            Action::ScrollBegin
+        );
     }
 
     #[test]

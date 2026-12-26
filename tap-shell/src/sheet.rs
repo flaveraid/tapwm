@@ -22,6 +22,8 @@ pub enum Action {
     Into(i32),
     Back,
     CloseWindow,
+    /// Pin this window and the one beside it.
+    PinPair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -40,6 +42,8 @@ pub enum Act {
     /// The app may have to fill this part of the menu first.
     Prepare(i32),
     CloseWindow,
+    /// Pin this window and the one beside it.
+    PinPair,
     /// It shows something else now, perhaps with another size.
     Changed,
     Redraw,
@@ -63,6 +67,8 @@ pub struct Sheet {
     mouse: bool,
     /// There is a window to close.
     has_window: bool,
+    /// It shares its page with another one, and there is a Home to pin them to.
+    has_pair: bool,
     /// The most that fits on the screen.
     room: f64,
     pub scroll: f64,
@@ -85,6 +91,11 @@ impl Sheet {
     }
 
     /// The app has changed its menu.
+    pub fn offer_pair(&mut self) {
+        self.has_pair = true;
+        self.arrange();
+    }
+
     pub fn set_entries(&mut self, entries: Vec<Entry>) {
         self.entries = entries;
         self.arrange();
@@ -132,6 +143,13 @@ impl Sheet {
             if self.has_window {
                 if !all.is_empty() {
                     all.push(line);
+                }
+                if self.has_pair {
+                    all.push(Row {
+                        label: "Pin pair to Home".into(),
+                        action: Some(Action::PinPair),
+                        ..Row::default()
+                    });
                 }
                 all.push(Row {
                     label: "Close window".into(),
@@ -235,6 +253,7 @@ impl Sheet {
         match action {
             Action::Choose(id) => return Some(Act::Choose(id)),
             Action::CloseWindow => return Some(Act::CloseWindow),
+            Action::PinPair => return Some(Act::PinPair),
             Action::Into(id) => self.path.push(id),
             Action::Back => {
                 self.path.pop();
@@ -291,6 +310,9 @@ mod tests {
         let mut sheet = Sheet::new(Vec::new(), true, true, 500.0);
         assert_eq!(sheet.rows.len(), 1);
         assert_eq!(tap(&mut sheet, 0), Some(Act::CloseWindow));
+        sheet.offer_pair();
+        assert_eq!(tap(&mut sheet, 0), Some(Act::PinPair));
+        assert_eq!(tap(&mut sheet, 1), Some(Act::CloseWindow));
     }
 
     #[test]

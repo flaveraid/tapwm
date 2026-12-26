@@ -8,7 +8,7 @@ use smithay::{
         renderer::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::{SolidColorBuffer, SolidColorRenderElement},
+                solid::SolidColorRenderElement,
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
@@ -30,7 +30,6 @@ use crate::{
     animation::{Kind, Pose},
     bar::Shrunk,
     closing::{KeepTexture, Pictures, Subject},
-    colors::Colors,
     labels::{self, Named},
     layers::{ABOVE, BELOW, LIST_OF_APPS},
     monitors::MonitorId,
@@ -195,13 +194,18 @@ where
     if !below {
         closed_windows(app, renderer, pictures, scale, &mut elements);
     }
-    for x in app.strip.separators() {
-        elements.extend(separator_handle(app, scale, x).map(Drawable::from));
+    let upright = !app.strip.is_stacked();
+    for centre in app.strip.separators() {
+        let centre = app.usable.loc.to_f64() + Point::from(centre);
+        let (ids, is_held) = (&app.separator.handle, app.separator_drag.is_some());
+        let handle = handle(app, ids, is_held, (centre, upright), 1.0, scale);
+        elements.extend(handle.map(Drawable::from));
     }
     if app.config.separator_width > 0 {
-        for x in app.strip.gaps() {
-            let corner = app.usable.loc.to_f64() + Point::from((x, 0.0));
-            elements.push(solid(&app.separator.line, corner, scale).into());
+        for gap in app.strip.gaps() {
+            let corner = app.usable.loc.to_f64() + Point::from((gap.x, gap.y));
+            let line = Rectangle::new(corner, (gap.w, gap.h).into());
+            elements.push(area(line, &app.separator.line, app.colors.line, scale).into());
         }
     }
     if app.config.active_line_width > 0 {
@@ -219,13 +223,17 @@ where
             let subject = Subject::Window(window.clone());
             // The app does not reach further than this any more, so there the old picture
             // stays until the window is that small.
-            let reach = app.window_width(window).unwrap_or_default();
-            let (mut new, mut rest) = (slot, slot);
-            new.size.w = reach.min(slot.size.w);
-            rest.loc.x += new.size.w;
-            rest.size.w -= new.size.w;
+            let reach = app.strip.placed().find(|there| there.item == window);
+            let reach = reach.map(|there| app.slot(&there).size).unwrap_or_default();
+            let (mut new, mut beside, mut below) = (slot, slot, slot);
+            new.size.w = reach.w.min(slot.size.w);
+            new.size.h = reach.h.min(slot.size.h);
+            beside.loc.x += new.size.w;
+            beside.size.w -= new.size.w;
+            below.loc.y += new.size.h;
+            below.size = (new.size.w, slot.size.h - new.size.h).into();
             let corner = slot.loc.to_physical_precise_round(scale);
-            for (part, alpha) in [(rest, 1.0), (new, alpha as f32)] {
+            for (part, alpha) in [(beside, 1.0), (below, 1.0), (new, alpha as f32)] {
                 let part = part.to_physical_precise_round(scale);
                 let pieces = pictures.elements(renderer, &subject, corner, scale, alpha);
                 elements.extend(cut(pieces, corner, 1.0, scale, part));
@@ -565,23 +573,34 @@ where
     })
 }
 
-/// What to drag a floating window by, with an outline as for the separator.
-fn float_handle(
+/// Size of the handle on the separator and above a floating window in logical pixels, idle
+/// and while dragged. It lies on its side unless it is upright.
+const HANDLE: (i32, i32) = (6, 64);
+const HANDLE_HELD: (i32, i32) = (10, 96);
+
+/// What to drag a floating window or the separator by, with an outline so that it stands out
+/// from any app.
+fn handle(
     app: &App,
     ids: &[Id; 2],
     is_held: bool,
-    place: Rectangle<f64, Logical>,
+    (centre, upright): (Point<f64, Logical>, bool),
     alpha: f32,
     scale: Scale<f64>,
 ) -> [SolidColorRenderElement; 2] {
-    let ((height, width), color) = if is_held {
+    let ((thickness, length), color) = if is_held {
         (HANDLE_HELD, app.colors.handle_held)
     } else {
         (HANDLE, app.colors.handle)
     };
-    let size = Size::<i32, Logical>::from((width, height)).to_f64();
+    let size = if upright {
+        (thickness, length)
+    } else {
+        (length, thickness)
+    };
+    let size = Size::<i32, Logical>::from(size).to_f64();
     let rim = Point::from((1.0, 1.0));
-    let corner = app.handle_of(place) - size.downscale(2.0).to_point();
+    let corner = centre - size.downscale(2.0).to_point();
     let outline = Rectangle::new(corner - rim, size + Size::from((2.0, 2.0)));
     let [inner, outer] = ids;
     [
@@ -613,7 +632,8 @@ fn floats<R>(
         let place = pose.apply(float.place);
         let geometry = window.geometry();
         let is_held = app.is_float_held(window);
-        let handle = float_handle(app, float.handle, is_held, place, pose.alpha, scale);
+        let centre = (app.handle_of(place), false);
+        let handle = handle(app, float.handle, is_held, centre, pose.alpha, scale);
         elements.extend(handle.map(Drawable::from));
         // Apps that draw a shadow stand out without this.
         if geometry == window.bbox() {
@@ -662,7 +682,8 @@ fn pips<R>(
         let mut pose = Pose::new(style, pip.shown, below_screen(app));
         pose.alpha *= there;
         let place = pose.apply(pip.place);
-        let handle = float_handle(app, pip.handle, pip.is_held, place, pose.alpha, scale);
+        let centre = (app.handle_of(place), false);
+        let handle = handle(app, pip.handle, pip.is_held, centre, pose.alpha, scale);
         elements.extend(handle.map(Drawable::from));
         if pip.is_plain {
             let color = app.colors.line * pose.alpha;
@@ -708,7 +729,11 @@ where
             let ids = &app.overview_parts.frame;
             elements.extend(frame(place, FRAME, app.colors.frame * shade, ids, scale));
         }
-        let below = place.loc.y + place.size.h + labels::GAP;
+        let mut below = place.loc.y + place.size.h + labels::GAP;
+        if app.is_above_another(window) {
+            // The name would be on the other one there.
+            below -= app.config.overview.room();
+        }
         let named = Named::Window(window.clone());
         if is_whole {
             let at = (place, below);
@@ -790,81 +815,19 @@ fn menus<R>(
     }
 }
 
-/// The part of the separator that shows where to grab it, with an outline so
-/// that it stands out from any app.
-fn separator_handle(app: &App, scale: Scale<f64>, x: f64) -> [SolidColorRenderElement; 2] {
-    let separator = &app.separator;
-    let (parts, size) = if app.separator_drag.is_some() {
-        ([&separator.held, &separator.held_outline], HANDLE_HELD)
-    } else {
-        ([&separator.idle, &separator.idle_outline], HANDLE)
-    };
-    let area = app.usable.to_f64();
-    let corner = area.loc
-        + Point::from((
-            x - f64::from(size.0) / 2.0,
-            (area.size.h - f64::from(size.1)) / 2.0,
-        ));
-    [
-        solid(parts[0], corner, scale),
-        solid(parts[1], corner - Point::from((1.0, 1.0)), scale),
-    ]
-}
-
-fn solid(
-    buffer: &SolidColorBuffer,
-    corner: Point<f64, Logical>,
-    scale: Scale<f64>,
-) -> SolidColorRenderElement {
-    SolidColorRenderElement::from_buffer(
-        buffer,
-        corner.to_physical_precise_round(scale),
-        scale,
-        1.0,
-        ElementKind::Unspecified,
-    )
-}
-
-/// Size of the separator's handle in logical pixels, idle and while dragged.
-const HANDLE: (i32, i32) = (6, 64);
-const HANDLE_HELD: (i32, i32) = (10, 96);
-
+/// The parts of the separators, to tell what changed.
 #[derive(Debug)]
 pub struct Separator {
-    line: SolidColorBuffer,
-    idle: SolidColorBuffer,
-    idle_outline: SolidColorBuffer,
-    held: SolidColorBuffer,
-    held_outline: SolidColorBuffer,
+    line: Id,
+    handle: [Id; 2],
 }
 
-impl Separator {
-    pub fn new(colors: &Colors) -> Self {
-        let outline = |(w, h)| SolidColorBuffer::new((w + 2, h + 2), colors.line);
+impl Default for Separator {
+    fn default() -> Self {
         Self {
-            line: SolidColorBuffer::new((0, 0), colors.line),
-            idle: SolidColorBuffer::new(HANDLE, colors.handle),
-            idle_outline: outline(HANDLE),
-            held: SolidColorBuffer::new(HANDLE_HELD, colors.handle_held),
-            held_outline: outline(HANDLE_HELD),
+            line: Id::new(),
+            handle: [Id::new(), Id::new()],
         }
-    }
-
-    /// Set the size of the line.
-    pub fn resize(&mut self, width: i32, height: i32) {
-        self.line.resize((width, height));
-    }
-
-    pub fn set_colors(&mut self, colors: &Colors) {
-        for part in [
-            &mut self.line,
-            &mut self.idle_outline,
-            &mut self.held_outline,
-        ] {
-            part.set_color(colors.line);
-        }
-        self.idle.set_color(colors.handle);
-        self.held.set_color(colors.handle_held);
     }
 }
 

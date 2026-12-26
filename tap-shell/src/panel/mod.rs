@@ -23,8 +23,9 @@ use crate::{
 };
 
 pub use pages::{device_state, network_state, Button, Field, Page};
-pub use plan::{Act, Line, Places, Plan, Status, Thing};
+pub use plan::{Act, Deed, Line, Pick, Places, Plan, Status, Thing, WasOn};
 
+mod choices;
 mod pages;
 mod plan;
 
@@ -299,7 +300,7 @@ impl Panel {
         }
         let passed = now.saturating_sub(self.ticked);
         self.ticked = now;
-        if self.plan.coast(passed) {
+        if self.plan.coast(passed) || self.plan.held_for.is_some() {
             self.card.needs_draw = true;
         }
         if let Some(pulled) = self.pulled {
