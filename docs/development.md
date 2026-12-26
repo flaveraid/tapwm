@@ -66,7 +66,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
-| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `mod.rs` moves it |
+| `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages for Wi-Fi and Bluetooth, `mod.rs` moves it |
 | `memory.rs` | Gives memory back after use |
 | `card.rs` | Surfaces that show over the rest for a while, such as menus and the panel |
 | `clock.rs` | The time and the battery |
@@ -77,7 +77,8 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |
-| `system.rs` | Brightness, volume, Wi-Fi and Bluetooth, on a thread that only runs along with the panel |
+| `system.rs` | Brightness and volume, on a thread that only runs along with the panel |
+| `radios/` | Wi-Fi networks and Bluetooth devices, on another such thread |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
@@ -93,8 +94,8 @@ of them, measured from the corner of the tablet's screen.
 ## Tests
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
-simulated fingers and monitors. It needs no screen, but `dbus-daemon` for the tray icons of pretend
-apps.
+simulated fingers and monitors. It needs no screen, but `dbus-daemon` for pretend apps
+and services.
 
 ## Measuring on a tablet
 

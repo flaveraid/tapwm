@@ -5947,7 +5947,7 @@ fn clock(rig: &mut Rig) -> Vec<u32> {
 #[test]
 fn the_control_panel_comes_down_with_a_finger() {
     let bus = pretend::Bus::new();
-    let (radio, _services) = pretend::Radio::start(&bus);
+    let (radio, _services) = pretend::radio::Radio::start(&bus);
     let app = pretend::App::start(&bus);
     let dir = tempfile::tempdir().unwrap();
     let light = dir.path().join("panel");
@@ -6029,6 +6029,63 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.tap((20.0, 200.0));
     rig.until("nothing", |rig| rig.pixels() == bare);
     assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_panel_joins_a_network_with_a_password() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::radio::Radio::start(&bus);
+    *radio.wifi.lock().unwrap() = true;
+    let mut rig = Rig::new(1);
+    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(&config, "on-screen-keyboard = 'true'").unwrap();
+    rig.app.watch_config(config.path().into());
+    let red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED]);
+    rig.wait(Duration::from_millis(500));
+    let bare = rig.pixels();
+
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 200.0));
+    rig.up(0);
+    rig.wait(Duration::from_millis(900));
+    // At the end of the switch for Wi-Fi.
+    rig.tap((272.0, 110.0));
+    rig.until("a look around", |_| radio.events().contains(&"scan".into()));
+    rig.wait(Duration::from_millis(300));
+    assert!(rig.app.exclusive_layer().is_none());
+    rig.tap((220.0, 110.0));
+    rig.until("the keyboard", |rig| rig.app.exclusive_layer().is_some());
+    rig.wait(Duration::from_millis(300));
+    // "correct horse", first without its end.
+    for code in [46, 24, 19, 19, 18, 46, 20, 57, 35, 24, 19, 31, 28] {
+        rig.press(code);
+    }
+    let joined = |password: &str| format!("join with {password}");
+    rig.until("the wrong password", |_| {
+        radio.events().contains(&joined("correct hors"))
+    });
+    rig.until("no keyboard", |rig| rig.app.exclusive_layer().is_none());
+    rig.until("the end of it", |_| {
+        radio.events().contains(&"forget".into())
+    });
+    rig.wait(Duration::from_millis(900));
+    rig.tap((220.0, 110.0));
+    rig.until("the keyboard", |rig| rig.app.exclusive_layer().is_some());
+    rig.wait(Duration::from_millis(300));
+    for code in [46, 24, 19, 19, 18, 46, 20, 57, 35, 24, 19, 31, 18] {
+        rig.press(code);
+    }
+    rig.press(28);
+    rig.until("the password", |_| {
+        radio.events().contains(&joined(pretend::radio::PASSWORD))
+    });
+    rig.until("no keyboard", |rig| rig.app.exclusive_layer().is_none());
+    rig.tap((20.0, 200.0));
+    rig.until("the window", |rig| rig.pixels() == bare);
+    rig.until("the keyboard there", |_| red.focused());
 }
 
 #[test]

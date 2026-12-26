@@ -29,7 +29,7 @@ use zbus::{
     Connection, MatchRule, MessageStream,
 };
 
-use crate::bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, BUS, BUS_PATH};
+use crate::bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH};
 
 pub use item::{Icon, Item, Picture, Status};
 pub use menu::{Entry, Mark};
@@ -79,14 +79,18 @@ impl Tray {
     /// Use the D-Bus of the session, or the one at `address`.
     pub fn start(address: Option<&str>) -> Result<Self, Box<dyn Error>> {
         let (commands, received) = async_channel::unbounded();
-        let updates = bus::start("tray icons", address, move |connection, outbox| {
-            let host = Host {
-                connection,
-                outbox,
-                items: RefCell::default(),
-            };
-            Rc::new(host).run(received)
-        })?;
+        let updates = bus::start(
+            "tray icons",
+            Which::Session(address),
+            move |connection, outbox| {
+                let host = Host {
+                    connection,
+                    outbox,
+                    items: RefCell::default(),
+                };
+                Rc::new(host).run(received)
+            },
+        )?;
         Ok(Self { commands, updates })
     }
 

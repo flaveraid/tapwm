@@ -5,10 +5,12 @@
 
 use std::{rc::Rc, time::Duration};
 
+use super::pages::{Button, Field, Page};
 use crate::{
     clock::Now,
     map::Rect,
     notices::Note,
+    radios::{bluetooth, wifi, Around},
     system::{Change, Levels},
     tray::Item,
 };
@@ -25,6 +27,8 @@ pub struct Line {
 pub struct Status {
     pub now: Option<Now>,
     pub levels: Levels,
+    /// Networks and devices.
+    pub around: Around,
     pub rotation_locked: bool,
     /// There is a keyboard, so the screen stays as it is anyway.
     pub keyboard: bool,
@@ -42,7 +46,10 @@ pub enum Thing {
     Brightness,
     Volume,
     Wifi,
+    /// Next to the switch, to choose a network or device.
+    WifiMore,
     Bluetooth,
+    BluetoothMore,
     Rotation,
     Quiet,
     /// One of `Status::running`.
@@ -53,11 +60,36 @@ pub enum Thing {
     Clear,
     /// At the lower edge, to push it back up.
     Grip,
+    /// To the page before this one.
+    Back,
+    /// Wi-Fi or Bluetooth as a whole, on its page.
+    Power,
+    /// These have the numbers of a network or device.
+    Network(u32),
+    NetworkMore(u32),
+    Device(u32),
+    DeviceMore(u32),
+    /// To type in, and to see what was typed.
+    Field,
+    Eye,
+    Button(Button),
 }
 
 impl Thing {
     fn is_slider(self) -> bool {
         matches!(self, Self::Brightness | Self::Volume)
+    }
+
+    /// It is in a list that can be longer than what shows of it.
+    fn is_in_list(self) -> bool {
+        matches!(
+            self,
+            Self::Note(_)
+                | Self::Network(_)
+                | Self::NetworkMore(_)
+                | Self::Device(_)
+                | Self::DeviceMore(_)
+        )
     }
 }
 
@@ -68,14 +100,18 @@ pub struct Sizes {
     pub corner: f64,
     pub pad: f64,
     pub time: u32,
-    header: f64,
+    pub(super) header: f64,
     pub slider: f64,
     pub toggle: f64,
-    gap: f64,
-    heading: f64,
+    /// The part of a switch that opens a page.
+    more: f64,
+    pub(super) gap: f64,
+    pub(super) heading: f64,
     pub app: f64,
     note: f64,
-    grip: f64,
+    /// A network or device.
+    pub(super) row: f64,
+    pub(super) grip: f64,
 }
 
 const TOUCH: Sizes = Sizes {
@@ -86,10 +122,12 @@ const TOUCH: Sizes = Sizes {
     header: 54.0,
     slider: 48.0,
     toggle: 60.0,
+    more: 46.0,
     gap: 10.0,
     heading: 34.0,
     app: 56.0,
     note: 66.0,
+    row: 56.0,
     grip: 38.0,
 };
 const MOUSE: Sizes = Sizes {
@@ -100,10 +138,12 @@ const MOUSE: Sizes = Sizes {
     header: 44.0,
     slider: 38.0,
     toggle: 42.0,
+    more: 34.0,
     gap: 8.0,
     heading: 28.0,
     app: 44.0,
     note: 60.0,
+    row: 44.0,
     grip: 14.0,
 };
 /// Space at the sides of the screen.
@@ -114,10 +154,12 @@ const SLOP: f64 = 10.0;
 const HOLD: Duration = Duration::from_millis(450);
 /// The speed at the end is measured over this many milliseconds.
 const TRAIL: f64 = 80.0;
+/// Between a switch and what opens its page.
+const SPLIT: f64 = 2.0;
 /// Between notifications.
 const NOTE_GAP: f64 = 6.0;
 /// What the panel leaves free of the height of the screen.
-const ABOVE_AND_BELOW: f64 = 70.0;
+pub(super) const ABOVE_AND_BELOW: f64 = 70.0;
 /// A notification goes when it is pushed this far.
 const FAR: f64 = 90.0;
 /// How soon the list comes to rest: the part of its speed that it loses in a second.
@@ -137,7 +179,12 @@ pub struct Places {
     /// What shows of the list below it. The rest is cut off.
     pub list: Rect,
     /// The height of the whole list.
-    whole: f64,
+    pub(super) whole: f64,
+    /// Beside the way back.
+    pub title: Rect,
+    /// Small text, and a number to compare or type.
+    pub text: Option<(String, Rect)>,
+    pub code: Option<(String, Rect)>,
 }
 
 /// What a finger does.
@@ -145,6 +192,10 @@ pub struct Places {
 pub enum Act {
     Redraw,
     Change(Change),
+    Wifi(wifi::Command),
+    Bluetooth(bluetooth::Command),
+    /// There has to be something to type with.
+    Type,
     Rotation,
     Activate(String),
     /// Open the menu of an app, for the icon at this place.
@@ -189,15 +240,20 @@ pub struct Plan {
     pub status: Status,
     /// It is at the clock, for the mouse.
     pub is_corner: bool,
-    screen: (f64, f64),
+    pub(super) screen: (f64, f64),
     /// How far the list is scrolled, and how fast it goes on, in pixels per second.
-    scroll: f64,
-    speed: f64,
+    pub(super) scroll: f64,
+    pub(super) speed: f64,
     /// How far a notification is pushed aside.
     pub aside: Option<(u32, f64)>,
     finger: Option<Finger>,
     /// What the mouse is on.
     pub pointed: Option<Thing>,
+    /// What was opened last. `page()` is what shows.
+    pub(super) opened: Page,
+    pub field: Field,
+    /// The networks and devices in the order that they stay in.
+    pub(super) orders: [Vec<u32>; 2],
 }
 
 impl Plan {
@@ -230,6 +286,13 @@ impl Plan {
     }
 
     pub fn places(&self) -> Places {
+        match self.page() {
+            Page::Home => self.home(),
+            page => self.page_places(page),
+        }
+    }
+
+    fn home(&self) -> Places {
         let sizes = self.sizes();
         let (left, room) = (sizes.pad, self.width() - 2.0 * sizes.pad);
         let mut places = Places {
@@ -258,9 +321,10 @@ impl Plan {
                 y += sizes.slider + sizes.gap;
             }
         }
+        let around = &self.status.around;
         let toggles = [
-            (Thing::Wifi, levels.wifi.is_some()),
-            (Thing::Bluetooth, levels.bluetooth.is_some()),
+            (Thing::Wifi, around.wifi.on.is_some()),
+            (Thing::Bluetooth, around.bluetooth.on.is_some()),
             (Thing::Quiet, self.status.notes.is_some()),
             (Thing::Rotation, !self.status.keyboard),
         ];
@@ -270,12 +334,26 @@ impl Plan {
             let count = pair.len() as f64;
             let w = (room - (count - 1.0) * sizes.gap) / count;
             for (index, thing) in pair.iter().enumerate() {
-                let place = Rect {
+                let mut place = Rect {
                     x: left + index as f64 * (w + sizes.gap),
                     y,
                     w,
                     h: sizes.toggle,
                 };
+                let more = match thing {
+                    Thing::Wifi => Some(Thing::WifiMore),
+                    Thing::Bluetooth => Some(Thing::BluetoothMore),
+                    _ => None,
+                };
+                if let Some(more) = more {
+                    let end = Rect {
+                        x: place.right() - sizes.more,
+                        w: sizes.more,
+                        ..place
+                    };
+                    place.w -= sizes.more + SPLIT;
+                    places.things.push((more, end));
+                }
                 places.things.push((*thing, place));
             }
             y += sizes.toggle + sizes.gap;
@@ -370,7 +448,7 @@ impl Plan {
         let places = self.places();
         let in_list = places.list.contains(pos);
         let hit = places.things.into_iter().find(|(thing, place)| {
-            let is_there = in_list || !matches!(thing, Thing::Note(_));
+            let is_there = in_list || !thing.is_in_list();
             is_there && place.contains(pos)
         });
         hit.map(|(thing, _)| thing)
@@ -450,7 +528,7 @@ impl Plan {
                 finger.grab = Grab::Swipe(id);
                 vec![Act::Redraw]
             }
-            Grab::Tap(Some(Thing::Note(_)), _) if can_scroll && way.1.abs() > SLOP => {
+            Grab::Tap(Some(thing), _) if thing.is_in_list() && can_scroll && way.1.abs() > SLOP => {
                 finger.grab = Grab::Scroll(self.scroll);
                 finger.start = pos;
                 vec![Act::Redraw]
@@ -524,17 +602,7 @@ impl Plan {
                 return [Act::Redraw].into_iter().chain(menu).collect();
             }
         }
-        let levels = &mut self.status.levels;
-        let mut flip = |which: fn(&mut Levels) -> &mut Option<bool>| {
-            let on = which(levels);
-            *on = on.map(|on| !on);
-            on.unwrap_or_default()
-        };
         let act = match thing {
-            Thing::Wifi => Act::Change(Change::Wifi(flip(|levels| &mut levels.wifi))),
-            Thing::Bluetooth => {
-                Act::Change(Change::Bluetooth(flip(|levels| &mut levels.bluetooth)))
-            }
             Thing::Rotation => Act::Rotation,
             Thing::Quiet => Act::Quiet,
             Thing::Note(id) => Act::Open(id),
@@ -544,6 +612,7 @@ impl Plan {
                 None => return Vec::new(),
             },
             Thing::Brightness | Thing::Volume | Thing::Grip => return vec![Act::Redraw],
+            thing => return self.tap_radio(thing),
         };
         vec![Act::Redraw, act]
     }
@@ -621,6 +690,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::radios::{Bluetooth, Wifi};
 
     fn line(id: u32) -> Line {
         let note = Note {
@@ -643,8 +713,16 @@ mod tests {
             levels: Levels {
                 brightness: Some(0.5),
                 volume: Some(0.5),
-                wifi: Some(true),
-                bluetooth: Some(false),
+            },
+            around: Around {
+                wifi: Wifi {
+                    on: Some(true),
+                    ..Wifi::default()
+                },
+                bluetooth: Bluetooth {
+                    on: Some(false),
+                    ..Bluetooth::default()
+                },
             },
             running: vec![app("a"), app("b")],
             notes: Some((1..=2).map(line).collect()),
@@ -714,7 +792,7 @@ mod tests {
         plan.down(1, wifi, 0.0, START);
         assert_eq!(plan.lit(), Some(Thing::Wifi));
         let acts = plan.up(1, 20.0);
-        assert_eq!(acts, [Act::Redraw, Act::Change(Change::Wifi(false))]);
+        assert_eq!(acts, [Act::Redraw, Act::Wifi(wifi::Command::Turn(false))]);
 
         plan.down(1, wifi, 100.0, START);
         let up = |by: f64| (wifi.0, wifi.1 - by);
@@ -725,7 +803,7 @@ mod tests {
         assert_eq!(plan.motion(1, up(52.0), 120.0), [Act::Pull(-40.0)]);
         let acts = plan.up(1, 130.0);
         assert!(matches!(acts[..], [Act::LetGo(speed)] if speed < -500.0));
-        assert_eq!(plan.status.levels.wifi, Some(false));
+        assert_eq!(plan.status.around.wifi.on, Some(false));
     }
 
     #[test]

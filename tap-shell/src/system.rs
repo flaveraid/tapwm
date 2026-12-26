@@ -1,11 +1,10 @@
-//! Brightness, volume, Wi-Fi and Bluetooth.
+//! Brightness and volume.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
 //! nobody sees the difference in that time.
 
 use std::{
-    collections::HashMap,
     error::Error,
     fs,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
@@ -17,12 +16,7 @@ use std::{
 
 use rustix::event::{eventfd, EventfdFlags};
 use tapdraw::Library;
-use zbus::{
-    block_on,
-    connection::Builder,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
-    Connection,
-};
+use zbus::{block_on, connection::Builder, Connection};
 
 /// How often to look for changes that came from elsewhere.
 const PAUSE: Duration = Duration::from_secs(2);
@@ -31,15 +25,6 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// The screen should never be black, and louder than this distorts.
 const DARKEST: f64 = 0.01;
 const LOUDEST: f64 = 1.0;
-
-const BUS: &str = "org.freedesktop.DBus";
-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
-const NETWORK: (&str, &str) = (
-    "org.freedesktop.NetworkManager",
-    "/org/freedesktop/NetworkManager",
-);
-const BLUEZ: &str = "org.bluez";
-const ADAPTER: &str = "org.bluez.Adapter1";
 
 /// Where to find these things.
 #[derive(Debug, Clone)]
@@ -88,16 +73,12 @@ pub struct Levels {
     /// These two are from 0 to 1.
     pub brightness: Option<f64>,
     pub volume: Option<f64>,
-    pub wifi: Option<bool>,
-    pub bluetooth: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
     Brightness(f64),
     Volume(f64),
-    Wifi(bool),
-    Bluetooth(bool),
 }
 
 /// It ends when this is dropped.
@@ -155,8 +136,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, tell: &dyn Fn(Levels
         let levels = Levels {
             brightness: backlight.as_ref().and_then(Backlight::level),
             volume: mixer.level(),
-            wifi: bus.as_ref().and_then(Bus::wifi),
-            bluetooth: bus.as_ref().and_then(Bus::bluetooth),
         };
         if last != Some(levels) {
             last = Some(levels);
@@ -186,18 +165,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, tell: &dyn Fn(Levels
                         }
                     }
                     Change::Volume(level) => mixer.set(level),
-                    Change::Wifi(on) => {
-                        if let Some(bus) = &bus {
-                            bus.set(NETWORK, NETWORK.0, "WirelessEnabled", on);
-                        }
-                    }
-                    Change::Bluetooth(on) => {
-                        for path in bus.iter().flat_map(Bus::adapters) {
-                            if let Some(bus) = &bus {
-                                bus.set((BLUEZ, &path), ADAPTER, "Powered", on);
-                            }
-                        }
-                    }
                 }
                 // Whatever comes of it is worth telling, also when it is the same as before.
                 last = None;
@@ -208,8 +175,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, tell: &dyn Fn(Levels
 
 struct Bus(Connection);
 
-type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
-
 impl Bus {
     fn connect(address: Option<&str>) -> Option<Self> {
         let builder = match address {
@@ -218,68 +183,6 @@ impl Bus {
         };
         let connection = block_on(builder.ok()?.method_timeout(PATIENCE).build());
         connection.ok().map(Self)
-    }
-
-    /// Asking a service that does not run would start it.
-    fn is_there(&self, name: &str) -> bool {
-        let to = (Some(BUS), "/org/freedesktop/DBus", Some(BUS));
-        let call = self.0.call_method(to.0, to.1, to.2, "NameHasOwner", &name);
-        block_on(call).is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
-    }
-
-    fn get(&self, (service, path): (&str, &str), interface: &str, name: &str) -> Option<bool> {
-        let property = (interface, name);
-        let call = self
-            .0
-            .call_method(Some(service), path, Some(PROPERTIES), "Get", &property);
-        let reply = block_on(call).ok()?;
-        let value: OwnedValue = reply.body().deserialize().ok()?;
-        value.try_into().ok()
-    }
-
-    fn set(&self, (service, path): (&str, &str), interface: &str, name: &str, on: bool) {
-        let property = (interface, name, Value::from(on));
-        let call = self
-            .0
-            .call_method(Some(service), path, Some(PROPERTIES), "Set", &property);
-        if let Err(err) = block_on(call) {
-            eprintln!("tap-shell: could not change {name}: {err}");
-        }
-    }
-
-    fn wifi(&self) -> Option<bool> {
-        if !self.is_there(NETWORK.0) {
-            return None;
-        }
-        // Without this, there is no Wi-Fi in the device or it is off by a switch.
-        self.get(NETWORK, NETWORK.0, "WirelessHardwareEnabled")
-            .filter(|usable| *usable)?;
-        self.get(NETWORK, NETWORK.0, "WirelessEnabled")
-    }
-
-    fn adapters(&self) -> Vec<String> {
-        if !self.is_there(BLUEZ) {
-            return Vec::new();
-        }
-        let manager = Some("org.freedesktop.DBus.ObjectManager");
-        let call = self
-            .0
-            .call_method(Some(BLUEZ), "/", manager, "GetManagedObjects", &());
-        let Ok(reply) = block_on(call) else {
-            return Vec::new();
-        };
-        let objects: Objects = reply.body().deserialize().unwrap_or_default();
-        let adapters = objects
-            .into_iter()
-            .filter(|(_, has)| has.contains_key(ADAPTER));
-        adapters.map(|(path, _)| path.to_string()).collect()
-    }
-
-    fn bluetooth(&self) -> Option<bool> {
-        let adapters = self.adapters();
-        let on = |path: &String| self.get((BLUEZ, path), ADAPTER, "Powered");
-        let all: Vec<bool> = adapters.iter().filter_map(on).collect();
-        (!all.is_empty()).then(|| all.contains(&true))
     }
 }
 
@@ -421,7 +324,6 @@ mod tests {
         let mut levels = Levels {
             brightness: Some(0.5),
             volume: Some(0.3),
-            ..Levels::default()
         };
         until(levels);
         for level in [0.1, 0.9, 1.0] {

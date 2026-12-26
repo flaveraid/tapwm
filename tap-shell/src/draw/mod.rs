@@ -22,6 +22,7 @@ use crate::{
 mod finder;
 mod note;
 mod panel;
+mod radios;
 
 pub use note::BubbleText;
 
