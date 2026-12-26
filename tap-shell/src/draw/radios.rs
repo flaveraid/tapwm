@@ -164,7 +164,11 @@ impl Canvas {
                     let text = (device.name.as_str(), device_state(device));
                     self.row(labels, text, *place, place.w);
                 }
-                Thing::Monitor(_) | Thing::Speaker(_) | Thing::Sim(_) | Thing::Roaming => {
+                Thing::Monitor(_)
+                | Thing::Speaker(_)
+                | Thing::Microphone(_)
+                | Thing::Sim(_)
+                | Thing::Roaming => {
                     let Some(choice) = plan.choice(*thing) else {
                         continue;
                     };
@@ -173,6 +177,7 @@ impl Canvas {
                         Thing::Monitor(Pick::All) => MONITORS,
                         Thing::Monitor(_) => MONITOR,
                         Thing::Speaker(_) => speaker_symbol(&choice.name),
+                        Thing::Microphone(_) => super::panel::MICROPHONE,
                         Thing::Sim(_) => SIM,
                         _ => GLOBE,
                     };

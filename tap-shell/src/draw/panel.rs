@@ -19,6 +19,8 @@ const SUN: &str =
     "M12 8a4 4 0 100 8 4 4 0 000-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M19 \
      5l-1 1M6 18l-1 1";
 pub(super) const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
+pub(super) const MICROPHONE: &str =
+    "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7";
 pub(super) const WIFI: &str =
     "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
 pub(super) const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
@@ -110,6 +112,16 @@ impl Canvas {
                     let whole = !has(Thing::VolumeMore);
                     self.slider(labels, (*place, whole), plan.status.levels.volume, SPEAKER);
                 }
+                Thing::Input => {
+                    let whole = !has(Thing::InputMore);
+                    self.slider(
+                        labels,
+                        (*place, whole),
+                        plan.status.levels.input,
+                        MICROPHONE,
+                    );
+                }
+                Thing::InputMore => self.slider_end(labels, *place, MICROPHONE, is_lit),
                 Thing::BrightnessMore => {
                     let symbol = match plan.pick() {
                         Some(Pick::Monitor(_)) => MONITOR,
@@ -236,6 +248,7 @@ impl Canvas {
                 | Thing::DeviceMore(_)
                 | Thing::Monitor(_)
                 | Thing::Speaker(_)
+                | Thing::Microphone(_)
                 | Thing::Sim(_)
                 | Thing::Roaming
                 | Thing::Deed(_)

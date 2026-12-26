@@ -85,7 +85,7 @@ impl Default for Sources {
     }
 }
 
-/// Something else that shows a picture or plays sound.
+/// Something else that shows a picture, or plays or records sound.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Output {
     pub id: u32,
@@ -106,6 +106,10 @@ pub struct Levels {
     pub speakers: Vec<Output>,
     /// Which of them plays sound.
     pub speaker: Option<u32>,
+    /// The same for what records sound.
+    pub input: Option<f64>,
+    pub microphones: Vec<Output>,
+    pub microphone: Option<u32>,
     pub can: Can,
 }
 
@@ -123,8 +127,10 @@ pub enum Change {
     /// Of another monitor.
     Monitor(u32, f64),
     Volume(f64),
-    /// Play sound here.
-    Speaker(u32),
+    /// Of what records sound.
+    Input(f64),
+    /// Play or record sound here.
+    Sound(u32),
     Sleep,
     Reboot,
     PowerOff,
@@ -135,6 +141,8 @@ impl Change {
     fn is_undone_by(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Monitor(id, _), Self::Monitor(other, _)) => id == other,
+            // One can be for a speaker and the other for a microphone.
+            (Self::Sound(id), Self::Sound(other)) => id == other,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -281,8 +289,9 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
                         }
                     }
                     Change::Monitor(..) => {}
-                    Change::Volume(level) => mixer.set(level),
-                    Change::Speaker(id) => {
+                    Change::Volume(level) => mixer.set(SPEAKER, level),
+                    Change::Input(level) => mixer.set(MICROPHONE, level),
+                    Change::Sound(id) => {
                         mixer.choose(id);
                         // It has a volume of its own.
                         looks = true;
@@ -417,10 +426,11 @@ fn number(path: &Path) -> Option<f64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// What plays sound, through the program that comes with WirePlumber.
+/// What plays and records sound, through the program that comes with WirePlumber.
 struct Mixer<'a>(&'a Path);
 
 const SPEAKER: &str = "@DEFAULT_AUDIO_SINK@";
+const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 impl Mixer<'_> {
     fn call(&self, args: &[&str]) -> Option<String> {
@@ -432,19 +442,23 @@ impl Mixer<'_> {
         output.status.success().then_some(text)
     }
 
-    /// The volume, and everything that can play sound.
+    /// The volumes, and everything that can play or record sound.
     fn levels(&self) -> Levels {
         let status = self.call(&["status"]).unwrap_or_default();
-        let (speakers, speaker) = parse_status(&status);
-        let own = speakers.iter().find(|output| Some(output.id) == speaker);
-        let volume = own.map(|own| own.level).or_else(|| {
-            let volume = self.call(&["get-volume", SPEAKER])?;
-            parse_volume(&volume)
-        });
+        let volume = |all: &[Output], used: Option<u32>, default: &str| {
+            let own = all.iter().find(|it| Some(it.id) == used);
+            own.map(|own| own.level)
+                .or_else(|| parse_volume(&self.call(&["get-volume", default])?))
+        };
+        let (speakers, speaker) = parse_status(&status, "Sinks");
+        let (microphones, microphone) = parse_status(&status, "Sources");
         Levels {
-            volume,
+            volume: volume(&speakers, speaker, SPEAKER),
             speakers,
             speaker,
+            input: volume(&microphones, microphone, MICROPHONE),
+            microphones,
+            microphone,
             ..Levels::default()
         }
     }
@@ -453,10 +467,10 @@ impl Mixer<'_> {
         self.call(&["set-default", &id.to_string()]);
     }
 
-    fn set(&self, level: f64) {
+    fn set(&self, what: &str, level: f64) {
         let volume = format!("{:.2}", level.clamp(0.0, LOUDEST));
-        self.call(&["set-volume", SPEAKER, &volume]);
-        self.call(&["set-mute", SPEAKER, "0"]);
+        self.call(&["set-volume", what, &volume]);
+        self.call(&["set-mute", what, "0"]);
     }
 }
 
@@ -468,11 +482,13 @@ fn parse_volume(text: &str) -> Option<f64> {
     Some(if is_muted { 0.0 } else { volume.min(LOUDEST) })
 }
 
-/// The speakers in what `wpctl status` says, and which one is in use. They look like
+/// The speakers ("Sinks") or microphones ("Sources") in what `wpctl status` says, and which one
+/// is in use. They look like
 /// ` │  *   49. Built-in Audio Analog Stereo        [vol: 0.40 MUTED]`.
-fn parse_status(text: &str) -> (Vec<Output>, Option<u32>) {
+fn parse_status(text: &str, kind: &str) -> (Vec<Output>, Option<u32>) {
     let lines = text.lines().skip_while(|line| *line != "Audio");
-    let lines = lines.skip_while(|line| !line.ends_with("─ Sinks:")).skip(1);
+    let title = format!("─ {kind}:");
+    let lines = lines.skip_while(|line| !line.ends_with(&title)).skip(1);
     let mut used = None;
     let lines = lines.take_while(|line| !line.is_empty() && !line.contains('─'));
     let read = |line: &str| {
@@ -494,8 +510,8 @@ fn parse_status(text: &str) -> (Vec<Output>, Option<u32>) {
             level,
         })
     };
-    let speakers = lines.filter_map(read).collect();
-    (speakers, used)
+    let all = lines.filter_map(read).collect();
+    (all, used)
 }
 
 #[cfg(test)]
@@ -527,6 +543,7 @@ Audio
  │  
  ├─ Sources:
  │  *   50. Built-in Audio Analog Stereo        [vol: 1.00]
+ │      51. Webcam                              [vol: 0.50]
  │  
  └─ Streams:
 
@@ -536,7 +553,7 @@ Video
 ";
 
     #[test]
-    fn speakers_are_read() {
+    fn speakers_and_microphones_are_read() {
         let speaker = |id, name: &str, level| Output {
             id,
             name: name.into(),
@@ -546,8 +563,13 @@ Video
             speaker(49, "Built-in Audio Analog Stereo", 0.0),
             speaker(64, "Dell [best. one]", 1.0),
         ];
-        assert_eq!(parse_status(STATUS), (all, Some(49)));
-        assert_eq!(parse_status(""), (Vec::new(), None));
+        assert_eq!(parse_status(STATUS, "Sinks"), (all, Some(49)));
+        let all = vec![
+            speaker(50, "Built-in Audio Analog Stereo", 1.0),
+            speaker(51, "Webcam", 0.5),
+        ];
+        assert_eq!(parse_status(STATUS, "Sources"), (all, Some(50)));
+        assert_eq!(parse_status("", "Sinks"), (Vec::new(), None));
     }
 
     #[test]
@@ -557,13 +579,18 @@ Video
         fs::create_dir_all(&light).unwrap();
         fs::write(light.join("max_brightness"), "400\n").unwrap();
         fs::write(light.join("brightness"), "100\n").unwrap();
-        // Remembers the volume in a file.
-        let (mixer, volume) = (dir.path().join("mixer"), dir.path().join("volume"));
-        fs::write(&volume, "0.30").unwrap();
+        // Remembers each volume in a file.
+        let mixer = dir.path().join("mixer");
+        for (name, volume) in [
+            ("@DEFAULT_AUDIO_SINK@", "0.30"),
+            ("@DEFAULT_AUDIO_SOURCE@", "0.60"),
+        ] {
+            fs::write(dir.path().join(name), volume).unwrap();
+        }
         let script = format!(
-            "#!/bin/sh\ncase $1 in\nget-volume) echo \"Volume: $(cat {0})\";;\n\
-             set-volume) echo $3 > {0};;\n*) false;;\nesac\n",
-            volume.display()
+            "#!/bin/sh\ncase $1 in\nget-volume) echo \"Volume: $(cat {0}/$2)\";;\n\
+             set-volume) echo $3 > {0}/$2;;\n*) false;;\nesac\n",
+            dir.path().display()
         );
         fs::write(&mixer, script).unwrap();
         fs::set_permissions(&mixer, fs::Permissions::from_mode(0o755)).unwrap();
@@ -589,14 +616,16 @@ Video
         let mut levels = Levels {
             brightness: Some(0.5),
             volume: Some(0.3),
+            input: Some(0.6),
             ..Levels::default()
         };
         until(&levels);
         for level in [0.1, 0.9, 1.0] {
             system.change(Change::Brightness(level));
             system.change(Change::Volume(level));
+            system.change(Change::Input(level / 2.0));
         }
-        (levels.brightness, levels.volume) = (Some(1.0), Some(1.0));
+        (levels.brightness, levels.volume, levels.input) = (Some(1.0), Some(1.0), Some(0.5));
         until(&levels);
         // It never goes dark.
         system.change(Change::Brightness(0.0));

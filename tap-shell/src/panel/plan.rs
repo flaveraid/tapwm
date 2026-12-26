@@ -92,6 +92,9 @@ pub enum Thing {
     BrightnessMore,
     Volume,
     VolumeMore,
+    /// The volume of the microphone.
+    Input,
+    InputMore,
     Wifi,
     /// Next to the switch, to choose a network or device.
     WifiMore,
@@ -121,6 +124,7 @@ pub enum Thing {
     DeviceMore(u32),
     Monitor(Pick),
     Speaker(u32),
+    Microphone(u32),
     Sim(u32),
     /// Whether to use mobile data abroad.
     Roaming,
@@ -133,7 +137,7 @@ pub enum Thing {
 
 impl Thing {
     fn is_slider(self) -> bool {
-        matches!(self, Self::Brightness | Self::Volume)
+        matches!(self, Self::Brightness | Self::Volume | Self::Input)
     }
 
     /// It is in a list that can be longer than what shows of it.
@@ -147,6 +151,7 @@ impl Thing {
                 | Self::DeviceMore(_)
                 | Self::Monitor(_)
                 | Self::Speaker(_)
+                | Self::Microphone(_)
                 | Self::Sim(_)
                 | Self::Roaming
         )
@@ -409,7 +414,7 @@ impl Plan {
             places.header.w = round(1.0).x - sizes.gap - left;
         }
         let mut y = sizes.pad + sizes.header;
-        let speakers = self.status.levels.speakers.len();
+        let levels = &self.status.levels;
         for (thing, level, more, choices) in [
             (
                 Thing::Brightness,
@@ -419,9 +424,15 @@ impl Plan {
             ),
             (
                 Thing::Volume,
-                self.status.levels.volume,
+                levels.volume,
                 Thing::VolumeMore,
-                speakers,
+                levels.speakers.len(),
+            ),
+            (
+                Thing::Input,
+                levels.input,
+                Thing::InputMore,
+                levels.microphones.len(),
             ),
         ] {
             if level.is_some() {
@@ -605,6 +616,7 @@ impl Plan {
             Some(Grab::Slider(Thing::Brightness)) => {
                 (levels.brightness, levels.monitors) = (before.brightness, before.monitors);
             }
+            Some(Grab::Slider(Thing::Input)) => levels.input = before.input,
             Some(Grab::Slider(_)) => levels.volume = before.volume,
             _ => {}
         }
@@ -620,13 +632,20 @@ impl Plan {
             self.set_brightness(level)
         } else {
             let levels = &mut self.status.levels;
-            levels.volume = Some(level);
-            let used = levels.speaker;
-            let own = levels.speakers.iter_mut().find(|it| Some(it.id) == used);
-            if let Some(own) = own {
+            let (volume, all, used, change) = if thing == Thing::Input {
+                let all = &mut levels.microphones;
+                let change = Change::Input(level);
+                (&mut levels.input, all, levels.microphone, change)
+            } else {
+                let all = &mut levels.speakers;
+                let change = Change::Volume(level);
+                (&mut levels.volume, all, levels.speaker, change)
+            };
+            *volume = Some(level);
+            if let Some(own) = all.iter_mut().find(|it| Some(it.id) == used) {
                 own.level = level;
             }
-            vec![Change::Volume(level)]
+            vec![change]
         };
         let changes = changes.into_iter().map(Act::Change);
         [Act::Redraw].into_iter().chain(changes).collect()
@@ -791,7 +810,9 @@ impl Plan {
             Thing::Settings => Act::Settings,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
             Thing::Airplane => return self.tap_airplane(),
-            Thing::Brightness | Thing::Volume | Thing::Grip => return vec![Act::Redraw],
+            Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip => {
+                return vec![Act::Redraw]
+            }
             thing => return self.tap_radio(thing),
         };
         vec![Act::Redraw, act]
@@ -1098,16 +1119,32 @@ mod tests {
     }
 
     #[test]
-    fn another_speaker_brings_its_volume() {
+    fn another_speaker_or_microphone_brings_its_volume() {
         let mut plan = plan();
         let levels = &mut plan.status.levels;
         levels.speakers = vec![output(1, 0.5), output(2, 0.9)];
         levels.speaker = Some(1);
         tap(&mut plan, Thing::VolumeMore);
         let acts = tap(&mut plan, Thing::Speaker(2));
-        assert_eq!(acts[1..], [Act::Change(Change::Speaker(2))]);
+        assert_eq!(acts[1..], [Act::Change(Change::Sound(2))]);
         assert_eq!(plan.page(), Page::Home);
         assert_eq!(plan.status.levels.volume, Some(0.9));
+
+        // Without a microphone, there is nothing for it.
+        let has = |plan: &Plan, thing| plan.places().things.iter().any(|(it, _)| *it == thing);
+        assert!(!has(&plan, Thing::Input));
+        let levels = &mut plan.status.levels;
+        (levels.input, levels.microphone) = (Some(0.4), Some(3));
+        levels.microphones = vec![output(3, 0.4)];
+        assert!(has(&plan, Thing::Input) && !has(&plan, Thing::InputMore));
+        plan.status.levels.microphones.push(output(4, 0.7));
+        tap(&mut plan, Thing::InputMore);
+        let acts = tap(&mut plan, Thing::Microphone(4));
+        assert_eq!(acts[1..], [Act::Change(Change::Sound(4))]);
+        let levels = &plan.status.levels;
+        assert_eq!((levels.input, levels.volume), (Some(0.7), Some(0.9)));
+        plan.down(1, middle(&plan, Thing::Input), 0.0, START);
+        assert_eq!(plan.status.levels.microphones[1].level, 0.5);
     }
 
     #[test]

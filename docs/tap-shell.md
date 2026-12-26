@@ -123,7 +123,7 @@ It has the time, the date and the battery, and what your computer has of these:
 |---|---|
 | Brightness of the screen | A login through logind or elogind, or the right to write to the files in `/sys/class/backlight` |
 | [Brightness of monitors](#brightness-and-volume) | `ddcutil`, and a monitor that supports DDC/CI |
-| [Volume](#brightness-and-volume) | PipeWire, with `wpctl` from WirePlumber |
+| [Volume](#brightness-and-volume) of speakers and microphones | PipeWire, with `wpctl` from WirePlumber |
 | [Wi-Fi](#wi-fi) | NetworkManager |
 | [Bluetooth](#bluetooth) | BlueZ |
 | [Mobile data](#mobile-data) | A modem, NetworkManager and ModemManager |
@@ -150,6 +150,9 @@ off in their own menu, and your user has to be allowed to use `/dev/i2c-*`.
 
 With several audio outputs, the end of the volume slider does the same for sound. The one that you choose
 plays it from then on, and each has its own volume.
+
+With a microphone, there is a slider for its volume below that. With several, its end chooses the one that apps
+record from, unless an app has a setting of its own.
 
 ### Wi-Fi
 

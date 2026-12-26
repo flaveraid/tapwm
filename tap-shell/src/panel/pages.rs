@@ -47,6 +47,8 @@ pub enum Page {
     Monitors,
     /// What plays sound.
     Speakers,
+    /// What records sound.
+    Microphones,
     Mobile,
     /// This SIM card wants its PIN.
     Pin(Sim),
@@ -450,6 +452,7 @@ impl Plan {
             Page::Home => String::new(),
             Page::Monitors => "Monitor".into(),
             Page::Speakers => "Audio output".into(),
+            Page::Microphones => "Audio input".into(),
             Page::Mobile => "Mobile data".into(),
             Page::Pin(sim) => sim.name,
             Page::Power => "Power".into(),
@@ -556,9 +559,12 @@ impl Plan {
                 let command = mobile::Command::Roam(flip(&mut around.mobile.roams));
                 return vec![Act::Redraw, Act::Mobile(command)];
             }
-            Thing::Monitor(_) | Thing::Speaker(_) | Thing::Sim(_) => return self.choose(thing),
+            Thing::Monitor(_) | Thing::Speaker(_) | Thing::Microphone(_) | Thing::Sim(_) => {
+                return self.choose(thing)
+            }
             Thing::BrightnessMore => Page::Monitors,
             Thing::VolumeMore => Page::Speakers,
+            Thing::InputMore => Page::Microphones,
             Thing::MobileMore => Page::Mobile,
             Thing::PowerMenu => Page::Power,
             Thing::Wifi | Thing::Power => {

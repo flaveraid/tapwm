@@ -1,4 +1,4 @@
-//! The parts of the panel that choose a monitor, a speaker or a SIM card, airplane mode, and
+//! The parts of the panel that choose a monitor, a speaker, a microphone or a SIM card, airplane mode, and
 //! what the page behind the power button has.
 
 use super::{
@@ -88,6 +88,10 @@ impl Plan {
                 let speakers = self.status.levels.speakers.iter();
                 speakers.map(|it| Thing::Speaker(it.id)).collect()
             }
+            Page::Microphones => {
+                let microphones = self.status.levels.microphones.iter();
+                microphones.map(|it| Thing::Microphone(it.id)).collect()
+            }
             Page::Mobile => {
                 let mobile = &self.status.around.mobile;
                 let sims = mobile.sims.iter().map(|sim| Thing::Sim(sim.id));
@@ -126,13 +130,17 @@ impl Plan {
                     is_used: self.pick() == Some(pick),
                 }
             }
-            Thing::Speaker(id) => {
+            Thing::Speaker(id) | Thing::Microphone(id) => {
                 let levels = &self.status.levels;
-                let speaker = levels.speakers.iter().find(|it| it.id == id)?;
+                let (all, used) = match thing {
+                    Thing::Speaker(_) => (&levels.speakers, levels.speaker),
+                    _ => (&levels.microphones, levels.microphone),
+                };
+                let own = all.iter().find(|it| it.id == id)?;
                 Choice {
-                    name: speaker.name.clone(),
-                    state: format!("Volume {}%", percent(speaker.level)),
-                    is_used: levels.speaker == Some(id),
+                    name: own.name.clone(),
+                    state: format!("Volume {}%", percent(own.level)),
+                    is_used: used == Some(id),
                 }
             }
             Thing::Sim(id) => {
@@ -166,7 +174,15 @@ impl Plan {
                 let speaker = levels.speakers.iter().find(|it| it.id == id);
                 levels.volume = speaker.map(|it| it.level);
                 self.open(Page::Home);
-                return vec![Act::Redraw, Act::Change(Change::Speaker(id))];
+                return vec![Act::Redraw, Act::Change(Change::Sound(id))];
+            }
+            Thing::Microphone(id) => {
+                let levels = &mut self.status.levels;
+                levels.microphone = Some(id);
+                let microphone = levels.microphones.iter().find(|it| it.id == id);
+                levels.input = microphone.map(|it| it.level);
+                self.open(Page::Home);
+                return vec![Act::Redraw, Act::Change(Change::Sound(id))];
             }
             Thing::Sim(id) => {
                 let mut sims = self.status.around.mobile.sims.iter();
