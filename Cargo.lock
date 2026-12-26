@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "tap-lock"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "nix",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "tap-settings"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "image",
  "rustix 1.1.7",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "tap-shell"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "tapboard"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "tapdraw"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "resvg",
  "tempfile",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "tapwm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "nix",

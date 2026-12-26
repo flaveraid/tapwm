@@ -65,7 +65,7 @@ touchpad too.
 - Lift without sliding, and the previews stay open, to tap one.
 
 To turn this off or give it to four fingers, change "Hold" on the page "Gestures" of the
-[settings app](settings-app.md). This is new, and has not been tried on a tablet yet.
+[settings app](settings-app.md). This is new, and has had little use on a tablet so far.
 
 ### Room for the bar
 
@@ -171,7 +171,6 @@ It has the time, the date and the battery, and what your computer has of these:
 | [Mobile data](#mobile-data) | A modem, NetworkManager and ModemManager |
 | [Airplane mode](#airplane-mode) | One of these three |
 | Rotation lock | Nothing. It only shows without a keyboard |
-
 | Settings button | The [settings app](settings-app.md) |
 | [Power button](#the-power-menu) | systemd-logind or elogind, for some of it |
 

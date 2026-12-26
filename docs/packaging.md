@@ -3,8 +3,7 @@
 There are four packages: `tapwm`, `tapboard`, the on-screen keyboard, `tap-settings`, the
 [settings app](settings-app.md), and `tap-shell`. The last one is a [gesture bar](tap-shell.md) and its
 [lock screen](lock-screen.md#tap-lock), and is not installed unless you ask for it. tapboard does not
-need tapwm. tap-shell is there from version 0.4.0 on, its lock screen and tap-settings from the version
-after that.
+need tapwm. tap-shell is there from version 0.4.0 on, its lock screen and tap-settings from 0.5.0 on.
 
 They are new and come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
 where anyone can offer packages, not from Fedora itself. So far they are only built for Fedora 45

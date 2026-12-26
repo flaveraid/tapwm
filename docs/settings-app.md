@@ -4,8 +4,8 @@ tap-settings changes the [settings](settings.md) of tapwm, the [on-screen keyboa
 [tap-shell](tap-shell.md) with a finger, a mouse or a keyboard, so that you do not have to edit the
 files. It also sets the wallpaper.
 
-It is new. It has been tried in a window on another desktop and with simulated fingers, but not on a
-tablet yet.
+It is new. It has been tried for a short time on one tablet, and otherwise in a window on another desktop
+and with simulated fingers.
 
 ## Open it
 

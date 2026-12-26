@@ -92,6 +92,9 @@ Requires:       pam
 Requires:       util-linux
 # The names on the bar
 Recommends:     default-fonts-core-sans
+# Volume, and the brightness of external monitors, in the panel
+Recommends:     wireplumber
+Recommends:     ddcutil
 
 %description -n tap-shell
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
