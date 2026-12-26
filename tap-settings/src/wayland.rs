@@ -28,10 +28,10 @@ use tap_shell::{
     keys::Keys,
     profiles::{self, Profile, Profiles},
 };
-use tapdraw::Library;
+use tapdraw::{App, Library};
 use wayland_client::{
     backend::WaylandError,
-    delegate_noop,
+    delegate_noop, event_created_child,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
         wl_buffer::{self, WlBuffer},
@@ -51,6 +51,10 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::{
+    ext::foreign_toplevel_list::v1::client::{
+        ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+        ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+    },
     wp::cursor_shape::v1::client::{
         wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
         wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -96,8 +100,39 @@ enum News {
     Picture,
     Colors(Result<(), String>),
     Folders(Vec<pictures::Folder>),
+    Apps(Vec<App>),
     Profiles(Option<Profiles>),
     Problem(String),
+}
+
+/// A screen.
+struct Output {
+    output: WlOutput,
+    scale: u32,
+    /// In pixels, before it is turned.
+    size: (i32, i32),
+    /// By a quarter, to either side.
+    is_turned: bool,
+}
+
+impl Output {
+    fn new(output: WlOutput) -> Self {
+        Self {
+            output,
+            scale: 1,
+            size: (0, 0),
+            is_turned: false,
+        }
+    }
+
+    /// How high it is for its width, once that is known.
+    fn shape(&self) -> Option<f64> {
+        let (mut width, mut height) = self.size;
+        if self.is_turned {
+            (width, height) = (height, width);
+        }
+        (width > 0 && height > 0).then(|| f64::from(height) / f64::from(width))
+    }
 }
 
 struct State {
@@ -114,7 +149,9 @@ struct State {
     /// Where the mouse is.
     pointer_at: (f64, f64),
     keys: Keys,
-    outputs: Vec<(WlOutput, u32)>,
+    outputs: Vec<Output>,
+    /// Windows of all apps, and the app IDs of those.
+    windows: Vec<(ExtForeignToplevelHandleV1, String)>,
     /// The screens that the window is on.
     shown_on: Vec<WlOutput>,
 
@@ -214,7 +251,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
             .filter(|global| global.interface == WlOutput::interface().name)
             .map(|global| {
                 let version = global.version.min(4);
-                (globals.registry().bind(global.name, version, &qh, ()), 1)
+                Output::new(globals.registry().bind(global.name, version, &qh, ()))
             })
             .collect()
     });
@@ -241,6 +278,13 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     let for_folders = teller.clone();
     thread::spawn(move || for_folders.tell(News::Folders(pictures::folders())));
 
+    let library = Library::system();
+    let (for_apps, all) = (teller.clone(), library.clone());
+    thread::spawn(move || for_apps.tell(News::Apps(all.apps())));
+
+    // It tells about the windows from here on. Without it, only installed apps are offered.
+    let _windows: Option<ExtForeignToplevelListV1> = globals.bind(&qh, 1..=1, ()).ok();
+
     let for_profiles = teller.clone();
     thread::spawn(move || {
         profiles::watch(None, |profiles| for_profiles.tell(News::Profiles(profiles)));
@@ -260,6 +304,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         pointer_at: (0.0, 0.0),
         keys: Keys::default(),
         outputs,
+        windows: Vec::new(),
         shown_on: Vec::new(),
         files,
         about: About {
@@ -269,7 +314,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         },
         colors: Config::default(),
         view: View::new(page),
-        texts: Texts::new(Library::system()),
+        texts: Texts::new(library),
         pictures: Pictures::start(move || for_pictures.tell(News::Picture)),
         canvas: None,
         buffers: Vec::new(),
@@ -389,6 +434,10 @@ impl State {
                     self.about.folders = folders;
                     self.needs_update = true;
                 }
+                News::Apps(apps) => {
+                    self.about.apps = apps;
+                    self.needs_update = true;
+                }
                 News::Profiles(profiles) => {
                     self.about.profiles = profiles;
                     self.needs_update = true;
@@ -492,6 +541,17 @@ impl State {
             Act::Gesture(slot, doing) => files.set_gesture(&slot, &doing),
             Act::AddStartup(command) => files.add_to_list(Which::Tapwm, "startup", &command),
             Act::RemoveStartup(index, command) => files.remove_startup(index, &command),
+            Act::AddFloating(app_id) => {
+                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)?;
+                files.add_to_list(Which::Tapwm, pages::FLOATING, &app_id)
+            }
+            Act::RemoveFloating(app_id) => {
+                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)
+            }
+            Act::AddRegion => files.add_region(),
+            Act::MoveRegion(name, area) => files.set_region(&name, area),
+            Act::RenameRegion(old, new) => files.rename_region(&old, &new),
+            Act::RemoveRegion(name) => files.remove_region(&name),
             Act::Wallpaper(path) => {
                 let text = path
                     .as_ref()
@@ -545,9 +605,14 @@ impl State {
 
     /// Pixels per logical pixel. Until the screen is known, assume the sharpest one.
     fn scale(&self) -> u32 {
+        self.shown().map(|output| output.scale).max().unwrap_or(1)
+    }
+
+    /// The screens that the window is on, or all while that is not known.
+    fn shown(&self) -> impl Iterator<Item = &Output> {
         let is_on = |output| self.shown_on.is_empty() || self.shown_on.contains(output);
-        let shown = self.outputs.iter().filter(|(output, _)| is_on(output));
-        shown.map(|(_, scale)| *scale).max().unwrap_or(1)
+        let all = self.outputs.iter();
+        all.filter(move |output| is_on(&output.output))
     }
 
     /// Draw if something changed and the compositor is ready for it.
@@ -589,6 +654,8 @@ impl State {
         let moves = self.view.tick(now - self.last_tick);
         self.last_tick = now;
         if std::mem::take(&mut self.needs_update) {
+            let shape = self.shown().find_map(Output::shape);
+            self.about.shape = shape.unwrap_or(self.about.shape);
             let texts = &mut self.texts;
             let mut measure = |text: &str, style| texts.width(text, style);
             let size = (f64::from(size.0), f64::from(size.1));
@@ -938,14 +1005,28 @@ impl Dispatch<WlOutput, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Scale { factor } = event {
-            for (known, scale) in &mut state.outputs {
-                if known == output {
-                    *scale = factor.max(1) as u32;
-                    state.needs_draw = true;
-                }
+        let mut outputs = state.outputs.iter_mut();
+        let Some(known) = outputs.find(|known| known.output == *output) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Scale { factor } => known.scale = factor.max(1) as u32,
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => known.size = (width, height),
+            wl_output::Event::Geometry {
+                transform: WEnum::Value(transform),
+                ..
+            } => {
+                use wl_output::Transform::{Flipped270, Flipped90, _270, _90};
+                known.is_turned = [_90, _270, Flipped90, Flipped270].contains(&transform);
             }
+            _ => return,
         }
+        state.needs_update = true;
     }
 }
 
@@ -1013,8 +1094,63 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
         {
             if interface == WlOutput::interface().name {
                 let output = registry.bind(name, version.min(4), qh, ());
-                state.outputs.push((output, 1));
+                state.outputs.push(Output::new(output));
             }
+        }
+    }
+}
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        event: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
+            state.windows.push((toplevel, String::new()));
+        }
+    }
+
+    event_created_child!(State, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        window: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                let mut windows = state.windows.iter_mut();
+                if let Some((_, known)) = windows.find(|(known, _)| known == window) {
+                    *known = app_id;
+                }
+            }
+            ext_foreign_toplevel_handle_v1::Event::Closed => {
+                state.windows.retain(|(known, _)| known != window);
+                window.destroy();
+            }
+            // Titles can change all the time, and do not matter here.
+            _ => return,
+        }
+        let mut open: Vec<String> = Vec::new();
+        for (_, app_id) in &state.windows {
+            if !app_id.is_empty() && !open.contains(app_id) {
+                open.push(app_id.clone());
+            }
+        }
+        if state.about.open != open {
+            state.about.open = open;
+            state.needs_update = true;
         }
     }
 }

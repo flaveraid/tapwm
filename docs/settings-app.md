@@ -26,7 +26,8 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Wallpaper and colors | The picture, whether the colors follow it, dark or light |
 | Bar and notifications | Where slides start and how long they are, layout, icons, the clock, and which parts of tap-shell to use |
 | Gestures | What each swipe, pinch and tap does |
-| Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview |
+| Gesture regions | Parts of the screen with gestures of their own |
+| Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview, apps that always float |
 | Animations | Their speed, and how each looks |
 | Display | Rotation, scale, external monitors, showing touches |
 | Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |
@@ -38,15 +39,36 @@ Most changes show at once. Those that wait for the next login say "Requires a ne
 
 A setting that differs from its default has a line on its left side and an arrow behind its name. Tap the
 arrow to set just this one back. "Reset page to defaults" at the end of a page does it for all of them,
-except for programs that start along with tapwm and gestures in [regions](settings.md).
+except for programs that start along with tapwm, apps that always float and gestures in regions.
 
 The X in the top right corner closes the app.
+
+## Gesture regions
+
+A region is a part of the screen with gestures of its own, such as a two-finger tap in the top right
+corner that takes a screenshot. If a gesture is set for a region and for the edge or the whole screen,
+the one of the region counts.
+
+"Add region" puts one into the top right corner. Drag it on the small picture of the screen to move it, or
+drag a side or a corner to resize it. Its place is kept in percent, so it stays in the same part when the
+screen turns. Then add gestures to it. "Remove region" removes its gestures as well.
+
+In a region with gestures for one or two fingers, tapwm has to wait for a moment to see whether a touch
+is one of them. Apps get other touches there a little later. The bar of tap-shell has its own gestures,
+so regions do not work on it.
+
+## Apps that always float
+
+"Add app" on the page "Windows" lists the apps with open windows first, then the other installed ones.
+Some apps give their windows another name than their file has. If an app does not float after you added
+it, open it, and add the entry with "(open)" behind its name.
 
 ## Your files stay yours
 
 The app writes to the same files that you would edit, and only the line that you change. Comments and
-everything else stay as they are, and you can go on editing them by hand. If a file has a mistake that
-keeps it from being read, the app says so and does not touch it.
+everything else stay as they are (when you remove a region or gesture, a comment above it stays, too),
+and you can go on editing them by hand. If a file has a mistake that keeps it from being read, the app
+says so and does not touch it.
 
 ## Wallpaper
 
@@ -80,8 +102,7 @@ page says so.
 
 ## What it cannot do
 
-- These are only in the files: regions with their own gestures, apps that always float, commands for
-  when the keyboard is attached or detached, X11 apps, the layouts of the on-screen
+- These are only in the files: commands for when the keyboard is attached or detached, X11 apps, the layouts of the on-screen
   keyboard, single colors, and the length and curve of each animation.
 - Wi-Fi, Bluetooth, sound and brightness are in [the panel](tap-shell.md#the-panel) or up to other
   programs. So are users, printers, the time zone and the like.
