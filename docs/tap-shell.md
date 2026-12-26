@@ -30,8 +30,8 @@ To keep it, [install that](install.md#starting-from-the-login-screen) and add it
 startup = ["tap-shell"]
 ```
 
-It leaves the lock screen, the wallpaper and so on to [other programs](programs.md) or to the
-[desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
+There is a [lock screen](lock-screen.md#tap-lock) that goes with it. The wallpaper and so on are up to
+[other programs](programs.md) or the [desktop shell](desktop-shells.md) that you use. If that has a bar or dock at the bottom as well, turn
 that off. On a tablet, tap-shell has only been tried without another desktop shell so far.
 
 tap-shell only works in tapwm, and in the version of tapwm that it was built with.

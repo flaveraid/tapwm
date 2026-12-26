@@ -9,7 +9,8 @@ terminal = "foot"
 launcher = "fuzzel"
 
 # The program that locks the screen and asks for your password. It has to use the
-# ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes.
+# ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes. "tap-lock" is
+# one made for touch, see docs/lock-screen.md in the source of tapwm.
 lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 
 # Lock before the tablet sleeps, and when its cover closes. tapwm hides everything itself,

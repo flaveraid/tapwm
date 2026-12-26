@@ -20,10 +20,12 @@ use crate::{
 };
 
 mod finder;
+mod lock;
 mod note;
 mod panel;
 mod radios;
 
+pub use lock::{Field, FIELD, LOCK_CLOCK};
 pub use note::BubbleText;
 
 /// Sizes in logical pixels.
@@ -347,16 +349,24 @@ impl Labels {
 
     /// The width of the clock with the battery.
     pub fn clock_width(&mut self, now: &Now, scale: u32) -> f64 {
-        let color = self.colors.text;
-        let mut width = |text: &str| {
-            let label = self.text(text, NORMAL, color, scale);
-            label.map_or(0.0, |label| label.width)
-        };
-        let time = width(&now.time);
-        let battery = now.battery.map_or(0.0, |battery| {
-            2.0 * BETWEEN + BATTERY.0 + 2.0 + width(&format!("{}%", battery.percent))
-        });
+        let time = self.normal_width(&now.time, scale);
+        let battery = now
+            .battery
+            .map_or(0.0, |_| BETWEEN + self.battery_width(now, scale));
         (time + battery + 2.0 * CLOCK_ENDS).ceil()
+    }
+
+    fn normal_width(&mut self, text: &str, scale: u32) -> f64 {
+        let label = self.text(text, NORMAL, self.colors.text, scale);
+        label.map_or(0.0, |label| label.width)
+    }
+
+    /// The width of what `Canvas::battery` draws.
+    fn battery_width(&mut self, now: &Now, scale: u32) -> f64 {
+        now.battery.map_or(0.0, |battery| {
+            let text = format!("{}%", battery.percent);
+            BATTERY.0 + 2.0 + BETWEEN + self.normal_width(&text, scale)
+        })
     }
 
     pub fn is_awake(&self) -> bool {

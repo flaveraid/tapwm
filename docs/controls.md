@@ -14,7 +14,7 @@
 | Four-finger tap | Open a terminal (`foot`) |
 | Four-finger swipe left or right | Move the window to the next [monitor](monitors.md), if there is one |
 | Four-finger swipe up | Open the launcher (`fuzzel`) |
-| Four-finger swipe down from the top edge | Lock the screen (`swaylock`) |
+| Four-finger swipe down from the top edge | [Lock the screen](lock-screen.md) |
 | Swipe up from the bottom edge | Open the launcher (`fuzzel`) |
 | Two-finger swipe up from the bottom edge | Show or hide the on-screen keyboard |
 | Tap outside the launcher | Close the launcher |

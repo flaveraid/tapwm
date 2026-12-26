@@ -27,6 +27,7 @@
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
 | `src/lock.rs` | Locking the screen |
+| `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
 | `src/sleep.rs` | Locks before the tablet sleeps and when its cover closes |
 | `src/monitors.rs` | The screens: swapping between them, plugging in, mirroring, and moving windows |
@@ -43,6 +44,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
+| `tap-lock/` | The lock screen of tap-shell, a program of its own |
 | `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints what is on the keys of tapboard, too |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
@@ -82,6 +84,20 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 
+### The lock screen
+
+tap-lock paints with the code of tap-shell, but shares nothing else with it, so that neither can take
+the other down.
+
+| File in `tap-lock/src/` | What it does |
+|---|---|
+| `gate.rs` | What fingers and keys do |
+| `view.rs` | Where things go on one screen |
+| `wayland.rs` | The connection to the compositor |
+| `secret.rs` | Keeps what was typed |
+| `checker.rs` | Has passwords checked by another process |
+| `pam.rs` | What that process does: asks PAM |
+
 ### Several screens
 
 Most of the code deals with one screen at a time. What belongs to that one is directly in `App`,
@@ -109,10 +125,11 @@ tablet, a Surface Pro 7+.
 
 ## Unsafe code
 
-Unsafe code is denied by default. There are five exceptions, each marked with the reason
+Unsafe code is denied by default. There are seven exceptions, each marked with the reason
 it is sound. Three are calls that Smithay and calloop require, one copies
 screenshots into memory shared with the program that asked for them, and one has the C library
-give memory back to the system early.
+give memory back to the system early. The last two are in `tap-lock/src/pam.rs`, because PAM is a C
+library. They only run in the process that checks passwords.
 
 ## Protocols
 
@@ -128,6 +145,7 @@ give memory back to the system early.
 | Picture-in-picture | xx-pip v1, which is experimental. Its description is in `protocols/`, taken from KWin |
 | The bar of tap-shell | tapwm-bar v1, which is in `protocols/`. Only for tapwm and tap-shell, as it can change with each version |
 | Lock screen | ext-session-lock |
+| When tap-lock needs the on-screen keyboard | tapwm-lock v1, which is in `protocols/`. Only for tapwm and tap-lock |
 | Noticing that the tablet is idle | ext-idle-notify, idle-inhibit |
 | Turning the screen off | wlr-output-power-management |
 | Night light | wlr-gamma-control |

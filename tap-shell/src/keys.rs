@@ -68,6 +68,14 @@ impl Keys {
         }
     }
 
+    /// Whether letters come out as capitals until that key is pressed again.
+    pub fn is_caps_lock_on(&self) -> bool {
+        let is_on = |state: &xkb::State| {
+            state.mod_name_is_active(xkb::MOD_NAME_CAPS, xkb::STATE_MODS_LOCKED)
+        };
+        self.state.as_ref().is_some_and(is_on)
+    }
+
     pub fn press(&mut self, code: u32, now: Duration) -> Option<Key> {
         let state = self.state.as_ref()?;
         let number = Keycode::new(code.checked_add(OFFSET)?);

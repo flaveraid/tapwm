@@ -35,13 +35,14 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, Resource,
         },
     },
-    utils::{IsAlive, Logical, Point, Size, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         session_lock::{
             LockSurface, SessionLockHandler, SessionLockManagerGlobalData, SessionLockManagerState,
             SessionLockState, SessionLocker,
         },
+        shell::wlr_layer::Layer,
     },
 };
 use tracing::{debug, warn};
@@ -50,6 +51,7 @@ use crate::{
     config::Config,
     layers::ABOVE,
     limits::{may, Feature},
+    lock_keys::LockKeys,
     lock_surface::LockSurfaces,
     state::App,
     watcher,
@@ -84,6 +86,8 @@ pub struct Lock {
     owner: Option<ExtSessionLockV1>,
     /// All lock screens, including those that are not used.
     pub surfaces: LockSurfaces,
+    /// Only if the owner says when it needs a keyboard.
+    pub keys: Option<LockKeys>,
     /// The last lock program that tapwm started. It may have gone to the
     /// background, so that it ended does not mean that it is gone.
     program: Option<Child>,
@@ -135,6 +139,7 @@ impl Lock {
             confirmation: None,
             owner: None,
             surfaces: LockSurfaces::default(),
+            keys: None,
             program: None,
             started: Instant::now(),
             attempts: 0,
@@ -148,6 +153,12 @@ impl Lock {
     /// Only the lock screen gets input.
     pub fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// Whether this program locked the screen.
+    pub fn is_owned_by(&self, client: &Client) -> bool {
+        let owner = self.owner.as_ref().and_then(Resource::client);
+        owner.as_ref() == Some(client)
     }
 
     /// Only the lock screen may be drawn.
@@ -326,6 +337,7 @@ impl App {
             self.loop_handle.remove(timer);
         }
         self.redraw_all();
+        self.restore_keys();
         watcher::set_locked(false);
         self.report("Screen unlocked");
     }
@@ -427,6 +439,18 @@ impl App {
             .is_some_and(|client| self.is_own_on_screen_keyboard(&client))
     }
 
+    /// The wallpaper, for a lock screen that lets it shine through. While there is no lock
+    /// screen, there is no wallpaper either.
+    ///
+    /// Only the lowest layer counts, as those above it can show what is private, such as the
+    /// files on a desktop.
+    pub fn wallpaper_below_lock(&self) -> Option<LayerSurface> {
+        self.lock_screen.is_ready().filter(|ready| *ready)?;
+        let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
+        let fills = Rectangle::new(origin, layer.bbox().size);
+        (fills == Rectangle::from_size(self.output_size())).then_some(layer)
+    }
+
     /// Layers to draw and to touch.
     pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<i32, Logical>)> {
         let mut layers = self.layers(&ABOVE);
@@ -526,6 +550,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
         app.lock.owner = None;
         app.on_each(|app| app.lock_screen.surface = None);
         app.lock.confirmation = None;
+        app.restore_keys();
         app.cover();
         app.redraw_all();
         app.report("Lock program ended, starting it again");
