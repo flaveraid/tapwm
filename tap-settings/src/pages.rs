@@ -3,11 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use tap_shell::profiles::{Profile, Profiles};
+use tapdraw::App;
 
 use crate::{
     files::{Files, Val, Which},
     gestures::{self, Doing, Slot},
     pictures::Folder,
+    regions::Area,
     view::Act,
 };
 
@@ -16,6 +18,7 @@ pub enum Page {
     Wallpaper,
     Bar,
     Gestures,
+    Regions,
     Windows,
     Animations,
     Screen,
@@ -26,10 +29,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Wallpaper,
         Self::Bar,
         Self::Gestures,
+        Self::Regions,
         Self::Windows,
         Self::Animations,
         Self::Screen,
@@ -44,6 +48,7 @@ impl Page {
             Self::Wallpaper => "Wallpaper and colors",
             Self::Bar => "Bar and notifications",
             Self::Gestures => "Gestures",
+            Self::Regions => "Gesture regions",
             Self::Windows => "Windows",
             Self::Animations => "Animations",
             Self::Screen => "Display",
@@ -60,6 +65,7 @@ impl Page {
             Self::Wallpaper => "wallpaper",
             Self::Bar => "bar",
             Self::Gestures => "gestures",
+            Self::Regions => "regions",
             Self::Windows => "windows",
             Self::Animations => "animations",
             Self::Screen => "screen",
@@ -382,6 +388,11 @@ pub enum Control {
     },
     /// Opens something to choose from.
     Open(String),
+    /// A part of a small picture of the screen, which is this high for its width.
+    Area {
+        area: Area,
+        shape: f64,
+    },
     Remove,
     Button,
 }
@@ -394,6 +405,17 @@ pub enum Target {
     /// A program that starts along with tapwm, and where in the list it is.
     Startup(usize),
     AddStartup,
+    /// An app whose windows always float, by its app ID.
+    Floating(String),
+    /// Those that can be added, with what to call them.
+    AddFloating(Vec<(String, String)>),
+    /// The place of a region, by the name of that.
+    Region(String),
+    RegionName(String),
+    /// Gestures that the region does not have yet.
+    AddGesture(Vec<Slot>),
+    RemoveRegion(String),
+    AddRegion,
     /// Whether the colors follow the wallpaper.
     Colors,
     /// Dark or light ones.
@@ -423,7 +445,7 @@ pub enum Item {
 }
 
 /// What else there is to know than the files.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct About {
     pub folders: Vec<Folder>,
     pub has_matugen: bool,
@@ -431,6 +453,33 @@ pub struct About {
     pub is_light: bool,
     /// `None` if nothing here can switch them.
     pub profiles: Option<Profiles>,
+    /// Those that are installed.
+    pub apps: Vec<App>,
+    /// The app IDs of open windows.
+    pub open: Vec<String>,
+    /// How high the screen is for its width.
+    pub shape: f64,
+}
+
+impl Default for About {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            has_matugen: false,
+            is_light: false,
+            profiles: None,
+            apps: Vec::new(),
+            open: Vec::new(),
+            shape: 2.0 / 3.0,
+        }
+    }
+}
+
+impl About {
+    fn app_name(&self, app_id: &str) -> String {
+        let app = self.apps.iter().find(|app| app.is_called(app_id));
+        app.map_or(app_id, |app| &app.name).into()
+    }
 }
 
 /// The one that is showing, as far as the settings say.
@@ -491,19 +540,23 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
     match page {
         Page::Wallpaper => add_pictures(&mut items, files, about),
         Page::Gestures => add_gestures(&mut items, files),
+        Page::Regions => add_regions(&mut items, files, about.shape),
+        Page::Windows => add_floating(&mut items, files, about),
         Page::Programs => add_startup(&mut items, files),
         _ => {}
     }
-    if page != Page::Wallpaper {
+    if ![Page::Wallpaper, Page::Regions].contains(&page) {
         let is_changed = |item: &&Item| matches!(item, Item::Row { back: Some(_), .. });
         let mut note: String = match items.iter().filter(is_changed).count() {
             0 => "All settings on this page have their default values.".into(),
             1 => "1 setting on this page is changed.".into(),
             count => format!("{count} settings on this page are changed."),
         };
-        if page == Page::Programs {
-            note.push_str(" Startup programs are not reset.");
-        }
+        note.push_str(match page {
+            Page::Programs => " Startup programs are not reset.",
+            Page::Windows => " Always-floating apps are not reset.",
+            _ => "",
+        });
         items.push(Item::Heading(String::new()));
         items.push(Item::Row {
             title: "Reset page to defaults".into(),
@@ -561,7 +614,13 @@ fn row(setting: &'static Setting, files: &Files) -> Item {
 }
 
 fn add_gestures(items: &mut Vec<Item>, files: &Files) {
-    let used = files.gestures();
+    let regions = files.regions();
+    let has_page = |slot: &Slot| {
+        let mut names = regions.iter().map(|region| &region.name);
+        names.any(|name| slot.region.as_ref() == Some(name))
+    };
+    let mut used = files.gestures();
+    used.retain(|(slot, _)| !has_page(slot));
     let defaults = files.default_gestures();
     for group in gestures::groups(&used) {
         let is_bottom = group.title.contains("bottom");
@@ -593,6 +652,94 @@ fn add_gestures(items: &mut Vec<Item>, files: &Files) {
             });
         }
     }
+}
+
+/// Something to touch without a value of its own.
+fn button(title: &str, target: Target) -> Item {
+    Item::Row {
+        title: title.into(),
+        note: String::new(),
+        control: Control::Button,
+        target,
+        back: None,
+    }
+}
+
+fn add_regions(items: &mut Vec<Item>, files: &Files, shape: f64) {
+    items.push(Item::Text(
+        "Parts of the screen with their own gestures, which take precedence over others. They do not \
+         cover the bar of tap-shell."
+            .into(),
+    ));
+    let used = files.gestures();
+    for region in files.regions() {
+        let row = |title: String, control, target| Item::Row {
+            title,
+            note: String::new(),
+            control,
+            target,
+            back: None,
+        };
+        let name = region.name;
+        items.push(Item::Heading(name.clone()));
+        let area = Control::Area {
+            area: region.area,
+            shape,
+        };
+        items.push(row("Area".into(), area, Target::Region(name.clone())));
+        let own = |slot: &Slot| slot.region.as_ref() == Some(&name);
+        for (slot, doing) in used.iter().filter(|(slot, _)| own(slot)) {
+            let doing = Control::Open(doing.label());
+            items.push(row(
+                slot.moves_label(),
+                doing,
+                Target::Gesture(slot.clone()),
+            ));
+        }
+        let is_free = |slot: &Slot| !used.iter().any(|(known, _)| known == slot);
+        let free = gestures::in_region(&name).filter(is_free).collect();
+        items.push(button("Add gesture", Target::AddGesture(free)));
+        let shown = Control::Open(name.clone());
+        items.push(row("Name".into(), shown, Target::RegionName(name.clone())));
+        items.push(button("Remove region", Target::RemoveRegion(name)));
+    }
+    items.push(Item::Heading(String::new()));
+    items.push(button("Add region", Target::AddRegion));
+}
+
+/// The setting with the app IDs of apps that always float.
+pub const FLOATING: &str = "floating-apps";
+
+fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Heading("Always-floating apps".into()));
+    items.push(Item::Text(
+        "Applies to windows that open after the change.".into(),
+    ));
+    let listed = files.list(Which::Tapwm, FLOATING);
+    for app_id in &listed {
+        let name = about.app_name(app_id);
+        let is_named = name != *app_id;
+        items.push(Item::Row {
+            title: name,
+            note: if is_named { app_id } else { "" }.into(),
+            control: Control::Remove,
+            target: Target::Floating(app_id.clone()),
+            back: None,
+        });
+    }
+    // An open window says for certain what its app calls itself, so those come first.
+    let is_same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let open = about.open.iter();
+    let open = open.filter(|open| !listed.iter().any(|app_id| is_same(app_id, open)));
+    let open = open.map(|open| (format!("{} (open)", about.app_name(open)), open.clone()));
+    let is_known = |app: &&App| {
+        let mut known = listed.iter().chain(&about.open);
+        known.any(|app_id| app.is_called(app_id))
+    };
+    let others = about.apps.iter().filter(|app| !is_known(app));
+    let others = others.map(|app| (app.name.clone(), app.id.clone()));
+    let choices = open.chain(others).collect();
+    items.push(button("Add app", Target::AddFloating(choices)));
 }
 
 fn profile_row(profiles: Option<&Profiles>) -> Item {
@@ -627,13 +774,7 @@ fn add_startup(items: &mut Vec<Item>, files: &Files) {
             back: None,
         });
     }
-    items.push(Item::Row {
-        title: "Add command".into(),
-        note: String::new(),
-        control: Control::Button,
-        target: Target::AddStartup,
-        back: None,
-    });
+    items.push(button("Add command", Target::AddStartup));
 }
 
 fn add_pictures(items: &mut Vec<Item>, files: &Files, about: &About) {
@@ -758,6 +899,60 @@ mod tests {
         files.set(Which::Tapwm, "terminal", Some(&kitty)).unwrap();
         let back = Act::Terminal("foot".into(), "foot");
         assert_eq!(changed(Page::Programs, &files), (1, Some(back)));
+    }
+
+    #[test]
+    fn apps_that_can_float_are_offered_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        for app_id in ["org.Mail", "other"] {
+            files.add_to_list(Which::Tapwm, FLOATING, app_id).unwrap();
+        }
+        let app = |id: &str, name: &str, class: Option<&str>| App {
+            id: id.into(),
+            name: name.into(),
+            class: class.map(Into::into),
+            ..App::default()
+        };
+        let about = About {
+            apps: vec![
+                app("org.Mail", "Mail", None),
+                app("maps", "Maps", Some("Maps-window")),
+                app("notes", "Notes", None),
+            ],
+            open: ["maps-window", "unknown", "org.mail"]
+                .map(Into::into)
+                .into(),
+            ..About::default()
+        };
+        let mut rows = Vec::new();
+        let mut offered = Vec::new();
+        for item in items(Page::Windows, &files, &about) {
+            if let Item::Row {
+                title,
+                note,
+                target,
+                ..
+            } = item
+            {
+                match target {
+                    Target::Floating(_) => rows.push((title, note)),
+                    Target::AddFloating(apps) => offered = apps,
+                    _ => {}
+                }
+            }
+        }
+        let pairs = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            let all = all.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+            all.collect()
+        };
+        assert_eq!(rows, pairs(&[("Mail", "org.Mail"), ("other", "")]));
+        let wanted = [
+            ("Maps (open)", "maps-window"),
+            ("unknown (open)", "unknown"),
+            ("Notes", "notes"),
+        ];
+        assert_eq!(offered, pairs(&wanted));
     }
 
     #[test]

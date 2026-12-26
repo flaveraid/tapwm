@@ -26,6 +26,8 @@ window opens in the middle again.
 Super+F changes a window by hand, and so does a gesture with the action `float`. If an app
 says none of the above, you can have all its windows float with its app ID:
 
+You can also choose them in [the settings app](settings-app.md#apps-that-always-float).
+
 ```toml
 floating-apps = ["org.gnome.Calculator"]
 ```

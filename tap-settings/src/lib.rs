@@ -5,6 +5,7 @@ pub mod files;
 pub mod gestures;
 pub mod pages;
 pub mod pictures;
+pub mod regions;
 pub mod theme;
 pub mod view;
 mod wayland;

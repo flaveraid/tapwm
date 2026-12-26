@@ -109,6 +109,7 @@ nothing has to say what has changed.
 | `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there |
 | `files.rs` | Changes the settings files and leaves the rest of them alone |
 | `gestures.rs` | The gestures and what they can do |
+| `regions.rs` | Regions, and what a finger that drags one does to it |
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
 | `theme.rs` | Has matugen make the colors |
 | `view.rs` | Where things are, and what fingers and keys do there |

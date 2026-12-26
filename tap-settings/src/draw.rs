@@ -17,6 +17,7 @@ use tapdraw::{
 use crate::{
     pages::{Control, Item, Page},
     pictures::Pictures,
+    regions::Area,
     view::{self, Body, Cell, Style, Thing, View, HEADER, HEADING, LABEL, NOTE, PAD, TITLE},
 };
 
@@ -37,6 +38,7 @@ fn symbol(page: Page) -> &'static str {
         Page::Wallpaper => "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9h.01",
         Page::Bar => "M3 5h18v14H3zM8 16h8",
         Page::Gestures => "M9 12V5a1.5 1.5 0 013 0v6M12 10a1.5 1.5 0 013 0v1M15 11a1.5 1.5 0 013 0v4a6 6 0 01-6 6c-3 0-4-1-6-4l-2-3a1.5 1.5 0 012.500-1.500L9 15v-3",
+        Page::Regions => "M4 5h16v14H4zM12 5v7h8",
         Page::Windows => "M4 5h16v14H4zM12 5v14",
         Page::Animations => "M4 12h9M4 7h5M4 17h5M12 6l6 6-6 6",
         Page::Screen => "M4 4h16v12H4zM9 20h6M12 16v4",
@@ -638,6 +640,14 @@ impl Canvas {
                 self.write(texts, (&value, LABEL, dim), end, Align::Right);
                 self.symbol("M9 6l6 6-6 6", 18.0, (at.right() - 6.0, y), dim);
             }
+            Control::Area { area, .. } => {
+                let held = scene.view.held_area(index);
+                let area = held.unwrap_or(*area);
+                let right = (place.right() - PAD.0, y);
+                let label = area.label();
+                self.write(texts, (&label, LABEL, colors.text), right, Align::Right);
+                self.area(at, area, held.is_some(), colors);
+            }
             Control::Remove => {
                 let middle = (at.right() - 14.0, at.y + at.h / 2.0);
                 self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, dim);
@@ -688,6 +698,34 @@ impl Canvas {
             h: at.h - 8.0,
         };
         self.block(handle, w / 2.0, colors.active);
+    }
+
+    /// A region on a small picture of the screen, with something to hold in its corners.
+    fn area(&mut self, screen: Rect, area: Area, held: bool, colors: &Colors) {
+        let row = mix(behind(colors), colors.piece, 0.75);
+        self.block(screen, 6.0, mix(row, colors.text, 0.12));
+        let place = Rect {
+            x: screen.x + screen.w * area.x / 100.0,
+            y: screen.y + screen.h * area.y / 100.0,
+            w: screen.w * area.width / 100.0,
+            h: screen.h * area.height / 100.0,
+        };
+        self.block(place, 3.0, colors.active);
+        let inside = Rect {
+            x: place.x + 2.0,
+            y: place.y + 2.0,
+            w: (place.w - 4.0).max(0.0),
+            h: (place.h - 4.0).max(0.0),
+        };
+        let share = if held { 0.6 } else { ON };
+        self.block(inside, 2.0, mix(colors.piece, colors.active, share));
+        for x in [place.x, place.right()] {
+            for y in [place.y, place.y + place.h] {
+                let mut round = PathBuilder::new();
+                round.push_circle(x as f32, y as f32, 6.0);
+                self.fill(round.finish(), ink(colors.active, 1.0));
+            }
+        }
     }
 
     fn choice(
