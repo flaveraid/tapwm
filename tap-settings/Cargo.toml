@@ -1,6 +1,6 @@
 [package]
 name = "tap-settings"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.87"
 description = "The settings of tapwm, tap-shell and tapboard, made for touch"
