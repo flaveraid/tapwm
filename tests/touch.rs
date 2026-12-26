@@ -6677,7 +6677,7 @@ fn a_bar_that_stops_leaves_everything_in_order() {
 #[test]
 fn the_mouse_gets_previews_in_desktop_mode() {
     let mut rig = Rig::new(1);
-    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nshortcuts = []");
     let red = rig.open(RED);
     let green = rig.open(GREEN);
     let on_red = (60.0, ON_BAR);
@@ -6744,7 +6744,7 @@ fn the_mouse_gets_previews_in_desktop_mode() {
 #[test]
 fn clicks_on_the_bar_count_without_leaving_it() {
     let mut rig = Rig::new(1);
-    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nshortcuts = []");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.wait(Duration::from_millis(600));
@@ -6793,7 +6793,7 @@ fn the_clock_can_show_in_tablet_mode() {
     let mut rig = Rig::new(1);
     // Its button would be there.
     rig.app.config.on_screen_keyboard.clear();
-    let bar = Bar::start(&mut rig, "");
+    let bar = Bar::start(&mut rig, "shortcuts = []");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.until("the bar", |rig| {
@@ -6803,7 +6803,7 @@ fn the_clock_can_show_in_tablet_mode() {
     assert!(!in_corner(&mut rig));
     drop(bar);
 
-    let _bar = Bar::start(&mut rig, "tablet-clock = true");
+    let _bar = Bar::start(&mut rig, "tablet-clock = true\nshortcuts = []");
     rig.until("the clock", in_corner);
     rig.wait(Duration::from_millis(300));
     // A slide can still begin there.
@@ -6858,11 +6858,64 @@ fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
 }
 
 #[test]
+fn shortcuts_on_the_bar_go_to_the_window_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let settings = "clock = false\nkeyboard-button = false\nshortcut-labels = 'icons'\n\
+                    shortcuts = ['Paste', 'Undo', 'esc']";
+    let _bar = Bar::start(&mut rig, settings);
+    let is_there = |rig: &mut Rig| rig.color_at(20, HEIGHT - 22) != BACKGROUND;
+    let (app, terminal) = rig.open_app_and_terminal(dir.path());
+    // Each is 44 wide, with 8 between them.
+    let [paste, undo, escape] = [36.0, 88.0, 140.0].map(|x| (x, ON_BAR));
+    rig.until("the shortcuts", is_there);
+    rig.settle();
+    let send = |rig: &mut Rig, client: &Client, pill: (f64, f64)| {
+        rig.tap(pill);
+        rig.settle();
+        std::mem::take(&mut client.log.lock().unwrap().keys)
+    };
+    let paste_in_terminal = ["0 +29", "4 +42", "5 +47", "5 -47", "5 -42", "4 -29"];
+    assert_eq!(send(&mut rig, &terminal, paste), paste_in_terminal);
+    assert_eq!(send(&mut rig, &terminal, undo), Vec::<String>::new());
+    // It shows that a finger is on it.
+    let on_pill = |rig: &mut Rig| rig.color_at(20, HEIGHT - 22);
+    let at_rest = on_pill(&mut rig);
+    rig.down(0, paste.0, paste.1);
+    rig.until("another color", |rig| on_pill(rig) != at_rest);
+    rig.up(0);
+    rig.until("the same color again", |rig| on_pill(rig) == at_rest);
+    rig.settle();
+    terminal.log.lock().unwrap().keys.clear();
+    let escaped = ["0 +1", "0 -1"];
+    assert_eq!(send(&mut rig, &terminal, escape), escaped);
+
+    // A slide can begin there, and sends nothing.
+    rig.down(0, paste.0, paste.1);
+    rig.slide(paste, (paste.0 + 60.0, paste.1));
+    rig.slide((paste.0 + 60.0, paste.1), (paste.0 - 20.0, paste.1));
+    rig.up(0);
+    rig.until("the app", |rig| app.focused() && !rig.app.is_moving());
+    rig.wait(Duration::from_millis(1500));
+    assert_eq!(
+        send(&mut rig, &terminal, (300.0, 100.0)),
+        Vec::<String>::new()
+    );
+    let own = ["0 +29", "4 +47", "4 -47", "4 -29"];
+    assert_eq!(send(&mut rig, &app, paste), own);
+
+    // Home has nothing to send them to.
+    rig.command(Command::FocusRight);
+    rig.command(Command::FocusRight);
+    rig.until("only the bar", |rig| !is_there(rig));
+}
+
+#[test]
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
     // With a clock, the bar could change at any time.
-    let settings = "mode = 'desktop'\nclock = false";
+    let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
     let _bar = Bar::with_tray(&mut rig, settings, Some(&bus));
     let app = pretend::App::start(&bus);
     let red = rig.open(RED);

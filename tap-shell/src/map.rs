@@ -3,7 +3,7 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
-use crate::protocol::tapwm_bar_v1::ShowKeys;
+use crate::{pills::Pill, protocol::tapwm_bar_v1::ShowKeys};
 
 /// A place on the bar's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -74,6 +74,10 @@ impl Strip {
 /// Space between the pieces, and between two windows on a page.
 const GAP: f64 = 8.0;
 const PAIR_GAP: f64 = 2.0;
+/// Space between the shortcuts and the map, so that these are not taken for windows.
+const APART: f64 = 24.0;
+/// The most of the width that shortcuts can take from the map.
+const MOST_PILLS: f64 = 0.7;
 /// Space at the sides of the screen.
 pub const SIDE: f64 = 14.0;
 /// How much wider the piece of the active window is than others, in pieces.
@@ -115,6 +119,9 @@ pub struct Look {
     pub clock: f64,
     /// Whether there is a button for the on-screen keyboard, to the left of the clock.
     pub keys: bool,
+    /// Width of the shortcuts on the left, and how much of them there is to see.
+    pub pills: f64,
+    pub pills_shown: f64,
     /// How many pieces there are, from `units`. With few, the bar is short. 0 is for no limit.
     pub units: f64,
     /// The width of a piece that all names fit on, in desktop mode.
@@ -163,29 +170,66 @@ fn mix(a: f64, b: f64, part: f64) -> f64 {
     a + (b - a) * part
 }
 
+/// The width of a map with pieces that are this wide.
+fn map_of(look: &Look, piece: f64) -> f64 {
+    if look.units > 0.0 {
+        look.units * (piece + GAP)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The width of a piece in desktop mode, if there is space for it.
+fn desktop_piece(look: &Look) -> f64 {
+    look.need.clamp(WIDEST_DESKTOP.0, WIDEST_DESKTOP.1)
+}
+
+/// The width between the sides of the screen, and how much of that the right corner takes.
+fn widths(look: &Look) -> (f64, f64) {
+    let most = (look.width - 2.0 * SIDE).max(1.0);
+    let beside = corner(look).iter().map(|(_, width)| width + GAP).sum();
+    (most, beside)
+}
+
+/// How wide the shortcuts can be. The map leaves them all that it does not need for small pieces,
+/// and at least half of the space. The second one is for when they cannot get shorter.
+pub fn room_for_pills(look: &Look) -> (f64, f64) {
+    let (most, beside) = widths(look);
+    let free = (most - beside).max(0.0);
+    let least = if look.desktop {
+        desktop_piece(look)
+    } else {
+        NARROWEST
+    };
+    let room = free - map_of(look, least).min(free / 2.0) - APART;
+    let most = free * MOST_PILLS - APART;
+    (room.max(0.0), most.max(room).max(0.0))
+}
+
+/// The width of these shortcuts together.
+pub fn pills_width(pills: &[Pill]) -> f64 {
+    let all: f64 = pills.iter().map(|pill| pill.width + GAP).sum();
+    (all - GAP).max(0.0)
+}
+
 /// Where the whole map goes.
 pub fn frame(look: &Look) -> Rect {
-    let most = (look.width - 2.0 * SIDE).max(1.0);
-    let up_to = |piece: f64| {
-        if look.units > 0.0 {
-            look.units * (piece + GAP)
-        } else {
-            f64::INFINITY
-        }
+    let up_to = |piece: f64| map_of(look, piece);
+    let (most, beside) = widths(look);
+    let left = if look.pills > 0.0 {
+        (look.pills + APART) * look.pills_shown
+    } else {
+        0.0
     };
-    let beside: f64 = corner(look).iter().map(|(_, width)| width + GAP).sum();
+    let free = (most - beside - left).max(1.0);
     let (rest, grown) = if look.desktop {
-        let piece = look.need.clamp(WIDEST_DESKTOP.0, WIDEST_DESKTOP.1);
-        let width = (most - beside).clamp(1.0, 1100.0).min(up_to(piece));
+        let width = free.min(1100.0).min(up_to(desktop_piece(look)));
         let same = (width, 34.0, 5.0);
         (same, same)
     } else {
         (
             (
-                (0.84 * look.width)
-                    .min(460.0)
-                    .min((most - beside).max(1.0))
-                    .min(up_to(WIDEST)),
+                (0.84 * look.width).min(460.0).min(free).min(up_to(WIDEST)),
                 24.0,
                 10.0,
             ),
@@ -199,26 +243,28 @@ pub fn frame(look: &Look) -> Rect {
     let below = part(rest.2, grown.2, open.2);
     let reach = ((most - w) / 2.0).max(0.0);
     let x = (look.width - w) / 2.0 + look.shift.clamp(-reach, reach);
-    // Where it is supposed to be, unless the corner needs that place.
-    let over = (x + w - (look.width - SIDE - beside)).max(0.0);
+    // Where it is supposed to be, unless what is in the corners needs that place.
+    let there = x.min(look.width - SIDE - beside - w).max(SIDE + left);
     Rect {
-        x: x - over * corner_shown(look),
+        x: mix(x, there, corner_shown(look)),
         y: look.height - below - h,
         w,
         h,
     }
 }
 
-/// What is in the corner beside the map.
+/// What is in the corners beside the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
     /// The time and the battery.
     Clock,
     /// The button for the on-screen keyboard.
     Keys,
+    /// One of the shortcuts, which are on the left.
+    Pill(usize),
 }
 
-/// What the corner has, from the right, and how wide that is.
+/// What the right corner has, from the right, and how wide that is.
 fn corner(look: &Look) -> Vec<(Corner, f64)> {
     let keys = if look.keys { KEYS } else { 0.0 };
     let mut all = vec![(Corner::Clock, look.clock), (Corner::Keys, keys)];
@@ -226,14 +272,14 @@ fn corner(look: &Look) -> Vec<(Corner, f64)> {
     all
 }
 
-/// How much of the corner there is to see. It makes way for previews, and for a bar that grows.
+/// How much of the corners there is to see. They make way for previews, and for a bar that grows.
 pub fn corner_shown(look: &Look) -> f64 {
     let grown = if look.desktop { 0.0 } else { look.grown };
     ((1.0 - look.open) * (1.0 - grown)).clamp(0.0, 1.0)
 }
 
-/// Where the things in the corner are, on the right and as high as the bar.
-pub fn corners(look: &Look) -> Vec<(Corner, Rect)> {
+/// Where the things in the corners are, which are as high as the bar.
+pub fn corners(look: &Look, pills: &[Pill]) -> Vec<(Corner, Rect)> {
     if corner_shown(look) <= 0.0 {
         return Vec::new();
     }
@@ -249,12 +295,26 @@ pub fn corners(look: &Look) -> Vec<(Corner, Rect)> {
         right = x - GAP;
         (what, Rect { x, y, w, h })
     };
-    corner(look).into_iter().map(place).collect()
+    let mut all: Vec<_> = corner(look).into_iter().map(place).collect();
+    if look.pills_shown > 0.0 {
+        let mut x = SIDE;
+        all.extend(pills.iter().enumerate().map(|(index, pill)| {
+            let place = Rect {
+                x,
+                y,
+                w: pill.width,
+                h,
+            };
+            x = place.right() + GAP;
+            (Corner::Pill(index), place)
+        }));
+    }
+    all
 }
 
 /// Where the clock is.
 pub fn clock(look: &Look) -> Option<Rect> {
-    let mut all = corners(look).into_iter();
+    let mut all = corners(look, &[]).into_iter();
     all.find_map(|(what, place)| (what == Corner::Clock).then_some(place))
 }
 
@@ -461,6 +521,7 @@ pub fn piece_at(pieces: &[Piece], (x, y): (f64, f64)) -> Option<usize> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::pills::Face;
 
     /// Windows on these pages.
     pub fn strip(pages: &[usize]) -> Strip {
@@ -538,7 +599,7 @@ pub mod tests {
                     ..look()
                 };
                 let map = frame(&look);
-                let corners = corners(&look);
+                let corners = corners(&look, &[]);
                 assert_eq!(corners.len(), usize::from(clock > 0.0) + usize::from(keys));
                 assert_eq!(corners[0].1.right(), width - SIDE);
                 let mut end = width;
@@ -550,6 +611,48 @@ pub mod tests {
                 assert!(map.x >= SIDE && map.right() < end);
             }
         }
+        // Shortcuts are on the other side, and the map gives way to them.
+        for (desktop, width, units) in [
+            (false, 1368.0, 2.9),
+            (false, 912.0, 5.9),
+            (false, 912.0, 20.9),
+            (true, 1368.0, 9.9),
+            (true, 1368.0, 1.9),
+        ] {
+            let mut look = Look {
+                width,
+                desktop,
+                keys: true,
+                units,
+                need: 150.0,
+                ..look()
+            };
+            let free = frame(&look);
+            let pill = |width| Pill {
+                shortcut: String::new(),
+                face: Face::Text(String::new()),
+                width,
+                works: true,
+            };
+            let (room, _) = room_for_pills(&look);
+            assert!(room > 0.3 * width);
+            let pills = [pill(room / 2.0), pill(room / 2.0 - GAP)];
+            look.pills = pills_width(&pills);
+            look.pills_shown = 1.0;
+            let map = frame(&look);
+            let mut end = 0.0;
+            let corners = corners(&look, &pills);
+            for (_, place) in &corners[1..] {
+                assert!(place.x > end);
+                end = place.right();
+            }
+            assert_eq!(corners.len(), 3);
+            assert!(map.x >= end + GAP && map.right() < corners[0].1.x);
+            assert!(map.w >= (units * NARROWEST).min(0.4 * width), "{map:?}");
+            // On the way to Home, all of that is undone.
+            look.pills_shown = 0.0;
+            assert_eq!(frame(&look), free);
+        }
         // Fingers need the whole width for a slide.
         let look = Look {
             clock: 130.0,
@@ -557,7 +660,7 @@ pub mod tests {
             grown: 1.0,
             ..look()
         };
-        assert_eq!(corners(&look), []);
+        assert_eq!(corners(&look, &[]), []);
         let without = Look {
             clock: 0.0,
             keys: false,

@@ -19,6 +19,7 @@ pub mod motion;
 pub mod notices;
 mod page;
 pub mod panel;
+pub mod pills;
 mod popup;
 pub mod profiles;
 mod protocol;

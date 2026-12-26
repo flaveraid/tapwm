@@ -92,6 +92,33 @@ The button with a keyboard, to the left of the time, shows or hides the [on-scre
 the time, it is at the end of the bar. It does not change [when the keyboard comes up by itself](#auto-keyboard).
 `keyboard-button = false` removes it. It also goes away while you slide on the bar without a keyboard attached.
 
+## Shortcuts
+
+At the left of the bar are Ctrl+C, Ctrl+V and Ctrl+Z. A tap on one sends these keys to the app in use, as
+if they came from a keyboard. In a terminal, copy and paste send Ctrl+Shift+C and Ctrl+Shift+V instead,
+as Ctrl+C would end what runs there. A shortcut that the app in use does not have is faint, such as undo in a
+terminal.
+
+[The settings app](settings-app.md#shortcuts) has a page to choose others, change their keys and their order. They
+can be any keys, also single ones such as F5, Esc or a letter. In the file it looks like this:
+
+```toml
+shortcuts = ["Copy", "Paste", "Select all", "Esc", "Ctrl+Shift+T"]
+```
+
+Copy, Paste and Select all are names of shortcuts that tapwm knows. Their keys are in
+[its settings](settings.md), and gestures can send them [as well](controls.md#on-the-touchscreen). If there
+is little room, the bar shows names or icons instead of the keys. If there is not enough for those either,
+the last ones are left out. They go away on Home.
+
+This is new. It was tested with simulated fingers and a few terminals and test windows, but not on a
+tablet yet. Some limits:
+
+- A terminal is recognized by its `.desktop` file. One inside another app, such as in a code editor, gets the
+  usual keys. You can give that app keys of its own.
+- A shortcut presses the keys on the keyboard layout in use. If a key does not exist there, nothing happens.
+- Keys that [tapwm itself uses](controls.md#on-a-keyboard), such as Super+Q, do what they do on a keyboard.
+
 ## Home
 
 After the last window comes Home, with your apps. The large part on the left has what you have pinned, and

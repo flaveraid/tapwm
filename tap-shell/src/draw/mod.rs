@@ -16,6 +16,7 @@ use crate::{
     clock::{Battery, Now},
     config::{Color, Colors, Config, Icons},
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
+    pills::{Face, Pill},
     sheet::{Action, Row, Sheet, LINE, PADDING},
     tray::{Icon, Item, Mark},
 };
@@ -142,6 +143,9 @@ pub struct Scene<'a> {
     pub pointed: Option<usize>,
     pub hover: Option<Hover>,
     pub now: Option<&'a Now>,
+    pub pills: &'a [Pill],
+    /// The one with a finger on it.
+    pub pressed: Option<usize>,
 }
 
 /// A name as a picture.
@@ -169,7 +173,8 @@ pub struct Labels {
     icon_theme: String,
     app_names: HashMap<String, String>,
     names: HashMap<LabelKey, Option<Label>>,
-    /// The parts of the clock on the bar, so that a new minute does not need any fonts.
+    /// The parts of the clock on the bar, and the shortcuts, so that a new minute or another app
+    /// does not need any fonts.
     marks: HashMap<LabelKey, Option<Label>>,
     /// The width of the widest digit.
     digits: HashMap<Style, f64>,
@@ -410,6 +415,12 @@ impl Labels {
             BETWEEN + BATTERY.0 + 2.0 + BETWEEN + percent
         });
         (time + battery + 2.0 * CLOCK_ENDS).ceil()
+    }
+
+    /// The width of a pill with this text.
+    pub fn pill_width(&mut self, text: &str, scale: u32) -> f64 {
+        let text = self.mark(text, NORMAL, scale);
+        (text.map_or(0.0, |text| text.width) + 2.0 * ENDS).ceil()
     }
 
     /// What the widest time needs.
@@ -844,13 +855,17 @@ impl Canvas {
                 None => self.empty(labels, piece, look, lit),
             }
         }
-        for (corner, place) in map::corners(look) {
+        for (corner, place) in map::corners(look, scene.pills) {
             let shown = map::corner_shown(look);
-            self.corner_piece(labels, place, shown);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
-                (Corner::Clock, None) => {}
+                (Corner::Clock, None) => self.corner_piece(place, labels.colors.piece, shown),
                 (Corner::Keys, _) => self.keys_button(labels, place, shown),
+                (Corner::Pill(index), _) => {
+                    let is_pressed = scene.pressed == Some(index);
+                    let shown = shown * look.pills_shown;
+                    self.pill(labels, &scene.pills[index], (place, is_pressed), shown);
+                }
             }
         }
         if look.open > 0.0 {
@@ -1057,13 +1072,43 @@ impl Canvas {
     }
 
     /// What is behind each of the things in the corner.
-    fn corner_piece(&mut self, labels: &Labels, place: Rect, shown: f64) {
+    fn corner_piece(&mut self, place: Rect, color: Color, shown: f64) {
         let mut path = PathBuilder::new();
         add_rounded(&mut path, place, [CORNERS.0; 4]);
-        self.fill(path.finish(), ink(labels.colors.piece, shown));
+        self.fill(path.finish(), ink(color, shown));
+    }
+
+    /// A shortcut, which is faint if the app in use does not have it.
+    fn pill(
+        &mut self,
+        labels: &mut Labels,
+        pill: &Pill,
+        (place, is_pressed): (Rect, bool),
+        shown: f64,
+    ) {
+        let colors = labels.colors;
+        let is_pressed = is_pressed && pill.works;
+        let color = if is_pressed {
+            mix(colors.piece, colors.text, 0.3)
+        } else {
+            colors.piece
+        };
+        self.corner_piece(place, color, shown);
+        let shown = if pill.works { shown } else { shown * FAINT };
+        let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+        let picture = match &pill.face {
+            Face::Text(text) => labels
+                .mark(text, NORMAL, self.scale)
+                .map(|label| label.picture),
+            Face::Symbol(path) => labels.symbol(path, KEYS, colors.text, self.scale),
+        };
+        if let Some(picture) = picture {
+            self.put(&picture, middle, None, shown);
+        }
     }
 
     fn keys_button(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
+        self.corner_piece(place, labels.colors.piece, shown);
         let color = labels.colors.text;
         if let Some(symbol) = labels.symbol(radios::KEYBOARD, KEYS, color, self.scale) {
             let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
@@ -1072,6 +1117,7 @@ impl Canvas {
     }
 
     fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
+        self.corner_piece(place, labels.colors.piece, shown);
         let middle = place.y + place.h / 2.0;
         // The time ends at the same place whatever it is, and the battery stays beside it.
         let room = labels.time_width(now, self.scale);

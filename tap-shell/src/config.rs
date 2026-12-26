@@ -50,6 +50,16 @@ pub enum Hours {
     TwentyFour,
 }
 
+/// What the pills of shortcuts say, from the longest to the shortest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShortcutLabels {
+    #[default]
+    Keys,
+    Names,
+    Icons,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub start_anywhere: bool,
@@ -60,6 +70,10 @@ pub struct Config {
     pub clock: bool,
     pub tablet_clock: bool,
     pub keyboard_button: bool,
+    /// Names of shortcuts in the settings of tapwm, or keys.
+    pub shortcuts: Vec<String>,
+    pub shortcut_labels: ShortcutLabels,
+    pub desktop_shortcuts: bool,
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
@@ -79,6 +93,9 @@ struct File {
     clock: Option<bool>,
     tablet_clock: Option<bool>,
     keyboard_button: Option<bool>,
+    shortcuts: Option<Vec<String>>,
+    shortcut_labels: Option<ShortcutLabels>,
+    desktop_shortcuts: Option<bool>,
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
@@ -116,6 +133,9 @@ impl Default for Config {
             clock: true,
             tablet_clock: false,
             keyboard_button: true,
+            shortcuts: Vec::new(),
+            shortcut_labels: ShortcutLabels::Keys,
+            desktop_shortcuts: true,
             hours: Hours::Auto,
             tray: true,
             notifications: true,
@@ -161,10 +181,15 @@ impl Config {
         self.clock = file.clock.unwrap_or(self.clock);
         self.tablet_clock = file.tablet_clock.unwrap_or(self.tablet_clock);
         self.keyboard_button = file.keyboard_button.unwrap_or(self.keyboard_button);
+        self.shortcut_labels = file.shortcut_labels.unwrap_or(self.shortcut_labels);
+        self.desktop_shortcuts = file.desktop_shortcuts.unwrap_or(self.desktop_shortcuts);
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);
         self.search = file.search.unwrap_or(self.search);
+        if let Some(shortcuts) = file.shortcuts {
+            self.shortcuts = shortcuts;
+        }
         if let Some(terminal) = file.terminal {
             self.terminal = terminal;
         }
