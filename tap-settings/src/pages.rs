@@ -219,7 +219,7 @@ const ON_BAR: (Page, &str) = (Page::Bar, "With fingers");
 const LOOK: (Page, &str) = (Page::Bar, "Look");
 const PARTS: (Page, &str) = (Page::Bar, "Parts");
 const EDGES: (Page, &str) = (Page::Gestures, "Edges");
-const SIDES: (Page, &str) = (Page::Windows, "Side by side");
+const SIDES: (Page, &str) = (Page::Windows, "Split screen");
 const OVERVIEW: (Page, &str) = (Page::Windows, "When all windows show");
 const ALL_MOVES: (Page, &str) = (Page::Animations, "");
 const WINDOW_MOVES: (Page, &str) = (Page::Animations, "Windows");
@@ -285,6 +285,12 @@ pub static SETTINGS: &[Setting] = &[
         (Tapwm, "edge-size"),
         ("Width of the edges", "How close to the edge a swipe has to start."),
         slider(5.0, 60.0, 5.0, Pixels),
+    ),
+    setting(
+        SIDES,
+        (Tapwm, "vertical-split-in-portrait"),
+        ("Vertical split in portrait mode", "Two windows are one above the other. Off: side by side."),
+        Switch,
     ),
     setting(
         SIDES,

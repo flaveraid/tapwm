@@ -98,7 +98,7 @@ pub enum Command {
     CloseWindow,
     Terminal,
     Launcher,
-    /// Put two windows side by side, or back on their own.
+    /// Let two windows share the screen, or put them back on their own.
     Split,
     /// Let a window float over the others, or put it on the strip.
     Float,
@@ -315,6 +315,8 @@ pub struct Config {
     pub scale: Option<i32>,
     /// Width of the line between two windows. May be 0.
     pub separator_width: i32,
+    /// Two windows that share a portrait screen are one above the other.
+    pub vertical_split_in_portrait: bool,
     /// Height of the line on top of the active one of two windows, in logical pixels.
     pub active_line_width: i32,
     /// Draw a dot below every finger, for demos and recordings.
@@ -350,6 +352,7 @@ struct File {
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
+    vertical_split_in_portrait: Option<bool>,
     active_line_width: Option<i32>,
     show_touches: Option<bool>,
     edge_size: Option<f64>,
@@ -422,6 +425,7 @@ impl Default for Config {
             keyboard_detached: String::new(),
             scale: None,
             separator_width: 0,
+            vertical_split_in_portrait: false,
             active_line_width: 0,
             show_touches: false,
             touchpad: Touchpad::default(),
@@ -479,6 +483,9 @@ impl Config {
         }
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
+        }
+        if let Some(vertical) = file.vertical_split_in_portrait {
+            self.vertical_split_in_portrait = vertical;
         }
         if let Some(show) = file.show_touches {
             self.show_touches = show;

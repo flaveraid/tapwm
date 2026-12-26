@@ -682,6 +682,18 @@ impl App {
         })
     }
 
+    /// How far a point is along the way that the separator can be dragged, and how far from the
+    /// middle of its line.
+    fn on_separator(&self, pos: Point<f64, Logical>) -> (f64, f64) {
+        let area = self.usable.to_f64();
+        let pos = pos - area.loc;
+        if self.strip.is_stacked() {
+            (pos.y, pos.x - area.size.w / 2.0)
+        } else {
+            (pos.x, pos.y - area.size.h / 2.0)
+        }
+    }
+
     /// Start dragging the separator if it is at this point.
     fn grab_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         if self.separator_drag.is_some()
@@ -696,14 +708,13 @@ impl App {
         let Some(centre) = self.strip.separator() else {
             return false;
         };
-        let offset = pos.x - f64::from(self.usable.loc.x) - centre;
+        let (along, across) = self.on_separator(pos);
+        let offset = along - centre;
         let (line, handle) = match holder {
             Holder::Finger(_) => (FINGER_REACH, HANDLE_REACH),
             Holder::Mouse => (MOUSE_REACH, HANDLE_MOUSE_REACH),
         };
-        let area = self.usable.to_f64();
-        let from_middle = pos.y - area.loc.y - area.size.h / 2.0;
-        let on_handle = offset.abs() <= handle.0 && from_middle.abs() <= handle.1;
+        let on_handle = offset.abs() <= handle.0 && across.abs() <= handle.1;
         let on_line = offset.abs() <= f64::from(self.config.separator_width) / 2.0 + line;
         if !on_handle && !on_line {
             return false;
@@ -718,8 +729,8 @@ impl App {
     fn drag_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         match self.separator_drag {
             Some((by, offset)) if by == holder => {
-                self.strip
-                    .move_separator(pos.x - f64::from(self.usable.loc.x) - offset);
+                let (along, _) = self.on_separator(pos);
+                self.strip.move_separator(along - offset);
                 self.needs_redraw = true;
                 true
             }

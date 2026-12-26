@@ -374,7 +374,7 @@ impl App {
             output: None,
             needs_redraw: true,
             frame_pending: false,
-            strip: Strip::new(1, separator_width),
+            strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),
             pips: Pips::default(),
             overview: Overview::new(),
@@ -425,7 +425,7 @@ impl App {
             pointer,
             touch,
             cursor: Cursor::new(),
-            separator: Separator::new(&colors),
+            separator: Separator::default(),
             active_line: Id::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
@@ -498,7 +498,13 @@ impl App {
     /// Fit all windows to the usable part of the screen. Those on the strip get
     /// their new size from `update_focus`.
     pub fn resize_windows(&mut self) {
-        self.strip.resize(self.usable.size.w);
+        let screen = self.output_size();
+        // The usable part gets wide while an on-screen keyboard shows, but that turns nothing.
+        let stacked = self.config.vertical_split_in_portrait && screen.h > screen.w;
+        if stacked != self.strip.is_stacked() {
+            self.separator_drag = None;
+        }
+        self.strip.resize(self.usable.size.into(), stacked);
         if self.here == self.in_use {
             for window in self.unmapped.iter().filter(|w| is_configured(w)) {
                 self.configure_new(window);
@@ -537,7 +543,6 @@ impl App {
         }
         self.colors = colors;
         self.on_each(|app| {
-            app.separator.set_colors(&colors);
             app.needs_redraw = true;
         });
     }
@@ -562,7 +567,7 @@ impl App {
         self.on_each(|app| {
             app.strip.set_gap(app.config.separator_width);
             app.set_timings();
-            app.needs_redraw = true;
+            app.resize_windows();
         });
         self.use_monitor_settings(&before);
         self.update_wallpaper();
@@ -610,8 +615,8 @@ impl App {
     /// The part of the screen that belongs to a window.
     pub fn slot(&self, placed: &Placed<Window>) -> Rectangle<f64, Logical> {
         Rectangle::new(
-            self.usable.loc.to_f64() + Point::from((placed.x, 0.0)),
-            Size::from((placed.width, self.usable.size.h)).to_f64(),
+            self.usable.loc.to_f64() + Point::from((placed.x, placed.y)),
+            Size::from((placed.width, placed.height)).to_f64(),
         )
     }
 
@@ -812,13 +817,11 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// How wide a window on this screen is.
-    pub fn window_width(&self, window: &Window) -> Option<f64> {
-        if let Some(place) = self.float_place(window) {
-            return Some(place.size.w);
-        }
-        let placed = self.strip.placed().find(|placed| placed.item == window);
-        placed.map(|placed| placed.width.into())
+    /// Whether another window that shares the screen with this one is below it.
+    pub fn is_above_another(&self, window: &Window) -> bool {
+        let parked = self.parked.iter().map(|monitor| &monitor.strip);
+        let mut strips = std::iter::once(&self.strip).chain(parked);
+        strips.any(|strip| strip.is_above_another(window))
     }
 
     fn arrange_overview(&mut self, now: Duration) {
@@ -833,7 +836,6 @@ impl App {
 
     /// The windows of this screen for the overview, by screenful, with their places in it.
     pub fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
-        let height = f64::from(self.usable.size.h);
         self.strip
             .pages()
             .iter()
@@ -841,8 +843,8 @@ impl App {
             .map(|(index, page)| {
                 let floats = self.floats_on_page(index).map(|(w, at)| (w.clone(), at));
                 let windows = page.iter().map(|p| {
-                    let size = Size::from((f64::from(p.width), height));
-                    (p.item.clone(), Rectangle::new((p.x, 0.0).into(), size))
+                    let size = Size::from((p.width, p.height)).to_f64();
+                    (p.item.clone(), Rectangle::new((p.x, p.y).into(), size))
                 });
                 floats.chain(windows).collect()
             })
@@ -934,7 +936,7 @@ impl App {
             // While the separator moves, let slow apps finish one size before
             // asking for the next.
             if self.separator_drag.is_none() || has_caught_up(window) {
-                set_size(window, (placed.width, self.usable.size.h).into());
+                set_size(window, (placed.width, placed.height).into());
             }
             if let Some(toplevel) = window.toplevel() {
                 toplevel.send_pending_configure();
@@ -1069,8 +1071,6 @@ impl App {
         self.arrange_overview(now);
         self.update_labels();
         self.update_problems();
-        self.separator
-            .resize(self.config.separator_width, self.usable.size.h);
         let drawn = backend.draw(self);
         self.backend = Some(backend);
         match drawn {
