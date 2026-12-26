@@ -240,6 +240,16 @@ impl Plan {
 
     // ---- Power ----
 
+    pub(super) fn next_profile(&mut self) -> Vec<Act> {
+        let profiles = self.status.levels.profiles.as_mut();
+        let next = profiles.and_then(|profiles| {
+            profiles.active = profiles.next();
+            profiles.active
+        });
+        let change = next.map(|profile| Act::Change(Change::Profile(profile)));
+        [Act::Redraw].into_iter().chain(change).collect()
+    }
+
     pub(super) fn deeds(&self) -> Vec<Deed> {
         let can = self.status.levels.can;
         let all = [

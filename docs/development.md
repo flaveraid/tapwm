@@ -38,7 +38,7 @@
 | `src/watcher.rs` | Ends the login if tapwm dies while locked |
 | `src/session.rs` | Tells D-Bus and systemd that a desktop is running |
 | `src/x11.rs` | Starts the program that lets X11 apps run |
-| `src/idle.rs` | Tells other programs when the tablet is not in use |
+| `src/idle.rs` | Tells other programs when the tablet is not in use, and locks, turns off the screen and sleeps then |
 | `src/touches.rs` | The dots that show where fingers are |
 | `src/toplevels.rs` | The window list for panels |
 | `src/workspaces.rs` | Workspace indicators for panels |
@@ -49,7 +49,7 @@
 | `tap-shell/` | The gesture bar, a program of its own |
 | `tap-lock/` | The lock screen of tap-shell, a program of its own |
 | `tap-settings/` | The settings app, a program of its own |
-| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too. Reads the file of a font once and shares it between names, until the program rests |
+| `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too. Changes single settings in their files. Reads the file of a font once and shares it between names, until the program rests |
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
@@ -97,6 +97,8 @@ nothing has to say what has changed.
 | `system.rs`, `system/` | Brightness, volume, monitors and turning the computer off, on threads that only run along with the panel |
 | `radios/` | Wi-Fi networks, Bluetooth devices and mobile data, on another such thread |
 | `airplane.rs` | Remembers what airplane mode turned off |
+| `profiles.rs` | Reads and changes the power profile, also for the settings app |
+| `show_keys.rs` | Remembers when the on-screen keyboard came up by itself, while the panel has that turned off |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
 

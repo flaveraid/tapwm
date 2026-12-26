@@ -40,6 +40,7 @@ fn symbol(page: Page) -> &'static str {
         Page::Windows => "M4 5h16v14H4zM12 5v14",
         Page::Animations => "M4 12h9M4 7h5M4 17h5M12 6l6 6-6 6",
         Page::Screen => "M4 4h16v12H4zM9 20h6M12 16v4",
+        Page::Power => "M13 3L5 14h6l-1 7 9-11h-7z",
         Page::Touchpad => "M4 5h16v14H4zM4 14h16M12 14v5",
         Page::Keyboard => "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8",
         Page::Programs => "M4 5h16v14H4zM8 10l3 2.500L8 15M13 15h3",

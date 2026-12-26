@@ -1,4 +1,4 @@
-//! Brightness and volume, and turning the computer off.
+//! Brightness, volume and power profiles, and turning the computer off.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
@@ -21,6 +21,7 @@ use rustix::event::{eventfd, EventfdFlags};
 use tapdraw::Library;
 use zbus::{block_on, connection::Builder, Connection};
 
+use crate::profiles::{Profile, Profiles, Service};
 use monitors::Monitors;
 
 mod monitors;
@@ -58,6 +59,8 @@ pub struct Sources {
     pub pinned: Option<PathBuf>,
     /// Keeps what airplane mode turned off.
     pub airplane: Option<PathBuf>,
+    /// Keeps when the on-screen keyboard came up by itself, while it does not.
+    pub show_keys: Option<PathBuf>,
 }
 
 /// Something that programs may keep between sessions.
@@ -84,6 +87,7 @@ impl Default for Sources {
             pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
             recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
             airplane: state_dir().map(|dir| dir.join("tap-shell/airplane-mode")),
+            show_keys: state_dir().map(|dir| dir.join("tap-shell/show-keys")),
         }
     }
 }
@@ -113,6 +117,7 @@ pub struct Levels {
     pub input: Option<f64>,
     pub microphones: Vec<Output>,
     pub microphone: Option<u32>,
+    pub profiles: Option<Profiles>,
     pub can: Can,
 }
 
@@ -134,6 +139,7 @@ pub enum Change {
     Input(f64),
     /// Play or record sound here.
     Sound(u32),
+    Profile(Profile),
     Sleep,
     Reboot,
     PowerOff,
@@ -258,12 +264,16 @@ impl AsFd for System {
 fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
     let bus = Bus::connect(sources.system_bus.as_deref());
     let can = bus.as_ref().map(Bus::can).unwrap_or_default();
+    let profiles = bus.as_ref().and_then(|bus| block_on(Service::find(&bus.0)));
     let backlight = Backlight::find(&sources.backlights);
     let mixer = Mixer(&sources.mixer);
     let mut last = None;
     loop {
         let levels = Levels {
             brightness: backlight.as_ref().and_then(Backlight::level),
+            profiles: profiles
+                .as_ref()
+                .and_then(|service| block_on(service.read()).ok()),
             can,
             ..mixer.levels()
         };
@@ -298,6 +308,14 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
                         mixer.choose(id);
                         // It has a volume of its own.
                         looks = true;
+                    }
+                    Change::Profile(profile) => {
+                        let result = profiles
+                            .as_ref()
+                            .map(|service| block_on(service.set(profile)));
+                        if let Some(Err(err)) = result {
+                            eprintln!("tap-shell: could not change the power profile: {err}");
+                        }
                     }
                     Change::Sleep => logind("Suspend"),
                     Change::Reboot => logind("Reboot"),

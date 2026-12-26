@@ -23,7 +23,11 @@ use rustix::{
     },
     io::Errno,
 };
-use tap_shell::{config::Config, keys::Keys};
+use tap_shell::{
+    config::Config,
+    keys::Keys,
+    profiles::{self, Profile, Profiles},
+};
 use tapdraw::Library;
 use wayland_client::{
     backend::WaylandError,
@@ -92,6 +96,8 @@ enum News {
     Picture,
     Colors(Result<(), String>),
     Folders(Vec<pictures::Folder>),
+    Profiles(Option<Profiles>),
+    Problem(String),
 }
 
 struct State {
@@ -235,6 +241,11 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     let for_folders = teller.clone();
     thread::spawn(move || for_folders.tell(News::Folders(pictures::folders())));
 
+    let for_profiles = teller.clone();
+    thread::spawn(move || {
+        profiles::watch(None, |profiles| for_profiles.tell(News::Profiles(profiles)));
+    });
+
     let mut state = State {
         qh: qh.clone(),
         compositor,
@@ -253,6 +264,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         files,
         about: About {
             has_matugen: theme::is_installed("matugen"),
+            profiles: Some(Profiles::unknown()),
             ..About::default()
         },
         colors: Config::default(),
@@ -377,6 +389,14 @@ impl State {
                     self.about.folders = folders;
                     self.needs_update = true;
                 }
+                News::Profiles(profiles) => {
+                    self.about.profiles = profiles;
+                    self.needs_update = true;
+                }
+                News::Problem(problem) => {
+                    self.view.problem = Some(problem);
+                    self.needs_update = true;
+                }
                 News::Colors(result) => {
                     self.is_coloring = false;
                     if let Err(problem) = result {
@@ -408,6 +428,22 @@ impl State {
         thread::spawn(move || {
             let result = theme::make(&picture, light, &base);
             teller.tell(News::Colors(result));
+        });
+    }
+
+    fn use_profile(&mut self, profile: Profile) {
+        let before = self.about.profiles.clone();
+        if let Some(profiles) = &mut self.about.profiles {
+            profiles.active = Some(profile);
+        }
+        let teller = self.teller.clone();
+        thread::spawn(move || {
+            if let Err(err) = profiles::set(None, profile) {
+                teller.tell(News::Profiles(before));
+                teller.tell(News::Problem(format!(
+                    "The power profile did not change: {err}"
+                )));
+            }
         });
     }
 
@@ -484,12 +520,19 @@ impl State {
                 thread::spawn(move || theme::tell_apps(light));
                 Ok(())
             }
+            Act::Profile(profile) => {
+                self.use_profile(profile);
+                Ok(())
+            }
             Act::Reset(page) => {
                 for setting in view::settings_of(page) {
                     self.try_to(setting.go_back(&self.files))?;
                 }
                 if page == Page::Gestures {
                     self.files.reset_gestures()?;
+                }
+                if page == Page::Power && self.about.profiles.is_some() {
+                    self.use_profile(Profile::Balanced);
                 }
                 Ok(())
             }

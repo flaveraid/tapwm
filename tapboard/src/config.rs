@@ -1,15 +1,11 @@
 //! The settings file.
 
 use std::{
-    error::Error,
-    fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use serde::Deserialize;
-use toml_edit::{DocumentMut, Item};
 
 use crate::layout::{Action, Layout, Layouts};
 
@@ -314,39 +310,6 @@ impl Colors {
     }
 }
 
-/// Remember in the settings file whether the keyboard is split. The rest of the file stays as it
-/// is, and one with mistakes is left alone.
-pub fn save_split(path: &Path, split: bool) -> Result<(), Box<dyn Error>> {
-    let text = match fs::read_to_string(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
-        text => text?,
-    };
-    let mut doc: DocumentMut = text.parse()?;
-    let mut value = toml_edit::Value::from(split);
-    if let Some(old) = doc.get("split").and_then(Item::as_value) {
-        // With the comment behind it.
-        *value.decor_mut() = old.decor().clone();
-    }
-    doc["split"] = Item::Value(value);
-
-    // It can be a link to somewhere else. The file is replaced as a whole, so that nobody reads
-    // half of it.
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let dir = path.parent().ok_or("the settings file has no folder")?;
-    fs::create_dir_all(dir)?;
-    let new = dir.join(format!(".tapboard-{}", std::process::id()));
-    let written = fs::write(&new, doc.to_string()).and_then(|()| {
-        if let Ok(about) = fs::metadata(&path) {
-            fs::set_permissions(&new, about.permissions())?;
-        }
-        fs::rename(&new, &path)
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    Ok(written?)
-}
-
 /// The color file that belongs to a settings file.
 fn color_path(settings: &Path) -> PathBuf {
     settings.with_file_name("colors.toml")
@@ -495,29 +458,6 @@ mod tests {
         assert_eq!((config.side_margin, problems.len()), (30, 1));
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
-    }
-
-    #[test]
-    fn splitting_is_remembered_and_the_file_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tapboard/config.toml");
-        save_split(&path, true).unwrap();
-        assert!(Config::load(Some(&path)).0.split);
-
-        fs::write(
-            &path,
-            "# Mine\nsplit = true # thumbs\n[colors]\nkey = '#010203'",
-        )
-        .unwrap();
-        save_split(&path, false).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        let wanted = "# Mine\nsplit = false # thumbs\n[colors]\nkey = '#010203'";
-        assert_eq!(text.trim_end(), wanted);
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-
-        fs::write(&path, "split =").unwrap();
-        assert!(save_split(&path, true).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "split =");
     }
 
     #[test]

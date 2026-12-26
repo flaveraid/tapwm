@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tapdraw::settings::replace;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::gestures::{Doing, Slot};
@@ -133,32 +134,13 @@ impl File {
             if text == before {
                 return Ok(());
             }
-            save(&self.path, &text).map_err(|err| format!("{}: {err}", self.path.display()))
+            replace(&self.path, &text).map_err(|err| format!("{}: {err}", self.path.display()))
         });
         if result.is_err() {
             self.load();
         }
         result
     }
-}
-
-/// Replace a file as a whole, so that nobody ever reads half of it.
-pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
-    // Some people keep their settings elsewhere, with a link to them here.
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
-    fs::create_dir_all(dir)?;
-    let new = dir.join(format!(".tap-settings-{}", std::process::id()));
-    let written = fs::write(&new, text).and_then(|()| {
-        if let Ok(about) = fs::metadata(&path) {
-            fs::set_permissions(&new, about.permissions())?;
-        }
-        fs::rename(&new, &path)
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
 }
 
 fn find<'a>(doc: &'a DocumentMut, key: &str) -> Option<&'a Item> {

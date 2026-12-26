@@ -3,6 +3,8 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
+use crate::protocol::tapwm_bar_v1::ShowKeys;
+
 /// A place on the bar's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -53,6 +55,8 @@ pub struct Strip {
     pub below: f64,
     pub keyboard: bool,
     pub rotation_locked: bool,
+    /// When the on-screen keyboard comes up by itself. `None` if there is none.
+    pub show_keys: Option<ShowKeys>,
     /// In pages.
     pub position: f64,
 }

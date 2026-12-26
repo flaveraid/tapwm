@@ -65,7 +65,7 @@ use crate::{
     popup::Anchor,
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
-        tapwm_bar_v1::{self, TapwmBarV1},
+        tapwm_bar_v1::{self, ShowKeys, TapwmBarV1},
     },
     radios::{Around, Radios},
     system::{Levels, Sources, System},
@@ -979,6 +979,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 below,
                 keyboard,
                 rotation_locked,
+                show_keys,
             } => {
                 let before = view.strip.windows.clone();
                 view.strip_changed(Strip {
@@ -990,6 +991,10 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     below: below.into(),
                     keyboard: keyboard != 0,
                     rotation_locked: rotation_locked != 0,
+                    show_keys: show_keys
+                        .into_result()
+                        .ok()
+                        .filter(|when| *when != ShowKeys::Unavailable),
                     ..Strip::default()
                 });
                 state.windows_changed(&before);

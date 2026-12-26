@@ -6146,6 +6146,50 @@ fn the_power_button_does_what_the_settings_say() {
     rig.until("the lock program", |_| locked.exists());
 }
 
+// ---- While nobody uses the tablet ----
+
+#[test]
+fn the_tablet_locks_and_turns_off_by_itself() {
+    let bus = pretend::Bus::new();
+    let (calls, _logind) = Logind::start(&bus);
+    let has = |what: &str| calls.lock().unwrap().iter().any(|call| call == what);
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
+    rig.until("the button", |_| has("block handle-power-key"));
+    rig.settle();
+    rig.app.config.lock_command = format!("touch {}", locked.display());
+    let after = |millis| Some(Duration::from_millis(millis));
+    rig.app.config.when_unused.lock = after(600);
+    rig.app.config.when_unused.screen_off = after(1200);
+    rig.app.config.when_unused.sleep = after(1800);
+    rig.app.notify_activity();
+
+    // Using it puts that off.
+    for _ in 0..4 {
+        rig.wait(Duration::from_millis(300));
+        rig.app.notify_activity();
+    }
+    assert!(!locked.exists() && !rig.app.screen.is_off());
+    rig.until("the lock program", |_| locked.exists());
+    assert!(!rig.app.screen.is_off());
+    rig.until("a dark screen", |rig| rig.app.screen.is_off());
+    assert!(!has("suspend false"));
+    rig.until("sleep", |_| has("suspend false"));
+
+    // That was it, until someone uses it again.
+    std::fs::remove_file(&locked).unwrap();
+    rig.app.switch_screen(true);
+    rig.wait(Duration::from_millis(800));
+    assert!(!locked.exists() && !rig.app.screen.is_off());
+    rig.app.config.when_unused.lock = None;
+    rig.app.notify_activity();
+    rig.until("a dark screen", |rig| rig.app.screen.is_off());
+    assert!(!locked.exists());
+}
+
 // ---- The bar of tap-shell ----
 
 /// The real bar, on a thread instead of in a program of its own.
@@ -6183,6 +6227,7 @@ impl Bar {
             ddcutil: "/nowhere".into(),
             settings: "/nowhere".into(),
             airplane: None,
+            show_keys: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
@@ -6751,6 +6796,8 @@ fn the_control_panel_comes_down_with_a_finger() {
     std::fs::write(light.join("max_brightness"), "100").unwrap();
     std::fs::write(light.join("brightness"), "25").unwrap();
     let mut rig = Rig::new(1);
+    // Everything has to fit on this small screen.
+    rig.app.config.on_screen_keyboard.clear();
     let sources = tap_shell::Sources {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
@@ -6832,6 +6879,59 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.tap((20.0, 200.0));
     rig.until("nothing", |rig| rig.pixels() == bare);
     assert!(!*radio.wifi.lock().unwrap());
+}
+
+#[test]
+fn the_panel_turns_off_that_the_keyboard_shows_by_itself() {
+    use tapwm::config::ShowKeys;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tapwm.toml");
+    std::fs::write(&path, "on-screen-keyboard-auto = \"auto\" # mine\n").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let sources = tap_shell::Sources {
+        show_keys: Some(dir.path().join("show-keys")),
+        ..Bar::sources(None)
+    };
+    let settings = "tray = false\nsearch = false\nnotifications = false";
+    let _bar = Bar::with_sources(&mut rig, settings, sources);
+    let bare = rig.pixels();
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 200.0));
+    rig.up(0);
+    rig.until("the panel", |rig| rig.pixels() != bare);
+    rig.wait(Duration::from_millis(500));
+    // Beside the rotation lock. It comes back as it was, not as it is by default.
+    for (name, when) in [("never", ShowKeys::Never), ("auto", ShowKeys::Auto)] {
+        rig.tap((400.0, 124.0));
+        rig.until(name, |rig| rig.app.config.on_screen_keyboard_auto == when);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            format!("on-screen-keyboard-auto = \"{name}\" # mine\n")
+        );
+    }
+}
+
+#[test]
+fn a_tap_on_the_panel_goes_to_the_next_power_profile() {
+    let bus = pretend::Bus::new();
+    let (profile, _service) = pretend::profiles::start(&bus, pretend::profiles::NEW);
+    let mut rig = Rig::new(1);
+    rig.app.config.on_screen_keyboard.clear();
+    let settings = "tray = false\nsearch = false\nnotifications = false";
+    let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
+    let bare = rig.pixels();
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 200.0));
+    rig.up(0);
+    rig.until("the panel", |rig| rig.pixels() != bare);
+    rig.wait(Duration::from_millis(500));
+    // Beside the rotation lock. There are two profiles, so the first comes after the last.
+    for next in ["power-saver", "balanced"] {
+        rig.tap((400.0, 124.0));
+        rig.until(next, |_| *profile.lock().unwrap() == next);
+    }
 }
 
 #[test]
@@ -7032,8 +7132,8 @@ fn notifications_come_out_of_the_bar() {
         rig.wait(Duration::from_millis(900));
     };
     open(&mut rig);
-    // Below the time, two switches and the heading.
-    let first_line = (300.0, 94.0 + 70.0 + 34.0 + 33.0);
+    // Below the time, two rows of switches and the heading.
+    let first_line = (300.0, 94.0 + 2.0 * 70.0 + 34.0 + 33.0);
     rig.tap(first_line);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     assert_eq!(app.hear().0, "NotificationClosed");

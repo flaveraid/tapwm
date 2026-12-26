@@ -10,6 +10,7 @@ use crate::{
     notices::Entry,
     panel::{Act, Deed, Line, Page, Panel, Plan, Status},
     radios::{bluetooth, wifi, Radios},
+    show_keys,
     system::{Change, System},
     tray::{self, Item},
     view::{Part, View},
@@ -148,6 +149,7 @@ impl State {
                 levels: panel.plan.status.levels.clone(),
                 around: panel.plan.status.around.clone(),
                 rotation_locked: view.strip.rotation_locked,
+                show_keys: view.strip.show_keys,
                 keyboard: view.strip.keyboard,
                 running,
                 notes,
@@ -269,6 +271,13 @@ impl State {
                 Act::Rotation => {
                     if let Some(view) = self.view(id) {
                         view.toggle_rotation_lock();
+                    }
+                }
+                Act::ShowKeys => {
+                    let path = self.sources.show_keys.as_deref();
+                    let view = self.views.iter().find(|view| view.id == id);
+                    if let Some((view, now)) = view.and_then(|it| Some((it, it.strip.show_keys?))) {
+                        view.set_show_keys(show_keys::flip(now, path));
                     }
                 }
                 Act::Quiet => self.board.is_quiet ^= true,

@@ -530,6 +530,20 @@ impl App {
         self.reload_config();
     }
 
+    /// Change something in the settings file, and use it.
+    pub fn change_setting(&mut self, name: &str, value: &str) {
+        let Some(path) = self.config_file.as_ref().map(ConfigFile::path) else {
+            warn!("there is no settings file to change {name} in");
+            return;
+        };
+        if let Err(err) = tapdraw::settings::set(path, name, value) {
+            // tapwm shows on the screen what is wrong with the file.
+            warn!(%err, "could not change {name}");
+            return;
+        }
+        self.reload_config();
+    }
+
     fn reload_config(&mut self) {
         let settings = changed(&mut self.config_file);
         let colors = changed(&mut self.color_file);
@@ -571,6 +585,9 @@ impl App {
         self.recognizer.set_gestures(config.gestures.clone());
         self.touchpad.set_gestures(config.gestures.clone());
         let before = std::mem::replace(&mut self.config, config);
+        if self.config.when_unused != before.when_unused {
+            self.plan_steps_anew();
+        }
         if self.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
             self.show_keys_as_newly_set(before.on_screen_keyboard_auto);
         }

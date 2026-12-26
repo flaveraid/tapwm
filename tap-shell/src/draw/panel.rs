@@ -4,13 +4,15 @@ use tapdraw::tiny_skia::PathBuilder;
 
 use super::{
     add_rounded, ink, mix,
-    radios::{speaker_symbol, BARS, MONITOR, MONITORS, POWER, TABLET},
+    radios::{speaker_symbol, BARS, KEYBOARD, MONITOR, MONITORS, POWER, TABLET},
     Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
 };
 use crate::{
     config::Color,
     map::Rect,
     panel::{Line, Pick, Places, Plan, Thing},
+    profiles::Profile,
+    protocol::tapwm_bar_v1::ShowKeys,
     radios::Link,
     tray::Status,
 };
@@ -32,6 +34,9 @@ const GEAR: &str =
 const PLANE: &str =
     "M12 2.5c1 0 1.5 1 1.5 2.5v4.5l7.5 4.5v2l-7.5-2.3V18l2.5 2v1.5L12 20.5 8 21.5V20\
      l2.5-2v-4.3L3 16v-2l7.5-4.5V5c0-1.5.5-2.5 1.5-2.5z";
+const LEAF: &str = "M5 19c0-9 5-14 15-14 0 10-5 14-12 14-1 0-2 0-3-1M4 21c2-5 5-8 10-10";
+const GAUGE: &str = "M5 18a9 9 0 1114 0M12 14l4-5";
+const BOLT: &str = "M13 3L5 14h6l-1 7 9-11h-7z";
 const BELL: &str = "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4M4 4l16 16";
 
 pub(super) const SMALL: Style = (13, 500);
@@ -190,6 +195,24 @@ impl Canvas {
                 Thing::Rotation => {
                     let on = plan.status.rotation_locked;
                     self.switch(labels, (*place, WHOLE), ("Rotation lock", TURN), on, is_lit);
+                }
+                Thing::ShowKeys => {
+                    let on = plan.status.show_keys != Some(ShowKeys::Never);
+                    let what = ("Auto keyboard", KEYBOARD);
+                    self.switch(labels, (*place, WHOLE), what, on, is_lit);
+                }
+                Thing::Profile => {
+                    let profiles = plan.status.levels.profiles.as_ref();
+                    let active = profiles.and_then(|profiles| profiles.active);
+                    let symbol = match active {
+                        Some(Profile::PowerSaver) => LEAF,
+                        Some(Profile::Performance) => BOLT,
+                        _ => GAUGE,
+                    };
+                    let name = active.map_or("Power profile", Profile::title);
+                    // As usual, or not.
+                    let on = active.is_some_and(|active| active != Profile::Balanced);
+                    self.switch(labels, (*place, WHOLE), (name, symbol), on, is_lit);
                 }
                 Thing::App(index) => {
                     let item = &plan.status.running[*index];

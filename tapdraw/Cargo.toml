@@ -3,13 +3,14 @@ name = "tapdraw"
 version = "0.5.0"
 edition = "2021"
 rust-version = "1.87"
-description = "Icons and names of apps, for tapwm and its shell"
+description = "What tapwm and its programs share: icons, names and changing settings files"
 repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
 publish = false
 
 [dependencies]
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+toml_edit = "0.25"
 tracing = "0.1"
 
 [dev-dependencies]

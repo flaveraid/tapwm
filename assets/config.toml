@@ -23,6 +23,13 @@ lock-on-sleep = true
 # "sleep" and "power-off" need systemd-logind or elogind.
 power-button = "sleep"
 
+# What happens after nobody has used the tablet for this many minutes. 0 is for never. A video on
+# the screen prevents it, if its app asks for that. The screen turns off without locking, so set
+# lock-after as well if it should. Sleep needs systemd-logind or elogind.
+lock-after = 0
+screen-off-after = 0
+sleep-after = 0
+
 # Turn the screen along with the tablet, while no keyboard is attached. This needs
 # iio-sensor-proxy.
 auto-rotate = true

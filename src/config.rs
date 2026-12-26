@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
@@ -17,6 +17,9 @@ use crate::{
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
+
+/// A day, in minutes.
+const LONGEST_WAIT: u64 = 24 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -354,6 +357,14 @@ impl Touchpad {
     }
 }
 
+/// What happens after nobody has used the tablet for a while. `None` is for never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WhenUnused {
+    pub lock: Option<Duration>,
+    pub screen_off: Option<Duration>,
+    pub sleep: Option<Duration>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub terminal: String,
@@ -363,6 +374,7 @@ pub struct Config {
     /// Lock before the tablet sleeps and when its cover closes.
     pub lock_on_sleep: bool,
     pub power_button: PowerButton,
+    pub when_unused: WhenUnused,
     /// Turn the screen along with the tablet.
     pub auto_rotate: bool,
     /// Programs to start along with tapwm.
@@ -409,6 +421,9 @@ struct File {
     lock_command: Option<String>,
     lock_on_sleep: Option<bool>,
     power_button: Option<PowerButton>,
+    lock_after: Option<u64>,
+    screen_off_after: Option<u64>,
+    sleep_after: Option<u64>,
     auto_rotate: Option<bool>,
     startup: Option<Vec<String>>,
     on_screen_keyboard: Option<String>,
@@ -487,6 +502,7 @@ impl Default for Config {
             lock_command: String::new(),
             lock_on_sleep: false,
             power_button: PowerButton::Nothing,
+            when_unused: WhenUnused::default(),
             auto_rotate: false,
             startup: Vec::new(),
             wallpaper: String::new(),
@@ -600,6 +616,27 @@ impl Config {
                     problems.push(format!("{name} must be from 0 to 100, not {width}"));
                 }
                 Some(width) => *setting = width,
+                None => {}
+            }
+        }
+        let times = [
+            ("lock-after", &mut self.when_unused.lock, file.lock_after),
+            (
+                "screen-off-after",
+                &mut self.when_unused.screen_off,
+                file.screen_off_after,
+            ),
+            ("sleep-after", &mut self.when_unused.sleep, file.sleep_after),
+        ];
+        for (name, setting, minutes) in times {
+            match minutes {
+                Some(minutes) if minutes > LONGEST_WAIT => {
+                    problems.push(format!(
+                        "{name} must be from 0 to {LONGEST_WAIT}, not {minutes}"
+                    ));
+                }
+                Some(0) => *setting = None,
+                Some(minutes) => *setting = Some(Duration::from_secs(60 * minutes)),
                 None => {}
             }
         }
@@ -866,6 +903,19 @@ mod tests {
             Some(Command::Quit)
         );
         assert_eq!(find(region, 1, Trigger::Tap, (950.0, 60.0)), None);
+    }
+
+    #[test]
+    fn waiting_times_are_in_minutes() {
+        let text = "lock-after = 5\nscreen-off-after = 0\nsleep-after = 2000";
+        let (config, problems) = Config::parse(text);
+        let lock = Some(Duration::from_secs(300));
+        let wanted = WhenUnused {
+            lock,
+            ..WhenUnused::default()
+        };
+        assert_eq!(config.when_unused, wanted);
+        assert_eq!(problems, ["sleep-after must be from 0 to 1440, not 2000"]);
     }
 
     #[test]
