@@ -58,6 +58,7 @@ pub struct Config {
     pub icons: Icons,
     pub icon_theme: String,
     pub clock: bool,
+    pub tablet_clock: bool,
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
@@ -75,6 +76,7 @@ struct File {
     icons: Option<Icons>,
     icon_theme: Option<String>,
     clock: Option<bool>,
+    tablet_clock: Option<bool>,
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
@@ -110,6 +112,7 @@ impl Default for Config {
             icons: Icons::Themed,
             icon_theme: String::new(),
             clock: true,
+            tablet_clock: false,
             hours: Hours::Auto,
             tray: true,
             notifications: true,
@@ -138,12 +141,22 @@ fn parse<T: for<'a> Deserialize<'a> + Default>(text: &str, problems: &mut Vec<St
 }
 
 impl Config {
+    /// Whether the bar has the time and the battery, in desktop mode or in tablet mode.
+    pub fn has_clock(&self, is_desktop: bool) -> bool {
+        if is_desktop {
+            self.clock
+        } else {
+            self.tablet_clock
+        }
+    }
+
     fn apply(&mut self, file: File, problems: &mut Vec<String>) {
         self.start_anywhere = file.start_anywhere.unwrap_or(self.start_anywhere);
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
         self.mode = file.mode.unwrap_or(self.mode);
         self.icons = file.icons.unwrap_or(self.icons);
         self.clock = file.clock.unwrap_or(self.clock);
+        self.tablet_clock = file.tablet_clock.unwrap_or(self.tablet_clock);
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);

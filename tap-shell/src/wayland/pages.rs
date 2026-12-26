@@ -89,6 +89,8 @@ impl State {
         let changed = library.apps_changed();
         if self.apps.as_ref().is_none_or(|(then, _)| *then != changed) {
             self.apps = Some((changed, Rc::new(library.apps())));
+            // An update can come with another icon.
+            self.labels.forget_listed();
         }
         let apps = self.apps.as_ref().map(|(_, apps)| apps.clone());
         let finder = Finder::new(apps.unwrap_or_default(), self.recent.ids.clone(), is_over);
@@ -119,8 +121,11 @@ impl State {
         }
         if !gone.is_empty() {
             self.is_untidy = true;
-            // Most icons were only for the list.
             self.labels.keep(self.views.iter().map(|view| &view.strip));
+            // Those stay for the next time, but only in the size of now.
+            let last = &gone[gone.len() - 1];
+            let size = last.finder.sizes().icon;
+            self.labels.keep_listed(&last.finder.apps, size, last.scale);
         }
         self.stop_listening_if_idle();
     }
@@ -214,12 +219,15 @@ impl State {
             let Some(view) = self.views.iter().find(|view| view.id == page.view) else {
                 continue;
             };
+            let part = page.part();
             let finder = &mut page.finder;
             let is_dense = view.is_desktop(&self.config);
             let time = self.clock.as_ref().filter(|_| !finder.is_over);
             let time = time.map(|clock| clock.now.clone());
             let mut is_new = finder.set_windows(windows.clone());
             is_new |= finder.set_room((view.screen().0, view.strip.height));
+            let is_typed_in = self.typing.focus == Some((page.view, part));
+            is_new |= finder.set_focus(is_typed_in, view.strip.keyboard);
             is_new |= finder.is_dense != is_dense || finder.now != time;
             (finder.is_dense, finder.now) = (is_dense, time);
             page.card.needs_draw |= is_new || page.scale != view.scale;

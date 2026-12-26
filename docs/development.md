@@ -78,7 +78,7 @@ bar leaves for them. If the bar crashes, tapwm puts all windows back.
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
 | `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
-| `page.rs` | Shows that list, on the empty screen or over the windows |
+| `page.rs` | Shows that list, on Home or over the windows |
 | `keys.rs` | What the keys of a keyboard mean |
 | `launch.rs` | Starts apps, and remembers which |
 | `bus.rs` | What the tray and notifications have in common for D-Bus |

@@ -6203,6 +6203,43 @@ fn clicks_on_the_bar_count_without_leaving_it() {
 }
 
 #[test]
+fn the_clock_can_show_in_tablet_mode() {
+    // From here on is the corner at the right, and the bar does not get there by itself.
+    const CORNER: i32 = 560;
+    let in_corner = |rig: &mut Rig| {
+        let row = rig.row_at(HEIGHT - 22);
+        row[CORNER as usize..].iter().any(|c| *c != BACKGROUND)
+    };
+    let mut rig = Rig::new(1);
+    let bar = Bar::start(&mut rig, "");
+    let _red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    rig.until("the bar", |rig| {
+        rig.color_at(300, HEIGHT - 22) != BACKGROUND && !rig.app.is_moving()
+    });
+    rig.wait(Duration::from_millis(500));
+    assert!(!in_corner(&mut rig));
+    drop(bar);
+
+    let _bar = Bar::start(&mut rig, "tablet-clock = true");
+    rig.until("the clock", in_corner);
+    rig.wait(Duration::from_millis(300));
+    // A slide can still begin there.
+    let on_clock = (f64::from(CORNER), ON_BAR);
+    rig.down(0, on_clock.0, on_clock.1);
+    rig.slide(on_clock, (on_clock.0 - 200.0, on_clock.1));
+    rig.up(0);
+    rig.until("the window before", |rig| {
+        rig.color_at(300, 100) == RED && !rig.app.is_moving()
+    });
+    rig.wait(Duration::from_millis(1500));
+    assert_eq!(rig.color_at(300, 100), RED);
+    // A tap opens the panel.
+    rig.tap(on_clock);
+    rig.until("the panel", |rig| rig.color_at(300, 100) != RED);
+}
+
+#[test]
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
@@ -6655,6 +6692,38 @@ fn the_empty_screen_has_apps_to_start() {
     rig.up(0);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     assert!(!dir.path().join("Alpha").exists());
+}
+
+#[test]
+fn a_click_on_the_search_field_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let settings = format!("{ONLY_SEARCH}\nmode = 'desktop'\nclock = false");
+    let _bar = Bar::with_sources(&mut rig, &settings, sources);
+    let field = |rig: &mut Rig| {
+        let rows = rig.pixels();
+        let from = (HEIGHT - 44 - 12 - 14 - 52) * WIDTH;
+        rows[from as usize..(from + 52 * WIDTH) as usize].to_vec()
+    };
+    rig.until("the keyboard", |rig| {
+        rig.app.keyboard.current_focus().is_some()
+    });
+    rig.wait(Duration::from_millis(300));
+    rig.mouse_to(300.0, 20.0);
+    rig.wait(Duration::from_millis(100));
+    let before = field(&mut rig);
+    rig.mouse_to(FIELD.0, FIELD.1);
+    rig.mouse_button(ButtonState::Pressed);
+    rig.mouse_button(ButtonState::Released);
+    rig.mouse_to(300.0, 20.0);
+    rig.wait(Duration::from_millis(200));
+    // It looks different, without the mouse on it.
+    assert!(field(&mut rig) != before);
+    rig.press(34);
+    rig.press(28);
+    rig.until_started(dir.path(), "Gamma");
+    rig.until("the field as it was", |rig| field(rig) == before);
 }
 
 #[test]

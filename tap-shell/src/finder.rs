@@ -164,6 +164,12 @@ pub struct Finder {
     speed: f64,
     finger: Option<Finger>,
     pub pointed: Option<Thing>,
+    /// Keys go here.
+    pub has_focus: bool,
+    /// There is a real keyboard.
+    pub has_keyboard: bool,
+    /// The field was touched, or something was typed.
+    is_used: bool,
 }
 
 /// Lower case, and without the accents that people leave out when they search.
@@ -228,7 +234,34 @@ impl Finder {
         self.recent = recent;
         self.text.clear();
         self.draft.clear();
+        self.is_used = false;
         self.find();
+    }
+
+    /// Say where keys go. Returns whether that changes anything.
+    pub fn set_focus(&mut self, has_focus: bool, has_keyboard: bool) -> bool {
+        let is_new = (self.has_focus, self.has_keyboard) != (has_focus, has_keyboard);
+        (self.has_focus, self.has_keyboard) = (has_focus, has_keyboard);
+        self.is_used &= has_focus;
+        is_new
+    }
+
+    /// Whether the field shows where the next letter goes. Without a keyboard, that is only
+    /// after a touch, which brings one.
+    pub fn has_caret(&self) -> bool {
+        self.is_active() || (self.has_focus && self.has_keyboard) || !self.text.is_empty()
+    }
+
+    /// Whether the field stands out.
+    pub fn is_active(&self) -> bool {
+        self.has_focus && (self.is_used || self.is_over)
+    }
+
+    /// Whether the field is under the mouse or a finger.
+    pub fn is_field_lit(&self) -> bool {
+        let field = Some(Thing::Field);
+        let touched = self.finger.as_ref().map(|finger| finger.grab);
+        self.pointed == field || touched == Some(Grab::Tap(field))
     }
 
     /// Returns whether that changes anything.
@@ -482,7 +515,10 @@ impl Finder {
             Grab::Scroll(_) => self.speed = -speed.1,
             Grab::Strip => acts.push(Act::Fling(speed.0)),
             Grab::Tap(Some(Thing::Found(found))) => acts.push(self.open(found)),
-            Grab::Tap(Some(Thing::Field)) => acts.push(Act::Type),
+            Grab::Tap(Some(Thing::Field)) => {
+                self.is_used = true;
+                acts.push(Act::Type);
+            }
             Grab::Tap(Some(Thing::Clear)) => {
                 self.text.clear();
                 self.find();
@@ -544,6 +580,7 @@ impl Finder {
     // ---- Keys ----
 
     pub fn key(&mut self, key: Key) -> Vec<Act> {
+        self.is_used |= matches!(key, Key::Text(_));
         match key {
             Key::Text(text) => self.text.push_str(&text),
             Key::Back => {
@@ -708,6 +745,7 @@ mod tests {
         assert_eq!(finder.up(0, 50.0), [Act::Redraw, Act::Start(1)]);
         let field = (places.field.x + 50.0, places.field.y + 9.0);
         finder.down(0, field, 0.0);
+        assert!(finder.is_field_lit());
         assert_eq!(finder.up(0, 50.0), [Act::Redraw, Act::Type]);
 
         // Up and down for the list, which goes on for a moment.
@@ -734,6 +772,31 @@ mod tests {
         );
         let acts = finder.up(0, 20.0);
         assert!(matches!(acts[..], [_, Act::Fling(speed)] if speed > 1000.0));
+    }
+
+    #[test]
+    fn the_field_shows_that_it_was_clicked() {
+        let mut finder = finder(&["One", "Two"]);
+        let place = finder.places().field;
+        let click = |finder: &mut Finder| {
+            finder.down(0, (place.x + 50.0, place.y + 9.0), 0.0);
+            finder.up(0, 50.0);
+        };
+        assert!(!finder.has_caret());
+        // Keys go there from the start, but only a real keyboard has any.
+        finder.set_focus(true, false);
+        assert!(!finder.has_caret() && !finder.is_active());
+        finder.set_focus(true, true);
+        assert!(finder.has_caret() && !finder.is_active());
+        click(&mut finder);
+        assert!(finder.has_caret() && finder.is_active());
+        finder.set_focus(false, true);
+        assert!(!finder.has_caret() && !finder.is_active());
+        finder.set_focus(true, false);
+        click(&mut finder);
+        assert!(finder.has_caret() && finder.is_active());
+        finder.start_over(Vec::new());
+        assert!(!finder.is_active());
     }
 
     #[test]
