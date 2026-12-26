@@ -7028,22 +7028,27 @@ fn lists_scroll_with_the_finger() {
     let has_apps = |rig: &mut Rig| rig.color_at(300, 200) != BACKGROUND;
     // Part of the list, without its rounded corners.
     let part = |rig: &mut Rig, x: std::ops::Range<usize>, y: std::ops::Range<i32>| {
-        let rows = y.flat_map(|y| rig.row_at(y)[x.clone()].to_vec());
-        rows.collect::<Vec<_>>()
+        let pixels = rig.pixels();
+        let rows = pixels.chunks_exact(WIDTH as usize);
+        let rows = rows.skip(y.start as usize).take(y.len());
+        rows.flat_map(|row| row[x.clone()].to_vec())
+            .collect::<Vec<_>>()
     };
     let check = |rig: &mut Rig, x: std::ops::Range<usize>, (top, end): (i32, i32)| {
         let from = (200.0, f64::from(end) - 10.0);
         rig.down(0, from.0, from.1);
         // The first part only tells what the finger wants.
         rig.slide(from, (from.0, from.1 - 20.0));
-        rig.wait(Duration::from_millis(200));
+        rig.wait(Duration::from_millis(500));
         // Far enough for some that have not been painted yet.
         for step in 1..12 {
             let before = part(rig, x.clone(), top + 9..end);
             let y = from.1 - 20.0 - f64::from(step) * 9.0;
             rig.motion(0, from.0, y);
-            rig.wait(Duration::from_millis(60));
-            assert!(part(rig, x.clone(), top..end - 9) == before, "step {step}");
+            // A debug build takes a while to paint more of the list.
+            rig.until(&format!("step {step}"), |rig| {
+                part(rig, x.clone(), top..end - 9) == before
+            });
         }
         // Held still first, so that it does not go on by itself.
         rig.time += Duration::from_millis(500);
