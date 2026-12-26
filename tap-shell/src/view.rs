@@ -13,6 +13,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     buffers::Buffers,
+    card::damage,
     card::Cover,
     clock::Now,
     config::{Config, Mode},
@@ -1093,7 +1094,7 @@ impl View {
             }
             self.touch.moved_down(by);
             self.height = height;
-            self.canvas = Canvas::new(width, height, self.scale);
+            self.canvas = Some(Canvas::new(width, height, self.scale));
         }
         let Some(size) = self.canvas.as_ref().map(Canvas::size) else {
             return Ok(());
@@ -1127,8 +1128,9 @@ impl View {
         let Some(canvas) = &mut self.canvas else {
             return Ok(());
         };
-        let changed = canvas.draw(labels, &scene);
-        let buffer = self.buffers.write(index, canvas, changed)?;
+        canvas.describe(|canvas| canvas.bar(labels, &scene));
+        let changed = canvas.paint();
+        let buffer = self.buffers.write(index, canvas, &changed)?;
 
         self.send_previews(
             &pieces,
@@ -1139,9 +1141,7 @@ impl View {
         self.layer.set_size(0, height as u32);
         self.surface.set_buffer_scale(self.scale as i32);
         self.surface.attach(Some(&buffer), 0, 0);
-        let (start, end) = (changed.start as i32, changed.end as i32);
-        self.surface
-            .damage_buffer(0, start, size.0 as i32, end - start);
+        damage(&self.surface, size.0, &changed);
         self.surface.frame(qh, (self.id, Part::Bar));
         self.surface.commit();
         self.frame_pending = true;

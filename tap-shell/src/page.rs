@@ -15,71 +15,15 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     bands::{Bands, List, Row},
     card::Card,
-    clock::Now,
     draw::{Canvas, Labels, PATIENCE},
-    finder::{self, Act, Finder, Found, Key},
-    home::{Home, Places, Thing, What},
-    map::Rect,
+    finder::{Act, Finder, Found, Key},
+    home::{Home, What},
     view::Part,
     wayland::{Globals, State},
 };
 
 /// Space below it.
 pub const BELOW: f64 = 12.0;
-
-/// What a picture without its lists was painted from.
-#[derive(PartialEq)]
-enum Frame {
-    Home {
-        scale: u32,
-        size: (f64, f64),
-        lists: [Rect; 2],
-        by_category: bool,
-        now: Option<Now>,
-        lit: [bool; 4],
-    },
-    Search {
-        scale: u32,
-        /// Without what is found.
-        places: finder::Places,
-        now: Option<Now>,
-        text: [String; 2],
-        /// About the field.
-        looks: [bool; 5],
-    },
-}
-
-impl Frame {
-    fn of_home(home: &Home, places: &Places, scale: u32) -> Self {
-        let things = [Thing::AllApps, Thing::Categories, Thing::Search, Thing::Pad];
-        Self::Home {
-            scale,
-            size: home.size(),
-            lists: [places.main, places.recents_list],
-            by_category: home.by_category,
-            now: home.now.clone(),
-            lit: things.map(|thing| home.is_lit(thing)),
-        }
-    }
-
-    fn of_search(finder: &Finder, places: &finder::Places, scale: u32) -> Self {
-        let mut places = places.clone();
-        places.found.clear();
-        Self::Search {
-            scale,
-            places,
-            now: finder.now.clone(),
-            text: [finder.text.clone(), finder.draft.clone()],
-            looks: [
-                finder.is_field_lit(),
-                finder.is_active(),
-                finder.has_caret(),
-                finder.can_clear(),
-                finder.pointed == Some(finder::Thing::Clear),
-            ],
-        }
-    }
-}
 
 pub struct Page {
     /// The screen that it is on.
@@ -94,7 +38,6 @@ pub struct Page {
     /// The lists are on top of that: both of Home, and what the search has found.
     lists: [Bands<What>; 2],
     found: Bands<Found>,
-    frame: Option<Frame>,
     /// Something of it can be seen.
     pub is_in_sight: bool,
     /// Nobody waits for the icons, but they are not all there yet.
@@ -131,7 +74,6 @@ impl Page {
             card,
             lists: Default::default(),
             found: Bands::default(),
-            frame: None,
             is_in_sight: true,
             is_preparing: false,
             ticked: Duration::ZERO,
@@ -159,7 +101,6 @@ impl Page {
 
     /// Paint everything anew, because the settings changed.
     pub fn restyle(&mut self) {
-        self.frame = None;
         self.lists.iter_mut().for_each(Bands::forget);
         self.found.forget();
         self.card.needs_draw = true;
@@ -322,6 +263,8 @@ impl Page {
                 None => self.finder.coast(passed),
             }
             self.card.needs_draw = true;
+            // Also after a step that is too small to see.
+            self.card.go_on();
         }
         self.ticked = now;
         self.is_preparing = !self.is_in_sight && !self.has_icons(labels);
@@ -361,9 +304,8 @@ impl Page {
     ) -> Result<(), Box<dyn Error>> {
         let finder = &self.finder;
         let places = finder.places();
-        let frame = Frame::of_search(finder, &places, self.scale);
-        let is_same = self.frame.as_ref() == Some(&frame);
-        if !is_same && !self.card.can_paint(self.scale, globals, qh)? {
+        let draw = |canvas: &mut Canvas| canvas.finder(labels, finder, &places);
+        if !self.card.describe(self.scale, globals, qh, draw)? {
             return Ok(());
         }
         let mut is_new = false;
@@ -383,15 +325,12 @@ impl Page {
             canvas.found_rows(labels, finder, (rows, top), &mut patience)
         };
         let shown = self.found.show(&list, on, globals, qh, paint)?;
-        if is_new || shown.is_new {
+        // The rest of the icons comes with the next frame.
+        if is_new || shown.is_new || shown.is_partial {
             self.card.go_on();
         }
-        self.card.needs_draw = !is_same;
-        let paint = |canvas: &mut Canvas| canvas.finder(labels, finder, &places);
-        self.card.draw(self.scale, globals, qh, paint)?;
-        self.frame = Some(frame);
-        // The rest of the icons comes with the next frame.
-        self.card.needs_draw |= shown.is_partial;
+        self.card.needs_draw = shown.is_partial;
+        self.card.show(globals, qh)?;
         Ok(())
     }
 
@@ -406,14 +345,13 @@ impl Page {
         };
         let places = home.places();
         let is_covered = home.is_covered();
-        let frame = Frame::of_home(home, &places, self.scale);
-        let is_same = !is_covered && self.frame.as_ref() == Some(&frame);
-        if !is_same && !self.card.can_paint(self.scale, globals, qh)? {
+        let mut is_partial = false;
+        let draw = |canvas: &mut Canvas| is_partial = !canvas.home(labels, home, &places);
+        if !self.card.describe(self.scale, globals, qh, draw)? {
             return Ok(());
         }
         // What is on the lists comes together with the rest.
         let mut patience = Some(PATIENCE);
-        let mut is_partial = false;
         let mut is_new = self.found.hide();
         let rows = home.rows(&places);
         let areas = [places.main, places.recents_list];
@@ -437,19 +375,12 @@ impl Page {
             is_partial |= shown.is_partial;
             is_new |= shown.is_new;
         }
-        if is_new {
+        // The rest of the icons comes with the next frame.
+        if is_new || is_partial {
             self.card.go_on();
         }
-        self.card.needs_draw = !is_same;
-        let paint = |canvas: &mut Canvas| {
-            let (rows, is_done) = canvas.home(labels, home, &places);
-            is_partial |= !is_done;
-            rows
-        };
-        self.card.draw(self.scale, globals, qh, paint)?;
-        self.frame = (!is_covered).then_some(frame);
-        // The rest of the icons comes with the next frame.
-        self.card.needs_draw |= is_partial;
+        self.card.needs_draw = is_partial;
+        self.card.show(globals, qh)?;
         Ok(())
     }
 

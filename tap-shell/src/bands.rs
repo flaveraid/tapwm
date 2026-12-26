@@ -227,22 +227,20 @@ impl<T: Copy + PartialEq> Bands<T> {
                     }
                 };
                 place = Some(at);
-                if self.canvas.is_none() {
-                    self.canvas = Canvas::new(list.area.w, (BAND + OVERLAP) as f64, scale);
-                }
-                let Some(canvas) = &mut self.canvas else {
-                    return Ok(result);
-                };
+                let height = (BAND + OVERLAP) as f64;
+                let new = || Canvas::new(list.area.w, height, scale);
+                let canvas = self.canvas.get_or_insert_with(new);
                 let band = &mut self.bands[at];
                 let free = band.buffers.free(canvas.size(), id, &globals.shm, qh)?;
                 let Some(buffer) = free else {
                     result.is_partial = true;
                     continue;
                 };
-                let all = canvas.start_over();
-                let is_whole = paint(canvas, &rows, top);
+                // It last had another band.
+                let mut is_whole = false;
+                let changed = canvas.paint_anew(|canvas| is_whole = paint(canvas, &rows, top));
                 result.is_partial |= !is_whole;
-                band.buffers.prepare(buffer, canvas, all)?;
+                band.buffers.prepare(buffer, canvas, &changed)?;
                 band.is_fresh = true;
                 band.painted = Some(Painted {
                     index,

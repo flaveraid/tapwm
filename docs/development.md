@@ -68,12 +68,16 @@ window on, so that it does not have to be painted during the swipe that leads to
 bands, each with a surface of its own. tapwm shows these in another place when a list scrolls, and
 tap-shell only paints the ones that come next.
 
+A picture is first described as a list of shapes, lines, text and icons. That list is compared with
+the one of the last picture, and only the rows where they differ are painted and sent to tapwm. So
+nothing has to say what has changed.
+
 | File in `tap-shell/src/` | What it does |
 |---|---|
 | `map.rs` | Where each piece of the bar goes |
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
-| `draw/` | Paints the bar, menus and the panel |
+| `draw/` | Says how the bar, menus, Home and the panel look, and `canvas.rs` paints what is new of that |
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |

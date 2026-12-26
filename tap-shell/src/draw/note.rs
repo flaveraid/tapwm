@@ -7,7 +7,7 @@ use tapdraw::{
     Font,
 };
 
-use super::{add_rounded, ink, mix, Canvas, Label, Labels, Rows, Style, CORNERS, HIGHLIGHT};
+use super::{add_rounded, ink, mix, Canvas, Label, Labels, Style, CORNERS, HIGHLIGHT};
 use crate::{
     bubble::{Look, LINE, TITLE},
     config::{Color, Icons},
@@ -71,7 +71,9 @@ impl Labels {
                     rest.push(&line);
                     let words: Vec<&str> = rest.iter().rev().copied().collect();
                     let whole = words.join(" ");
-                    lines.extend(self.shorten(&whole, font, room));
+                    let width = self.painter().fit(&whole, font, f64::INFINITY);
+                    let width = width.map_or(room, |text| text.width);
+                    lines.extend(self.shorten(&whole, font, (room, width)));
                     return lines;
                 }
             }
@@ -100,12 +102,7 @@ impl Labels {
 
 impl Canvas {
     /// Draw a bubble, which has the whole canvas.
-    pub fn bubble(&mut self, labels: &mut Labels, look: &Look) -> Rows {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
+    pub fn bubble(&mut self, labels: &mut Labels, look: &Look) {
         let colors = labels.colors;
         let (width, height) = (look.places.width, look.places.height);
         let out = look.out.clamp(0.0, 1.0);
@@ -137,7 +134,7 @@ impl Canvas {
         // The rest comes when there is space for it.
         let shown = (out * 2.0 - 1.0).max(0.0);
         if shown <= 0.0 {
-            return all;
+            return;
         }
         let icon = look.places.icon;
         self.note_icon(labels, look.note, icon, shown);
@@ -164,7 +161,6 @@ impl Canvas {
                 self.middle(&label, *place, shown);
             }
         }
-        all
     }
 
     /// Text in the middle of a place.

@@ -4,9 +4,7 @@ use std::time::{Duration, Instant};
 
 use tapdraw::tiny_skia::PathBuilder;
 
-use super::{
-    add_rounded, ink, mix, panel::behind, Canvas, Labels, Rows, Style, BETWEEN, HIGHLIGHT,
-};
+use super::{add_rounded, ink, mix, panel::behind, Canvas, Labels, Style, BETWEEN, HIGHLIGHT};
 use crate::{
     bands::Row,
     config::Color,
@@ -53,8 +51,7 @@ impl Canvas {
     }
 
     /// Draw it on the whole canvas, without what is on the list.
-    pub fn finder(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) -> Rows {
-        let all = self.start_over();
+    pub fn finder(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) {
         let colors = labels.colors;
         let card = finder.is_over.then(|| behind(labels));
         if let Some(color) = card {
@@ -93,7 +90,6 @@ impl Canvas {
             self.write(labels, (&now.date, (17, 500)), (left, lower), 0.8);
         }
         self.field(labels, finder, places);
-        all
     }
 
     /// The icon and the name of an app, or the title of a window. `patience` is how long to
@@ -144,21 +140,27 @@ impl Canvas {
         (at, size): ((f64, f64), f64),
         patience: &mut Option<Duration>,
     ) {
-        let is_known = labels.has_listed_icon(app_id, painted, self.scale);
-        let has_time = patience.is_some_and(|patience| !patience.is_zero());
-        let started = Instant::now();
-        if is_known || has_time {
-            if let Some(icon) = labels.listed_icon(app_id, painted, self.scale) {
-                self.put(&icon, at, Some(size), 1.0);
+        let sizes = (painted, size);
+        // Icons that are there already do not count, or a slow computer would never finish.
+        if let Some(icon) = labels.scaled_icon(app_id, sizes, self.scale, false) {
+            if let Some(icon) = icon {
+                self.put(&icon, at, None, 1.0);
             }
-            // Icons that are there already do not count, or a slow computer would never finish.
-            if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
-                // There is at least one more each time, however long it takes.
-                *patience = patience.saturating_sub(started.elapsed());
-            }
-        } else {
-            *patience = None;
+            return;
         }
+        let Some(left) = patience.filter(|patience| !patience.is_zero()) else {
+            *patience = None;
+            return;
+        };
+        let started = Instant::now();
+        if let Some(icon) = labels
+            .scaled_icon(app_id, sizes, self.scale, true)
+            .flatten()
+        {
+            self.put(&icon, at, None, 1.0);
+        }
+        // There is at least one more each time, however long it takes.
+        *patience = Some(left.saturating_sub(started.elapsed()));
     }
 
     /// Where the next letter goes.

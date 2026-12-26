@@ -5,7 +5,7 @@ use std::{error::Error, time::Duration};
 use tap_shell::{
     buffers::Buffers,
     clock::Now,
-    draw::{Canvas, Field, Labels, Rows, FIELD, LOCK_CLOCK},
+    draw::{Canvas, Field, Labels, FIELD, LOCK_CLOCK},
     motion::Spring,
 };
 use wayland_client::{
@@ -131,22 +131,20 @@ impl Part {
         (id, scale): (u32, u32),
         globals: &Globals,
         qh: &QueueHandle<State>,
-        paint: impl FnOnce(&mut Canvas) -> Rows,
+        draw: impl FnOnce(&mut Canvas),
     ) -> Result<bool, Box<dyn Error>> {
         if !self.needs_draw && self.scale == scale {
             return Ok(false);
         }
-        let Some(mut canvas) = Canvas::new(self.size.0, self.size.1, scale) else {
-            return Ok(false);
-        };
+        let mut canvas = Canvas::new(self.size.0, self.size.1, scale);
         let (width, height) = canvas.size();
         let free = self.buffers.free((width, height), id, &globals.shm, qh)?;
         let Some(index) = free else {
             // Try again when the compositor returns one.
             return Ok(false);
         };
-        let changed = paint(&mut canvas);
-        let buffer = self.buffers.write(index, &canvas, changed)?;
+        let changed = canvas.paint_anew(draw);
+        let buffer = self.buffers.write(index, &canvas, &changed)?;
         self.surface.set_buffer_scale(scale as i32);
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface
@@ -249,14 +247,15 @@ fn pixel(
     id: u32,
     globals: &Globals,
     qh: &QueueHandle<State>,
-    paint: impl FnOnce(&mut Canvas) -> Rows,
+    draw: impl FnOnce(&mut Canvas),
 ) -> Result<bool, Box<dyn Error>> {
     let index = buffers.free((1, 1), id, &globals.shm, qh)?;
-    let (Some(index), Some(mut canvas)) = (index, Canvas::new(1.0, 1.0, 1)) else {
+    let Some(index) = index else {
         return Ok(false);
     };
-    let rows = paint(&mut canvas);
-    let buffer = buffers.write(index, &canvas, rows)?;
+    let mut canvas = Canvas::new(1.0, 1.0, 1);
+    let rows = canvas.paint_anew(draw);
+    let buffer = buffers.write(index, &canvas, &rows)?;
     surface.attach(Some(&buffer), 0, 0);
     surface.damage_buffer(0, 0, 1, 1);
     surface.commit();

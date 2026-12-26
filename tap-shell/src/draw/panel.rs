@@ -5,7 +5,7 @@ use tapdraw::tiny_skia::PathBuilder;
 use super::{
     add_rounded, ink, mix,
     radios::{speaker_symbol, BARS, MONITOR, MONITORS, POWER, TABLET},
-    Canvas, Labels, Rows, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
+    Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
 };
 use crate::{
     config::Color,
@@ -51,12 +51,7 @@ const SPLIT_END: Ends = [false, true];
 
 impl Canvas {
     /// Draw the panel, which has the whole canvas.
-    pub fn panel(&mut self, labels: &mut Labels, plan: &Plan, places: &Places) -> Rows {
-        let all = Rows {
-            start: 0,
-            end: self.pixels.height(),
-        };
-        self.clear(all);
+    pub fn panel(&mut self, labels: &mut Labels, plan: &Plan, places: &Places) {
         let colors = labels.colors;
         let sizes = plan.sizes();
         let whole = Rect {
@@ -266,7 +261,6 @@ impl Canvas {
                 }
             }
         }
-        all
     }
 
     fn list(

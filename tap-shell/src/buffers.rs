@@ -30,7 +30,7 @@ struct Buffer {
     /// It has the newest picture.
     is_last: bool,
     /// What changed since it was last written.
-    stale: Option<Rows>,
+    stale: Vec<Rows>,
 }
 
 /// It starts out transparent. `id` is the screen that it is for.
@@ -100,10 +100,10 @@ impl Buffers {
             size,
             busy: 0,
             is_last: false,
-            stale: Some(Rows {
+            stale: vec![Rows {
                 start: 0,
                 end: size.1,
-            }),
+            }],
         });
         Ok(Some(self.0.len() - 1))
     }
@@ -114,7 +114,7 @@ impl Buffers {
         &mut self,
         index: usize,
         canvas: &Canvas,
-        changed: Rows,
+        changed: &[Rows],
     ) -> Result<WlBuffer, Box<dyn Error>> {
         self.prepare(index, canvas, changed)?;
         self.0[index].busy += 1;
@@ -126,23 +126,23 @@ impl Buffers {
         &mut self,
         index: usize,
         canvas: &Canvas,
-        changed: Rows,
+        changed: &[Rows],
     ) -> Result<(), Box<dyn Error>> {
         let size = self.0[index].size;
         for buffer in &mut self.0 {
             buffer.is_last = false;
-            buffer.stale = Some(if buffer.size == size {
-                buffer.stale.map_or(changed, |stale| stale.and(changed))
+            buffer.stale = if buffer.size == size {
+                Rows::joined([&buffer.stale, changed].concat())
             } else {
                 // These rows are not about this one, which can come back into use.
-                Rows {
+                vec![Rows {
                     start: 0,
                     end: buffer.size.1,
-                }
-            });
+                }]
+            };
         }
         let buffer = &mut self.0[index];
-        if let Some(rows) = buffer.stale.take() {
+        for rows in std::mem::take(&mut buffer.stale) {
             let row = buffer.size.0 as usize * 4;
             let (start, end) = (rows.start as usize * row, rows.end as usize * row);
             let pixels = &canvas.pixels()[start..end];
