@@ -12,7 +12,10 @@ use std::{
 };
 
 use smithay::{
-    input::keyboard::{xkb, KeyboardTarget, Keycode, ModifiersState},
+    input::{
+        keyboard::{xkb, KeyboardTarget, Keycode, ModifiersState},
+        SeatHandler,
+    },
     reexports::{
         rustix::fs::{memfd_create, MemfdFlags},
         wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
@@ -257,9 +260,30 @@ impl App {
 
     /// Tell the app the modifiers of the physical keyboard, if it has others.
     pub fn use_physical_modifiers(&mut self) {
-        if self.modifiers_from.take().is_none() {
+        if self.modifiers_from.take().is_some() {
+            self.send_physical_modifiers();
+        }
+    }
+
+    /// Turn off Caps Lock on the physical keyboard. It would be a surprise when the keyboard
+    /// comes back, which can be hours later.
+    pub fn turn_off_caps_lock(&mut self) {
+        let mut modifiers = self.keyboard.modifier_state();
+        if !modifiers.caps_lock {
             return;
         }
+        modifiers.caps_lock = false;
+        self.keyboard.set_modifier_state(modifiers);
+        // Smithay tells nobody.
+        let seat = self.seat.clone();
+        self.led_state_changed(&seat, self.keyboard.led_state());
+        self.forget_physical_modifiers();
+        if self.modifiers_from.is_none() {
+            self.send_physical_modifiers();
+        }
+    }
+
+    fn send_physical_modifiers(&mut self) {
         if let Some(focus) = self.keyboard.current_focus() {
             let modifiers = self.keyboard.modifier_state();
             let seat = self.seat.clone();

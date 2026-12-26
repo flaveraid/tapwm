@@ -28,6 +28,7 @@ use smithay::{
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{self, UdevBackend, UdevEvent},
     },
+    input::keyboard::LedState,
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
         drm::control::{connector, crtc, property, Device as _, ModeTypeFlags},
@@ -73,6 +74,8 @@ pub struct Tty {
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
     libinput: Libinput,
     touchpads: Vec<InputDevice>,
+    /// These may have lights, such as the one for Caps Lock.
+    keyboards: Vec<InputDevice>,
     /// False while another virtual terminal is showing.
     active: bool,
 }
@@ -219,6 +222,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         manager,
         libinput,
         touchpads: Vec::new(),
+        keyboards: Vec::new(),
         active: true,
     })));
     check_monitors(app);
@@ -566,6 +570,12 @@ impl App {
                 tty.touchpads.push(device.clone());
             }
         }
+        if device.has_capability(DeviceCapability::Keyboard) {
+            device.led_update(self.keyboard.led_state().into());
+            if let Some(Backend::Tty(tty)) = &mut self.backend {
+                tty.keyboards.push(device.clone());
+            }
+        }
         self.report(&format!("Device connected: {}", describe(&device)));
         if has_letters(&device) {
             let name = device.name();
@@ -586,6 +596,9 @@ impl App {
                 tty.touchpads.retain(|touchpad| touchpad != device);
             }
             self.touchpad_cancelled();
+        }
+        if let Some(Backend::Tty(tty)) = &mut self.backend {
+            tty.keyboards.retain(|keyboard| keyboard != device);
         }
         self.keyboard_removed(device.sysname());
         if device.switch_has_switch(Switch::TabletMode) == Ok(true) {
@@ -664,6 +677,13 @@ impl App {
 impl Tty {
     pub fn is_paused(&self) -> bool {
         !self.active
+    }
+
+    /// Turn the lights on the keyboards on or off, such as the one for Caps Lock.
+    pub fn show_locks(&mut self, lights: LedState) {
+        for keyboard in &mut self.keyboards {
+            keyboard.led_update(lights.into());
+        }
     }
 
     /// Apply changed settings to touchpads that are already connected.

@@ -43,6 +43,9 @@ external keyboard as well, press a letter on it to close the on-screen one.
 
 ## After waking up
 
+Caps Lock turns off when the keyboard is detached or folded back. It is not for the on-screen keyboard,
+which has a Shift key of its own to lock.
+
 After waking up, a keyboard cover often does not say whether it is folded back. So tapwm
 waits for what you do first: if you touch the screen, it takes the cover as folded back, and
 if you type a letter or use the touchpad of the cover, it does not. If the on-screen keyboard

@@ -2459,6 +2459,34 @@ fn caps_lock_of_the_physical_keyboard_is_not_for_tapboard() {
 }
 
 #[test]
+fn caps_lock_does_not_outlast_the_keyboard() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    let modifiers = |client: &Client| client.log.lock().unwrap().modifiers;
+    let physical = |rig: &mut Rig, code| {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            rig.app.key(Keycode::new(code), state, 0);
+        }
+    };
+    physical(&mut rig, 66);
+    rig.until("Caps Lock", |_| modifiers(&red) == 2);
+    rig.app.keyboard_removed("cover");
+    rig.until("Caps Lock to go", |_| modifiers(&red) == 0);
+    assert_eq!(rig.app.keyboard.led_state().caps, Some(false));
+
+    // It works as before when the keyboard is back.
+    rig.app.keyboard_added("cover".into());
+    physical(&mut rig, 38);
+    rig.until("a", |_| keys(&red).ends_with(&["0 -30".into()]));
+    physical(&mut rig, 66);
+    rig.until("Caps Lock", |_| modifiers(&red) == 2);
+    assert_eq!(rig.app.keyboard.led_state().caps, Some(true));
+}
+
+#[test]
 fn shift_goes_away_with_tapboard() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);

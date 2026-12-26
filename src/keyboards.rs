@@ -227,6 +227,7 @@ impl App {
             self.hide_on_screen_keyboard();
             self.spawn_unless_empty(&self.config.keyboard_attached);
         } else {
+            self.turn_off_caps_lock();
             self.show_keys_as_set();
             self.spawn_unless_empty(&self.config.keyboard_detached);
         }
