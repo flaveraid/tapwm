@@ -13,7 +13,7 @@ use zbus::{
     message::Header,
     object_server::SignalEmitter,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-    Connection,
+    Connection, DBusError,
 };
 
 use super::Bus;
@@ -36,6 +36,8 @@ type Settings = HashMap<String, HashMap<String, OwnedValue>>;
 pub struct Radio {
     pub wifi: Arc<Mutex<bool>>,
     pub bluetooth: Arc<Mutex<bool>>,
+    /// Devices answer with this instead of pairing or connecting.
+    pub trouble: Arc<Mutex<Option<BlueError>>>,
     /// What was asked for.
     pub log: Arc<Mutex<Vec<String>>>,
 }
@@ -324,6 +326,15 @@ impl Agents {
     }
 }
 
+#[derive(Debug, Clone, DBusError)]
+#[zbus(prefix = "org.bluez.Error")]
+pub enum BlueError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    ConnectionAttemptFailed(String),
+    Failed(String),
+}
+
 struct Headphones {
     radio: Radio,
     is_paired: bool,
@@ -345,6 +356,11 @@ impl Headphones {
     #[zbus(property)]
     fn alias(&self) -> &str {
         "Headphones"
+    }
+
+    #[zbus(property, name = "RSSI")]
+    fn rssi(&self) -> i16 {
+        -60
     }
 
     #[zbus(property)]
@@ -372,11 +388,22 @@ impl Headphones {
         self.radio.note("trust");
     }
 
-    async fn pair(&self, #[zbus(connection)] connection: &Connection) -> fdo::Result<()> {
+    async fn pair(&self, #[zbus(connection)] connection: &Connection) -> Result<(), BlueError> {
+        let trouble = self.radio.trouble.lock().unwrap().clone();
+        if let Some(trouble) = trouble {
+            // BlueZ does not keep a new device then.
+            let (radio, connection) = (self.radio.clone(), connection.clone());
+            later(async move {
+                let server = connection.object_server();
+                server.remove::<Self, _>(HEADPHONES).await.unwrap();
+                radio.note("gone");
+            });
+            return Err(trouble);
+        }
         let server = connection.object_server();
         let agents = server.interface::<_, Agents>("/org/bluez").await?;
         let agent = agents.get().await.0.lock().unwrap().clone();
-        let (sender, agent) = agent.ok_or_else(|| fdo::Error::Failed("no agent".into()))?;
+        let (sender, agent) = agent.ok_or_else(|| BlueError::Failed("no agent".into()))?;
         let question = (path(HEADPHONES), NUMBER);
         let to = Some("org.bluez.Agent1");
         let method = "RequestConfirmation";
@@ -384,7 +411,7 @@ impl Headphones {
         let is_agreed = ask.await.is_ok();
         self.radio.note(format!("pair: {is_agreed}"));
         if !is_agreed {
-            return Err(fdo::Error::Failed("rejected".into()));
+            return Err(BlueError::Failed("rejected".into()));
         }
         let device = server.interface::<_, Self>(HEADPHONES).await?;
         // It cannot change while it answers.
@@ -398,10 +425,17 @@ impl Headphones {
 
     fn cancel_pairing(&self) {}
 
-    async fn connect(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+    async fn connect(
+        &mut self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), BlueError> {
+        if let Some(trouble) = self.radio.trouble.lock().unwrap().clone() {
+            return Err(trouble);
+        }
         self.radio.note("connect");
         self.is_connected = true;
         self.connected_changed(&emitter).await.unwrap();
+        Ok(())
     }
 
     async fn disconnect(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {

@@ -182,6 +182,8 @@ impl Canvas {
                         Button::Forget => ("Forget", false),
                         Button::Yes => ("Pair", true),
                         Button::No => ("Cancel", false),
+                        Button::Close => ("Close", false),
+                        Button::Retry => ("Try again", true),
                     };
                     let is_off = is_main && !plan.is_complete();
                     let (mut color, ink) = if is_main && !is_off {
@@ -203,7 +205,7 @@ impl Canvas {
         }
         let title = (places.title.x, places.title.y + places.title.h / 2.0);
         self.write_within(labels, (&plan.title(), TITLE), title, places.title.w);
-        if let Some((text, place)) = &places.text {
+        for (text, place) in &places.texts {
             let at = (place.x + 4.0, place.y + place.h / 2.0);
             self.write(labels, (text, SMALL), at, 0.85);
         }

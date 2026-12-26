@@ -142,12 +142,16 @@ The arrow next to "Bluetooth" opens a list of your devices, and looks for new on
 pair and connect. Many devices only show up after you hold a button on them. If there is a number to compare or
 to type, the panel says so. Closing the panel stops pairing.
 
+If it does not work, the panel says why and what to do about it, as far as BlueZ tells. BlueZ cannot see
+whether a device is connected to something else. If one is nearby but does not answer, that is the most likely
+reason, so the panel calls it probable.
+
 A device that you have paired connects by itself later on, if it can. The three dots next to it let you
 forget it. Pairing only starts from here, not from the other device. Devices that do not tell their name are
 not in the list.
 
-Both lists have been tested in a virtual machine with the real NetworkManager and BlueZ, but with simulated
-networks and devices only, not on a tablet yet.
+Both lists work on a Surface Pro 7+. The reasons for failures have only been tested with simulated devices,
+some of them with the real BlueZ in a virtual machine.
 
 ## Notifications
 

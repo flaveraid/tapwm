@@ -26,7 +26,7 @@ use zbus::{
 
 use crate::bus::{self, owner_changes, Inbox, Which, BUS, BUS_PATH};
 
-pub use bluetooth::{Device, Kind, Question};
+pub use bluetooth::{Device, Kind, Question, Trouble};
 pub use wifi::{Lock, Network};
 
 pub mod bluetooth;

@@ -182,8 +182,9 @@ pub struct Places {
     pub(super) whole: f64,
     /// Beside the way back.
     pub title: Rect,
-    /// Small text, and a number to compare or type.
-    pub text: Option<(String, Rect)>,
+    /// Small text, line by line.
+    pub texts: Vec<(String, Rect)>,
+    /// A number to compare or type.
     pub code: Option<(String, Rect)>,
 }
 
@@ -230,6 +231,8 @@ struct Finger {
     id: i32,
     start: (f64, f64),
     grab: Grab,
+    /// It began in a list that is all there is on a page, so it moves nothing else.
+    is_in_page: bool,
     /// Recent heights with their times.
     trail: Vec<(f64, f64)>,
 }
@@ -244,6 +247,12 @@ pub struct Plan {
     /// How far the list is scrolled, and how fast it goes on, in pixels per second.
     pub(super) scroll: f64,
     pub(super) speed: f64,
+    /// Where the list was before another page came up over it.
+    pub(super) kept_scroll: f64,
+    /// The device that was tapped last, and whether it is known to have begun since then.
+    pub(super) awaited: Option<(u32, bool)>,
+    /// What is new since a finger is on the list. It would move things under the finger.
+    pub(super) held: Option<Around>,
     /// How far a notification is pushed aside.
     pub aside: Option<(u32, f64)>,
     finger: Option<Finger>,
@@ -463,6 +472,12 @@ impl Plan {
         }
     }
 
+    /// Whether something has to stay where it is, as a finger is on the list or it still goes on.
+    pub(super) fn holds_list(&self) -> bool {
+        let finger = self.finger.as_ref();
+        self.speed != 0.0 || finger.is_some_and(|finger| finger.is_in_page)
+    }
+
     /// New levels, except for a slider that a finger is on.
     pub fn set_levels(&mut self, levels: Levels) {
         let before = self.status.levels;
@@ -497,13 +512,16 @@ impl Plan {
         if self.finger.is_some() {
             return Vec::new();
         }
-        let thing = self.at(pos);
+        // On a list that still moves, a finger only stops it.
+        let stops = std::mem::take(&mut self.speed) != 0.0;
+        let thing = self.at(pos).filter(|thing| !(stops && thing.is_in_list()));
         let slider = thing.filter(|thing| thing.is_slider());
-        self.speed = 0.0;
+        let is_in_page = self.is_list() && self.places().list.contains(pos);
         self.finger = Some(Finger {
             id,
             start: pos,
             grab: slider.map_or(Grab::Tap(thing, now), Grab::Slider),
+            is_in_page,
             trail: vec![(at, pos.1)],
         });
         match slider {
@@ -515,7 +533,8 @@ impl Plan {
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
         let is_corner = self.is_corner;
         let places = self.places();
-        let can_scroll = places.whole > places.list.h;
+        let most = (places.whole - places.list.h).max(0.0);
+        let scroll = self.scroll.clamp(0.0, most);
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return Vec::new();
         };
@@ -528,13 +547,27 @@ impl Plan {
                 finger.grab = Grab::Swipe(id);
                 vec![Act::Redraw]
             }
-            Grab::Tap(Some(thing), _) if thing.is_in_list() && can_scroll && way.1.abs() > SLOP => {
-                finger.grab = Grab::Scroll(self.scroll);
-                finger.start = pos;
+            Grab::Tap(thing, _)
+                if way.1.abs() > SLOP
+                    && (finger.is_in_page
+                        || most > 0.0
+                            && places.list.contains(finger.start)
+                            && thing.is_none_or(Thing::is_in_list)) =>
+            {
+                // A fast finger is already far away the first time that it moves.
+                finger.start.1 += SLOP.copysign(way.1);
+                finger.grab = Grab::Scroll(scroll);
+                self.scroll = (scroll - (pos.1 - finger.start.1)).clamp(0.0, most);
                 vec![Act::Redraw]
             }
+            // It may still go up or down, but it is no tap any more.
+            Grab::Tap(_, since) if finger.is_in_page && way.0.abs() > SLOP => {
+                finger.grab = Grab::Tap(None, since);
+                vec![Act::Redraw]
+            }
+            Grab::Tap(..) if finger.is_in_page => Vec::new(),
             Grab::Scroll(from) => {
-                self.scroll = (from - way.1).clamp(0.0, places.whole - places.list.h);
+                self.scroll = (from - way.1).clamp(0.0, most);
                 vec![Act::Redraw]
             }
             Grab::Swipe(id) => {
@@ -559,6 +592,9 @@ impl Plan {
         let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
             return Vec::new();
         };
+        if !matches!(finger.grab, Grab::Scroll(_)) {
+            self.let_in();
+        }
         match finger.grab {
             Grab::Tap(Some(thing), _) => self.tap(thing),
             Grab::Swipe(id) => {
@@ -576,6 +612,9 @@ impl Plan {
                 };
                 if let Grab::Scroll(_) = finger.grab {
                     self.speed = -speed;
+                    if speed == 0.0 {
+                        self.let_in();
+                    }
                     return vec![Act::Redraw];
                 }
                 vec![Act::LetGo(speed)]
@@ -586,7 +625,9 @@ impl Plan {
 
     pub fn cancel(&mut self) -> Vec<Act> {
         self.aside = None;
-        match self.finger.take().map(|finger| finger.grab) {
+        let finger = self.finger.take();
+        self.let_in();
+        match finger.map(|finger| finger.grab) {
             Some(Grab::Pull) => vec![Act::LetGo(0.0)],
             Some(_) => vec![Act::Redraw],
             None => Vec::new(),
@@ -660,6 +701,9 @@ impl Plan {
         self.speed *= (-FRICTION * passed).exp();
         if self.scroll != wanted || self.speed.abs() < SLOW {
             self.speed = 0.0;
+            if self.finger.is_none() {
+                self.let_in();
+            }
         }
         true
     }
@@ -667,7 +711,7 @@ impl Plan {
     pub fn wheel(&mut self, way: f64) -> Vec<Act> {
         let places = self.places();
         let most = (places.whole - places.list.h).max(0.0);
-        let to = (self.scroll + 3.0 * way).clamp(0.0, most);
+        let to = (self.scroll.clamp(0.0, most) + 3.0 * way).clamp(0.0, most);
         let is_new = std::mem::replace(&mut self.scroll, to) != to;
         is_new.then_some(Act::Redraw).into_iter().collect()
     }
@@ -830,7 +874,7 @@ mod tests {
         let (x, y) = middle(&plan, Thing::Note(1));
         plan.down(1, (x, y), 0.0, START);
         plan.motion(1, (x, y - 12.0), 8.0);
-        plan.motion(1, (x, y - 112.0), 16.0);
+        plan.motion(1, (x, y - 110.0), 16.0);
         assert_eq!(plan.scroll, 100.0);
         plan.up(1, 17.0);
         while plan.coast(Duration::from_millis(16)) {}
