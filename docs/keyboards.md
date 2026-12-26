@@ -35,6 +35,11 @@ fingers, not on a tablet yet:
 Use the gesture where it does not come up. If you closed the keyboard while the cursor is in a text
 field, tapping a button that leaves the cursor there brings it back.
 
+## Caps Lock
+
+Caps Lock turns off when the keyboard is detached or folded back. It is not for the on-screen keyboard,
+which has a Shift key of its own to lock.
+
 ## With more than one keyboard
 
 Some tablets report a second keyboard that does not exist. So when one keyboard is

@@ -811,8 +811,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     ) {
         match event {
             wl_keyboard::Event::Enter { .. } => state.log.lock().unwrap().focused = true,
-            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
-                state.log.lock().unwrap().modifiers = mods_depressed;
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                ..
+            } => {
+                state.log.lock().unwrap().modifiers = mods_depressed | mods_latched | mods_locked;
             }
             wl_keyboard::Event::Key {
                 key, state: way, ..
@@ -2412,6 +2417,92 @@ fn tapboard_types_into_the_focused_window() {
     // The hide key closes it.
     tap(&mut rig, "hide");
     rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+}
+
+#[test]
+fn caps_lock_of_the_physical_keyboard_is_not_for_tapboard() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let tap = |rig: &mut Rig, name| {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+    };
+    let physical = |rig: &mut Rig, code| {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            rig.app.key(Keycode::new(code), state, 0);
+        }
+    };
+    let modifiers = |client: &Client| client.log.lock().unwrap().modifiers;
+    const CAPS_LOCK: u32 = 2;
+    physical(&mut rig, 66);
+    rig.until("Caps Lock", |_| modifiers(&red) == CAPS_LOCK);
+    tap(&mut rig, "a");
+    rig.until("the typing", |_| keys(&red).ends_with(&["0 -30".into()]));
+    assert!(keys(&red).ends_with(&["0 +30".into(), "0 -30".into()]));
+
+    // Going to another window and back brings it along.
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("focus", |_| green.focused());
+    drop(green);
+    rig.until("focus", |_| red.focused() && modifiers(&red) == CAPS_LOCK);
+    red.log.lock().unwrap().keys.clear();
+    tap(&mut rig, "a");
+    rig.until("the typing", |_| keys(&red) == ["0 +30", "0 -30"]);
+
+    // It still works on the keyboard that it is on.
+    red.log.lock().unwrap().keys.clear();
+    physical(&mut rig, 38);
+    rig.until("the physical key", |_| keys(&red) == ["2 +30", "2 -30"]);
+}
+
+#[test]
+fn caps_lock_does_not_outlast_the_keyboard() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    rig.app.keyboard_added("cover".into());
+    rig.app.check_keyboards();
+    let modifiers = |client: &Client| client.log.lock().unwrap().modifiers;
+    let physical = |rig: &mut Rig, code| {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            rig.app.key(Keycode::new(code), state, 0);
+        }
+    };
+    physical(&mut rig, 66);
+    rig.until("Caps Lock", |_| modifiers(&red) == 2);
+    rig.app.keyboard_removed("cover");
+    rig.until("Caps Lock to go", |_| modifiers(&red) == 0);
+    assert_eq!(rig.app.keyboard.led_state().caps, Some(false));
+
+    // It works as before when the keyboard is back.
+    rig.app.keyboard_added("cover".into());
+    physical(&mut rig, 38);
+    rig.until("a", |_| keys(&red).ends_with(&["0 -30".into()]));
+    physical(&mut rig, 66);
+    rig.until("Caps Lock", |_| modifiers(&red) == 2);
+    assert_eq!(rig.app.keyboard.led_state().caps, Some(true));
+}
+
+#[test]
+fn shift_goes_away_with_tapboard() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    rig.until("focus", |_| red.focused());
+    let config = start_tapboard(&mut rig);
+    let modifiers = |client: &Client| client.log.lock().unwrap().modifiers;
+    for name in ["shift", "hide"] {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+        if name == "shift" {
+            rig.until("Shift", |_| modifiers(&red) == 1);
+        }
+    }
+    rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+    rig.until("Shift to go", |_| modifiers(&red) == 0);
 }
 
 #[test]

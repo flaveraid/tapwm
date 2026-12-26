@@ -137,6 +137,13 @@ impl App {
         }
     }
 
+    /// The physical keyboard's modifiers changed without a key, so send them with the next one.
+    pub fn forget_physical_modifiers(&mut self) {
+        if self.input_method.keymap == Keymap::Physical {
+            self.input_method.keymap = Keymap::Outdated;
+        }
+    }
+
     fn send_keymap(&self, keymap: &xkb::Keymap, modifiers: Modifiers) -> bool {
         let Some(grab) = &self.input_method.grab else {
             return false;

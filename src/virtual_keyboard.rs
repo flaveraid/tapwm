@@ -12,7 +12,10 @@ use std::{
 };
 
 use smithay::{
-    input::keyboard::{xkb, Keycode, ModifiersState},
+    input::{
+        keyboard::{xkb, KeyboardTarget, Keycode, ModifiersState},
+        SeatHandler,
+    },
     reexports::{
         rustix::fs::{memfd_create, MemfdFlags},
         wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
@@ -24,6 +27,7 @@ use smithay::{
             Dispatch, DisplayHandle,
         },
     },
+    utils::SERIAL_COUNTER,
     wayland::virtual_keyboard::{
         VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState, VirtualKeyboardUserData,
     },
@@ -48,8 +52,6 @@ pub struct VirtualKeys {
     /// Keys whose press went to the input method, so the release has to as well.
     with_input_method: Vec<u32>,
     modifiers: Modifiers,
-    /// The input method got modifiers that Smithay does not know about.
-    app_is_behind: bool,
 }
 
 impl fmt::Debug for VirtualKeys {
@@ -74,7 +76,6 @@ impl VirtualKeys {
             suppressed: Vec::new(),
             with_input_method: Vec::new(),
             modifiers: Modifiers::default(),
-            app_is_behind: false,
         })
     }
 
@@ -129,6 +130,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                     }
                     app.typing_clients.insert(client.id(), keys);
                     app.forget_keymap_of(&client.id());
+                    app.use_physical_modifiers_after(&client.id());
                     Request::Keymap { format, fd, size }
                 }
                 Err(err) => {
@@ -147,14 +149,16 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                     keys.state
                         .update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                     keys.modifiers = (mods_depressed, mods_latched, mods_locked, group);
-                    keys.app_is_behind = input_method.is_some();
                     if let Some(input_method) = input_method {
                         let (keymap, modifiers) = (keys.state.get_keymap(), keys.modifiers);
                         app.use_keymap_of(client, &keymap, modifiers);
                         send_modifiers(&input_method, modifiers);
+                        // The app hears of them if it gets a key.
+                        app.modifiers_from.take_if(|from| *from == client.id());
                         return;
                     }
                 }
+                app.modifiers_from = Some(client.id());
                 request
             }
             Request::Key { time, key, state } => {
@@ -193,6 +197,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
     ) {
         app.typing_clients.remove(&client);
         app.forget_keymap_of(&client);
+        app.use_physical_modifiers_after(&client);
         <VirtualKeyboardManagerState as Dispatch<ZwpVirtualKeyboardV1, UserData, App>>::destroyed(
             app, client, resource, data,
         );
@@ -229,16 +234,61 @@ impl App {
         true
     }
 
-    /// Modifiers that changed while the input method had the keys, if any.
+    /// The modifiers of this keyboard, if the app has others. Smithay tells every app that
+    /// gets the focus those of the physical keyboard, where Caps Lock may be on.
     fn missed_modifiers(&mut self, client: &Client) -> Option<Request> {
-        let keys = self.typing_clients.get_mut(&client.id())?.as_mut()?;
+        if self.modifiers_from == Some(client.id()) {
+            return None;
+        }
+        let keys = self.typing_clients.get(&client.id())?.as_ref()?;
         let (mods_depressed, mods_latched, mods_locked, group) = keys.modifiers;
-        std::mem::take(&mut keys.app_is_behind).then_some(Request::Modifiers {
+        self.modifiers_from = Some(client.id());
+        Some(Request::Modifiers {
             mods_depressed,
             mods_latched,
             mods_locked,
             group,
         })
+    }
+
+    /// An on-screen keyboard starts anew or is gone, so nothing is held on it any more.
+    fn use_physical_modifiers_after(&mut self, typing: &ClientId) {
+        if self.modifiers_from.as_ref() == Some(typing) {
+            self.use_physical_modifiers();
+        }
+    }
+
+    /// Tell the app the modifiers of the physical keyboard, if it has others.
+    pub fn use_physical_modifiers(&mut self) {
+        if self.modifiers_from.take().is_some() {
+            self.send_physical_modifiers();
+        }
+    }
+
+    /// Turn off Caps Lock on the physical keyboard. It would be a surprise when the keyboard
+    /// comes back, which can be hours later.
+    pub fn turn_off_caps_lock(&mut self) {
+        let mut modifiers = self.keyboard.modifier_state();
+        if !modifiers.caps_lock {
+            return;
+        }
+        modifiers.caps_lock = false;
+        self.keyboard.set_modifier_state(modifiers);
+        // Smithay tells nobody.
+        let seat = self.seat.clone();
+        self.led_state_changed(&seat, self.keyboard.led_state());
+        self.forget_physical_modifiers();
+        if self.modifiers_from.is_none() {
+            self.send_physical_modifiers();
+        }
+    }
+
+    fn send_physical_modifiers(&mut self) {
+        if let Some(focus) = self.keyboard.current_focus() {
+            let modifiers = self.keyboard.modifier_state();
+            let seat = self.seat.clone();
+            KeyboardTarget::modifiers(&focus, &seat, self, modifiers, SERIAL_COUNTER.next_serial());
+        }
     }
 }
 

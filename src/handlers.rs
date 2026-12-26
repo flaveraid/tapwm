@@ -15,6 +15,7 @@ use smithay::{
         PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
     },
     input::{
+        keyboard::LedState,
         pointer::{CursorImageStatus, Focus},
         Seat, SeatHandler, SeatState,
     },
@@ -86,6 +87,7 @@ use smithay::{
 };
 
 use crate::{
+    backend::Backend,
     layers::allow_retired_layers,
     lock_surface::allow_former_lock_surfaces,
     state::{App, ClientState},
@@ -441,7 +443,15 @@ impl SeatHandler for App {
         let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
+        // Smithay tells it those of the physical keyboard.
+        self.modifiers_from = None;
         self.text_focus_changed(focused);
+    }
+
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, lights: LedState) {
+        if let Some(Backend::Tty(tty)) = &mut self.backend {
+            tty.show_locks(lights);
+        }
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {

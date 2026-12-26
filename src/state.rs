@@ -211,6 +211,9 @@ pub struct App {
     pub keyboards: Keyboards,
     /// Programs that can type, which makes them on-screen keyboards.
     pub typing_clients: HashMap<ClientId, Option<VirtualKeys>>,
+    /// The on-screen keyboard whose modifiers the focused app has. `None` if it has those of
+    /// the physical one.
+    pub modifiers_from: Option<ClientId>,
     pub input_method: InputMethod,
     pub text_fields: TextFields,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
@@ -344,6 +347,7 @@ impl App {
             separator_drag: None,
             keyboards: Keyboards::default(),
             typing_clients: HashMap::new(),
+            modifiers_from: None,
             input_method: InputMethod::default(),
             text_fields: TextFields::default(),
             typing_fingers: Vec::new(),
