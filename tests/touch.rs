@@ -6565,9 +6565,8 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     let base = dir.path().to_path_buf();
     let mut rig = Rig::new(1);
     let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
-    std::thread::spawn(move || {
+    let app = std::thread::spawn(move || {
         let connection = Connection::from_socket(stream).unwrap();
-        // It ends with an error when the test does.
         let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Bar));
     });
     // The first row is below the header and a heading, in a window that has no list beside it.
@@ -6589,6 +6588,12 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     rig.until("the second change", |_| {
         std::fs::read_to_string(&path).unwrap() == "start-anywhere = false # mine\n"
     });
+
+    // The cross in the corner.
+    rig.settle();
+    rig.down(0, f64::from(WIDTH) - 30.0, 36.0);
+    rig.up(0);
+    rig.until("the end", |_| app.is_finished());
 }
 
 #[test]

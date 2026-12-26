@@ -78,12 +78,12 @@ pub fn folders() -> Vec<Folder> {
         paths.take(MOST).collect()
     };
     let own = Folder {
-        title: "Your pictures".into(),
+        title: "Wallpaper: pictures folder".into(),
         path: dir.unwrap_or_default(),
         pictures: paths(own),
     };
     let shared = Folder {
-        title: "On this computer".into(),
+        title: "Wallpaper: installed".into(),
         path: "/usr/share".into(),
         pictures: paths(shared),
     };

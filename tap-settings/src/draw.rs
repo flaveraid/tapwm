@@ -428,6 +428,7 @@ impl Canvas {
         if view.shows_list() {
             self.list(texts, view, &colors, behind);
         }
+        self.close(view, &colors, behind);
         if view.sheet.is_some() {
             self.sheet(texts, view, &colors, behind);
         }
@@ -530,6 +531,18 @@ impl Canvas {
         }
     }
 
+    /// The cross in the corner.
+    fn close(&mut self, view: &View, colors: &Colors, behind: Color) {
+        let place = view.close();
+        let share = match view.lit() {
+            Some(Thing::Close) => 0.2,
+            _ => 0.08,
+        };
+        self.block(place, place.h / 2.0, mix(behind, colors.text, share));
+        let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+        self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, colors.text);
+    }
+
     fn lines(&mut self, texts: &mut Texts, lines: &[String], (x, y): (f64, f64), color: Color) {
         for (index, line) in lines.iter().enumerate() {
             let y = y + (index as f64 + 0.5) * view::NOTE_LINE;
@@ -538,7 +551,13 @@ impl Canvas {
     }
 
     fn row(&mut self, texts: &mut Texts, scene: &Scene, index: usize, cell: &Cell, place: Rect) {
-        let Item::Row { title, control, .. } = &cell.item else {
+        let Item::Row {
+            title,
+            control,
+            back,
+            ..
+        } = &cell.item
+        else {
             return;
         };
         let colors = &scene.colors;
@@ -549,7 +568,6 @@ impl Canvas {
         let corner = |is_end| if is_end { CORNERS.0 } else { CORNERS.1 };
         let (top, bottom) = (corner(cell.ends.0), corner(cell.ends.1));
         self.shape(place, [top, top, bottom, bottom], color);
-
         let at = scene.view.control(index);
         let is_below = at.w > 0.0 && at.y > place.y + PAD.1 + view::TITLE_LINE;
         let text = view::TITLE_LINE + cell.lines.len() as f64 * view::NOTE_LINE;
@@ -559,22 +577,32 @@ impl Canvas {
             place.y + (place.h - text) / 2.0
         };
         let x = place.x + PAD.0;
-        let mut room = place.w - 2.0 * PAD.0;
-        if at.w > 0.0 && !is_below {
-            room -= match control {
-                // It gets what the value leaves.
-                Control::Open(value) => texts.width(value, LABEL).min(at.w) + 40.0,
-                _ => at.w + 16.0,
+        if back.is_some() {
+            let mark = Rect {
+                x: place.x + 7.0,
+                y: top + 1.0,
+                w: 3.0,
+                h: text - 2.0,
             };
+            self.block(mark, 1.5, colors.active);
         }
         let title_color = match control {
             Control::Button => mix(color, colors.active, 0.95),
             _ => colors.text,
         };
-        let title = texts.within(title, TITLE, room);
+        let title = texts.within(title, TITLE, cell.title_room);
         let y = top + view::TITLE_LINE / 2.0;
         self.write(texts, (&title, TITLE, title_color), (x, y), Align::Left);
         let dim = mix(color, colors.text, DIM);
+        let revert = scene.view.revert(index);
+        if revert.w > 0.0 {
+            let middle = (revert.x + revert.w / 2.0, revert.y + revert.h / 2.0);
+            if scene.view.lit() == Some(Thing::Revert(index)) {
+                self.block(revert, revert.h / 2.0, mix(color, colors.text, HIGHLIGHT));
+            }
+            let arrow = "M9 14L4 9l5-5M4 9h10a5.500 5.500 0 010 11h-3";
+            self.symbol(arrow, 16.0, middle, dim);
+        }
         self.lines(texts, &cell.lines, (x, top + view::TITLE_LINE), dim);
 
         match control {
@@ -736,7 +764,7 @@ impl Canvas {
             self.fill(shape.clone(), ink(row, 1.0));
             let text = match (path, known) {
                 (None, _) => "None",
-                (_, Some(None)) => "Cannot be read",
+                (_, Some(None)) => "Unreadable file",
                 _ => "",
             };
             let color = mix(row, colors.text, DIM);
@@ -822,7 +850,7 @@ impl Canvas {
         self.write(texts, (&name, (18, 600), colors.text), at, Align::Left);
         if let Body::Field { text, cursor, .. } = &sheet.body {
             self.field(texts, (text, *cursor), places.field, colors, color);
-            let hint = "Swipe up from the bottom edge with two fingers for the keyboard.";
+            let hint = "On-screen keyboard: swipe up from the bottom edge with 2 fingers.";
             let hint = texts.within(hint, NOTE, places.field.w);
             let at = (places.field.x + 4.0, places.list.y + places.list.h - 6.0);
             let dim = mix(color, colors.text, DIM);

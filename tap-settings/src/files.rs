@@ -342,9 +342,7 @@ impl Files {
 
     /// Those of the defaults do again what they did, and the ones that were added do nothing.
     pub fn reset_gestures(&mut self) -> Result<(), String> {
-        let mut defaults = DocumentMut::new();
-        std::mem::swap(&mut defaults, &mut self.file_mut(Which::Tapwm).doc);
-        let wanted = self.gestures();
+        let wanted = self.default_gestures();
         self.reload();
         for (slot, _) in self.gestures() {
             // Those in regions are not on the page as a matter of course, so they stay.
@@ -361,17 +359,12 @@ impl Files {
     /// All gestures that do something or were turned off, the defaults first.
     pub fn gestures(&self) -> Vec<(Slot, Doing)> {
         let file = self.file(Which::Tapwm);
-        let mut all: Vec<(Slot, Doing)> = Vec::new();
-        for doc in [&file.defaults, &file.doc] {
-            let found = tables(doc.get("gesture"));
-            for (slot, doing) in found.into_iter().filter_map(Slot::read) {
-                match all.iter_mut().find(|(known, _)| *known == slot) {
-                    Some((_, known)) => *known = doing,
-                    None => all.push((slot, doing)),
-                }
-            }
-        }
-        all
+        gestures_in(&[&file.defaults, &file.doc])
+    }
+
+    /// Those that do something without any settings.
+    pub fn default_gestures(&self) -> Vec<(Slot, Doing)> {
+        gestures_in(&[&self.file(Which::Tapwm).defaults])
     }
 
     pub fn set_gesture(&mut self, slot: &Slot, doing: &Doing) -> Result<(), String> {
@@ -433,6 +426,21 @@ fn take(list: &mut Array, index: usize) {
         });
         first.decor_mut().set_prefix(prefix);
     }
+}
+
+/// The gestures in some files. The later ones go on top of the others.
+fn gestures_in(docs: &[&DocumentMut]) -> Vec<(Slot, Doing)> {
+    let mut all: Vec<(Slot, Doing)> = Vec::new();
+    for doc in docs {
+        let found = tables(doc.get("gesture"));
+        for (slot, doing) in found.into_iter().filter_map(Slot::read) {
+            match all.iter_mut().find(|(known, _)| *known == slot) {
+                Some((_, known)) => *known = doing,
+                None => all.push((slot, doing)),
+            }
+        }
+    }
+    all
 }
 
 fn tables(item: Option<&Item>) -> Vec<&dyn TableLike> {
