@@ -239,7 +239,7 @@ const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 pub static SETTINGS: &[Setting] = &[
     setting(TOUCH, (Shell, "start-anywhere"), ("Slide from anywhere on the bottom edge", "Off: a slide has to start on the bar."), Switch),
     setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),
-    setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
+    setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
     setting(APPEARANCE, (Shell, "icons"), ("App icon colors", "Themed icons use the colors of the bar."), Choice(&[("Themed", Text("themed")), ("Original", Text("color"))])),
     setting(APPEARANCE, (Shell, "clock"), ("Time and battery in the desktop layout", "Shown at the right end of the bar."), Switch),
     setting(APPEARANCE, (Shell, "tablet-clock"), ("Time and battery in the tablet layout", "Shown in the bottom right corner."), Switch),

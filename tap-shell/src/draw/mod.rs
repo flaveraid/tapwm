@@ -155,6 +155,8 @@ const NORMAL: Style = (TEXT, WEIGHT);
 pub struct Labels {
     library: Library,
     painter: Option<Painter>,
+    /// It has painted something since `rest`.
+    is_awake: bool,
     colors: Colors,
     icons: Icons,
     icon_theme: String,
@@ -232,6 +234,7 @@ impl Labels {
         Self {
             library: library.clone(),
             painter: None,
+            is_awake: false,
             colors: config.colors,
             icons: config.icons,
             icon_theme: config.icon_theme.clone(),
@@ -250,13 +253,15 @@ impl Labels {
     }
 
     fn painter(&mut self) -> &mut Painter {
+        self.is_awake = true;
         self.painter
             .get_or_insert_with(|| Painter::new(self.library.clone()))
     }
 
-    /// Give the memory for fonts back until there is something new to paint.
+    /// Give memory back until there is something new to paint.
     pub fn rest(&mut self) {
-        self.painter = None;
+        self.painter.iter_mut().for_each(Painter::rest);
+        self.is_awake = false;
         self.texts.clear();
         self.fitting.clear();
         self.symbols.clear();
@@ -458,7 +463,7 @@ impl Labels {
     }
 
     pub fn is_awake(&self) -> bool {
-        self.painter.is_some()
+        self.is_awake
     }
 
     /// Forget what belongs to windows that are gone.

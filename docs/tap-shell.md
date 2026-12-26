@@ -215,7 +215,8 @@ The colors can [follow the wallpaper](colors.md). Icons are painted in the same 
 With three windows on a pretend screen as large as that of a Surface, and everything turned on, the program
 used about 9 MB. That grew to 13 MB with the panel open and to 20 MB with the list of apps, and went back a few
 seconds after use. The pictures that it shares with tapwm come on top: 1 MB each for the bar, 6 MB with
-previews, and 9 MB for the list of apps, at most three at a time. They are gone when these close.
+previews, and 9 MB for the list of apps, at most three at a time. They are gone when these close. The icons in the
+list stay, so that it is whole at once the next time, which is less than 1 MB with 70 apps.
 
 While nothing happens it does not run at all, except once a minute while a clock shows. None of this has been
 measured on a tablet.
