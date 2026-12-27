@@ -74,6 +74,8 @@ pub struct Group<T> {
     pub area: Rect,
     /// Room above them for a name.
     pub header: f64,
+    /// Room below each screenful, for what is there to read or tap.
+    pub footer: f64,
     /// The screenful that shows outside the overview.
     pub current: usize,
 }
@@ -271,8 +273,10 @@ impl<T: PartialEq + Clone> Press<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome<T> {
     Nothing,
-    /// Go to this window, or back to where it was opened.
-    Leave(Option<T>),
+    /// Go to this window.
+    Leave(T),
+    /// There was a tap here, where no window is.
+    Beside(Point<f64, Logical>),
     /// Go to this screen, where nothing in particular was tapped.
     Visit(MonitorId),
     Close(T),
@@ -322,8 +326,6 @@ pub struct Overview<T> {
     current: Option<T>,
     /// Fingers that pinch it open or closed, and how far along that is.
     pinch: Option<(Pinch, f64)>,
-    /// Room below each screenful, for the names of the windows.
-    pub footer: f64,
     /// How long windows take to get to a new place.
     pub timing: Timing,
     /// The time of the last update.
@@ -343,7 +345,6 @@ impl<T: PartialEq + Clone> Overview<T> {
             is_chosen: false,
             current: None,
             pinch: None,
-            footer: 0.0,
             timing: Timing::default(),
             now: Duration::ZERO,
         }
@@ -492,7 +493,6 @@ impl<T: PartialEq + Clone> Overview<T> {
     /// Stop showing it at once.
     pub fn end(&mut self) {
         *self = Self {
-            footer: self.footer,
             timing: self.timing,
             now: self.now,
             ..Self::new()
@@ -698,11 +698,11 @@ impl<T: PartialEq + Clone> Overview<T> {
             area.loc.y += group.header;
             area.size.h -= group.header;
             let places = if self.places.is_empty() {
-                let row = row(order.len(), area, group.size, self.footer, self.view);
+                let row = row(order.len(), area, group.size, group.footer, self.view);
                 self.pitch = row.1;
                 row.0
             } else {
-                grid(order.len(), area, group.size, self.footer)
+                grid(order.len(), area, group.size, group.footer)
             };
             for (number, (page, place)) in order.iter().zip(&places).enumerate() {
                 let zoom = place.size.w / group.size.w;
@@ -789,6 +789,20 @@ impl<T: PartialEq + Clone> Overview<T> {
     pub fn final_width(&self, item: &T) -> Option<f64> {
         let cell = self.cells.iter().find(|cell| cell.item == *item)?;
         Some(cell.to.size.w)
+    }
+
+    /// Where a screenful in the row has its place, and the part of the screen that the row shows
+    /// in. There is none while one is being moved, as that changes the order.
+    pub fn place_in_row(&self, page: usize) -> Option<(Rect, Rect)> {
+        let (_, area, places) = self.places.first()?;
+        let place = places.get(page).filter(|_| self.lifting().is_none())?;
+        Some((*place, *area))
+    }
+
+    /// Whether this window was swiped away.
+    pub fn is_dismissed(&self, item: &T) -> bool {
+        let mut cells = self.cells.iter();
+        cells.any(|cell| cell.item == *item && cell.dismissed.is_some())
     }
 
     pub fn item_at(&self, point: Point<f64, Logical>, now: Duration) -> Option<T> {
@@ -889,7 +903,8 @@ impl<T: PartialEq + Clone> Overview<T> {
             let zone = zones.find(|(_, area, _)| area.contains(press.began));
             return Some(match (press.item, zone) {
                 (None, Some((monitor, ..))) => Outcome::Visit(monitor),
-                (item, _) => Outcome::Leave(item),
+                (None, None) => Outcome::Beside(press.began),
+                (Some(item), _) => Outcome::Leave(item),
             });
         }
         if let Some(from) = press.slides {
@@ -1064,6 +1079,7 @@ mod tests {
             size: area().size,
             area: area(),
             header: 0.0,
+            footer: 0.0,
             current: 0,
         }]
     }
@@ -1194,11 +1210,13 @@ mod tests {
             let mut overview = open();
             overview.press(MOUSE, centre(place(&overview, item, LATER)), LATER);
             let picked = overview.release(MOUSE, LATER);
-            assert_eq!(picked, Some(Outcome::Leave(Some(item))));
+            assert_eq!(picked, Some(Outcome::Leave(item)));
         }
         let mut overview = open();
-        overview.press(MOUSE, (1.0, 41.0).into(), LATER);
-        assert_eq!(overview.release(MOUSE, LATER), Some(Outcome::Leave(None)));
+        let beside = Point::from((1.0, 41.0));
+        overview.press(MOUSE, beside, LATER);
+        let picked = overview.release(MOUSE, LATER);
+        assert_eq!(picked, Some(Outcome::Beside(beside)));
         assert_eq!(overview.release(MOUSE, LATER), None);
     }
 
@@ -1423,6 +1441,7 @@ mod tests {
                 size,
                 area: zones[0],
                 header: 20.0,
+                footer: 0.0,
                 current: 0,
             },
         ]

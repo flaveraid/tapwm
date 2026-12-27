@@ -27,6 +27,7 @@ pub mod memory;
 pub mod monitors;
 mod output_settings;
 pub mod overview;
+pub mod overview_buttons;
 mod panels;
 pub mod pip;
 pub mod pip_shell;

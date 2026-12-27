@@ -31,7 +31,7 @@ use crate::{
     bar::Shrunk,
     blur::{Blur, Placed, Wish},
     closing::{KeepTexture, Pictures, Subject},
-    labels::{self, Named},
+    labels::{self, Label, Named},
     layers::{ABOVE, BELOW, LIST_OF_APPS},
     monitors::MonitorId,
     overview::Group,
@@ -48,6 +48,7 @@ render_elements! {
     Small = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Before = RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
+    Button = CropRenderElement<MemoryRenderBufferRenderElement<R>>,
     Closed = CropRenderElement<
         RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     >,
@@ -559,6 +560,7 @@ const FRAME: f64 = 3.0;
 #[derive(Debug)]
 pub struct OverviewParts {
     shade: Id,
+    blur: Id,
     frame: [Id; 4],
     /// The backgrounds of other screens, and the frames around them.
     zones: HashMap<MonitorId, (Id, [Id; 4])>,
@@ -582,6 +584,7 @@ impl Default for OverviewParts {
     fn default() -> Self {
         Self {
             shade: Id::new(),
+            blur: Id::new(),
             frame: new_ids(),
             zones: HashMap::new(),
         }
@@ -817,6 +820,15 @@ where
         pose.alpha = shown.alpha as f32;
         small_window_in(renderer, window, (place, clip), pose, scale, elements);
     }
+    for shown in app.overview_buttons() {
+        let Some(label) = app.labels.get(&Named::Button(shown.button)) else {
+            continue;
+        };
+        let button = picture_of(renderer, label, shown.place.loc, shade, scale);
+        let clip = shown.clip.to_physical_precise_round(scale);
+        let button = button.and_then(|b| CropRenderElement::from_element(b, scale, clip));
+        elements.extend(button.map(Drawable::Button));
+    }
     for (monitor, place, wanted) in app.overview.zones() {
         let top = place.loc.y + labels::GAP;
         let named = Named::Monitor(monitor);
@@ -832,6 +844,30 @@ where
     }
     let color = Color32F::new(0.0, 0.0, 0.0, 1.0) * (SHADE as f32 * shade);
     elements.push(area(screen, &app.overview_parts.shade, color, scale).into());
+    if app.config.overview.blur {
+        let id = app.overview_parts.blur.clone();
+        let blur = Blur::moving(id, wallpaper_area(app, screen, scale), shade);
+        elements.push(Drawable::Blur(blur));
+    }
+}
+
+/// Where the wallpaper is, which can be larger than the screen, or else the `screen`.
+fn wallpaper_area(
+    app: &App,
+    screen: Rectangle<f64, Logical>,
+    scale: Scale<f64>,
+) -> Rectangle<i32, Physical> {
+    let layers = app.layers(&[Layer::Background]);
+    let places = layers.into_iter().map(|(layer, origin)| {
+        let size = layer.bbox().size.to_f64();
+        // Rounded by itself, so that it stays the same while this moves.
+        let size = size.to_physical_precise_round(scale);
+        Rectangle::new(origin.to_physical_precise_round(scale), size)
+    });
+    let screen = screen.to_physical_precise_round(scale);
+    let mut covering =
+        places.filter(|place: &Rectangle<i32, Physical>| place.contains_rect(screen));
+    covering.next().unwrap_or(screen)
 }
 
 /// The name of a window or monitor, in the middle of the first place and from `top` down.
@@ -851,8 +887,22 @@ fn name<R>(
         return;
     };
     let x = place.loc.x + (place.size.w - f64::from(label.size.w)) / 2.0;
-    let corner = Point::<f64, Logical>::from((x, top));
-    let label = MemoryRenderBufferRenderElement::from_buffer(
+    let label = picture_of(renderer, label, (x, top).into(), alpha, scale);
+    elements.extend(label.map(Drawable::Pointer));
+}
+
+fn picture_of<R>(
+    renderer: &mut R,
+    label: &Label,
+    corner: Point<f64, Logical>,
+    alpha: f32,
+    scale: Scale<f64>,
+) -> Option<MemoryRenderBufferRenderElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let picture = MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
         &label.buffer,
@@ -861,7 +911,7 @@ fn name<R>(
         None,
         ElementKind::Unspecified,
     );
-    elements.extend(label.ok().map(Drawable::Pointer));
+    picture.ok()
 }
 
 /// Menus of a window with its corner at `corner`. They may reach outside it.

@@ -180,6 +180,17 @@ it to its new place, and the others make room. At the left or right side, the st
 windows that share the screen
 move together, and dialogs come along with their window. All of this works with the mouse too.
 
+The buttons below the windows do what otherwise takes a gesture or a menu:
+
+- **Pair with next** has a window share the screen with the one after it.
+- **Split apart** gives each of the two its own screen again.
+- **Pin pair** puts both apps on [Home](tap-shell.md#pin-apps-groups-and-pairs), and **Unpin pair** takes them
+  away from there. This needs tap-shell, and both apps have to be installed ones that it can find.
+
+To hide them, set `buttons = false` in the table `[overview]` of the [settings](settings.md). With `blur = true`
+there, the wallpaper is blurred while the overview is open. That is off by default, because it takes more work
+of the graphics chip. How much battery this costs on a tablet has not been measured.
+
 An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.
 
 Below each window are the icon of its app and its title. In the table `[overview]` of the

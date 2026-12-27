@@ -1092,6 +1092,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     ..Strip::default()
                 });
                 state.windows_changed(&before);
+                state.tell_pair_pins();
                 state.mark_windows();
                 // A list of apps needs more than what is on the bar.
                 if state.pages.is_empty() {
@@ -1111,6 +1112,15 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     }
                 }
             }
+            tapwm_bar_v1::Event::Overview { open } => {
+                view.in_overview = open != 0;
+                state.tell_pair_pins();
+            }
+            tapwm_bar_v1::Event::PinPair {
+                first,
+                second,
+                pinned,
+            } => state.set_pinned([first, second], pinned != 0),
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {

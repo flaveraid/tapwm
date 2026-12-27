@@ -28,7 +28,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
 | Gestures | What each swipe, pinch and tap does |
 | Gesture regions | Parts of the screen with gestures of their own |
-| Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview, apps that always float |
+| Windows | Vertical split in portrait mode, the lines between and above windows, icons, names, buttons and blur in the overview, apps that always float |
 | Animations | Their speed, and how each looks |
 | Display | Rotation, scale, external monitors, showing touches |
 | Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |

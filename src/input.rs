@@ -664,8 +664,12 @@ impl App {
         self.needs_redraw = true;
         match outcome {
             Outcome::Nothing => {}
-            Outcome::Leave(Some(window)) => self.go_to(&window),
-            Outcome::Leave(None) => self.go_back_from_overview(),
+            Outcome::Leave(window) => self.go_to(&window),
+            Outcome::Beside(point) => {
+                if !self.tap_overview_button(point) {
+                    self.go_back_from_overview();
+                }
+            }
             Outcome::Visit(monitor) => {
                 self.leave_overview();
                 self.use_monitor(monitor);

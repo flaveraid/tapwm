@@ -16,7 +16,7 @@ Those of tapwm are in `~/.config/tapwm/config.toml`:
 - the width of the line between two windows, and of the one that marks the active window
 - apps whose windows always [float](floating-windows.md)
 - a dot below every finger, [to show touches](controls.md#show-touches) in a recording
-- the icons and names below windows in [the overview](controls.md#the-overview)
+- the icons, names and buttons below windows in [the overview](controls.md#the-overview), and its blur
 - [animations](animations.md)
 - the [colors](colors.md) of the line between windows and the like
 - the [wallpaper](settings-app.md#wallpaper)

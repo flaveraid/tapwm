@@ -297,6 +297,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(OVERVIEW, (Tapwm, "overview.names"), ("Labels", ""), Choice(&[("Window title", Text("title")), ("App name", Text("app")), ("None", Text("none"))])),
     setting(OVERVIEW, (Tapwm, "overview.icon-size"), ("Icon size", ""), slider(16.0, 64.0, 4.0, Pixels)),
     setting(OVERVIEW, (Tapwm, "overview.text-size"), ("Label text size", ""), slider(10.0, 24.0, 1.0, Pixels)),
+    setting(OVERVIEW, (Tapwm, "overview.buttons"), ("Pair and split buttons", "Shown below the windows."), Switch),
+    setting(OVERVIEW, (Tapwm, "overview.blur"), ("Wallpaper blur", "This takes more work of the graphics chip."), Switch),
     setting(ALL_MOVES, (Tapwm, "animations.enabled"), ("Animations", "Off: disables all animations below."), Switch),
     setting(ALL_MOVES, (Tapwm, "animations.speed"), ("Animation speed", ""), slider(0.25, 3.0, 0.25, Times)),
     setting(WINDOW_MOVES, (Tapwm, "animations.window-open.style"), ("Window opening", ""), Choice(STYLES)),
