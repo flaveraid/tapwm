@@ -1378,6 +1378,18 @@ impl Rig {
         }
     }
 
+    /// Let programs end their animations, however long these take here.
+    fn until_still(&mut self) {
+        let mut last = (Instant::now(), self.pixels());
+        self.until("a still picture", |rig| {
+            let now = rig.pixels();
+            if now != last.1 {
+                last = (Instant::now(), now);
+            }
+            last.0.elapsed() > Duration::from_millis(200)
+        });
+    }
+
     /// Give clients time to receive anything already sent, and let animations end.
     fn settle(&mut self) {
         let start = Instant::now();
@@ -7347,7 +7359,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.slide((300.0, 2.0), (300.0, 200.0));
         rig.up(0);
         rig.until("all of it", |rig| height(rig) > 330);
-        rig.wait(Duration::from_millis(300));
+        rig.until_still();
     };
     open(&mut rig);
     rig.tap((200.0, 182.0));
