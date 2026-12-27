@@ -118,13 +118,15 @@ no shader and no unsafe code. The result is kept until something below it change
 
 | File in `tap-settings/src/` | What it does |
 |---|---|
-| `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there |
+| `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there. So do other words to find it by, and what it needs: a program (`needs`) or another setting (`unless`) |
 | `files.rs` | Changes the settings files and leaves the rest of them alone |
 | `gestures.rs` | The gestures and what they can do |
 | `regions.rs` | Regions, and what a finger that drags one does to it |
 | `shortcuts.rs` | Shortcuts and their keys, and the pad to choose keys on |
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
 | `theme.rs` | Has matugen make the colors |
+| `search.rs` | Finds pages and settings by what is typed |
+| `install.rs` | Installs a missing program in a terminal |
 | `view.rs` | Where things are, and what fingers and keys do there |
 | `draw.rs` | Paints it |
 | `wayland.rs` | The window |

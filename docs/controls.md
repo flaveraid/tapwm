@@ -137,7 +137,7 @@ This has been tried in a virtual machine with systemd, not on a tablet yet.
 ## While you do not use it
 
 tapwm can lock, turn off the screen and put the tablet to sleep after some time without a touch, key or mouse
-movement. All of it is off unless you set it, in the [settings app](settings-app.md) on the page "Power", or in
+movement. All of it is off unless you set it, in the [settings app](settings-app.md) on the pages "Locking" and "Power", or in
 minutes in the [settings](settings.md):
 
 ```toml

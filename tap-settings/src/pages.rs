@@ -14,55 +14,134 @@ use crate::{
     pictures::Folder,
     regions::Area,
     shortcuts::{self, For},
+    theme::is_installed,
     view::Act,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Wallpaper,
-    Bar,
-    Shortcuts,
     Gestures,
     Regions,
     Windows,
     Animations,
     Screen,
-    Power,
     Touchpad,
-    Keyboard,
+    Power,
     Programs,
+    Bar,
+    Shortcuts,
+    Typing,
+    Size,
+    Languages,
+    Locking,
 }
 
+/// Pages about the same part of the system.
+#[derive(Debug)]
+pub struct Section {
+    /// Empty for what is about all of them.
+    pub title: &'static str,
+    /// What its settings are for, if that is one program.
+    pub program: &'static str,
+    /// Without this, most of its settings do nothing.
+    pub part: Option<Part>,
+    /// Other words for it, to find it by.
+    pub words: &'static str,
+    pub pages: &'static [Page],
+}
+
+impl Section {
+    /// Whether it is about a program that is not installed.
+    pub fn is_missing(&self, missing: &[Part]) -> bool {
+        self.part.is_some_and(|part| missing.contains(&part))
+    }
+}
+
+/// In the order of `Page::ALL`.
+pub static SECTIONS: [Section; 5] = [
+    Section {
+        title: "",
+        program: "",
+        part: None,
+        words: "",
+        pages: &[Page::Wallpaper],
+    },
+    Section {
+        title: "Compositor",
+        program: "tapwm",
+        part: None,
+        words: "tapwm",
+        pages: &[
+            Page::Gestures,
+            Page::Regions,
+            Page::Windows,
+            Page::Animations,
+            Page::Screen,
+            Page::Touchpad,
+            Page::Power,
+            Page::Programs,
+        ],
+    },
+    Section {
+        title: "Shell",
+        program: "tap-shell",
+        part: Some(Part::Shell),
+        words: "tap-shell panel",
+        pages: &[Page::Bar, Page::Shortcuts],
+    },
+    Section {
+        title: "On-screen keyboard",
+        program: "tapboard",
+        part: Some(Part::Tapboard),
+        words: "osk virtual tapboard",
+        pages: &[Page::Typing, Page::Size, Page::Languages],
+    },
+    Section {
+        title: "Lock screen",
+        program: "",
+        part: None,
+        words: "locker",
+        pages: &[Page::Locking],
+    },
+];
+
 impl Page {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Wallpaper,
-        Self::Bar,
-        Self::Shortcuts,
         Self::Gestures,
         Self::Regions,
         Self::Windows,
         Self::Animations,
         Self::Screen,
-        Self::Power,
         Self::Touchpad,
-        Self::Keyboard,
+        Self::Power,
         Self::Programs,
+        Self::Bar,
+        Self::Shortcuts,
+        Self::Typing,
+        Self::Size,
+        Self::Languages,
+        Self::Locking,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Wallpaper => "Wallpaper and colors",
-            Self::Bar => "Bar and notifications",
-            Self::Shortcuts => "Shortcuts",
             Self::Gestures => "Gestures",
             Self::Regions => "Gesture regions",
             Self::Windows => "Windows",
             Self::Animations => "Animations",
             Self::Screen => "Display",
-            Self::Power => "Power",
             Self::Touchpad => "Touchpad",
-            Self::Keyboard => "On-screen keyboard",
+            Self::Power => "Power",
             Self::Programs => "Programs",
+            Self::Bar => "Bar and notifications",
+            Self::Shortcuts => "Shortcuts",
+            Self::Typing => "Typing",
+            Self::Size => "Size and theme",
+            Self::Languages => "Languages",
+            Self::Locking => "Locking",
         }
     }
 
@@ -70,24 +149,160 @@ impl Page {
     pub fn name(self) -> &'static str {
         match self {
             Self::Wallpaper => "wallpaper",
-            Self::Bar => "bar",
-            Self::Shortcuts => "shortcuts",
             Self::Gestures => "gestures",
             Self::Regions => "regions",
             Self::Windows => "windows",
             Self::Animations => "animations",
             Self::Screen => "screen",
-            Self::Power => "power",
             Self::Touchpad => "touchpad",
-            Self::Keyboard => "keyboard",
+            Self::Power => "power",
             Self::Programs => "programs",
+            Self::Bar => "bar",
+            Self::Shortcuts => "shortcuts",
+            Self::Typing => "keyboard",
+            Self::Size => "keyboard-size",
+            Self::Languages => "languages",
+            Self::Locking => "lock",
         }
     }
+
+    /// Other words for it, to find it by.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Wallpaper => "background image picture theme dark light",
+            Self::Gestures => "swipe pinch tap fingers touch",
+            Self::Regions => "area hot corners",
+            Self::Windows => "split tile float",
+            Self::Animations => "motion effects",
+            Self::Screen => "screen monitor",
+            Self::Touchpad => "trackpad mouse",
+            Self::Power => "battery energy",
+            Self::Programs => "default apps",
+            Self::Bar => "panel dock taskbar",
+            Self::Shortcuts => "keys pills hotkeys keybindings",
+            Self::Typing | Self::Size => "",
+            Self::Languages => "layouts input",
+            Self::Locking => "password security",
+        }
+    }
+
+    pub fn section(self) -> &'static Section {
+        let mut sections = SECTIONS.iter();
+        let own = sections.find(|section| section.pages.contains(&self));
+        own.unwrap_or(&SECTIONS[0])
+    }
+}
+
+/// A program that settings need, and that may not be installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Shell,
+    Tapboard,
+    /// The on-screen keyboard that tapwm starts, whichever that is.
+    Keyboard,
+    Matugen,
+}
+
+impl Part {
+    /// What to install.
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Shell => "tap-shell",
+            Self::Tapboard | Self::Keyboard => "tapboard",
+            Self::Matugen => "matugen",
+        }
+    }
+
+    /// Those that are not there.
+    pub fn missing(files: &Files) -> Vec<Self> {
+        let keyboard = match files.get(Which::Tapwm, "on-screen-keyboard") {
+            Some(Val::Text(command)) => command,
+            _ => String::new(),
+        };
+        let mut commands = files.list(Which::Tapwm, "startup");
+        commands.push(keyboard.clone());
+        let is_there = |part: Self| {
+            let runs_it = |command: &&String| {
+                let program = command.split_whitespace().next().unwrap_or_default();
+                program.rsplit('/').next() == Some(part.program())
+            };
+            match part {
+                Self::Keyboard => is_installed(&keyboard),
+                // It can be somewhere else than programs usually are.
+                _ => {
+                    let mut own = commands.iter().filter(runs_it);
+                    is_installed(part.program()) || own.any(|command| is_installed(command))
+                }
+            }
+        };
+        let all = [Self::Shell, Self::Tapboard, Self::Keyboard, Self::Matugen];
+        all.into_iter().filter(|part| !is_there(*part)).collect()
+    }
+
+    fn reason(self) -> String {
+        format!("Requires {}, which is not installed.", self.program())
+    }
+
+    /// The one that a file is for, if that can be missing.
+    fn of(which: Which) -> Option<Self> {
+        match which {
+            Which::Tapwm => None,
+            Which::Shell => Some(Self::Shell),
+            Which::Keyboard => Some(Self::Tapboard),
+        }
+    }
+
+    /// The one that an action of a gesture is about.
+    pub fn for_action(name: &str, files: &Files) -> Option<Self> {
+        match name {
+            "control-panel" | "previews" => Some(Self::Shell),
+            "on-screen-keyboard" => Some(Self::Keyboard),
+            "launcher" | "lock" => {
+                let key = if name == "lock" { "lock-command" } else { name };
+                Setting::find(Which::Tapwm, key)?.program(files)?.part
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Why something does nothing at the moment.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Off {
+    Missing(Part),
+    Because(String),
+}
+
+impl Off {
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Missing(part) => part.reason(),
+            Self::Because(reason) => reason.clone(),
+        }
+    }
+}
+
+/// Returns `None` if it can be used.
+pub fn off(target: &Target, files: &Files, about: &About) -> Option<Off> {
+    let mut parts = target.parts().into_iter().flatten();
+    if let Some(part) = parts.find(|part| about.missing.contains(part)) {
+        return Some(Off::Missing(part));
+    }
+    let reason = match target {
+        Target::Setting(setting) => setting.ruled_out(files)?,
+        Target::Style if !colors_follow(files) => "Requires Colors from wallpaper.".into(),
+        Target::Profile(_) if about.profiles.is_none() => {
+            "Requires power-profiles-daemon or TuneD, which is not running.".into()
+        }
+        _ => return None,
+    };
+    Some(Off::Because(reason))
 }
 
 /// A value that can stand in the tables below.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fixed {
+    Switch(bool),
     Number(f64),
     Text(&'static str),
     /// It is left out of the file, so that the program chooses.
@@ -97,6 +312,7 @@ pub enum Fixed {
 impl Fixed {
     pub fn val(self) -> Option<Val> {
         match self {
+            Self::Switch(value) => Some(Val::Bool(value)),
             Self::Number(value) => Some(Val::Number(value)),
             Self::Text(value) => Some(Val::Text(value.into())),
             Self::Unset => None,
@@ -144,6 +360,8 @@ pub struct Program {
     pub command: &'static str,
     /// For a terminal: what comes before the command of an app that needs one.
     pub before_apps: &'static str,
+    /// It is a piece of this, and so is offered even without being installed.
+    pub part: Option<Part>,
 }
 
 #[derive(Debug)]
@@ -156,6 +374,58 @@ pub struct Setting {
     pub title: &'static str,
     pub note: &'static str,
     pub kind: Kind,
+    /// Other words for it, to find it by.
+    pub words: &'static str,
+    /// What it needs besides the program that it is a setting of.
+    pub part: Option<Part>,
+    /// It does nothing while another setting of the same program has this value.
+    pub unless: Option<(&'static str, Fixed)>,
+}
+
+impl Setting {
+    const fn words(mut self, words: &'static str) -> Self {
+        self.words = words;
+        self
+    }
+
+    const fn needs(mut self, part: Part) -> Self {
+        self.part = Some(part);
+        self
+    }
+
+    const fn unless(mut self, key: &'static str, value: Fixed) -> Self {
+        self.unless = Some((key, value));
+        self
+    }
+
+    fn find(which: Which, key: &str) -> Option<&'static Self> {
+        SETTINGS
+            .iter()
+            .find(|setting| (setting.which, setting.key) == (which, key))
+    }
+
+    /// The program that is chosen, if it is one of those that are offered.
+    fn program(&self, files: &Files) -> Option<&'static Program> {
+        let Kind::Program(programs) = self.kind else {
+            return None;
+        };
+        let command = self.text(files);
+        programs.iter().find(|program| program.command == command)
+    }
+
+    /// Why another setting keeps this one from doing anything.
+    fn ruled_out(&self, files: &Files) -> Option<String> {
+        let (key, value) = self.unless?;
+        if files.get(self.which, key) != value.val() {
+            return None;
+        }
+        let other = Self::find(self.which, key)?;
+        let Kind::Choice(choices) = other.kind else {
+            return Some(format!("Requires {}.", other.title));
+        };
+        let (label, _) = choices.iter().find(|(_, known)| *known == value)?;
+        Some(format!("Not used while {} is {label}.", other.title))
+    }
 }
 
 const WAITS: &[(&str, Fixed)] = &[
@@ -175,6 +445,16 @@ const fn program(title: &'static str, command: &'static str) -> Program {
         title,
         command,
         before_apps: "",
+        part: None,
+    }
+}
+
+const fn piece(title: &'static str, command: &'static str, part: Part) -> Program {
+    Program {
+        title,
+        command,
+        before_apps: "",
+        part: Some(part),
     }
 }
 
@@ -183,6 +463,7 @@ const fn terminal(title: &'static str, command: &'static str, before: &'static s
         title,
         command,
         before_apps: before,
+        part: None,
     }
 }
 
@@ -199,14 +480,14 @@ const TERMINALS: &[Program] = &[
 ];
 
 const LAUNCHERS: &[Program] = &[
-    program("tap-shell search", "bar"),
+    piece("tap-shell search", "bar", Part::Shell),
     program("fuzzel", "fuzzel"),
     program("wofi", "wofi --show drun"),
     program("rofi", "rofi -show drun"),
 ];
 
 const LOCKERS: &[Program] = &[
-    program("tap-lock", "tap-lock"),
+    piece("tap-lock", "tap-lock", Part::Shell),
     program("swaylock", "swaylock --indicator-idle-visible -c 1e1e1e"),
 ];
 
@@ -231,6 +512,9 @@ const fn setting(
         title,
         note,
         kind,
+        words: "",
+        part: None,
+        unless: None,
     }
 }
 
@@ -262,11 +546,16 @@ const OTHER_MOVES: (Page, &str) = (Page::Animations, "Panels, keyboard and scree
 const TABLET: (Page, &str) = (Page::Screen, "Tablet screen");
 const POWER: (Page, &str) = (Page::Power, "General");
 const UNUSED: (Page, &str) = (Page::Power, "While not in use");
-const SLEEP: (Page, &str) = (Page::Power, "Sleep");
+const LOCKS: (Page, &str) = (Page::Locking, "When to lock");
+const LOCKER: (Page, &str) = (Page::Locking, "Program");
 const MONITORS: (Page, &str) = (Page::Screen, "External monitors");
 const TAPS: (Page, &str) = (Page::Touchpad, "Tapping and clicking");
 const SPEEDS: (Page, &str) = (Page::Touchpad, "Scrolling and speed");
-const KEYS: (Page, &str) = (Page::Keyboard, "General");
+const SHOWS: (Page, &str) = (Page::Typing, "When it shows");
+const KEYS: (Page, &str) = (Page::Typing, "Keys");
+const SIZE: (Page, &str) = (Page::Size, "Size");
+const HALVES: (Page, &str) = (Page::Size, "Split keyboard");
+const KEY_COLORS: (Page, &str) = (Page::Size, "Colors");
 const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 
 /// All settings that have a row of their own.
@@ -276,71 +565,71 @@ const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 pub static SETTINGS: &[Setting] = &[
     setting(TOUCH, (Shell, "start-anywhere"), ("Slide from anywhere on the bottom edge", "Off: a slide has to start on the bar."), Switch),
     setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),
-    setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
-    setting(APPEARANCE, (Shell, "icons"), ("App icon colors", "Themed icons use the colors of the bar."), Choice(&[("Original", Text("color")), ("Themed", Text("themed"))])),
-    setting(APPEARANCE, (Shell, "blur"), ("Background blur", "On: the bar and the control panel are see-through. This takes more work of the graphics chip."), Switch),
-    setting(APPEARANCE, (Shell, "clock"), ("Time and battery in the desktop layout", "Shown at the right end of the bar."), Switch),
-    setting(APPEARANCE, (Shell, "tablet-clock"), ("Time and battery in the tablet layout", "Shown in the bottom right corner."), Switch),
-    setting(APPEARANCE, (Shell, "keyboard-button"), ("On-screen keyboard button", "Shown on the bar, left of the time. Shows or hides the keyboard."), Switch),
-    setting(APPEARANCE, (Shell, "hours"), ("Time format", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("12-hour", Text("12")), ("24-hour", Text("24"))])),
-    setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch),
-    setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
-    setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
-    setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])),
-    setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch),
-    setting(IN_TERMINALS, (Tapwm, "terminal-shortcuts"), ("Use terminal keys in terminals", "Copy sends Ctrl+Shift+C instead of Ctrl+C. Off: the same keys in all apps."), Switch),
-    setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)),
-    setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch),
-    setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)),
-    setting(SPLIT, (Tapwm, "active-line-width"), ("Active window line width", "Line at the top edge of the active window. 0 px hides it."), slider(0.0, 10.0, 1.0, Pixels)),
+    setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])).words("tablet desktop"),
+    setting(APPEARANCE, (Shell, "icons"), ("App icon colors", "Themed icons use the colors of the bar."), Choice(&[("Original", Text("color")), ("Themed", Text("themed"))])).words("monochrome themed"),
+    setting(APPEARANCE, (Shell, "blur"), ("Background blur", "On: the bar and the control panel are see-through. This takes more work of the graphics chip."), Switch).words("transparent glass see-through opacity"),
+    setting(APPEARANCE, (Shell, "clock"), ("Time and battery in the desktop layout", "Shown at the right end of the bar."), Switch).words("time date percent"),
+    setting(APPEARANCE, (Shell, "tablet-clock"), ("Time and battery in the tablet layout", "Shown in the bottom right corner."), Switch).words("time date percent"),
+    setting(APPEARANCE, (Shell, "keyboard-button"), ("On-screen keyboard button", "Shown on the bar, left of the time. Shows or hides the keyboard."), Switch).words("osk").needs(Part::Keyboard),
+    setting(APPEARANCE, (Shell, "hours"), ("Time format", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("12-hour", Text("12")), ("24-hour", Text("24"))])).words("clock 24h am pm"),
+    setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch).words("launcher home drawer"),
+    setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch).words("systray status icons"),
+    setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch).words("alerts popups"),
+    setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])).words("pills"),
+    setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch).words("pills"),
+    setting(IN_TERMINALS, (Tapwm, "terminal-shortcuts"), ("Use terminal keys in terminals", "Copy sends Ctrl+Shift+C instead of Ctrl+C. Off: the same keys in all apps. Also applies to gestures."), Switch).words("copy paste ctrl"),
+    setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)).words("sensitivity border"),
+    setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch).words("tile orientation"),
+    setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)).words("gap border separator handle"),
+    setting(SPLIT, (Tapwm, "active-line-width"), ("Active window line width", "Line at the top edge of the active window. 0 px hides it."), slider(0.0, 10.0, 1.0, Pixels)).words("border focus highlight"),
     setting(OVERVIEW, (Tapwm, "overview.icons"), ("App icons", ""), Switch),
-    setting(OVERVIEW, (Tapwm, "overview.names"), ("Labels", ""), Choice(&[("Window title", Text("title")), ("App name", Text("app")), ("None", Text("none"))])),
-    setting(OVERVIEW, (Tapwm, "overview.icon-size"), ("Icon size", ""), slider(16.0, 64.0, 4.0, Pixels)),
-    setting(OVERVIEW, (Tapwm, "overview.text-size"), ("Label text size", ""), slider(10.0, 24.0, 1.0, Pixels)),
-    setting(ALL_MOVES, (Tapwm, "animations.enabled"), ("Animations", "Off: disables all animations below."), Switch),
-    setting(ALL_MOVES, (Tapwm, "animations.speed"), ("Animation speed", ""), slider(0.25, 3.0, 0.25, Times)),
-    setting(WINDOW_MOVES, (Tapwm, "animations.window-open.style"), ("Window opening", ""), Choice(STYLES)),
-    setting(WINDOW_MOVES, (Tapwm, "animations.window-close.style"), ("Window closing", ""), Choice(STYLES)),
-    setting(WINDOW_MOVES, (Tapwm, "animations.slide.enabled"), ("Window scrolling", "Movement after a swipe, and when a window opens or closes."), Switch),
-    setting(WINDOW_MOVES, (Tapwm, "animations.split.enabled"), ("Split view", ""), Switch),
-    setting(WINDOW_MOVES, (Tapwm, "animations.overview.enabled"), ("Overview", ""), Switch),
-    setting(OTHER_MOVES, (Tapwm, "animations.panel-open.style"), ("Panel opening", "Applies to launchers, panels and notifications."), Choice(STYLES)),
-    setting(OTHER_MOVES, (Tapwm, "animations.panel-close.style"), ("Panel closing", "Applies to launchers, panels and notifications."), Choice(STYLES)),
-    setting(OTHER_MOVES, (Tapwm, "animations.on-screen-keyboard.enabled"), ("On-screen keyboard", ""), Switch),
-    setting(OTHER_MOVES, (Tapwm, "animations.rotation.enabled"), ("Screen rotation", ""), Switch),
-    setting(TABLET, (Tapwm, "auto-rotate"), ("Auto-rotate", "Active while no keyboard is attached."), Switch),
-    setting(TABLET, (Tapwm, "scale"), ("Scale", LATER), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
-    setting(TABLET, (Tapwm, "show-touches"), ("Show touches", "Displays a dot under each finger."), Switch),
-    setting(MONITORS, (Tapwm, "monitors.mode"), ("Mode", "Extend: separate windows. Mirror: same picture as the tablet."), Choice(&[("Extend", Text("extend")), ("Mirror", Text("mirror"))])),
-    setting(MONITORS, (Tapwm, "monitors.position"), ("Position", "Relative to the tablet."), Choice(&[("Left", Text("left")), ("Right", Text("right")), ("Above", Text("above")), ("Below", Text("below"))])),
-    setting(MONITORS, (Tapwm, "monitors.scale"), ("Scale", ""), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("125%", Number(1.25)), ("150%", Number(1.5)), ("200%", Number(2.0)), ("300%", Number(3.0))])),
-    setting(POWER, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])),
-    setting(UNUSED, (Tapwm, "lock-after"), ("Lock screen", ""), Choice(WAITS)),
-    setting(UNUSED, (Tapwm, "screen-off-after"), ("Turn off screen", "Does not lock."), Choice(WAITS)),
-    setting(UNUSED, (Tapwm, "sleep-after"), ("Sleep", "Also applies while charging."), Choice(WAITS)),
-    setting(SLEEP, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch),
-    setting(TAPS, (Tapwm, "touchpad.tap-to-click"), ("Tap to click", "1 finger: left click. 2 fingers: right click. 3 fingers: middle click."), Switch),
-    setting(TAPS, (Tapwm, "touchpad.tap-and-drag"), ("Tap and drag", "Tap, then touch again and move."), Switch),
-    setting(TAPS, (Tapwm, "touchpad.right-click"), ("Right-click area", "Where to press the touchpad for a right click."), Choice(&[("Bottom right corner", Text("corner")), ("Two fingers anywhere", Text("two-fingers"))])),
-    setting(TAPS, (Tapwm, "touchpad.disable-while-typing"), ("Disable while typing", ""), Switch),
-    setting(SPEEDS, (Tapwm, "touchpad.natural-scrolling"), ("Natural scrolling", "Content moves in the same direction as the fingers."), Switch),
-    setting(SPEEDS, (Tapwm, "touchpad.pointer-speed"), ("Pointer speed", ""), slider(-1.0, 1.0, 0.1, Plain)),
-    setting(SPEEDS, (Tapwm, "touchpad.scroll-speed"), ("Scroll speed", ""), slider(0.25, 3.0, 0.25, Times)),
+    setting(OVERVIEW, (Tapwm, "overview.names"), ("Labels", ""), Choice(&[("Window title", Text("title")), ("App name", Text("app")), ("None", Text("none"))])).words("titles"),
+    setting(OVERVIEW, (Tapwm, "overview.icon-size"), ("Icon size", ""), slider(16.0, 64.0, 4.0, Pixels)).unless("overview.icons", Fixed::Switch(false)),
+    setting(OVERVIEW, (Tapwm, "overview.text-size"), ("Label text size", ""), slider(10.0, 24.0, 1.0, Pixels)).words("font").unless("overview.names", Text("none")),
+    setting(ALL_MOVES, (Tapwm, "animations.enabled"), ("Animations", "Off: disables all animations below."), Switch).words("motion effects reduce"),
+    setting(ALL_MOVES, (Tapwm, "animations.speed"), ("Animation speed", ""), slider(0.25, 3.0, 0.25, Times)).words("faster slower duration").unless("animations.enabled", Fixed::Switch(false)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.window-open.style"), ("Window opening", ""), Choice(STYLES)).unless("animations.enabled", Fixed::Switch(false)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.window-close.style"), ("Window closing", ""), Choice(STYLES)).unless("animations.enabled", Fixed::Switch(false)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.slide.enabled"), ("Window scrolling", "Movement after a swipe, and when a window opens or closes."), Switch).unless("animations.enabled", Fixed::Switch(false)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.split.enabled"), ("Split view", ""), Switch).unless("animations.enabled", Fixed::Switch(false)),
+    setting(WINDOW_MOVES, (Tapwm, "animations.overview.enabled"), ("Overview", ""), Switch).unless("animations.enabled", Fixed::Switch(false)),
+    setting(OTHER_MOVES, (Tapwm, "animations.panel-open.style"), ("Panel opening", "Applies to launchers, panels and notifications."), Choice(STYLES)).unless("animations.enabled", Fixed::Switch(false)),
+    setting(OTHER_MOVES, (Tapwm, "animations.panel-close.style"), ("Panel closing", "Applies to launchers, panels and notifications."), Choice(STYLES)).unless("animations.enabled", Fixed::Switch(false)),
+    setting(OTHER_MOVES, (Tapwm, "animations.on-screen-keyboard.enabled"), ("On-screen keyboard", ""), Switch).needs(Part::Keyboard).unless("animations.enabled", Fixed::Switch(false)),
+    setting(OTHER_MOVES, (Tapwm, "animations.rotation.enabled"), ("Screen rotation", ""), Switch).unless("animations.enabled", Fixed::Switch(false)),
+    setting(TABLET, (Tapwm, "auto-rotate"), ("Auto-rotate", "Active while no keyboard is attached."), Switch).words("rotation orientation"),
+    setting(TABLET, (Tapwm, "scale"), ("Scale", LATER), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("200%", Number(2.0)), ("300%", Number(3.0))])).words("zoom hidpi size resolution bigger"),
+    setting(TABLET, (Tapwm, "show-touches"), ("Show touches", "Displays a dot under each finger."), Switch).words("dots recording taps"),
+    setting(MONITORS, (Tapwm, "monitors.mode"), ("Mode", "Extend: separate windows. Mirror: same picture as the tablet."), Choice(&[("Extend", Text("extend")), ("Mirror", Text("mirror"))])).words("hdmi projector duplicate screen"),
+    setting(MONITORS, (Tapwm, "monitors.position"), ("Position", "Relative to the tablet."), Choice(&[("Left", Text("left")), ("Right", Text("right")), ("Above", Text("above")), ("Below", Text("below"))])).words("hdmi arrange screen").unless("monitors.mode", Text("mirror")),
+    setting(MONITORS, (Tapwm, "monitors.scale"), ("Scale", ""), Choice(&[("Auto", Unset), ("100%", Number(1.0)), ("125%", Number(1.25)), ("150%", Number(1.5)), ("200%", Number(2.0)), ("300%", Number(3.0))])).words("zoom hidpi resolution size"),
+    setting(POWER, (Tapwm, "power-button"), ("Power button", "Applies to a short press."), Choice(&[("Sleep", Text("sleep")), ("Power menu", Text("power-menu")), ("Lock", Text("lock")), ("Screen off", Text("screen-off")), ("Power off", Text("power-off")), ("None", Text("nothing"))])).words("shutdown suspend"),
+    setting(UNUSED, (Tapwm, "screen-off-after"), ("Turn off screen", "Does not lock."), Choice(WAITS)).words("idle timeout blank display inactivity dpms"),
+    setting(UNUSED, (Tapwm, "sleep-after"), ("Sleep", "Also applies while charging."), Choice(WAITS)).words("suspend idle timeout standby inactivity"),
+    setting(TAPS, (Tapwm, "touchpad.tap-to-click"), ("Tap to click", "1 finger: left click. 2 fingers: right click. 3 fingers: middle click."), Switch).words("mouse trackpad"),
+    setting(TAPS, (Tapwm, "touchpad.tap-and-drag"), ("Tap and drag", "Tap, then touch again and move."), Switch).unless("touchpad.tap-to-click", Fixed::Switch(false)),
+    setting(TAPS, (Tapwm, "touchpad.right-click"), ("Right-click area", "Where to press the touchpad for a right click."), Choice(&[("Bottom right corner", Text("corner")), ("Two fingers anywhere", Text("two-fingers"))])).words("mouse context menu secondary"),
+    setting(TAPS, (Tapwm, "touchpad.disable-while-typing"), ("Disable while typing", ""), Switch).words("palm"),
+    setting(SPEEDS, (Tapwm, "touchpad.natural-scrolling"), ("Natural scrolling", "Content moves in the same direction as the fingers."), Switch).words("reverse invert direction"),
+    setting(SPEEDS, (Tapwm, "touchpad.pointer-speed"), ("Pointer speed", ""), slider(-1.0, 1.0, 0.1, Plain)).words("mouse sensitivity acceleration"),
+    setting(SPEEDS, (Tapwm, "touchpad.scroll-speed"), ("Scroll speed", ""), slider(0.25, 3.0, 0.25, Times)).words("sensitivity"),
     setting(SPEEDS, (Tapwm, "touchpad.swipe-speed"), ("Swipe speed", "Applies to swipes with 3 or 4 fingers."), slider(0.25, 3.0, 0.25, Times)),
-    setting(KEYS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Active while no physical keyboard is attached. Tap: a text field is tapped. Focus: a text field is active. Auto: all the time."), Choice(&[("Tap", Text("tap")), ("Focus", Text("focus")), ("Auto", Text("auto")), ("Never", Text("never"))])),
-    setting(KEYS, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)),
-    setting(KEYS, (Keyboard, "side-margin"), ("Side margins", "Empty space at the left and right of the keys."), slider(0.0, 300.0, 10.0, Pixels)),
-    setting(KEYS, (Keyboard, "split"), ("Split keyboard", "Two halves at the screen edges. The split key also switches this."), Switch),
-    setting(KEYS, (Keyboard, "split-width"), ("Split half width", "Width of the keys on each half."), slider(300.0, 600.0, 10.0, Pixels)),
-    setting(KEYS, (Keyboard, "split-over-windows"), ("Split keyboard overlaps windows", "Off: windows shrink to make room."), Switch),
-    setting(KEYS, (Keyboard, "hold-keys"), ("Hold keys for more characters", "Accents and symbols. Off: letters repeat while they are held."), Switch),
-    setting(KEYS, (Keyboard, "hold-delay"), ("Hold time", ""), slider(200.0, 1000.0, 50.0, Milliseconds)),
-    setting(KEYS, (Keyboard, "slide-on-space"), ("Slide on Space to move the cursor", "Off: Space repeats while it is held."), Switch),
-    setting(KEYS, (Keyboard, "suggestions"), ("Word suggestions", "Above the keys, in apps that support it."), Switch),
-    setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
-    setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
-    setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),
-    setting(PROGRAMS, (Tapwm, "lock-command"), ("Lock screen", ""), Kind::Program(LOCKERS)),
+    setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)).words("console shell foot kitty"),
+    setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)).words("fuzzel search apps"),
+    setting(SHOWS, (Tapwm, "on-screen-keyboard-auto"), ("Show automatically", "Active while no physical keyboard is attached. Tap: a text field is tapped. Focus: a text field is active. Auto: all the time."), Choice(&[("Tap", Text("tap")), ("Focus", Text("focus")), ("Auto", Text("auto")), ("Never", Text("never"))])).words("popup appear hide text field").needs(Part::Keyboard),
+    setting(KEYS, (Keyboard, "hold-keys"), ("Hold keys for more characters", "Accents and symbols. Off: letters repeat while they are held."), Switch).words("long press accents umlaut"),
+    setting(KEYS, (Keyboard, "hold-delay"), ("Hold time", ""), slider(200.0, 1000.0, 50.0, Milliseconds)).words("long press duration").unless("hold-keys", Fixed::Switch(false)),
+    setting(KEYS, (Keyboard, "slide-on-space"), ("Slide on Space to move the cursor", "Off: Space repeats while it is held."), Switch).words("cursor"),
+    setting(KEYS, (Keyboard, "suggestions"), ("Word suggestions", "Above the keys, in apps that support it."), Switch).words("autocomplete prediction words spelling"),
+    setting(SIZE, (Keyboard, "height"), ("Height", ""), slider(200.0, 500.0, 10.0, Pixels)).words("bigger smaller"),
+    setting(SIZE, (Keyboard, "side-margin"), ("Side margins", "Empty space at the left and right of the keys."), slider(0.0, 300.0, 10.0, Pixels)).words("padding"),
+    setting(HALVES, (Keyboard, "split"), ("Split keyboard", "Two halves at the screen edges. The split key also switches this."), Switch),
+    setting(HALVES, (Keyboard, "split-width"), ("Split half width", "Width of the keys on each half."), slider(300.0, 600.0, 10.0, Pixels)).unless("split", Fixed::Switch(false)),
+    setting(HALVES, (Keyboard, "split-over-windows"), ("Split keyboard overlaps windows", "Off: windows shrink to make room."), Switch).unless("split", Fixed::Switch(false)),
+    setting(KEY_COLORS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])).words("dark mode light"),
+    setting(LOCKS, (Tapwm, "lock-after"), ("Lock while not in use", ""), Choice(WAITS)).words("idle timeout inactivity screensaver"),
+    setting(LOCKS, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch).words("suspend cover lid close password"),
+    setting(LOCKER, (Tapwm, "lock-command"), ("Lock screen program", "tap-lock has the look of tap-shell, and uses its colors and time format."), Kind::Program(LOCKERS)).words("swaylock tap-lock password"),
 ];
 
 impl Setting {
@@ -444,6 +733,21 @@ pub enum Target {
     Profile(Vec<Profile>),
     Picture(Option<PathBuf>),
     Reset(Page),
+    /// Something else is on another page.
+    GoTo(Page),
+}
+
+impl Target {
+    /// What it needs.
+    fn parts(&self) -> [Option<Part>; 2] {
+        match self {
+            Self::Setting(setting) => [Part::of(setting.which), setting.part],
+            Self::Listed(list, _) | Self::AddTo(list, _) => [Part::of(list.which), None],
+            Self::Shortcut(_) | Self::AddShortcut(_) => [Some(Part::Shell), None],
+            Self::Colors | Self::Style => [Some(Part::Matugen), None],
+            _ => [None; 2],
+        }
+    }
 }
 
 /// Apps to choose from: what to call them, and their app IDs.
@@ -478,13 +782,21 @@ pub enum Item {
         path: Option<PathBuf>,
         chosen: bool,
     },
+    /// Most settings of the page do nothing without this.
+    Missing {
+        part: Part,
+        can_install: bool,
+    },
 }
 
 /// What else there is to know than the files.
 #[derive(Debug, Clone)]
 pub struct About {
     pub folders: Vec<Folder>,
-    pub has_matugen: bool,
+    /// What is not installed.
+    pub missing: Vec<Part>,
+    /// This came as a package of a distribution that has the others, too.
+    pub can_install: bool,
     /// The colors of the bar are light ones.
     pub is_light: bool,
     /// `None` if nothing here can switch them.
@@ -503,7 +815,8 @@ impl Default for About {
     fn default() -> Self {
         Self {
             folders: Vec::new(),
-            has_matugen: false,
+            missing: Vec::new(),
+            can_install: false,
             is_light: false,
             profiles: None,
             apps: Vec::new(),
@@ -515,6 +828,12 @@ impl Default for About {
 }
 
 impl About {
+    /// What to say about something that can be changed, but needs this.
+    fn without(&self, part: Option<Part>) -> Option<String> {
+        let part = part.filter(|part| self.missing.contains(part))?;
+        Some(part.reason())
+    }
+
     fn app_name(&self, app_id: &str) -> String {
         let app = self.apps.iter().find(|app| app.is_called(app_id));
         app.map_or(app_id, |app| &app.name).into()
@@ -579,6 +898,14 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
             problem.lines().next().unwrap_or_default()
         )));
     }
+    let missing = page.section().part;
+    let missing = missing.filter(|part| about.missing.contains(part));
+    if let Some(part) = missing {
+        items.push(Item::Missing {
+            part,
+            can_install: about.can_install,
+        });
+    }
     let mut group = "";
     if page == Page::Power {
         group = POWER.1;
@@ -593,18 +920,23 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
             group = setting.group;
             items.push(Item::Heading(group.into()));
         }
-        items.push(row(setting, files));
+        items.push(row(setting, files, about));
     }
     match page {
         Page::Wallpaper => add_pictures(&mut items, files, about),
-        Page::Gestures => add_gestures(&mut items, files),
-        Page::Regions => add_regions(&mut items, files, about.shape),
+        Page::Gestures => add_gestures(&mut items, files, about),
+        Page::Regions => add_regions(&mut items, files, about),
         Page::Windows => add_floating(&mut items, files, about),
-        Page::Keyboard => add_languages(&mut items, files, about),
+        Page::Languages => add_languages(&mut items, files, about),
         Page::Programs => add_startup(&mut items, files),
+        Page::Power => {
+            items.push(Item::Heading(String::new()));
+            items.push(button("Lock screen settings", Target::GoTo(Page::Locking)));
+        }
         _ => {}
     }
-    if ![Page::Wallpaper, Page::Regions].contains(&page) {
+    let has_defaults = ![Page::Wallpaper, Page::Regions, Page::Languages].contains(&page);
+    if has_defaults && missing.is_none() {
         let is_changed = |item: &&Item| matches!(item, Item::Row { back: Some(_), .. });
         let is_list_changed = page == Page::Shortcuts
             && files.list(Which::Shell, ON_BAR) != files.default_list(Which::Shell, ON_BAR);
@@ -617,7 +949,6 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         note.push_str(match page {
             Page::Programs => " Startup programs are not reset.",
             Page::Windows => " Always-floating apps are not reset.",
-            Page::Keyboard => " Languages are not reset.",
             _ => "",
         });
         items.push(Item::Heading(String::new()));
@@ -632,7 +963,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
     items
 }
 
-fn row(setting: &'static Setting, files: &Files) -> Item {
+fn row(setting: &'static Setting, files: &Files, about: &About) -> Item {
     let now = files.get(setting.which, setting.key);
     let control = match setting.kind {
         Kind::Switch => Control::Switch(now == Some(Val::Bool(true))),
@@ -655,19 +986,20 @@ fn row(setting: &'static Setting, files: &Files) -> Item {
             labels: choices.iter().map(|(label, _)| *label).collect(),
             chosen: choices.iter().position(|(_, value)| value.val() == now),
         },
-        Kind::Program(programs) => {
+        Kind::Program(_) => {
             let command = setting.text(files);
-            let known = programs.iter().find(|p| p.command == command);
-            Control::Open(match known {
+            Control::Open(match setting.program(files) {
                 Some(known) => known.title.into(),
                 None if command.is_empty() => "None".into(),
                 None => command,
             })
         }
     };
+    let part = setting.program(files).and_then(|program| program.part);
+    let note = about.without(part);
     Item::Row {
         title: setting.title.into(),
-        note: setting.note.into(),
+        note: note.unwrap_or_else(|| setting.note.into()),
         control,
         target: Target::Setting(setting),
         back: setting
@@ -676,7 +1008,7 @@ fn row(setting: &'static Setting, files: &Files) -> Item {
     }
 }
 
-fn add_gestures(items: &mut Vec<Item>, files: &Files) {
+fn add_gestures(items: &mut Vec<Item>, files: &Files, about: &About) {
     let regions = files.regions();
     let has_page = |slot: &Slot| {
         let mut names = regions.iter().map(|region| &region.name);
@@ -706,14 +1038,27 @@ fn add_gestures(items: &mut Vec<Item>, files: &Files) {
                 let is_changed = doing != default;
                 is_changed.then(|| Act::Gesture(slot.clone(), default).into())
             };
-            items.push(Item::Row {
-                title,
-                note: String::new(),
-                control: Control::Open(doing.label()),
-                target: Target::Gesture(slot),
-                back,
-            });
+            items.push(gesture(title, (slot, &doing), back, (files, about)));
         }
+    }
+}
+
+fn gesture(
+    title: String,
+    (slot, doing): (Slot, &Doing),
+    back: Option<Box<Act>>,
+    (files, about): (&Files, &About),
+) -> Item {
+    let part = match doing {
+        Doing::Action(name) => Part::for_action(name, files),
+        _ => None,
+    };
+    Item::Row {
+        title,
+        note: about.without(part).unwrap_or_default(),
+        control: Control::Open(doing.label()),
+        target: Target::Gesture(slot),
+        back,
     }
 }
 
@@ -728,7 +1073,7 @@ fn button(title: &str, target: Target) -> Item {
     }
 }
 
-fn add_regions(items: &mut Vec<Item>, files: &Files, shape: f64) {
+fn add_regions(items: &mut Vec<Item>, files: &Files, about: &About) {
     items.push(Item::Text(
         "Parts of the screen with their own gestures, which take precedence over others. They do not \
          cover the bar of tap-shell."
@@ -747,17 +1092,13 @@ fn add_regions(items: &mut Vec<Item>, files: &Files, shape: f64) {
         items.push(Item::Heading(name.clone()));
         let area = Control::Area {
             area: region.area,
-            shape,
+            shape: about.shape,
         };
         items.push(row("Area".into(), area, Target::Region(name.clone())));
         let own = |slot: &Slot| slot.region.as_ref() == Some(&name);
         for (slot, doing) in used.iter().filter(|(slot, _)| own(slot)) {
-            let doing = Control::Open(doing.label());
-            items.push(row(
-                slot.moves_label(),
-                doing,
-                Target::Gesture(slot.clone()),
-            ));
+            let title = slot.moves_label();
+            items.push(gesture(title, (slot.clone(), doing), None, (files, about)));
         }
         let is_free = |slot: &Slot| !used.iter().any(|(known, _)| known == slot);
         let free = gestures::in_region(&name).filter(is_free).collect();
@@ -779,6 +1120,8 @@ pub struct List {
     pub add: &'static str,
     /// What one that is not on that sheet is called, if there can be others.
     pub other: Option<&'static str>,
+    /// Other words for it, to find it by.
+    pub words: &'static str,
 }
 
 /// The app IDs of apps that always float.
@@ -787,6 +1130,7 @@ pub static FLOATING: List = List {
     key: "floating-apps",
     add: "Add always-floating app",
     other: Some("app ID"),
+    words: "dialog popup",
 };
 
 /// What the on-screen keyboard has letters and words for.
@@ -795,6 +1139,10 @@ pub static LANGUAGES: List = List {
     key: "layouts",
     add: "Add language",
     other: None,
+    // Their titles are in the languages themselves.
+    words:
+        "layout qwerty locale czech danish german english spanish french italian dutch norwegian \
+            polish portuguese finnish swedish greek russian ukrainian",
 };
 
 fn add_languages(items: &mut Vec<Item>, files: &Files, about: &About) {
@@ -894,11 +1242,7 @@ fn add_shortcuts(items: &mut Vec<Item>, files: &Files, about: &About) {
 }
 
 fn profile_row(profiles: Option<&Profiles>) -> Item {
-    let Some(Profiles { all, active }) = profiles else {
-        return Item::Text(
-            "Power profile: requires power-profiles-daemon or TuneD, which is not running.".into(),
-        );
-    };
+    let Profiles { all, active } = &profiles.cloned().unwrap_or_else(Profiles::unknown);
     let is_changed = active.is_some_and(|active| active != Profile::Balanced);
     Item::Row {
         title: "Power profile".into(),
@@ -930,31 +1274,23 @@ fn add_startup(items: &mut Vec<Item>, files: &Files) {
 
 fn add_pictures(items: &mut Vec<Item>, files: &Files, about: &About) {
     let follow = colors_follow(files);
-    if about.has_matugen {
-        items.push(Item::Row {
-            title: "Colors from wallpaper".into(),
-            note: "Applies to the bar, on-screen keyboard, window divider and this app.".into(),
-            control: Control::Switch(follow),
-            target: Target::Colors,
-            back: follow.then(|| Act::Colors(false).into()),
-        });
-        if follow {
-            items.push(Item::Row {
-                title: "Theme".into(),
-                note: "Also applies to apps that follow the desktop theme.".into(),
-                control: Control::Choice {
-                    labels: vec!["Dark", "Light"],
-                    chosen: Some(about.is_light.into()),
-                },
-                target: Target::Style,
-                back: about.is_light.then(|| Act::Light(false).into()),
-            });
-        }
-    } else {
-        items.push(Item::Text(
-            "Colors from wallpaper: requires matugen, which is not installed.".into(),
-        ));
-    }
+    items.push(Item::Row {
+        title: "Colors from wallpaper".into(),
+        note: "Applies to the bar, on-screen keyboard, window divider and this app.".into(),
+        control: Control::Switch(follow),
+        target: Target::Colors,
+        back: follow.then(|| Act::Colors(false).into()),
+    });
+    items.push(Item::Row {
+        title: "Theme".into(),
+        note: "Also applies to apps that follow the desktop theme.".into(),
+        control: Control::Choice {
+            labels: vec!["Dark", "Light"],
+            chosen: Some(about.is_light.into()),
+        },
+        target: Target::Style,
+        back: about.is_light.then(|| Act::Light(false).into()),
+    });
     let now = wallpaper(files);
     let mut is_first = true;
     for folder in &about.folders {
@@ -1166,7 +1502,7 @@ mod tests {
             } => (chosen, back.map(|back| *back)),
             other => panic!("{other:?}"),
         };
-        assert!(matches!(page(None)[1], Item::Text(_)));
+        assert_eq!(row(None), (None, None));
         let mut profiles = Profiles::unknown();
         assert_eq!(row(Some(profiles.clone())), (None, None));
         profiles.active = Some(Profile::Balanced);
@@ -1174,6 +1510,83 @@ mod tests {
         profiles.active = Some(Profile::PowerSaver);
         let back = Act::Profile(Profile::Balanced);
         assert_eq!(row(Some(profiles)), (Some(0), Some(back)));
+    }
+
+    /// The reasons on a page, by title.
+    fn reasons(page: Page, files: &Files, about: &About) -> Vec<(String, String)> {
+        let rows = items(page, files, about).into_iter();
+        rows.filter_map(|item| match item {
+            Item::Row { title, target, .. } => Some((title, off(&target, files, about)?.reason())),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn what_does_nothing_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        let mut about = About {
+            profiles: Some(Profiles::unknown()),
+            ..About::default()
+        };
+        let mirror = Val::Text("mirror".into());
+        files
+            .set(Which::Tapwm, "monitors.mode", Some(&mirror))
+            .unwrap();
+        let [position] = &reasons(Page::Screen, &files, &about)[..] else {
+            panic!("more than one");
+        };
+        assert!(position.1.starts_with("Not used while "), "{position:?}");
+        assert_eq!(reasons(Page::Size, &files, &about).len(), 2);
+        files
+            .set(Which::Keyboard, "split", Some(&Val::Bool(true)))
+            .unwrap();
+        assert_eq!(reasons(Page::Size, &files, &about), []);
+
+        about.missing = vec![Part::Tapboard, Part::Keyboard];
+        let settings = SETTINGS.iter().filter(|setting| setting.page == Page::Size);
+        let all = reasons(Page::Size, &files, &about);
+        assert_eq!(all.len(), settings.count());
+        // It is a setting of tapwm, but about the keyboard.
+        assert_eq!(reasons(Page::Typing, &files, &about).len(), 5);
+        let reason = "Requires tapboard, which is not installed.".to_string();
+        assert!(all.iter().all(|(_, why)| *why == reason));
+        let button = ("On-screen keyboard button".to_string(), reason);
+        assert!(reasons(Page::Bar, &files, &about).contains(&button));
+    }
+
+    #[test]
+    fn a_gesture_for_something_missing_can_be_changed() {
+        let files = Files::new(Path::new("/nowhere"));
+        let about = About {
+            missing: vec![Part::Shell],
+            ..About::default()
+        };
+        assert_eq!(reasons(Page::Gestures, &files, &about), []);
+        let mut notes = Vec::new();
+        for item in items(Page::Gestures, &files, &about) {
+            match item {
+                Item::Row {
+                    note,
+                    control: Control::Open(doing),
+                    ..
+                } if !note.is_empty() => notes.push(doing),
+                _ => {}
+            }
+        }
+        assert!(notes.contains(&"Toggle control panel".into()), "{notes:?}");
+        assert!(!notes.contains(&"Overview".into()));
+    }
+
+    #[test]
+    fn every_page_is_in_one_section() {
+        let pages = SECTIONS.iter().flat_map(|section| section.pages);
+        assert!(pages.eq(Page::ALL.iter()));
+        // What another setting rules out has to exist.
+        for (which, key) in SETTINGS.iter().filter_map(|s| Some((s.which, s.unless?.0))) {
+            assert!(Setting::find(which, key).is_some(), "{key}");
+        }
     }
 
     #[test]

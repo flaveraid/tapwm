@@ -22,8 +22,12 @@ pub fn is_installed(command: &str) -> bool {
         return false;
     };
     let path = env::var_os("PATH").unwrap_or_default();
+    // tapwm finds programs in its own directory as well, which usually is the same as this one.
+    let own = env::current_exe().ok();
+    let own = own.as_deref().and_then(Path::parent).map(PathBuf::from);
     // For a name with a `/`, this ignores the directory if it is a whole path.
-    env::split_paths(&path).any(|dir| dir.join(program).is_file())
+    let mut dirs = env::split_paths(&path).chain(own);
+    dirs.any(|dir| dir.join(program).is_file())
 }
 
 /// Have the colors made from a picture. This takes a moment. `base` is the directory with

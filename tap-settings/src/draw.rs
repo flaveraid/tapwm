@@ -15,10 +15,14 @@ use tapdraw::{
 };
 
 use crate::{
+    install,
     pages::{Control, Item, Page},
     pictures::Pictures,
     regions::Area,
-    view::{self, Body, Cell, Style, Thing, View, HEADER, HEADING, LABEL, NOTE, PAD, TITLE},
+    search,
+    view::{
+        self, Body, Cell, Entry, Pick, Style, Thing, View, HEADER, HEADING, LABEL, NOTE, PAD, TITLE,
+    },
 };
 
 /// So many texts are remembered.
@@ -26,8 +30,11 @@ const MOST_TEXTS: usize = 700;
 /// How much less secondary text stands out.
 const DIM: f64 = 0.68;
 const HIGHLIGHT: f64 = 0.1;
+const SMALL: Style = (12, 600);
 /// How strongly something chosen has the color of the active window.
 const ON: f64 = 0.32;
+/// How much of its color something has that cannot be used.
+const FADED: f64 = 0.5;
 /// Corners of rows, at the ends of a group and between two.
 const CORNERS: (f64, f64) = (20.0, 5.0);
 const PICTURE_CORNER: f64 = 14.0;
@@ -45,10 +52,17 @@ fn symbol(page: Page) -> &'static str {
         Page::Screen => "M4 4h16v12H4zM9 20h6M12 16v4",
         Page::Power => "M13 3L5 14h6l-1 7 9-11h-7z",
         Page::Touchpad => "M4 5h16v14H4zM4 14h16M12 14v5",
-        Page::Keyboard => "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8",
+        Page::Typing => "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8",
+        Page::Size => "M3 6h18v12H3zM12 6v12M7 12h.01M17 12h.01",
+        Page::Languages => "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18",
+        Page::Locking => "M6 11h12v9H6zM8 11V8a4 4 0 018 0v3",
         Page::Programs => "M4 5h16v14H4zM8 10l3 2.500L8 15M13 15h3",
     }
 }
+
+const CROSS: &str = "M6 6l12 12M18 6L6 18";
+/// Before the reason why something cannot be used.
+const OFF: &str = "M12 3a9 9 0 100 18 9 9 0 000-18zM6 6l12 12";
 
 /// A text as a picture.
 #[derive(Clone)]
@@ -109,6 +123,11 @@ impl Texts {
         }
         self.widths.insert(key, width);
         width
+    }
+
+    /// The same, but with the spaces at the end.
+    fn length(&mut self, text: &str, style: Style) -> f64 {
+        self.width(&format!("{}.", spaced(text)), style) - self.width(".", style)
     }
 
     /// What fits into a room.
@@ -181,6 +200,11 @@ impl Texts {
             width: text.width,
         })
     }
+}
+
+/// Several spaces would become one otherwise.
+fn spaced(text: &str) -> String {
+    text.replace(' ', "\u{a0}")
 }
 
 fn mix(a: Color, b: Color, part: f64) -> Color {
@@ -256,6 +280,7 @@ pub struct Canvas {
 }
 
 /// What there is to draw besides the view.
+#[derive(Clone)]
 pub struct Scene<'a> {
     pub view: &'a View,
     pub colors: Colors,
@@ -450,37 +475,206 @@ impl Canvas {
             mix(behind, colors.piece, 0.4)
         };
         self.flat(place, color);
-        for (index, page) in Page::ALL.into_iter().enumerate() {
-            let row = view.list_row(index);
-            if row.y + row.h < 0.0 || row.y > place.h {
-                continue;
-            }
-            let is_here = page == view.page && !view.is_narrow();
-            let mut back = if is_here {
+        let asked = search::words(&view.query.text());
+        for (index, line, row) in view.shown_lines() {
+            let mut back = if view.is_here(&line.entry) {
                 mix(colors.piece, colors.active, ON)
             } else {
                 color
             };
-            if view.lit() == Some(Thing::Page(index)) {
+            if view.lit() == Some(Thing::Entry(index)) {
                 back = mix(back, colors.text, HIGHLIGHT);
             }
             if back != color {
-                self.block(row, row.h / 2.0, back);
+                self.block(row, (row.h / 2.0).min(CORNERS.0), back);
             }
             let y = row.y + row.h / 2.0;
-            self.symbol(symbol(page), 22.0, (row.x + 28.0, y), colors.text);
-            let room = row.w - 66.0;
-            let title = texts.within(page.title(), LABEL, room);
-            self.write(
-                texts,
-                (&title, LABEL, colors.text),
-                (row.x + 52.0, y),
-                Align::Left,
-            );
+            let accent = mix(color, colors.active, 0.95);
+            let dim = mix(back, colors.text, DIM);
+            // The page and whether it can be used.
+            let sign = |page: Page, is_off: bool| {
+                let share = if is_off { FADED } else { 1.0 };
+                (symbol(page), mix(back, colors.text, share))
+            };
+            let (page, is_off) = match &line.entry {
+                Entry::Section(section) => {
+                    let mut at = (row.x + 18.0, y);
+                    let title = section.title;
+                    self.write(texts, (title, HEADING, accent), at, Align::Left);
+                    at.0 += texts.width(title, HEADING) + 8.0;
+                    if section.is_missing(&view.missing) {
+                        self.chip(
+                            texts,
+                            "Not installed",
+                            (row.right() - 6.0, y),
+                            color,
+                            colors,
+                        );
+                    } else {
+                        self.write(texts, (section.program, NOTE, dim), at, Align::Left);
+                    }
+                    continue;
+                }
+                Entry::Count(count) => {
+                    let at = (row.x + 18.0, y);
+                    self.write(texts, (count, NOTE, dim), at, Align::Left);
+                    continue;
+                }
+                Entry::Page(page) => {
+                    let (symbol, color) = sign(*page, page.section().is_missing(&view.missing));
+                    self.symbol(symbol, 22.0, (row.x + 28.0, y), color);
+                    let title = texts.within(page.title(), LABEL, row.w - 66.0);
+                    let at = (row.x + view::FOUND_PAD.0, y);
+                    self.write(texts, (&title, LABEL, color), at, Align::Left);
+                    continue;
+                }
+                Entry::Found(found) => (Some(found.spot.page), found.is_off),
+                Entry::Elsewhere(_) => (None, false),
+            };
+            let mut x = row.x + 18.0;
+            let mut ink = colors.text;
+            if let Some(page) = page {
+                let (symbol, color) = sign(page, is_off);
+                self.symbol(symbol, 22.0, (row.x + 28.0, y), color);
+                x = row.x + view::FOUND_PAD.0;
+                ink = color;
+            }
+            let mut y = row.y + 10.0;
+            for title in &line.title {
+                let mut x = x;
+                for (piece, is_asked) in search::pieces(title, &asked) {
+                    let color = if is_asked { accent } else { ink };
+                    let at = (x, y + view::FOUND_LINE / 2.0);
+                    self.write(texts, (&spaced(&piece), LABEL, color), at, Align::Left);
+                    x += texts.length(&piece, LABEL);
+                }
+                y += view::FOUND_LINE;
+            }
+            self.lines(texts, &line.path, (x, y), dim);
         }
-        self.flat(Rect { h: HEADER, ..place }, color);
+        let top = Rect {
+            h: view::LIST_TOP,
+            ..place
+        };
+        self.flat(top, color);
+        self.search(texts, view, colors, color);
         let at = (place.x + 24.0, HEADER / 2.0);
         self.write(texts, ("Settings", (22, 600), colors.text), at, Align::Left);
+    }
+
+    /// A short remark that ends at a place.
+    fn chip(
+        &mut self,
+        texts: &mut Texts,
+        text: &str,
+        (right, y): (f64, f64),
+        behind: Color,
+        colors: &Colors,
+    ) {
+        let w = texts.width(text, SMALL) + 18.0;
+        let place = Rect {
+            x: right - w,
+            y: y - 12.0,
+            w,
+            h: 24.0,
+        };
+        self.framed(place, 12.0, mix(behind, colors.text, FADED), behind);
+        let at = (place.x + 9.0, y);
+        self.write(texts, (text, SMALL, colors.text), at, Align::Left);
+    }
+
+    /// A block with a thin line around it.
+    fn framed(&mut self, place: Rect, corner: f64, line: Color, color: Color) {
+        self.block(place, corner, line);
+        let inside = Rect {
+            x: place.x + 1.0,
+            y: place.y + 1.0,
+            w: place.w - 2.0,
+            h: place.h - 2.0,
+        };
+        self.block(inside, corner - 1.0, color);
+    }
+
+    fn search(&mut self, texts: &mut Texts, view: &View, colors: &Colors, behind: Color) {
+        let place = view.search_place();
+        let mut back = mix(behind, colors.text, 0.1);
+        if view.lit() == Some(Thing::Search) {
+            back = mix(back, colors.text, HIGHLIGHT);
+        }
+        self.block(place, place.h / 2.0, back);
+        let y = place.y + place.h / 2.0;
+        let dim = mix(back, colors.text, DIM);
+        let glass = "M11 5a6 6 0 100 12 6 6 0 000-12zM15.500 15.500L20 20";
+        self.symbol(glass, 22.0, (place.x + 28.0, y), dim);
+        let query = &view.query;
+        let inside = Rect {
+            // What is written has a margin of its own.
+            x: place.x + view::FOUND_PAD.0 - 14.0,
+            w: place.w - view::FOUND_PAD.0 - place.h + 28.0,
+            ..place
+        };
+        if query.text.is_empty() {
+            let at = (inside.x + 14.0, y);
+            self.write(texts, ("Search settings", TITLE, dim), at, Align::Left);
+        }
+        if query.is_open {
+            self.typed(texts, (&query.text, query.cursor), inside, colors);
+        } else {
+            let text = texts.within(&query.text(), TITLE, inside.w - 28.0);
+            let at = (inside.x + 14.0, y);
+            self.write(texts, (&text, TITLE, colors.text), at, Align::Left);
+        }
+        if let Some(clear) = view.clear() {
+            let middle = (clear.x + clear.w / 2.0, y);
+            if view.lit() == Some(Thing::Clear) {
+                let place = Rect {
+                    x: middle.0 - 20.0,
+                    y: y - 20.0,
+                    w: 40.0,
+                    h: 40.0,
+                };
+                self.block(place, 20.0, mix(back, colors.text, HIGHLIGHT));
+            }
+            self.symbol(CROSS, 18.0, middle, dim);
+        }
+    }
+
+    /// Tell that a program is not there, and offer to install it.
+    fn missing(
+        &mut self,
+        texts: &mut Texts,
+        scene: &Scene,
+        (index, cell, place): (usize, &Cell, Rect),
+    ) {
+        let Item::Missing { part, can_install } = &cell.item else {
+            return;
+        };
+        let colors = &scene.colors;
+        let behind = behind(colors);
+        self.framed(place, CORNERS.0, mix(behind, colors.text, FADED), behind);
+        let (x, y) = (place.x + PAD.0, place.y + PAD.0);
+        let title = format!("{} is not installed", part.program());
+        let at = (x, y + view::TITLE_LINE / 2.0);
+        self.write(texts, (&title, TITLE, colors.text), at, Align::Left);
+        let dim = mix(behind, colors.text, DIM);
+        self.lines(texts, &cell.lines, (x, y + view::TITLE_LINE), dim);
+        if !can_install {
+            return;
+        }
+        let button = scene.view.control(index);
+        let mut color = colors.active;
+        if scene.view.lit() == Some(Thing::Item(index)) {
+            color = mix(color, colors.text, HIGHLIGHT);
+        }
+        self.block(button, button.h / 2.0, color);
+        let y = button.y + button.h / 2.0;
+        let middle = (button.x + button.w / 2.0, y);
+        let label = (view::INSTALL, LABEL, colors.active_text);
+        self.write(texts, label, middle, Align::Middle);
+        let x = button.right() + 16.0;
+        let command = install::command(*part);
+        let command = texts.within(&command, NOTE, place.right() - PAD.0 - x);
+        self.write(texts, (&command, NOTE, dim), (x, y), Align::Left);
     }
 
     fn page(&mut self, texts: &mut Texts, scene: &Scene, behind: Color) {
@@ -504,6 +698,7 @@ impl Canvas {
                 Item::Picture { path, chosen } => {
                     self.picture(texts, scene, place, (path.as_ref(), *chosen, index));
                 }
+                Item::Missing { .. } => self.missing(texts, scene, (index, cell, place)),
                 Item::Row { .. } => self.row(texts, scene, index, cell, place),
             }
         }
@@ -548,7 +743,7 @@ impl Canvas {
         };
         self.block(place, place.h / 2.0, mix(behind, colors.text, share));
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-        self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, colors.text);
+        self.symbol(CROSS, 20.0, middle, colors.text);
     }
 
     fn lines(&mut self, texts: &mut Texts, lines: &[String], (x, y): (f64, f64), color: Color) {
@@ -568,8 +763,23 @@ impl Canvas {
         else {
             return;
         };
+        let mut color = mix(behind(&scene.colors), scene.colors.piece, 0.75);
+        let plain = scene.colors;
+        let mut scene = scene.clone();
+        if cell.off.is_some() {
+            for part in [
+                &mut scene.colors.text,
+                &mut scene.colors.active,
+                &mut scene.colors.active_text,
+            ] {
+                *part = mix(color, *part, FADED);
+            }
+        }
+        let scene = &scene;
         let colors = &scene.colors;
-        let mut color = mix(behind(colors), colors.piece, 0.75);
+        if scene.view.marked == Some(index) {
+            color = mix(color, colors.active, ON);
+        }
         let is_held = scene.view.held_row() == Some(index);
         let lit = scene.view.lit();
         if is_held
@@ -628,7 +838,15 @@ impl Canvas {
             let middle = (handle.x + PAD.0 + 12.0, handle.y + handle.h / 2.0);
             self.symbol("M5 9h14M5 15h14", 22.0, middle, dim);
         }
-        self.lines(texts, &cell.lines, (x, top + view::TITLE_LINE), dim);
+        let mut at_lines = (x, top + view::TITLE_LINE);
+        let mut ink = dim;
+        if cell.says_why() {
+            ink = mix(color, plain.text, 0.85);
+            let middle = (x + 7.0, at_lines.1 + view::NOTE_LINE / 2.0);
+            self.symbol(OFF, 14.0, middle, ink);
+            at_lines.0 += view::OFF_SIGN;
+        }
+        self.lines(texts, &cell.lines, at_lines, ink);
 
         match control {
             Control::Switch(on) => {
@@ -672,7 +890,7 @@ impl Canvas {
             }
             Control::Remove => {
                 let middle = (at.right() - 14.0, at.y + at.h / 2.0);
-                self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, dim);
+                self.symbol(CROSS, 20.0, middle, dim);
             }
             Control::Button | Control::Nothing => {}
         }
@@ -868,7 +1086,7 @@ impl Canvas {
         self.block(card, 28.0, color);
         if let Body::List { options, chosen } = &sheet.body {
             // The rows are cut where the list ends.
-            for (index, (label, _)) in options.iter().enumerate() {
+            for (index, (label, pick)) in options.iter().enumerate() {
                 let row = view.option_place(index);
                 if row.y + row.h <= places.list.y || row.y >= places.list.y + places.list.h {
                     continue;
@@ -888,7 +1106,12 @@ impl Canvas {
                 let y = row.y + row.h / 2.0;
                 let label = texts.within(label, TITLE, row.w - 64.0);
                 let at = (row.x + 16.0, y);
-                self.write(texts, (&label, TITLE, colors.text), at, Align::Left);
+                let share = match pick {
+                    Pick::Missing(_) => FADED,
+                    _ => 1.0,
+                };
+                let ink = mix(back, colors.text, share);
+                self.write(texts, (&label, TITLE, ink), at, Align::Left);
                 if is_on {
                     let at = (row.right() - 24.0, y);
                     self.symbol("M5 12.500l5 5 9-11", 20.0, at, colors.active);
@@ -985,17 +1208,19 @@ impl Canvas {
         };
         let back = mix(card, behind(colors), 0.8);
         self.block(inside, 12.0, back);
-        // Several spaces would become one otherwise.
-        let show = |letters: &[char]| -> String {
-            let letters = letters
-                .iter()
-                .map(|c| if *c == ' ' { '\u{a0}' } else { *c });
-            letters.collect()
-        };
-        // A space at the end has no width, so it is measured with something behind it.
-        let mut width = |letters: &[char]| {
-            texts.width(&format!("{}.", show(letters)), TITLE) - texts.width(".", TITLE)
-        };
+        self.typed(texts, (text, cursor), inside, colors);
+    }
+
+    /// What is written in a field, and the cursor.
+    fn typed(
+        &mut self,
+        texts: &mut Texts,
+        (text, cursor): (&[char], usize),
+        inside: Rect,
+        colors: &Colors,
+    ) {
+        let show = |letters: &[char]| spaced(&letters.iter().collect::<String>());
+        let mut width = |letters: &[char]| texts.length(&show(letters), TITLE);
         let room = inside.w - 28.0;
         // The part around the cursor shows if there is too much.
         let mut first = 0;
