@@ -247,8 +247,14 @@ impl Agent {
         self.ask(device, Need::Consent).await.map(drop)
     }
 
-    /// Only the device that is being paired can ask this.
-    async fn authorize_service(&self, _device: OwnedObjectPath, _service: String) {}
+    /// Ask before letting a device use a service when it is not trusted yet.
+    async fn authorize_service(
+        &self,
+        device: OwnedObjectPath,
+        _service: String,
+    ) -> Result<(), Refusal> {
+        self.ask(device, Need::Consent).await.map(drop)
+    }
 
     async fn cancel(&self) {
         let _ = self.0.send(None).await;

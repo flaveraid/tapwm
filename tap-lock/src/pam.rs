@@ -60,6 +60,7 @@ extern "C" {
         handle: *mut *mut Handle,
     ) -> c_int;
     fn pam_authenticate(handle: *mut Handle, flags: c_int) -> c_int;
+    fn pam_acct_mgmt(handle: *mut Handle, flags: c_int) -> c_int;
     fn pam_setcred(handle: *mut Handle, flags: c_int) -> c_int;
     fn pam_end(handle: *mut Handle, status: c_int) -> c_int;
 }
@@ -88,27 +89,40 @@ extern "C" fn converse(
     // uses it meanwhile. Linux-PAM promises `count` pointers to messages. What goes back is
     // allocated with calloc and strdup, because PAM frees it.
     unsafe {
+        let free_responses = |list: *mut Response, filled: usize| {
+            for index in 0..filled {
+                let text = (*list.add(index)).text;
+                if !text.is_null() {
+                    libc::explicit_bzero(text.cast(), libc::strlen(text));
+                    libc::free(text.cast());
+                }
+            }
+            libc::free(list.cast());
+        };
         let answers = &mut *data.cast::<Answers>();
         let list = libc::calloc(count, size_of::<Response>()).cast::<Response>();
         if list.is_null() {
             return BUFFER_ERROR;
         }
         for index in 0..count {
-            let message = &**messages.add(index);
+            let message = *messages.add(index);
+            if message.is_null() {
+                free_responses(list, index);
+                return CONVERSATION_ERROR;
+            }
+            let message = &*message;
             match message.style {
                 PROMPT_HIDDEN => {
-                    (*list.add(index)).text = libc::strdup(answers.password.as_ptr());
+                    let copy = libc::strdup(answers.password.as_ptr());
+                    if copy.is_null() {
+                        free_responses(list, index);
+                        return BUFFER_ERROR;
+                    }
+                    (*list.add(index)).text = copy;
                 }
                 // Whatever that is about, it is not the password.
                 PROMPT_VISIBLE => {
-                    for index in 0..index {
-                        let text = (*list.add(index)).text;
-                        if !text.is_null() {
-                            libc::explicit_bzero(text.cast(), libc::strlen(text));
-                            libc::free(text.cast());
-                        }
-                    }
-                    libc::free(list.cast());
+                    free_responses(list, index);
                     return CONVERSATION_ERROR;
                 }
                 _ if message.text.is_null() => {}
@@ -151,7 +165,10 @@ pub fn check(
         if status != SUCCESS || handle.is_null() {
             return Err(format!("PAM does not start (error {status})").into());
         }
-        let status = pam_authenticate(handle, 0);
+        let mut status = pam_authenticate(handle, 0);
+        if status == SUCCESS {
+            status = pam_acct_mgmt(handle, 0);
+        }
         if status == SUCCESS {
             // Tickets for network services, for example, that ran out meanwhile. The password was
             // right even if this fails.

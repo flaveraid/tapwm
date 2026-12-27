@@ -142,7 +142,8 @@ impl Clock {
         // The rest is from OpenGL ES 3.
         let is_there = extensions.split(' ').any(|name| name == EXTENSION)
             && gl.GenQueries.is_loaded()
-            && gl.GetInteger64v.is_loaded();
+            && gl.GetInteger64v.is_loaded()
+            && gl.GetQueryObjectuiv.is_loaded();
         if !is_there {
             tracing::info!("the graphics driver cannot tell how long drawing takes");
             return None;

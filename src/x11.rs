@@ -26,7 +26,10 @@ use smithay::reexports::{
         timer::{TimeoutAction, Timer},
         Interest, Mode, PostAction, RegistrationToken,
     },
-    rustix::process::{geteuid, getpid, test_kill_process, Pid},
+    rustix::{
+        fs::Mode as FileMode,
+        process::{geteuid, getpid, test_kill_process, umask, Pid},
+    },
 };
 use tracing::{debug, info, warn};
 
@@ -93,14 +96,17 @@ impl Display {
             let socket = sockets.join(format!("X{number}"));
             // Left over, as nobody has the lock. It can still belong to someone else.
             let _ = fs::remove_file(&socket);
-            let listener = match UnixListener::bind(&socket) {
+            // X11 apps can watch each other type, so keep other users out from the start.
+            let old = umask(FileMode::RWXG | FileMode::RWXO);
+            let bound = UnixListener::bind(&socket);
+            umask(old);
+            let listener = match bound {
                 Ok(listener) => listener,
                 Err(err) => {
                     debug!(?socket, %err, "skipping an X11 display");
                     continue;
                 }
             };
-            // X11 apps can watch each other type, so keep other users out.
             fs::set_permissions(&socket, Permissions::from_mode(0o700))?;
             return Ok(Self {
                 number,

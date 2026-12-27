@@ -34,12 +34,9 @@ pub fn is_installed(command: &str) -> bool {
 /// the settings of all programs.
 pub fn make(picture: &Path, light: bool, base: &Path) -> Result<(), String> {
     let fail = |err: std::io::Error| format!("Could not run matugen: {err}");
-    let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-    let dir = dir.join(format!("tap-settings-{}", std::process::id()));
-    fs::create_dir_all(&dir).map_err(fail)?;
-    let result = run(picture, light, base, &dir);
-    let _ = fs::remove_dir_all(&dir);
-    result
+    let runtime = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let dir = tempfile::tempdir_in(&runtime).map_err(fail)?;
+    run(picture, light, base, dir.path())
 }
 
 fn run(picture: &Path, light: bool, base: &Path, dir: &Path) -> Result<(), String> {
@@ -67,10 +64,11 @@ fn run(picture: &Path, light: bool, base: &Path, dir: &Path) -> Result<(), Strin
     for prefer in [&["--prefer", "saturation"][..], &[]] {
         let output = Command::new("matugen")
             .arg("image")
-            .arg(picture)
             .args(["--mode", mode, "--config"])
             .arg(&config)
             .args(prefer)
+            .arg("--")
+            .arg(picture)
             .stdin(Stdio::null())
             .output()
             .map_err(fail)?;
