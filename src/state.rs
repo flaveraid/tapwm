@@ -62,6 +62,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    activation::Activation,
     animation::Kind,
     backend::Backend,
     bar::{self, Bar},
@@ -108,7 +109,6 @@ use smithay::{
             wlr_data_control::DataControlState as WlrDataControlState,
         },
         shell::xdg::dialog::XdgDialogState,
-        xdg_activation::XdgActivationState,
     },
 };
 
@@ -245,7 +245,7 @@ pub struct App {
     pub primary_selection_state: PrimarySelectionState,
     /// For clipboard managers. The first is the older protocol for the same.
     pub _data_control_states: (WlrDataControlState, ExtDataControlState),
-    pub activation_state: XdgActivationState,
+    pub activation: Activation,
     pub foreign: Foreign,
     // Never read again, but dropping these would remove the globals' state.
     _fractional_scale_state: FractionalScaleManagerState,
@@ -421,7 +421,7 @@ impl App {
                     may(client, Feature::Clipboard)
                 }),
             ),
-            activation_state: XdgActivationState::new::<App>(&dh),
+            activation: Activation::new(&dh),
             foreign: Foreign::default(),
             _dialog_state: XdgDialogState::new::<App>(&dh),
             _fractional_scale_state: FractionalScaleManagerState::new::<App>(&dh),
@@ -1019,6 +1019,7 @@ impl App {
                 let list = || self.list_of_apps().map(|layer| layer.wl_surface().clone());
                 self.focused_pip().cloned().or_else(window).or_else(list)
             });
+        self.activation.person_is_at(surface.as_ref());
         if let Some(grab) = &self.popup_grab {
             let root = grab
                 .current_grab()
@@ -1071,6 +1072,7 @@ impl App {
         self.draw_mirrors();
         self.update_sleep();
         self.take_pictures();
+        self.activation.end_batch();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }

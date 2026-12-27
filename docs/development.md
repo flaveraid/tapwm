@@ -31,6 +31,7 @@
 | `src/typing_help.rs` | Tells the on-screen keyboard what is in the text field, so that it can suggest words |
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
+| `src/activation.rs` | Lets programs bring windows to the front, unless the person has gone elsewhere since |
 | `src/lock.rs` | Locking the screen |
 | `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |

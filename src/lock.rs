@@ -398,6 +398,7 @@ impl App {
         let parked = self.parked.iter().map(|monitor| &monitor.lock_screen);
         let mut screens = std::iter::once(&self.lock_screen).chain(parked);
         let surface = screens.find_map(LockScreen::surface).cloned();
+        self.activation.person_is_at(surface.as_ref());
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }

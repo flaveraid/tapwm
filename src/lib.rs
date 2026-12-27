@@ -1,5 +1,6 @@
 //! tapwm, a touch-first scrolling Wayland compositor for Linux tablets.
 
+mod activation;
 pub mod animation;
 pub mod backend;
 mod bar;

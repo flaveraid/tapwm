@@ -1,6 +1,6 @@
 //! Wayland protocol handlers.
 
-use std::{os::fd::OwnedFd, time::Duration};
+use std::os::fd::OwnedFd;
 
 use smithay::{
     backend::{
@@ -63,11 +63,10 @@ use tracing::debug;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
-    delegate_fractional_scale, delegate_xdg_activation, delegate_xdg_dialog,
+    delegate_fractional_scale, delegate_xdg_dialog,
     wayland::{
         compositor::with_states,
         fractional_scale::FractionalScaleHandler,
-        seat::WaylandFocus,
         selection::{
             ext_data_control::{
                 DataControlHandler as ExtDataControlHandler,
@@ -80,9 +79,6 @@ use smithay::{
         },
         shell::xdg::dialog::XdgDialogHandler,
         tablet_manager::TabletSeatHandler,
-        xdg_activation::{
-            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
-        },
     },
 };
 
@@ -92,9 +88,6 @@ use crate::{
     lock_surface::allow_former_lock_surfaces,
     state::{App, ClientState},
 };
-
-/// How long a program may take to start and come to the front.
-const ACTIVATION_TIME: Duration = Duration::from_secs(10);
 
 impl CompositorHandler for App {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -545,39 +538,11 @@ impl FractionalScaleHandler for App {
 /// Drawing tablets are not supported yet, but pointer shapes need this.
 impl TabletSeatHandler for App {}
 
-impl XdgActivationHandler for App {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation_state
-    }
-
-    /// A program wants another one to come to the front, for example when you tap a
-    /// notification.
-    fn request_activation(
-        &mut self,
-        token: XdgActivationToken,
-        data: XdgActivationTokenData,
-        surface: WlSurface,
-    ) {
-        self.activation_state.remove_token(&token);
-        // Without a serial, nobody touched anything to ask for this.
-        if data.serial.is_none() || data.timestamp.elapsed() > ACTIVATION_TIME {
-            return;
-        }
-        let window = self
-            .windows()
-            .find(|w| w.wl_surface().as_deref() == Some(&surface));
-        if let Some(window) = window.cloned() {
-            self.go_to(&window);
-        }
-    }
-}
-
 delegate_compositor!(App);
 delegate_data_control!(App);
 delegate_ext_data_control!(App);
 delegate_fractional_scale!(App);
 delegate_cursor_shape!(App);
-delegate_xdg_activation!(App);
 delegate_shm!(App);
 delegate_dmabuf!(App);
 delegate_xdg_decoration!(App);

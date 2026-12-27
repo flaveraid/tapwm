@@ -71,6 +71,10 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
 };
@@ -285,6 +289,7 @@ struct ClientState {
     lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
     dialogs: Option<XdgWmDialogV1>,
+    activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
     pip_shell: Option<XxPipShellV1>,
@@ -414,6 +419,7 @@ fn run_client(
         lock_surfaces: Vec::new(),
         kind,
         dialogs: None,
+        activation: None,
         exporter: None,
         toplevel: None,
         pip_shell: None,
@@ -553,6 +559,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xx_pip_shell_v1" => state.pip_shell = Some(registry.bind(name, 1, qh, ())),
+            "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
@@ -786,6 +793,24 @@ impl Dispatch<XxPipV1, ()> for ClientState {
         }
     }
 }
+
+impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        request: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.note(format!("token {token}"));
+            request.destroy();
+        }
+    }
+}
+
+delegate_noop!(ClientState: XdgActivationV1);
 
 impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
     fn event(
@@ -2365,6 +2390,106 @@ fn panels_can_list_and_switch_windows() {
     rig.until("the window to go", |_| {
         taskbar.windows() == [window(RED, true)]
     });
+}
+
+/// Have an app ask for a token to bring a window to the front, because of the last touch that
+/// it got.
+fn ask_for_token(rig: &mut Rig, client: &Client) -> String {
+    let before = client.events().len();
+    client.run(|state, qh| {
+        let activation = state.activation.as_ref().unwrap();
+        let request = activation.get_activation_token(qh, ());
+        request.set_serial(state.touch_serial, state.seat.as_ref().unwrap());
+        request.set_surface(state.surface.as_ref().unwrap());
+        request.commit();
+    });
+    let mut token = None;
+    rig.until("a token", |_| {
+        let events = client.events();
+        let mut new = events[before..].iter();
+        token = new.find_map(|event| event.strip_prefix("token ").map(str::to_owned));
+        token.is_some()
+    });
+    token.unwrap()
+}
+
+/// Have an app bring its window to the front with a token.
+fn come_to_the_front(rig: &mut Rig, client: &Client, token: String) {
+    client.run(|state, _| {
+        let activation = state.activation.as_ref().unwrap();
+        activation.activate(token, state.surface.as_ref().unwrap());
+    });
+    rig.settle();
+}
+
+fn tap_at(rig: &mut Rig, client: &Client, x: f64, y: f64) {
+    let before = client.events().len();
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the tap", |_| {
+        client.events()[before..].contains(&"up 0".into())
+    });
+}
+
+#[test]
+fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    tap_at(&mut rig, &green, 300.0, 200.0);
+    rig.command(Command::FocusLeft);
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus", |_| red.focused());
+    // Like the console of Proxmox in Firefox, it does not give up.
+    for _ in 0..2 {
+        let token = ask_for_token(&mut rig, &green);
+        come_to_the_front(&mut rig, &green, token);
+        assert_eq!(rig.colors(), [RED]);
+        assert!(red.focused());
+    }
+
+    // Nor does it close the overview, where no window has the keyboard.
+    rig.command(Command::FocusRight);
+    rig.until("the green window", |rig| rig.colors() == [GREEN]);
+    tap_at(&mut rig, &green, 300.0, 200.0);
+    open_overview(&mut rig);
+    let token = ask_for_token(&mut rig, &green);
+    come_to_the_front(&mut rig, &green, token);
+    assert!(rig.app.overview.is_open());
+}
+
+#[test]
+fn a_touch_can_bring_another_window_to_the_front() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+
+    // A panel, which does not take the keyboard.
+    let panel = Client::start_as(&rig.app, 0x00ff_ffff, Kind::Panel);
+    rig.until("the panel", |_| blue.size() == (WIDTH, HEIGHT - 40));
+    tap_at(&mut rig, &panel, 300.0, 20.0);
+    let token = ask_for_token(&mut rig, &panel);
+    come_to_the_front(&mut rig, &red, token);
+    assert_eq!(rig.colors(), [RED]);
+
+    // The touch that gives a window the keyboard counts as well.
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| red.size().0 == 299);
+    rig.settle();
+    let (other, x) = if red.focused() {
+        (&green, 500.0)
+    } else {
+        (&red, 100.0)
+    };
+    tap_at(&mut rig, other, x, 200.0);
+    rig.until("focus to move", |_| other.focused());
+    let token = ask_for_token(&mut rig, other);
+    // The keyboard may go elsewhere before the token is used.
+    rig.command(Command::FocusLeft);
+    rig.settle();
+    come_to_the_front(&mut rig, &blue, token);
+    assert!(blue.focused());
 }
 
 /// Run the real tapboard, 200 pixels high.
