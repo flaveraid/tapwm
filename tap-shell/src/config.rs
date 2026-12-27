@@ -132,7 +132,7 @@ impl Default for Config {
             mode: Mode::Auto,
             icons: Icons::Color,
             icon_theme: String::new(),
-            blur: true,
+            blur: false,
             clock: true,
             tablet_clock: false,
             keyboard_button: true,
