@@ -1,6 +1,10 @@
 //! Which keys there are, what they do, and where they go.
 
-use crate::characters::Characters;
+use crate::{
+    characters::{capital, Characters},
+    languages::ROWS,
+    words::Words,
+};
 
 /// Key codes from linux/input-event-codes.h with what they type on a US
 /// keyboard, without and with Shift.
@@ -86,11 +90,20 @@ const NAMED: [(&str, u32, &str); 27] = [
     ("delete", 111, "Del"),
 ];
 
-/// Whether a key of this name types a visible character.
-pub fn is_character(name: &str) -> bool {
+/// The character that a key of this name types, if it is for one.
+pub fn character(name: &str) -> Option<char> {
     let mut characters = name.chars();
-    let first = characters.next().filter(|_| characters.next().is_none());
-    first.is_some_and(|c| CHARACTERS.iter().any(|(_, a, b)| c == *a || c == *b))
+    let first = characters.next().filter(|c| !c.is_control());
+    first.filter(|_| characters.next().is_none())
+}
+
+/// What a character becomes with Shift. Those that already need Shift on a US keyboard stay.
+fn with_shift(character: char) -> char {
+    let on_us = |(_, plain, shifted): &(u32, char, char)| {
+        (character == *plain || character == *shifted).then_some(*shifted)
+    };
+    let us = CHARACTERS.iter().find_map(on_us);
+    us.unwrap_or_else(|| capital(character))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,12 +130,16 @@ impl Modifier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    Type {
-        code: u32,
-        /// The character needs Shift, whether or not Shift is on.
-        shifted: bool,
+    /// Type a character, or the other one while Shift is on.
+    Character {
+        plain: char,
+        shifted: char,
     },
+    /// Press the key with this code.
+    Key(u32),
     Modifier(Modifier),
+    /// Go to the letters of the next language.
+    NextLayout,
     /// Switch between letters and symbols.
     Symbols,
     /// Switch between two halves and the whole keyboard.
@@ -142,12 +159,22 @@ const LEAST_KEYS: f64 = 0.5;
 const MOST_HALF: f64 = 0.44;
 /// Between the halves of a split layout in the settings.
 const GAP: &str = "gap";
+/// Stand for the rows of letters of a language.
+const LETTERS: [&str; ROWS] = ["row1", "row2", "row3"];
+const SPACE: &str = "space";
+const NEXT_LAYOUT: &str = "next-layout";
+
+/// How many suggestions there is room for on a part of the keyboard.
+const ON_WHOLE: usize = 3;
+const ON_HALF: usize = 2;
 
 /// The size of the keyboard, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
+    /// How much of the height is for suggestions, above the keys.
+    pub strip: f64,
     /// Empty space at the left and at the right.
     pub side_margin: f64,
     /// How wide the keys of each half are when it is split.
@@ -200,10 +227,29 @@ impl Size {
         };
         Area {
             x: card.x + RIM + left,
-            y: RIM,
+            y: self.strip + RIM,
             width: card.width - left - right - 2.0 * RIM,
-            height: self.height - 2.0 * RIM,
+            height: self.height - self.strip - 2.0 * RIM,
         }
+    }
+
+    /// Where suggestions go on these parts, from the best one on.
+    pub fn suggestions(&self, parts: &[Part]) -> Vec<Area> {
+        let on_part = |part: &Part| {
+            let count = match part {
+                Part::Whole => ON_WHOLE,
+                Part::Left | Part::Right => ON_HALF,
+            };
+            let inner = self.inner(*part);
+            let width = inner.width / count as f64;
+            (0..count).map(move |index| Area {
+                x: inner.x + index as f64 * width,
+                y: RIM,
+                width,
+                height: self.strip,
+            })
+        };
+        parts.iter().flat_map(on_part).collect()
     }
 }
 
@@ -252,37 +298,17 @@ impl Key {
             }
             _ => (text, 1.0),
         };
-        let mut chars = name.chars();
-        let single = chars.next().filter(|_| chars.next().is_none());
-        let character = single.and_then(|c| {
-            CHARACTERS
-                .iter()
-                .find(|(_, plain, shift)| c == *plain || c == *shift)
-                .map(|&(code, plain, shift)| {
-                    let shifted = c == shift;
-                    let label = if shifted { shift } else { plain };
-                    (
-                        Action::Type { code, shifted },
-                        label.to_string(),
-                        shift.to_string(),
-                    )
-                })
+        let character = character(name).map(|c| {
+            let (plain, shifted) = (c, with_shift(c));
+            let action = Action::Character { plain, shifted };
+            (action, plain.to_string(), shifted.to_string())
         });
         let same = |action, label: &str| (action, label.to_string(), label.to_string());
         let named = || {
             NAMED
                 .iter()
                 .find(|(n, ..)| *n == name)
-                .map(|(_, code, label)| {
-                    let shifted = false;
-                    same(
-                        Action::Type {
-                            code: *code,
-                            shifted,
-                        },
-                        label,
-                    )
-                })
+                .map(|(_, code, label)| same(Action::Key(*code), label))
         };
         let special = || {
             Some(match name {
@@ -290,6 +316,7 @@ impl Key {
                 "ctrl" => same(Action::Modifier(Modifier::Ctrl), "Ctrl"),
                 "alt" => same(Action::Modifier(Modifier::Alt), "Alt"),
                 "super" => same(Action::Modifier(Modifier::Super), "Super"),
+                NEXT_LAYOUT => same(Action::NextLayout, ""),
                 "symbols" => same(Action::Symbols, "{&="),
                 "split" => same(Action::Split, ""),
                 "hide" => same(Action::Hide, ""),
@@ -327,11 +354,11 @@ impl Key {
 
     /// Whether it types a character.
     pub fn is_character(&self) -> bool {
-        self.is_space() || is_character(&self.name)
+        self.is_space() || matches!(self.action, Action::Character { .. })
     }
 
     pub fn is_space(&self) -> bool {
-        self.name == "space"
+        self.name == SPACE
     }
 
     /// Where it goes on a keyboard of this size.
@@ -352,21 +379,41 @@ pub struct Layout {
     pub keys: Vec<Key>,
 }
 
-/// All that a keyboard can show.
+/// All that a keyboard can show for a language.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layouts {
+    /// What the settings call it.
+    pub id: String,
     pub letters: Layout,
     pub symbols: Layout,
     pub split_letters: Layout,
     pub split_symbols: Layout,
+    /// Whole and split. Shortcuts go by the letters a to z, so if the language has others, these
+    /// show for them.
+    pub shortcut_letters: Option<[Layout; 2]>,
     pub characters: Characters,
+    /// Punctuation marks with a space before them.
+    pub space_before: String,
+    pub words: Option<Words>,
 }
 
 /// What it shows of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Page {
+    /// Which of the languages.
+    pub language: usize,
     pub symbols: bool,
     pub split: bool,
+    /// The next key is part of a shortcut.
+    pub shortcut: bool,
+}
+
+impl Page {
+    /// Whether the keys on it are elsewhere, or have other letters.
+    pub fn has_other_keys(&self, other: &Self) -> bool {
+        let symbols = other.symbols;
+        Self { symbols, ..*self } != *other
+    }
 }
 
 impl Layouts {
@@ -380,6 +427,11 @@ impl Layouts {
     }
 
     pub fn get(&self, page: Page) -> &Layout {
+        if let Some([whole, split]) = &self.shortcut_letters {
+            if page.shortcut && !page.symbols {
+                return if page.split { split } else { whole };
+            }
+        }
         match (page.split, page.symbols) {
             (false, false) => &self.letters,
             (false, true) => &self.symbols,
@@ -387,6 +439,43 @@ impl Layouts {
             (true, true) => &self.split_symbols,
         }
     }
+}
+
+/// Whether rows of keys leave the letters to the language.
+pub fn have_letters_of_language(rows: &[String]) -> bool {
+    let mut keys = rows.iter().flat_map(|row| row.split_whitespace());
+    keys.any(|key| LETTERS.contains(&key))
+}
+
+/// Put the letters of a language in their place. If there are others to choose from, there has to
+/// be a key for that, so it goes next to Space unless it is somewhere already.
+pub fn fill_in(
+    rows: &[String],
+    letters: &[String; ROWS],
+    is_split: bool,
+    has_others: bool,
+) -> Vec<String> {
+    let is_next = |key: &str| key.split(':').next() == Some(NEXT_LAYOUT);
+    let is_space = |key: &str| key.split(':').next() == Some(SPACE);
+    let mut keys = rows.iter().flat_map(|row| row.split_whitespace());
+    let mut needs_next = has_others && !keys.any(is_next);
+    let mut fill_row = |row: &String| {
+        let mut keys = Vec::new();
+        for key in row.split_whitespace() {
+            if let Some(index) = LETTERS.iter().position(|name| *name == key) {
+                let letters = letters[index].split_whitespace();
+                keys.extend(letters.filter(|key| is_split || *key != GAP));
+            } else if has_others || !is_next(key) {
+                if needs_next && is_space(key) {
+                    needs_next = false;
+                    keys.push(NEXT_LAYOUT);
+                }
+                keys.push(key);
+            }
+        }
+        keys.join(" ")
+    };
+    rows.iter().map(&mut fill_row).collect()
 }
 
 impl Layout {
@@ -452,9 +541,12 @@ impl Layout {
             (inner.x - NEAR..inner.x + inner.width + NEAR).contains(&x)
         };
         let part = self.parts().iter().copied().find(near)?;
+        if y < size.strip {
+            return None;
+        }
         let inner = size.inner(part);
         let x = x.clamp(inner.x, (inner.x + inner.width - 0.01).max(inner.x));
-        let y = y.clamp(RIM, (size.height - RIM - 0.01).max(RIM));
+        let y = y.clamp(inner.y, (inner.y + inner.height - 0.01).max(inner.y));
         self.keys
             .iter()
             .position(|key| key.area(size).contains(x, y))
@@ -464,6 +556,14 @@ impl Layout {
         match self.keys[0].part {
             Part::Whole => &[Part::Whole],
             Part::Left | Part::Right => &[Part::Left, Part::Right],
+        }
+    }
+
+    /// Write on Space, which is otherwise blank.
+    pub fn label_space(&mut self, label: &str) {
+        for key in self.keys.iter_mut().filter(|key| key.is_space()) {
+            key.label = label.into();
+            key.shift_label = label.into();
         }
     }
 
@@ -486,6 +586,7 @@ mod tests {
         let size = Size {
             width: 400.0 + 2.0 * RIM,
             height: 100.0 + 2.0 * RIM,
+            strip: 0.0,
             side_margin: 0.0,
             half: 0.0,
         };
@@ -513,6 +614,7 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
+            strip: 0.0,
             side_margin: 100.0,
             half: 0.0,
         };
@@ -538,6 +640,7 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
+            strip: 0.0,
             side_margin: 30.0,
             half: 200.0,
         };
@@ -573,7 +676,7 @@ mod tests {
 
     #[test]
     fn characters_know_their_shift() {
-        let l = layout(&["a { : ::2 1"]).unwrap();
+        let l = layout(&["a { : ::2 1 ä ж ß"]).unwrap();
         let labels: Vec<_> = l
             .keys
             .iter()
@@ -581,11 +684,57 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            [("a", "A"), ("{", "{"), (":", ":"), (":", ":"), ("1", "!")]
+            [
+                ("a", "A"),
+                ("{", "{"),
+                (":", ":"),
+                (":", ":"),
+                ("1", "!"),
+                ("ä", "Ä"),
+                ("ж", "Ж"),
+                ("ß", "ß")
+            ]
         );
-        let shifted = |i: usize| matches!(l.keys[i].action, Action::Type { shifted: true, .. });
-        assert_eq!((shifted(0), shifted(1), shifted(2)), (false, true, true));
         assert!(l.keys[3].share.width > l.keys[2].share.width);
+    }
+
+    #[test]
+    fn letters_of_a_language_go_in_their_rows() {
+        let strings = |rows: &[&str]| -> Vec<_> { rows.iter().map(|r| r.to_string()).collect() };
+        let rows = strings(&["tab row1 '", "row2 row3", "ctrl space:3 hide"]);
+        assert!(have_letters_of_language(&rows) && !have_letters_of_language(&rows[2..]));
+        let letters = ["q gap w", "a gap s", "z gap x"].map(String::from);
+        let whole = ["tab q w '", "a s z x", "ctrl space:3 hide"];
+        assert_eq!(fill_in(&rows, &letters, false, false), whole);
+        let split = fill_in(&rows[..1], &letters, true, false);
+        assert_eq!(split, ["tab q gap w '"]);
+        // There is one key to change it, wherever people want that.
+        let last = |rows: &[String], others| fill_in(rows, &letters, false, others).pop().unwrap();
+        assert_eq!(last(&rows, true), "ctrl next-layout space:3 hide");
+        let rows = strings(&["next-layout:2 space gap space"]);
+        assert_eq!(last(&rows, true), rows[0]);
+        assert_eq!(last(&rows, false), "space gap space");
+    }
+
+    #[test]
+    fn suggestions_are_above_the_keys() {
+        let l = layout(&["a b"]).unwrap();
+        let size = Size {
+            width: 1000.0,
+            height: 140.0,
+            strip: 40.0,
+            side_margin: 46.0,
+            half: 200.0,
+        };
+        assert_eq!(l.keys[0].area(size).y, 40.0 + RIM);
+        assert_eq!(l.at((100.0, 39.0), size), None);
+        assert_eq!(l.at((100.0, 41.0), size), Some(0));
+        let whole = size.suggestions(l.parts());
+        let places: Vec<_> = whole.iter().map(|area| (area.x, area.width)).collect();
+        assert_eq!(places, [(50.0, 300.0), (350.0, 300.0), (650.0, 300.0)]);
+        let halves = size.suggestions(&[Part::Left, Part::Right]);
+        assert_eq!(halves.len(), 4);
+        assert!(halves[1].x + halves[1].width < 300.0 && halves[2].x > 700.0);
     }
 
     #[test]
@@ -593,7 +742,6 @@ mod tests {
         assert!(layout(&["a entr"]).unwrap_err().contains("entr"));
         assert!(layout(&["a:0"]).unwrap_err().contains("width"));
         assert!(layout(&["a:x"]).unwrap_err().contains("width"));
-        assert!(layout(&["é"]).unwrap_err().contains("é"));
         assert!(layout(&[]).is_err());
         assert!(layout(&["  "]).is_err());
     }

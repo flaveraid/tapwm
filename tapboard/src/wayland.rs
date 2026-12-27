@@ -4,7 +4,7 @@
 use std::{
     error::Error,
     fs::File,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     os::{fd::AsFd, unix::fs::FileExt},
     path::PathBuf,
     sync::mpsc,
@@ -39,9 +39,18 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
-use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
-    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
-    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+        zwp_input_method_v2::{self, ZwpInputMethodV2},
+    },
+    zwp_virtual_keyboard_v1::client::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+        zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+    },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -51,7 +60,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     board::{Board, Output},
     config::{Colors, Config, Theme, Watch},
-    draw::{Canvas, MenuPainter},
+    draw::{Canvas, MenuPainter, Strip},
+    field::{Edit, Field, Suggestions, Text},
+    layout::Layouts,
     menu::Menu,
     theme,
 };
@@ -62,6 +73,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait before the first drawing to hear whether the desktop is light. After
 /// that the keyboard shows in dark colors until the answer comes.
 const THEME_WAIT: Duration = Duration::from_millis(100);
+/// Between two text fields there can be a moment without any, in which the keys should not move.
+const FIELD_DELAY: Duration = Duration::from_millis(300);
 /// How often to look for changes to the settings. The keyboard only runs while it shows.
 const FILE_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -102,6 +115,41 @@ impl MenuSurface {
     }
 }
 
+/// The text field that has the focus, and what goes with its text. An input method would be told
+/// the same. This one leaves the keys alone, so it does not get in the way of any.
+#[derive(Default)]
+struct Writing {
+    /// Not there if the compositor lacks this, or has another input method.
+    method: Option<ZwpInputMethodV2>,
+    /// How often the compositor told something. It wants to hear that with each change.
+    serial: u32,
+    field: Field,
+    /// What the compositor said since then.
+    next: Field,
+    suggestions: Suggestions,
+    is_on: bool,
+    /// The finger on a suggestion.
+    press: Option<(Touch, usize)>,
+    /// When the suggestions make way for want of a text field.
+    until: Option<Instant>,
+}
+
+impl Writing {
+    /// Whether there is room for suggestions above the keys.
+    fn is_shown(&self) -> bool {
+        self.is_on && (self.field.takes_words() || self.until.is_some())
+    }
+
+    fn change(&self, edit: Edit) {
+        let Some(method) = &self.method else { return };
+        if edit.delete > 0 {
+            method.delete_surrounding_text(edit.delete as u32, 0);
+        }
+        method.commit_string(edit.insert);
+        method.commit(self.serial);
+    }
+}
+
 struct State {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
@@ -122,6 +170,7 @@ struct State {
     holds: Vec<(Touch, Instant)>,
     hold_delay: Duration,
     menu: Option<MenuSurface>,
+    writing: Writing,
     canvas: Canvas,
     height: u32,
     split_over_windows: bool,
@@ -144,8 +193,8 @@ struct State {
     done: bool,
 }
 
-/// Show the keyboard until it is hidden or the compositor goes away. A new height, margin,
-/// theme or color in the files of `watch` applies at once.
+/// Show the keyboard until it is hidden or the compositor goes away. Changes in the
+/// files of `watch` apply at once.
 pub fn run(
     connection: &Connection,
     config: Config,
@@ -180,11 +229,9 @@ pub fn run(
     });
 
     let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
-    let keymap = File::from(memfd_create("tapboard-keymap", MemfdFlags::CLOEXEC)?);
-    let text = [config.layouts.characters.keymap().as_bytes(), &[0]].concat();
-    keymap.write_all_at(&text, 0)?;
-    let format = wayland_client::protocol::wl_keyboard::KeymapFormat::XkbV1;
-    keyboard.keymap(format.into(), keymap.as_fd(), text.len() as u32);
+    use_keymap(&keyboard, &config.layouts[config.layout_in_use])?;
+    let methods = globals.bind::<ZwpInputMethodManagerV2, _, _>(&qh, 1..=1, ());
+    let method = methods.map(|manager| manager.get_input_method(&seat, &qh, ()));
 
     let surface = compositor.create_surface(&qh, ());
     let layer = layer_shell.get_layer_surface(
@@ -196,11 +243,7 @@ pub fn run(
         (),
     );
     layer.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
-    layer.set_size(0, config.height);
-    let zone = reserved(config.height, config.split && config.split_over_windows);
-    layer.set_exclusive_zone(zone);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    surface.commit();
 
     let light = match config.theme {
         Theme::Auto => follow_desktop(connection, &qh),
@@ -217,7 +260,7 @@ pub fn run(
         follow_files(watch, connection, &qh);
     }
 
-    let mut board = Board::new(config.layouts, config.split);
+    let mut board = Board::new(config.layouts, config.layout_in_use, config.split);
     board.set_extras(config.hold_keys, config.slide_on_space);
     let mut state = State {
         compositor,
@@ -235,6 +278,11 @@ pub fn run(
         holds: Vec::new(),
         hold_delay: config.hold_delay,
         menu: None,
+        writing: Writing {
+            method: method.ok(),
+            is_on: config.suggestions,
+            ..Writing::default()
+        },
         canvas: Canvas::new(colors.clone(), config.side_margin, config.split_width),
         height: config.height,
         split_over_windows: config.split_over_windows,
@@ -253,10 +301,15 @@ pub fn run(
         started: Instant::now(),
         done: false,
     };
+    // With what is known about the text field by then, it starts out with the right size.
+    queue.roundtrip(&mut state)?;
+    state.update_size();
     while !state.done {
-        let next_hold = state.holds.iter().map(|(_, until)| *until).min();
-        dispatch(&mut queue, &mut state, next_hold)?;
+        let holds = state.holds.iter().map(|(_, until)| *until);
+        let next = holds.chain(state.writing.until).min();
+        dispatch(&mut queue, &mut state, next)?;
         state.open_menus();
+        state.forget_field();
         state.draw(&qh)?;
         state.draw_menu(&qh)?;
         if state.board.wants_to_hide() {
@@ -356,6 +409,16 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
     first.recv_timeout(THEME_WAIT).unwrap_or(false)
 }
 
+/// Tell the compositor what the keys mean in this language.
+fn use_keymap(keyboard: &ZwpVirtualKeyboardV1, language: &Layouts) -> io::Result<()> {
+    let file = File::from(memfd_create("tapboard-keymap", MemfdFlags::CLOEXEC)?);
+    let text = [language.characters.keymap().as_bytes(), &[0]].concat();
+    file.write_all_at(&text, 0)?;
+    let format = wayland_client::protocol::wl_keyboard::KeymapFormat::XkbV1;
+    keyboard.keymap(format.into(), file.as_fd(), text.len() as u32);
+    Ok(())
+}
+
 /// The settings after a change. The layouts in them, and what held keys offer, wait for the next
 /// start.
 struct NewSettings {
@@ -363,12 +426,15 @@ struct NewSettings {
     height: Option<u32>,
     /// The same, as the file may not have what the key did.
     split: Option<bool>,
+    /// The same, with the one to show.
+    layouts: Option<(Vec<Layouts>, usize)>,
     split_width: u32,
     split_over_windows: bool,
     side_margin: u32,
     hold_keys: bool,
     hold_delay: Duration,
     slide_on_space: bool,
+    suggestions: bool,
     theme: Theme,
     colors: [Colors; 2],
 }
@@ -389,12 +455,15 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
         let settings = NewSettings {
             height: (config.height != before.height).then_some(config.height),
             split: (config.split != before.split).then_some(config.split),
+            layouts: (config.layouts != before.layouts)
+                .then_some((config.layouts, config.layout_in_use)),
             split_width: config.split_width,
             split_over_windows: config.split_over_windows,
             side_margin: config.side_margin,
             hold_keys: config.hold_keys,
             hold_delay: config.hold_delay,
             slide_on_space: config.slide_on_space,
+            suggestions: config.suggestions,
             theme: config.theme,
             colors: [config.colors, config.light_colors],
         };
@@ -417,25 +486,85 @@ impl State {
         };
     }
 
-    /// Have the size on the screen follow the settings and whether it is split.
+    /// Have the size on the screen follow the settings, whether it is split and whether there is
+    /// room for suggestions.
     fn update_size(&mut self) {
+        self.show_suggestions();
+        let height = self.height + self.canvas.strip_height();
         // The compositor answers if this makes it another size.
-        self.layer.set_size(0, self.height);
+        self.layer.set_size(0, height);
         let over_windows = self.board.page().split && self.split_over_windows;
         self.layer
-            .set_exclusive_zone(reserved(self.height, over_windows));
+            .set_exclusive_zone(reserved(height, over_windows));
         self.surface.commit();
         self.needs_draw = true;
     }
 
-    /// The split key was pressed.
-    fn remember_split(&mut self) {
-        let split = self.board.page().split;
+    /// Write down what a key changed.
+    fn remember<T>(&self, name: &str, value: T)
+    where
+        tapdraw::settings::Value: From<T>,
+    {
         if let Some(path) = &self.settings_file {
-            if let Err(err) = tapdraw::settings::set(path, "split", split) {
+            if let Err(err) = tapdraw::settings::set(path, name, value) {
                 eprintln!("tapboard: {}: {err}", path.display());
             }
         }
+    }
+
+    /// The text field, or the language, is another one, or has other text.
+    fn field_changed(&mut self) {
+        let was_shown = self.canvas.strip_height() > 0;
+        let language = self.board.language();
+        let count = self
+            .canvas
+            .key_space((0, 0))
+            .suggestions(self.board.layout().parts())
+            .len();
+        let edit = self.writing.suggestions.update(
+            &self.writing.field,
+            language.words.as_ref().filter(|_| self.writing.is_on),
+            &language.space_before,
+            count,
+        );
+        if let Some(edit) = edit {
+            self.writing.change(edit);
+        }
+        if was_shown == self.writing.is_shown() {
+            self.show_suggestions();
+        } else {
+            self.update_size();
+        }
+    }
+
+    fn show_suggestions(&mut self) {
+        let writing = &self.writing;
+        let strip = writing.is_shown().then(|| Strip {
+            words: writing.suggestions.words.clone(),
+            pressed: writing.press.map(|(_, index)| index),
+        });
+        self.canvas.set_strip(strip);
+        self.needs_draw = true;
+    }
+
+    /// There was no text field for a while.
+    fn forget_field(&mut self) {
+        if self
+            .writing
+            .until
+            .is_some_and(|until| until <= Instant::now())
+        {
+            self.writing.until = None;
+            self.field_changed();
+        }
+    }
+
+    /// Which suggestion is here.
+    fn suggestion_at(&self, (x, y): (f64, f64)) -> Option<usize> {
+        let size = self.canvas.key_space(self.size?);
+        let places = size.suggestions(self.board.layout().parts());
+        let index = places.iter().position(|area| area.contains(x, y))?;
+        (y < size.strip && index < self.writing.suggestions.words.len()).then_some(index)
     }
 
     fn use_colors(&mut self) {
@@ -463,6 +592,13 @@ impl State {
     fn send(&mut self, keys: &[Output]) {
         for key in keys {
             match *key {
+                Output::Keymap(_) => {
+                    let language = self.board.language();
+                    if let Err(err) = use_keymap(&self.keyboard, language) {
+                        eprintln!("tapboard: could not change the language: {err}");
+                    }
+                    self.field_changed();
+                }
                 Output::Modifiers(mask) => self.keyboard.modifiers(mask, 0, 0, 0),
                 Output::Key { code, pressed } => {
                     // Wayland timestamps are 32-bit milliseconds and may wrap.
@@ -477,24 +613,41 @@ impl State {
         let Some((width, height)) = self.size else {
             return;
         };
+        if let Some(index) = self.suggestion_at(at) {
+            self.writing.press = Some((by, index));
+            self.show_suggestions();
+            return;
+        }
         let size = self.canvas.key_space((width, height));
         if let Some(key) = self.board.layout().at(at, size) {
-            let was_split = self.board.page().split;
+            let before = self.board.page();
             let keys = self.board.press(by, key, at.0);
             self.send(&keys);
             self.holds.retain(|(finger, _)| *finger != by);
             if self.board.can_hold(by) {
                 self.holds.push((by, Instant::now() + self.hold_delay));
             }
-            if self.board.page().split != was_split {
+            let now = self.board.page();
+            if now.split != before.split {
                 self.update_size();
-                self.remember_split();
+                self.remember("split", now.split);
+            }
+            if now.language != before.language {
+                self.remember("layout-in-use", self.board.language().id.as_str());
             }
             self.needs_draw = true;
         }
     }
 
     fn slide(&mut self, by: Touch, at: (f64, f64)) {
+        if let Some((_, index)) = self.writing.press.filter(|(finger, _)| *finger == by) {
+            if self.suggestion_at(at) != Some(index) {
+                // Sliding away is the way out.
+                self.writing.press = None;
+                self.show_suggestions();
+            }
+            return;
+        }
         let keys = self.board.slide(by, at);
         self.send(&keys);
         self.needs_draw |= !keys.is_empty();
@@ -514,6 +667,14 @@ impl State {
     }
 
     fn release(&mut self, by: Touch) {
+        if let Some((_, index)) = self.writing.press.take_if(|(finger, _)| *finger == by) {
+            let writing = &mut self.writing;
+            if let Some(edit) = writing.suggestions.take(index, &writing.field) {
+                writing.change(edit);
+            }
+            self.show_suggestions();
+            return;
+        }
         self.holds.retain(|(finger, _)| *finger != by);
         let keys = self.board.release(by);
         self.send(&keys);
@@ -522,6 +683,9 @@ impl State {
 
     fn cancel(&mut self) {
         self.holds.clear();
+        if self.writing.press.take().is_some() {
+            self.show_suggestions();
+        }
         let keys = self.board.cancel();
         self.send(&keys);
         self.needs_draw = true;
@@ -747,6 +911,88 @@ impl Dispatch<WlPointer, ()> for State {
     }
 }
 
+impl Dispatch<ZwpInputMethodV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        method: &ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let writing = &mut state.writing;
+        match event {
+            zwp_input_method_v2::Event::Activate => {
+                writing.next = Field {
+                    is_active: true,
+                    ..Field::default()
+                };
+            }
+            zwp_input_method_v2::Event::Deactivate => writing.next = Field::default(),
+            zwp_input_method_v2::Event::SurroundingText {
+                text,
+                cursor,
+                anchor,
+            } => {
+                writing.next.text = Some(Text {
+                    text,
+                    cursor: cursor as usize,
+                    anchor: anchor as usize,
+                });
+            }
+            zwp_input_method_v2::Event::ContentType { hint, purpose } => {
+                writing.next.is_private = !is_for_words(hint, purpose);
+            }
+            zwp_input_method_v2::Event::Done => {
+                writing.serial = writing.serial.wrapping_add(1);
+                if writing.next == writing.field {
+                    return;
+                }
+                let had_words = writing.field.takes_words();
+                writing.field = writing.next.clone();
+                if writing.field.takes_words() {
+                    writing.until = None;
+                } else if had_words {
+                    writing.until = Some(Instant::now() + FIELD_DELAY);
+                }
+                let pressed = |state: &Self| {
+                    let writing = &state.writing;
+                    let index = writing.press.map(|(_, index)| index)?;
+                    writing.suggestions.words.get(index).cloned()
+                };
+                let before = pressed(state);
+                state.field_changed();
+                // The finger was going for the word that was there.
+                if pressed(state) != before {
+                    state.writing.press = None;
+                    state.show_suggestions();
+                }
+            }
+            zwp_input_method_v2::Event::Unavailable => {
+                method.destroy();
+                *writing = Writing {
+                    is_on: writing.is_on,
+                    ..Writing::default()
+                };
+                state.field_changed();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether people write words in such a text field, that anyone who looks may see.
+fn is_for_words(hint: WEnum<ContentHint>, purpose: WEnum<ContentPurpose>) -> bool {
+    let secret = ContentHint::HiddenText | ContentHint::SensitiveData;
+    let is_open = matches!(hint, WEnum::Value(hint) if !hint.intersects(secret));
+    let words = [
+        ContentPurpose::Normal,
+        ContentPurpose::Alpha,
+        ContentPurpose::Name,
+    ];
+    is_open && matches!(purpose, WEnum::Value(purpose) if words.contains(&purpose))
+}
+
 impl Dispatch<WlSeat, ()> for State {
     fn event(
         state: &mut Self,
@@ -902,9 +1148,16 @@ impl Dispatch<WlCallback, NewSettings> for State {
         if let Some(split) = settings.split {
             state.board.set_split(split);
         }
+        if let Some((layouts, language)) = settings.layouts.clone() {
+            let keys = state.board.set_layouts(layouts, language);
+            state.send(&keys);
+            state.canvas.forget_keys();
+        }
         let (holds, slides) = (settings.hold_keys, settings.slide_on_space);
         state.board.set_extras(holds, slides);
         state.hold_delay = settings.hold_delay;
+        state.writing.is_on = settings.suggestions;
+        state.field_changed();
         state.split_over_windows = settings.split_over_windows;
         state.update_size();
         state
@@ -949,5 +1202,6 @@ delegate_noop!(State: WlSubcompositor);
 delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ZwlrLayerShellV1);
+delegate_noop!(State: ZwpInputMethodManagerV2);
 delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: ZwpVirtualKeyboardV1);

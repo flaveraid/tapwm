@@ -1,0 +1,10 @@
+name = "Norsk"
+rows = [
+    "q w e r t gap y u i o p å",
+    "a s d f g gap h j k l ø æ",
+    "z x c v b gap n m , . / -",
+]
+
+[hold]
+e = "é è ê"
+o = "ò ó ô"

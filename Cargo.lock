@@ -2294,6 +2294,7 @@ dependencies = [
  "image",
  "rustix 1.1.7",
  "tap-shell",
+ "tapboard",
  "tapdraw",
  "tempfile",
  "toml_edit",

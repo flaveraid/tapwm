@@ -26,6 +26,7 @@
 | `src/text_input.rs` | Notices when an app has a text field, for the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
 | `src/input_method.rs` | Gives input methods what is typed on them |
+| `src/typing_help.rs` | Tells the on-screen keyboard what is in the text field, so that it can suggest words |
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
 | `src/lock.rs` | Locking the screen |

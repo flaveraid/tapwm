@@ -1,0 +1,17 @@
+name = "Polski"
+rows = [
+    "q w e r t gap y u i o p",
+    "a s d f g gap h j k l",
+    "z x c v b gap n m , . / -",
+]
+
+[hold]
+a = "ą"
+c = "ć"
+e = "ę"
+l = "ł"
+n = "ń"
+o = "ó"
+s = "ś"
+x = "ź"
+z = "ż ź"

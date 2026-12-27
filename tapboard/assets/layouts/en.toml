@@ -1,0 +1,6 @@
+name = "English"
+rows = [
+    "q w e r t gap y u i o p",
+    "a s d f g gap h j k l",
+    "z x c v b gap n m , . / -",
+]

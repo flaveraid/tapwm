@@ -92,6 +92,7 @@ In no particular order:
 
 ## License
 
-[MIT](LICENSE). The font in tapboard and the wallpaper have their own terms, in
-[tapboard/assets](tapboard/assets/DejaVuSans-LICENSE.txt) and
+[MIT](LICENSE). The font and the word lists in tapboard and the wallpaper have their own terms, in
+[tapboard/assets](tapboard/assets/DejaVuSans-LICENSE.txt),
+[tapboard/assets/words](tapboard/assets/words/LICENSE.md) and
 [assets](assets/README.md).

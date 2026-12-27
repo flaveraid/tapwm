@@ -41,7 +41,7 @@ impl Which {
         match self {
             Self::Tapwm => include_str!("../../assets/config.toml"),
             Self::Shell => tap_shell::config::DEFAULT,
-            Self::Keyboard => include_str!("../../tapboard/assets/config.toml"),
+            Self::Keyboard => tapboard::config::DEFAULT,
         }
     }
 }
@@ -918,6 +918,15 @@ mod tests {
         files.add_to_list(TAPWM, "startup", "c").unwrap();
         let now = fs::read_to_string(&path).unwrap();
         assert_eq!(now, "startup = [\"b\", \"c\"]\n");
+    }
+
+    #[test]
+    fn a_list_starts_with_its_default() {
+        let (_dir, mut files, _) = files("");
+        let layouts = |files: &Files| files.list(Which::Keyboard, "layouts");
+        assert_eq!(layouts(&files), ["en"]);
+        files.add_to_list(Which::Keyboard, "layouts", "de").unwrap();
+        assert_eq!(layouts(&files), ["en", "de"]);
     }
 
     #[test]

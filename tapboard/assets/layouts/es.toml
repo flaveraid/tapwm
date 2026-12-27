@@ -1,0 +1,14 @@
+name = "Español"
+rows = [
+    "q w e r t gap y u i o p",
+    "a s d f g gap h j k l ñ",
+    "z x c v b gap n m , . / -",
+]
+
+[hold]
+a = "á"
+e = "é"
+i = "í"
+o = "ó"
+u = "ú ü"
+"," = "¿ ¡"

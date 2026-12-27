@@ -33,14 +33,15 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Display | Rotation, scale, external monitors, showing touches |
 | Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |
 | Touchpad | Tapping, scrolling and speeds |
-| On-screen keyboard | Height, side margins, split keyboard, holding keys, sliding on Space, style, and when it shows |
+| On-screen keyboard | Height, side margins, split keyboard, holding keys, sliding on Space, word suggestions, languages, style, and when it shows |
 | Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
 
 Most changes show at once. Those that wait for the next login say "Requires a new login".
 
 A setting that differs from its default has a line on its left side and an arrow behind its name. Tap the
 arrow to set just this one back. "Reset page to defaults" at the end of a page does it for all of them,
-except for shortcuts that you named yourself in the file, programs that start along with tapwm, apps that always float and gestures in regions.
+except for programs that start along with tapwm, apps that always float, languages, gestures in regions
+and shortcuts that you named yourself in the file.
 
 The X in the top right corner closes the app.
 
@@ -116,7 +117,7 @@ page says so.
 
 ## What it cannot do
 
-- These are only in the files: commands for when the keyboard is attached or detached, X11 apps, the layouts of the on-screen
+- These are only in the files: commands for when the keyboard is attached or detached, X11 apps, the places of the keys on the on-screen
   keyboard and what its held keys offer, single colors, and the length and curve of each animation.
 - Wi-Fi, Bluetooth, sound and brightness are in [the panel](tap-shell.md#the-panel) or up to other
   programs. So are users, printers, the time zone and the like.
