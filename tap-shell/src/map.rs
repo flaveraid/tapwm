@@ -3,7 +3,7 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
-use crate::{pills::Pill, protocol::tapwm_bar_v1::ShowKeys};
+use crate::{pills::Pill, progress::Progress, protocol::tapwm_bar_v1::ShowKeys};
 
 /// A place on the bar's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -39,6 +39,8 @@ pub struct Window {
     pub in_tray: bool,
     /// Its app wants to be looked at.
     pub attention: bool,
+    /// How far it is with something that takes a while.
+    pub progress: Option<Progress>,
 }
 
 /// What tapwm says about the strip.
@@ -64,6 +66,11 @@ pub struct Strip {
 impl Strip {
     pub fn on_page(&self, page: usize) -> impl Iterator<Item = &Window> {
         self.windows.iter().filter(move |w| w.page == page)
+    }
+
+    /// All windows, with whether someone is at them: they are on the page that shows.
+    pub fn in_use(&self) -> impl Iterator<Item = (&Window, bool)> {
+        self.windows.iter().map(|w| (w, w.page == self.focus))
     }
 
     fn count(&self, page: usize) -> f64 {

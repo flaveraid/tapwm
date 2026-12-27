@@ -1,6 +1,6 @@
 [workspace]
-members = ["tap-lock", "tapboard", "tapdraw", "tap-shell", "tap-settings"]
-default-members = [".", "tap-lock", "tapboard", "tapdraw", "tap-shell", "tap-settings"]
+members = ["tap-lock", "tap-progress", "tapboard", "tapdraw", "tap-shell", "tap-settings"]
+default-members = [".", "tap-lock", "tap-progress", "tapboard", "tapdraw", "tap-shell", "tap-settings"]
 
 [package]
 name = "tapwm"

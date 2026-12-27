@@ -23,6 +23,7 @@ pub mod panel;
 pub mod pills;
 mod popup;
 pub mod profiles;
+pub mod progress;
 mod protocol;
 pub mod radios;
 pub mod sheet;

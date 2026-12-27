@@ -398,6 +398,7 @@ impl App {
         let parked = self.parked.iter().map(|monitor| &monitor.lock_screen);
         let mut screens = std::iter::once(&self.lock_screen).chain(parked);
         let surface = screens.find_map(LockScreen::surface).cloned();
+        self.activation.person_is_at(surface.as_ref());
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
@@ -444,11 +445,12 @@ impl App {
     ///
     /// Only the lowest layer counts, as those above it can show what is private, such as the
     /// files on a desktop.
-    pub fn wallpaper_below_lock(&self) -> Option<LayerSurface> {
+    pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
         self.lock_screen.is_ready().filter(|ready| *ready)?;
         let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
-        let fills = Rectangle::new(origin, layer.bbox().size.to_f64());
-        (fills == Rectangle::from_size(self.output_size()).to_f64()).then_some(layer)
+        let place = Rectangle::new(origin, layer.bbox().size.to_f64());
+        let screen = Rectangle::from_size(self.output_size()).to_f64();
+        place.contains_rect(screen).then_some((layer, origin))
     }
 
     /// Layers to draw and to touch.

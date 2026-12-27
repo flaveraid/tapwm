@@ -22,8 +22,9 @@ cargo build --release
 ```
 
 This builds `target/release/tapwm`, `target/release/tapboard`, the on-screen keyboard,
-`target/release/tap-settings`, the [settings app](settings-app.md), and two that are optional:
-`target/release/tap-shell`, a [gesture bar](tap-shell.md), and `target/release/tap-lock`, a
+`target/release/tap-settings`, the [settings app](settings-app.md), and three that are optional:
+`target/release/tap-shell`, a [gesture bar](tap-shell.md), `target/release/tap-progress`, which shows
+[the progress of terminals](tap-shell.md#in-a-terminal) on that, and `target/release/tap-lock`, a
 [lock screen](lock-screen.md#tap-lock).
 It can take several minutes, and needs 2 to 3 GB of free memory near the end, because it optimizes
 each program as a whole. `cargo build` is quicker, for trying out changes to the code.
@@ -62,7 +63,7 @@ build:
 
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
-    target/release/tap-settings assets/tapwm-session -t /usr/local/bin
+    target/release/tap-progress target/release/tap-settings assets/tapwm-session -t /usr/local/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
 sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
@@ -72,7 +73,7 @@ To undo it, for example before you install a package:
 
 ```sh
 sudo rm /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
-    /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
+    /usr/local/bin/tap-progress /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
     /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
     /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg
 ```

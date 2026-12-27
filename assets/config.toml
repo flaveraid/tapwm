@@ -55,6 +55,10 @@ startup = []
 # empty if a desktop shell or a program in the startup list shows one.
 wallpaper = ""
 
+# Move the wallpaper a little when you move along the windows. The picture is made a quarter wider
+# than the screen for this.
+moving-wallpaper = true
+
 # The program for apps that only know X11. tapwm starts it when the first one opens. With
 # "" they do not run.
 x11-command = "xwayland-satellite"
@@ -137,13 +141,15 @@ mode = "extend"              # each has windows of its own; "mirror" shows the s
 position = "right"           # the side of the tablet they are on, or "left", "above" or "below"
 # scale = 1.5                # normally chosen to suit each monitor
 
-# What to show below each window in the overview.
+# What the overview shows below each window, and behind them.
 [overview]
 icons = true                 # the icon of the app
 names = "title"              # the title of the window, "app" for the name of the app, or "none"
 icon-size = 24               # in logical pixels
 text-size = 14
 icon-theme = ""              # such as "Papirus"; with "" the one that GTK apps are set to
+buttons = true               # to pair two windows, and to split or pin a pair
+blur = false                 # blur the wallpaper, which takes more work of the graphics chip
 
 # Colors
 #
@@ -154,7 +160,7 @@ background = "#1e1e1e"       # behind the windows, while there is no wallpaper
 line = "#4c4c4c"             # between two windows, and around floating ones without a shadow
 handle = "#999999"           # the part of that line to drag, and above floating windows
 handle-held = "#e5e5e5"
-frame = "#e5e5e5"            # around the current window in the overview
+frame = "#e5e5e5"            # around the current window in the overview, and the label of a sent shortcut
 
 # Animations
 #

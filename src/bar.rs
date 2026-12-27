@@ -30,7 +30,7 @@ use crate::{
 };
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, TapwmBarV1},
+    tapwm_bar_v1::{self, PairPin, TapwmBarV1},
 };
 
 /// Generated from the description of the protocol.
@@ -155,6 +155,10 @@ pub struct Bar {
     told: Option<Told>,
     shortcuts: Option<Vec<Known>>,
     x11: Option<String>,
+    /// Whether it knows that the overview is open.
+    knows_overview: bool,
+    /// What it said meanwhile about pinning two windows.
+    pins: Vec<([u32; 2], PairPin)>,
     position: Option<f64>,
     /// The time of the last frame.
     now: Duration,
@@ -179,6 +183,25 @@ impl Bar {
         match &self.link {
             Some(link) if link.surface == *surface => &self.previews,
             _ => &[],
+        }
+    }
+
+    /// Whether two windows are pinned as a pair, or `None` if they cannot be.
+    pub fn pin_of(&self, first: &Window, second: &Window) -> Option<bool> {
+        let both = [number(first), number(second)];
+        let (_, pin) = self.pins.iter().find(|(known, _)| *known == both)?;
+        match pin {
+            PairPin::Pinned => Some(true),
+            PairPin::Unpinned => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Have two windows pinned as a pair, or no longer.
+    pub fn pin(&self, first: &Window, second: &Window, pinned: bool) {
+        if let Some(link) = &self.link {
+            let (first, second) = (number(first), number(second));
+            link.bar.pin_pair(first, second, pinned.into());
         }
     }
 
@@ -247,6 +270,12 @@ impl App {
         })
     }
 
+    /// Where the strip or the overview is, in pages from the first one.
+    pub fn position_in_pages(&self) -> f64 {
+        let position = self.overview.position();
+        position.unwrap_or_else(|| self.strip.position())
+    }
+
     /// How far the empty page is from where it fills the screen.
     pub fn empty_page_offset(&self) -> Point<f64, Logical> {
         let page = self.strip.empty_page();
@@ -279,8 +308,7 @@ impl App {
         if self.bar.room.is_moving() {
             self.bar.room.tick(passed, instant);
         }
-        let position = self.overview.position();
-        let position = position.unwrap_or_else(|| self.strip.position());
+        let position = self.position_in_pages();
         if let Some(link) = &self.bar.link {
             if self.bar.position != Some(position) {
                 self.bar.position = Some(position);
@@ -320,6 +348,12 @@ impl App {
         if self.bar.x11 != x11 {
             link.bar.x11(x11.clone().unwrap_or_default());
             self.bar.x11 = x11;
+        }
+        let is_open = self.overview.is_open();
+        if self.bar.knows_overview != is_open {
+            link.bar.overview(is_open.into());
+            self.bar.knows_overview = is_open;
+            self.bar.pins.clear();
         }
         let pages = self.strip.pages();
         let this = &*self;
@@ -470,6 +504,14 @@ impl App {
                     }
                 }
             }
+            Request::SetPairPin { first, second, pin } => {
+                let both = [first, second];
+                let is_there = both.iter().all(|window| self.numbered(*window).is_some());
+                if let (Ok(pin), true) = (pin.into_result(), is_there && self.bar.knows_overview) {
+                    self.bar.pins.retain(|(known, _)| *known != both);
+                    self.bar.pins.push((both, pin));
+                }
+            }
             Request::CloseWindow { window } => {
                 if let Some(window) = self.numbered(window) {
                     self.close_window(&window);
@@ -512,7 +554,9 @@ impl App {
                     self.set_show_keys(when);
                 }
             }
-            Request::SendShortcut { shortcut } => self.send_shortcut(&shortcut),
+            Request::SendShortcut { shortcut } => {
+                self.send_shortcut(&shortcut);
+            }
             Request::Run { command } => {
                 let command = match command.into_result() {
                     Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,

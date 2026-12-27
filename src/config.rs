@@ -384,6 +384,8 @@ pub struct Config {
     pub startup: Vec<String>,
     /// The picture behind the windows. May be empty.
     pub wallpaper: String,
+    /// Move it a little along with the windows.
+    pub moving_wallpaper: bool,
     /// Program that shows a keyboard for as long as it runs. May be empty.
     pub on_screen_keyboard: String,
     pub on_screen_keyboard_auto: ShowKeys,
@@ -415,7 +417,7 @@ pub struct Config {
     pub terminal_shortcuts: bool,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
-    /// What to show below the windows in the overview.
+    /// How the overview looks.
     pub overview: Style,
     pub monitors: Settings,
 }
@@ -441,6 +443,7 @@ struct File {
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
     wallpaper: Option<String>,
+    moving_wallpaper: Option<bool>,
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
@@ -517,6 +520,7 @@ impl Default for Config {
             auto_rotate: false,
             startup: Vec::new(),
             wallpaper: String::new(),
+            moving_wallpaper: false,
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: ShowKeys::Never,
             ignore_keyboards: Vec::new(),
@@ -583,6 +587,9 @@ impl Config {
         }
         if let Some(rotate) = file.auto_rotate {
             self.auto_rotate = rotate;
+        }
+        if let Some(moving) = file.moving_wallpaper {
+            self.moving_wallpaper = moving;
         }
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;

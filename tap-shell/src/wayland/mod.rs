@@ -68,6 +68,7 @@ use crate::{
     panel::{Panel, Pick, Plan, WasOn},
     pills::Shortcut,
     popup::Anchor,
+    progress::{Reports, Tasks},
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
         tapwm_bar_v1::{self, ShowKeys, TapwmBarV1},
@@ -123,6 +124,8 @@ pub struct State {
     notices: Option<Notices>,
     board: Board,
     bubble: Option<Bubble>,
+    reports: Option<Reports>,
+    tasks: Tasks,
     pages: Vec<Page>,
     apps: Option<Installed>,
     recent: Recent,
@@ -285,6 +288,8 @@ pub fn run(
         notices: None,
         board: Board::default(),
         bubble: None,
+        reports: None,
+        tasks: Tasks::default(),
         pages: Vec::new(),
         apps: None,
         recent: Recent::load(sources.recent.clone()),
@@ -319,6 +324,7 @@ pub fn run(
             .inspect_err(|err| eprintln!("tap-shell: there are no notifications: {err}"))
             .ok();
     }
+    state.start_progress();
     let outputs = list.contents().clone_list();
     for global in outputs {
         if global.interface == WlOutput::interface().name {
@@ -335,6 +341,7 @@ pub fn run(
         state.update_clock();
         state.update_tray(now, &qh)?;
         state.update_notes(now, &qh)?;
+        state.update_progress();
         state.update_panel(now, &qh)?;
         state.repeat_keys(now, &qh);
         state.update_pages(now, &qh)?;
@@ -364,6 +371,9 @@ pub fn run(
         }
         if let Some(notices) = &state.notices {
             waiting.push(PollFd::new(notices, PollFlags::IN));
+        }
+        if let Some(reports) = &state.reports {
+            waiting.push(PollFd::new(reports, PollFlags::IN));
         }
         if let Some(system) = &state.system {
             waiting.push(PollFd::new(system, PollFlags::IN));
@@ -407,6 +417,7 @@ fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &
 mod notes;
 mod pages;
 mod panel;
+mod progress;
 
 use pages::{is_page, Pairing, Typing};
 
@@ -448,7 +459,11 @@ impl State {
         if config == self.config {
             return;
         }
-        self.config = config;
+        let had_progress = std::mem::replace(&mut self.config, config).progress;
+        if self.config.progress != had_progress {
+            self.start_progress();
+            self.mark_windows();
+        }
         self.clock = None;
         self.restyle();
     }
@@ -655,15 +670,19 @@ impl State {
             .map(|item| item.key.clone())
     }
 
-    /// Show on the bars what is new in the tray.
+    /// Show on the bars what is new about the apps of the windows.
     fn mark_windows(&mut self) {
+        let windows: Vec<_> = self.views.iter().flat_map(|v| v.strip.in_use()).collect();
+        self.tasks.settle(&windows);
         for view in &mut self.views {
             view.set_tray(self.tray_pins.shown(&self.items));
             view.mark_windows(|window| {
                 let own = || items_of(&self.items, window);
                 let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
-                let is_wanted = own().any(wants) || self.board.has_new(window);
-                (own().next().is_some(), is_wanted)
+                let is_wanted = own().any(wants)
+                    || self.board.has_new(window)
+                    || self.tasks.has_ended(window.id);
+                (own().next().is_some(), is_wanted, self.tasks.of(window.id))
             });
         }
     }
@@ -1092,6 +1111,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     ..Strip::default()
                 });
                 state.windows_changed(&before);
+                state.tell_pair_pins();
                 state.mark_windows();
                 // A list of apps needs more than what is on the bar.
                 if state.pages.is_empty() {
@@ -1111,6 +1131,15 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     }
                 }
             }
+            tapwm_bar_v1::Event::Overview { open } => {
+                view.in_overview = open != 0;
+                state.tell_pair_pins();
+            }
+            tapwm_bar_v1::Event::PinPair {
+                first,
+                second,
+                pinned,
+            } => state.set_pinned([first, second], pinned != 0),
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {

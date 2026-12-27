@@ -62,6 +62,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    activation::Activation,
     animation::Kind,
     backend::Backend,
     bar::{self, Bar},
@@ -69,6 +70,7 @@ use crate::{
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
+    drift::Drift,
     floating::Floats,
     foreign::Foreign,
     gesture::Recognizer,
@@ -88,6 +90,7 @@ use crate::{
     problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
+    shortcut_label::ShortcutLabel,
     shortcuts::{Target, Terminals},
     strip::{Placed, Strip, Timings},
     text_input::{self, TextFields},
@@ -108,7 +111,6 @@ use smithay::{
             wlr_data_control::DataControlState as WlrDataControlState,
         },
         shell::xdg::dialog::XdgDialogState,
-        xdg_activation::XdgActivationState,
     },
 };
 
@@ -175,6 +177,7 @@ pub struct App {
     pub overview: Overview<Window>,
     pub panels: Panels,
     pub bar: Bar,
+    pub drift: Drift,
     pub separator: Separator,
     /// What is dragging the separator, and how far from its centre it is.
     pub separator_drag: Option<(Holder, f64)>,
@@ -245,7 +248,7 @@ pub struct App {
     pub primary_selection_state: PrimarySelectionState,
     /// For clipboard managers. The first is the older protocol for the same.
     pub _data_control_states: (WlrDataControlState, ExtDataControlState),
-    pub activation_state: XdgActivationState,
+    pub activation: Activation,
     pub foreign: Foreign,
     // Never read again, but dropping these would remove the globals' state.
     _fractional_scale_state: FractionalScaleManagerState,
@@ -277,6 +280,7 @@ pub struct App {
     pub terminals: Terminals,
     /// What gets the keys of a shortcut from the bar or a gesture.
     pub shortcut_target: Target,
+    pub shortcut_label: ShortcutLabel,
 }
 
 impl App {
@@ -405,6 +409,7 @@ impl App {
             problems: Problems::default(),
             panels: Panels::default(),
             bar: Bar::default(),
+            drift: Drift::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -421,7 +426,7 @@ impl App {
                     may(client, Feature::Clipboard)
                 }),
             ),
-            activation_state: XdgActivationState::new::<App>(&dh),
+            activation: Activation::new(&dh),
             foreign: Foreign::default(),
             _dialog_state: XdgDialogState::new::<App>(&dh),
             _fractional_scale_state: FractionalScaleManagerState::new::<App>(&dh),
@@ -450,6 +455,7 @@ impl App {
             suppressed_keys: Vec::new(),
             terminals: Terminals::default(),
             shortcut_target: Target::default(),
+            shortcut_label: ShortcutLabel::default(),
             display: dh,
         };
         app.set_timings();
@@ -506,7 +512,7 @@ impl App {
         }
         self.place_monitors();
         if let Some(output) = &self.output {
-            layer_map_for_output(output).arrange();
+            self.arrange_layers(&mut layer_map_for_output(output));
         }
         self.usable = self
             .unreserved_area(false)
@@ -609,6 +615,9 @@ impl App {
             app.strip.set_gap(app.config.separator_width);
             app.set_timings();
             app.resize_windows();
+            if let Some(output) = &app.output {
+                app.arrange_layers(&mut layer_map_for_output(output));
+            }
         });
         self.use_monitor_settings(&before);
         self.update_wallpaper();
@@ -869,7 +878,6 @@ impl App {
         if !self.overview.is_showing() {
             return;
         }
-        self.overview.footer = self.config.overview.room();
         let groups = self.overview_groups();
         self.overview_parts.prepare(&groups);
         self.overview.arrange(&groups, now);
@@ -919,6 +927,7 @@ impl App {
             size: self.usable.size.to_f64(),
             area,
             header: 0.0,
+            footer: self.config.overview.room_in_row(),
             current: self.strip.focused_page(),
         }];
         for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
@@ -928,6 +937,7 @@ impl App {
                 size,
                 area,
                 header: self.name_room(),
+                footer: self.config.overview.room(),
                 current,
             });
         }
@@ -1019,6 +1029,7 @@ impl App {
                 let list = || self.list_of_apps().map(|layer| layer.wl_surface().clone());
                 self.focused_pip().cloned().or_else(window).or_else(list)
             });
+        self.activation.person_is_at(surface.as_ref());
         if let Some(grab) = &self.popup_grab {
             let root = grab
                 .current_grab()
@@ -1071,6 +1082,7 @@ impl App {
         self.draw_mirrors();
         self.update_sleep();
         self.take_pictures();
+        self.activation.end_batch();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }
@@ -1084,8 +1096,10 @@ impl App {
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
             || self.bar.is_moving()
+            || self.drift.is_moving()
             || self.rotation.is_fading()
-            || (self.here == self.tablet && self.touches.is_fading())
+            || (self.here == self.tablet
+                && (self.touches.is_fading() || self.shortcut_label.is_fading()))
     }
 
     fn draw_if_needed(&mut self) {
@@ -1100,10 +1114,12 @@ impl App {
         }
         self.strip.tick(now);
         self.tick_bar(now);
+        self.tick_drift(now);
         self.tick_floats(now);
         self.tick_pips(now);
         if self.here == self.tablet {
             self.touches.tick(now);
+            self.shortcut_label.tick(now);
         }
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {

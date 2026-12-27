@@ -9,8 +9,12 @@ use tap_shell::{finder::Key, map::Rect, profiles::Profile};
 use crate::{
     files::{Files, Val, Which},
     gestures::{Doing, Slot},
-    pages::{self, About, Choices, Control, Item, Kind, List, OnBar, Page, Setting, Target},
-    regions::{Area, Part},
+    pages::{
+        self, About, Choices, Control, Item, Kind, List, Off, OnBar, Page, Part, Section, Setting,
+        Target, SECTIONS,
+    },
+    regions::{self, Area},
+    search::{self, Elsewhere, Found, Results, Spot},
     shortcuts::{self, Button, Choice, For, KeysFor, Pad},
     theme::is_installed,
 };
@@ -25,9 +29,19 @@ pub const LABEL: Style = (14, 600);
 /// A window narrower than this shows the list of pages or one of them, but not both.
 const BOTH: f64 = 760.0;
 const LIST: f64 = 290.0;
-const LIST_ROW: f64 = 54.0;
+const LIST_SIDE: f64 = 12.0;
+const LIST_ROW: f64 = 46.0;
+const LIST_HEADING: f64 = 36.0;
+/// Over a heading in the list.
+const LIST_GAP: f64 = 10.0;
+/// Left and right of the text of something that was found.
+pub const FOUND_PAD: (f64, f64) = (52.0, 12.0);
+pub const FOUND_LINE: f64 = 20.0;
+const SEARCH: f64 = 48.0;
 /// What stays at the top.
 pub const HEADER: f64 = 72.0;
+/// The same for the list, where the field for the search is below that.
+pub const LIST_TOP: f64 = HEADER + SEARCH + 10.0;
 /// A page is no wider than this.
 const WIDEST: f64 = 760.0;
 const SIDE: f64 = 20.0;
@@ -60,6 +74,8 @@ pub const CHOSEN: f64 = 44.0;
 const PAD_SIDE: f64 = 8.0;
 /// Around the arrow that sets something back, and the cross that closes the window.
 const REVERT: f64 = 40.0;
+/// Before the reason why something does nothing.
+pub const OFF_SIGN: f64 = 20.0;
 pub const CLOSE: f64 = 44.0;
 /// What moves a row in its list, at its left.
 const HANDLE: f64 = 44.0;
@@ -119,9 +135,59 @@ pub struct Cell {
     pub lines: Vec<String>,
     /// Whether it begins and ends a group of rows.
     pub ends: (bool, bool),
+    /// Why it cannot be used, if it cannot. Empty if the page says that for all of its settings.
+    pub off: Option<String>,
+}
+
+impl Cell {
+    /// Whether the lines are about why it cannot be used.
+    pub fn says_why(&self) -> bool {
+        self.off.as_ref().is_some_and(|why| !why.is_empty())
+    }
+}
+
+/// Something in the list at the left.
+#[derive(Debug, Clone)]
+pub enum Entry {
+    Section(&'static Section),
+    Page(Page),
+    /// How much was found.
+    Count(String),
+    Found(Found),
+    Elsewhere(Elsewhere),
+}
+
+/// An entry and its place, as if the list was not scrolled.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub entry: Entry,
+    pub place: Rect,
+    /// What was found and where it is, in lines.
+    pub title: Vec<String>,
+    pub path: Vec<String>,
+}
+
+/// The field for the search.
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub text: Vec<char>,
+    pub cursor: usize,
+    /// It gets what is typed.
+    pub is_open: bool,
+}
+
+impl Query {
+    pub fn text(&self) -> String {
+        self.text.iter().collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.iter().all(|c| c.is_whitespace())
+    }
 }
 
 const CUSTOM_KEYS: &str = "Custom keys…";
+pub const GUIDE: &str = "Open installation guide";
 
 /// What is chosen in a sheet.
 #[derive(Debug, Clone)]
@@ -148,6 +214,8 @@ pub enum Pick {
     Send(Slot),
     /// Write something instead.
     Write(Purpose),
+    /// It needs this, which is not there.
+    Missing(Part),
 }
 
 /// What a text is for.
@@ -199,7 +267,11 @@ pub struct SheetPlaces {
 /// Something to touch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thing {
-    Page(usize),
+    /// Something in the list at the left.
+    Entry(usize),
+    Search,
+    /// What empties the field for the search.
+    Clear,
     Back,
     /// The cross in the corner.
     Close,
@@ -252,6 +324,8 @@ pub enum Act {
     Light(bool),
     Profile(Profile),
     Reset(Page),
+    /// Show in a browser how to install programs.
+    OpenGuide,
     /// Close the window.
     Close,
 }
@@ -270,7 +344,7 @@ enum Grab {
     Scroll(Pane, f64),
     Slide(usize),
     /// What it holds of a region, and from where on.
-    Area(usize, Part, (f64, f64)),
+    Area(usize, regions::Part, (f64, f64)),
     /// A row, to move it in its list.
     Move(usize),
     /// It moved in a way that means nothing.
@@ -292,6 +366,18 @@ pub struct View {
     pub page: Page,
     /// In a narrow window, the page shows and not the list.
     is_open: bool,
+    pub query: Query,
+    /// What is in the list.
+    pub lines: Vec<Line>,
+    /// The page has to come in sight there.
+    is_sought: bool,
+    /// What was opened last of what was found.
+    picked: Option<Spot>,
+    /// A row to go to, and then the one that stands out until the next touch.
+    wanted: Option<Spot>,
+    pub marked: Option<usize>,
+    /// What is not installed.
+    pub missing: Vec<Part>,
     pub cells: Vec<Cell>,
     pub list: Scroll,
     pub scroll: Scroll,
@@ -312,6 +398,31 @@ fn moved(place: Rect, down: f64) -> Rect {
         y: place.y + down,
         ..place
     }
+}
+
+/// The list while nothing is searched for.
+fn all_pages() -> Vec<Entry> {
+    let sections = SECTIONS.iter().flat_map(|section| {
+        let heading = (!section.title.is_empty()).then_some(Entry::Section(section));
+        let pages = section.pages.iter().map(|page| Entry::Page(*page));
+        heading.into_iter().chain(pages)
+    });
+    sections.collect()
+}
+
+/// The list with what was found.
+fn entries(results: Results) -> Vec<Entry> {
+    let Results { found, elsewhere } = results;
+    let count = match found.len() {
+        0 if elsewhere.is_empty() => "No settings found".into(),
+        0 => "Not in this app".into(),
+        1 => "1 result".into(),
+        count => format!("{count} results"),
+    };
+    let found = found.into_iter().map(Entry::Found);
+    let elsewhere = elsewhere.into_iter().map(Entry::Elsewhere);
+    let count = std::iter::once(Entry::Count(count));
+    count.chain(found).chain(elsewhere).collect()
 }
 
 /// Break a text into lines.
@@ -339,6 +450,13 @@ impl View {
             size: (0.0, 0.0),
             page: page.unwrap_or(Page::Wallpaper),
             is_open: page.is_some(),
+            query: Query::default(),
+            lines: Vec::new(),
+            is_sought: true,
+            picked: None,
+            wanted: None,
+            marked: None,
+            missing: Vec::new(),
             cells: Vec::new(),
             list: Scroll::default(),
             scroll: Scroll::default(),
@@ -384,13 +502,55 @@ impl View {
         }
     }
 
-    pub fn list_row(&self, index: usize) -> Rect {
-        let list = self.list_place();
+    pub fn search_place(&self) -> Rect {
         Rect {
-            x: 12.0,
-            y: HEADER + index as f64 * LIST_ROW - self.list.at,
-            w: list.w - 24.0,
-            h: LIST_ROW - 4.0,
+            x: LIST_SIDE,
+            y: HEADER,
+            w: self.list_place().w - 2.0 * LIST_SIDE,
+            h: SEARCH,
+        }
+    }
+
+    /// What empties it, if there is something in it.
+    pub fn clear(&self) -> Option<Rect> {
+        let place = self.search_place();
+        (!self.query.text.is_empty()).then_some(Rect {
+            x: place.right() - SEARCH,
+            w: SEARCH,
+            ..place
+        })
+    }
+
+    /// The entries of the list that show, and where.
+    pub fn shown_lines(&self) -> impl Iterator<Item = (usize, &Line, Rect)> {
+        let bottom = self.size.1;
+        let lines = self.lines.iter().enumerate();
+        lines
+            .map(|(index, line)| (index, line, moved(line.place, LIST_TOP - self.list.at)))
+            .filter(move |(_, _, place)| place.y < bottom && place.y + place.h > LIST_TOP)
+    }
+
+    /// Whether an entry stands for what the page shows.
+    pub fn is_here(&self, entry: &Entry) -> bool {
+        !self.is_narrow()
+            && match entry {
+                Entry::Page(page) => *page == self.page,
+                Entry::Found(found) => self.picked.as_ref() == Some(&found.spot),
+                _ => false,
+            }
+    }
+
+    /// The field that gets what is typed.
+    pub fn writes(&self) -> Option<Rect> {
+        match &self.sheet {
+            Some(sheet) => {
+                let is_field = matches!(sheet.body, Body::Field { .. });
+                is_field.then(|| self.sheet_places().field)
+            }
+            None => {
+                let is_there = self.query.is_open && self.shows_list();
+                is_there.then(|| self.search_place())
+            }
         }
     }
 
@@ -483,7 +643,7 @@ impl View {
     }
 
     /// What a finger at this place holds of a region.
-    fn area_part(&self, index: usize, at: (f64, f64)) -> Option<Part> {
+    fn area_part(&self, index: usize, at: (f64, f64)) -> Option<regions::Part> {
         let Item::Row {
             control: Control::Area { area, .. },
             ..
@@ -526,11 +686,22 @@ impl View {
     /// Work out the page again, after a change of the files or the size.
     pub fn update(&mut self, size: (f64, f64), files: &Files, about: &About, measure: Measure) {
         self.size = size;
+        self.missing.clone_from(&about.missing);
         let items = pages::items(self.page, files, about);
         let room = self.page_place();
         let width = (room.w - 2.0 * SIDE).min(WIDEST);
         let x = room.x + (room.w - width) / 2.0;
-        let (cells, height) = lay_out(items, (x, width), measure);
+        let part = self.page.section().part;
+        let said = part.map(|part| Off::Missing(part).reason());
+        let off = |target: &Target| {
+            let why = pages::off(target, files, about)?.reason();
+            Some(if said.as_ref() == Some(&why) {
+                String::new()
+            } else {
+                why
+            })
+        };
+        let (cells, height) = lay_out(items, (x, width), &off, measure);
         self.cells = cells;
         self.slide = self.slide.filter(|(index, _)| *index < self.cells.len());
         let mut held = self.held_area;
@@ -538,8 +709,16 @@ impl View {
         let mut held = self.held_row;
         self.held_row = held.take_if(|(index, _)| *index < self.cells.len());
         self.scroll.set_most(height + HEADER + SIDE - size.1);
-        let rows = Page::ALL.len() as f64 * LIST_ROW;
-        self.list.set_most(rows + HEADER + 12.0 - size.1);
+        if let Some(wanted) = self.wanted.take() {
+            self.marked = self.find(&wanted);
+            if let Some(index) = self.marked {
+                let place = self.cells[index].place;
+                let room = size.1 - HEADER;
+                self.scroll.go(place.y - ((room - place.h) / 3.0).max(0.0));
+            }
+        }
+        self.marked = self.marked.filter(|index| *index < self.cells.len());
+        self.lay_out_list(files, about, measure);
         let places = self.sheet_places();
         if let Some(sheet) = &mut self.sheet {
             let rows = match &sheet.body {
@@ -549,6 +728,81 @@ impl View {
             };
             sheet.scroll.set_most(rows - places.list.h);
         }
+    }
+
+    fn lay_out_list(&mut self, files: &Files, about: &About, measure: Measure) {
+        let entries = if self.query.is_empty() {
+            all_pages()
+        } else {
+            entries(search::search(&self.query.text(), files, about))
+        };
+        let width = self.list_place().w - 2.0 * LIST_SIDE;
+        let room = width - FOUND_PAD.0 - FOUND_PAD.1;
+        let mut y = 0.0;
+        self.lines.clear();
+        for entry in entries {
+            let (mut title, mut path) = (Vec::new(), Vec::new());
+            let h = match &entry {
+                Entry::Section(_) => {
+                    y += LIST_GAP;
+                    LIST_HEADING
+                }
+                Entry::Page(_) => LIST_ROW,
+                Entry::Count(_) => LIST_HEADING,
+                Entry::Found(Found {
+                    title: name,
+                    path: place,
+                    ..
+                })
+                | Entry::Elsewhere(Elsewhere {
+                    title: name,
+                    path: place,
+                }) => {
+                    title = wrap(name, room, &mut |text| measure(text, LABEL));
+                    path = wrap(place, room, &mut |text| measure(text, NOTE));
+                    let lines = title.len() as f64 * FOUND_LINE + path.len() as f64 * NOTE_LINE;
+                    lines + 20.0
+                }
+            };
+            let place = Rect {
+                x: LIST_SIDE,
+                y,
+                w: width,
+                h,
+            };
+            y += h + GAP * f64::from(!title.is_empty());
+            self.lines.push(Line {
+                entry,
+                place,
+                title,
+                path,
+            });
+        }
+        self.list.set_most(y + LIST_TOP + 12.0 - self.size.1);
+        if std::mem::take(&mut self.is_sought) {
+            let mut lines = self.lines.iter();
+            let here = lines.find(|line| matches!(line.entry, Entry::Page(p) if p == self.page));
+            if let Some(place) = here.map(|line| line.place) {
+                let room = self.size.1 - LIST_TOP;
+                let least = place.y + place.h + 12.0 - room;
+                self.list
+                    .go(self.list.at.clamp(least.min(place.y), place.y));
+            }
+        }
+    }
+
+    /// The row at this spot of the page.
+    fn find(&self, spot: &Spot) -> Option<usize> {
+        let (group, title) = spot.row.as_ref()?;
+        let mut here = "";
+        self.cells.iter().position(|cell| match &cell.item {
+            Item::Heading(heading) => {
+                here = heading;
+                false
+            }
+            Item::Row { title: known, .. } => here == group && known == title,
+            _ => false,
+        })
     }
 
     pub fn sheet_places(&self) -> SheetPlaces {
@@ -652,8 +906,9 @@ impl View {
             }
             if let (Body::List { options, .. }, true) = (&sheet.body, places.list.contains(at)) {
                 let mut all = 0..options.len();
-                let found = all.find(|index| self.option_place(*index).contains(at));
-                return found.map(Thing::Option);
+                let index = all.find(|index| self.option_place(*index).contains(at))?;
+                let is_there = !matches!(options[index].1, Pick::Missing(_));
+                return is_there.then_some(Thing::Option(index));
             }
             if places.list.contains(at) {
                 let keys = self.key_places();
@@ -671,14 +926,24 @@ impl View {
             return None;
         }
         if self.shows_list() && self.list_place().contains(at) {
-            let mut all = 0..Page::ALL.len();
-            let found = all.find(|index| self.list_row(*index).contains(at));
-            return found.map(Thing::Page);
+            if self.clear().is_some_and(|clear| clear.contains(at)) {
+                return Some(Thing::Clear);
+            }
+            if self.search_place().contains(at) {
+                return Some(Thing::Search);
+            }
+            let mut lines = self.shown_lines().filter(|_| at.1 >= LIST_TOP);
+            let (index, line, _) = lines.find(|(_, _, place)| place.contains(at))?;
+            let leads = matches!(line.entry, Entry::Page(_) | Entry::Found(_));
+            return leads.then_some(Thing::Entry(index));
         }
         let (index, cell, _) = self
             .shown()
             .filter(|_| self.shows_page())
             .find(|(_, _, place)| place.contains(at))?;
+        if cell.off.is_some() {
+            return None;
+        }
         if self.revert(index).contains(at) {
             return Some(Thing::Revert(index));
         }
@@ -711,6 +976,7 @@ impl View {
                 Control::Nothing => None,
                 _ => Some(Thing::Item(index)),
             },
+            Item::Missing(_) => control.contains(at).then_some(Thing::Item(index)),
             _ => None,
         }
     }
@@ -739,6 +1005,9 @@ impl View {
         }
         let mut thing = self.thing_at(at);
         let pane = self.pane_at(at);
+        if pane == Pane::Page {
+            self.marked = None;
+        }
         if let Some(scroll) = self.pane(pane) {
             // This only stops it.
             if std::mem::take(&mut scroll.speed) != 0.0 {
@@ -799,7 +1068,7 @@ impl View {
         self.finger = Some(finger);
     }
 
-    fn drag_area(&mut self, index: usize, part: Part, (dx, dy): (f64, f64)) {
+    fn drag_area(&mut self, index: usize, part: regions::Part, (dx, dy): (f64, f64)) {
         let Some(cell) = self.cells.get(index) else {
             return;
         };
@@ -944,12 +1213,42 @@ impl View {
         self.scroll = Scroll::default();
         self.sheet = None;
         self.problem = None;
+        self.marked = None;
+        self.is_sought = true;
+    }
+
+    /// Open what was found.
+    fn go_to_spot(&mut self, spot: Spot) {
+        self.go_to(spot.page);
+        self.query.is_open = false;
+        self.picked = Some(spot.clone());
+        self.wanted = Some(spot);
+    }
+
+    /// Search for something else, or for nothing.
+    fn ask(&mut self, change: impl FnOnce(&mut Query)) {
+        change(&mut self.query);
+        self.list = Scroll::default();
+        self.picked = None;
+        self.is_sought = true;
     }
 
     fn tap(&mut self, thing: Thing, files: &Files) -> Option<Act> {
         self.problem = None;
+        if self.sheet.is_none() {
+            self.query.is_open = matches!(thing, Thing::Search | Thing::Clear);
+        }
         match thing {
-            Thing::Page(index) => self.go_to(Page::ALL[index]),
+            Thing::Entry(index) => match self.lines.get(index)?.entry.clone() {
+                Entry::Page(page) => self.go_to(page),
+                Entry::Found(found) => self.go_to_spot(found.spot),
+                _ => {}
+            },
+            Thing::Search => self.query.cursor = self.query.text.len(),
+            Thing::Clear => self.ask(|query| {
+                query.text.clear();
+                query.cursor = 0;
+            }),
             Thing::Back => self.is_open = false,
             Thing::Close => return Some(Act::Close),
             Thing::Revert(index) => match &self.cells.get(index)?.item {
@@ -988,6 +1287,7 @@ impl View {
     fn touch_item(&mut self, index: usize, files: &Files) -> Option<Act> {
         let (title, target, control) = match &self.cells.get(index)?.item {
             Item::Picture { path, .. } => return Some(Act::Wallpaper(path.clone())),
+            Item::Missing(_) => return Some(Act::OpenGuide),
             Item::Row {
                 title,
                 target,
@@ -1041,6 +1341,7 @@ impl View {
                 self.open_list(title, vec![(remove, Pick::RemoveRegion(name))], None);
             }
             Target::AddRegion => return Some(Act::AddRegion),
+            Target::GoTo(page) => self.go_to(page),
             Target::Reset(page) => {
                 self.open_list(
                     format!("Reset \"{}\"?", page.title()),
@@ -1075,6 +1376,17 @@ impl View {
         }
     }
 
+    /// One of a list, which can need something that is not installed.
+    fn option(&self, title: &str, pick: Pick, part: Option<Part>) -> (String, Pick) {
+        match part.filter(|part| self.missing.contains(part)) {
+            Some(part) => {
+                let title = format!("{title} (requires {})", part.program());
+                (title, Pick::Missing(part))
+            }
+            None => (title.into(), pick),
+        }
+    }
+
     fn choose_program(&mut self, setting: &'static Setting, files: &Files) {
         let Kind::Program(programs) = setting.kind else {
             return;
@@ -1082,10 +1394,12 @@ impl View {
         let now = setting.text(files);
         let there = programs
             .iter()
-            // `bar` is not a program, but part of tap-shell.
-            .filter(|p| p.command == now || p.command == "bar" || is_installed(p.command));
+            .filter(|p| p.command == now || p.part.is_some() || is_installed(p.command));
         let mut options: Vec<(String, Pick)> = there
-            .map(|p| (p.title.into(), Pick::Set(setting, p.command.into())))
+            .map(|p| {
+                let set = Pick::Set(setting, p.command.into());
+                self.option(p.title, set, p.part)
+            })
             .collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Set(_, c) if *c == now);
         let mut chosen = options.iter().position(is_now);
@@ -1108,7 +1422,8 @@ impl View {
         let send = ("Send shortcut…".to_string(), Pick::Send(slot.clone()));
         let actions = slot.actions().map(|(name, label)| {
             let doing = Doing::Action((*name).into());
-            (label.to_string(), Pick::Gesture(slot.clone(), doing))
+            let gesture = Pick::Gesture(slot.clone(), doing);
+            self.option(label, gesture, Part::for_action(name, files))
         });
         let mut options: Vec<(String, Pick)> = std::iter::once(send).chain(actions).collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Gesture(_, d) if *d == now);
@@ -1260,6 +1575,7 @@ impl View {
         let now = chosen.and_then(|chosen| options.get(chosen)).cloned();
         let (_, pick) = options.into_iter().nth(index)?;
         Some(match pick {
+            Pick::Missing(_) => return None,
             Pick::Reset(page) => Act::Reset(page),
             Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
             Pick::Set(setting, command) => setting.set_program(command),
@@ -1344,9 +1660,43 @@ impl View {
             }
             return None;
         }
+        // Typing starts a search, or goes on with it.
+        let is_search = self.query.is_open && self.shows_list();
+        let asks = match key {
+            Key::Text(text) => is_search || !text.trim().is_empty(),
+            Key::Back | Key::BackWord => is_search || !self.query.text.is_empty(),
+            Key::Left | Key::Right => is_search,
+            _ => false,
+        };
+        if asks {
+            if self.is_narrow() {
+                self.is_open = false;
+            }
+            self.query.is_open = true;
+            let before = self.query.text.clone();
+            let mut query = std::mem::take(&mut self.query);
+            edit(&mut query.text, &mut query.cursor, key);
+            if query.text == before {
+                self.query = query;
+            } else {
+                self.ask(|old| *old = query);
+            }
+            return None;
+        }
         let here = Page::ALL.iter().position(|page| *page == self.page);
         match key {
-            Key::Escape if self.is_narrow() => self.is_open = false,
+            Key::Enter if is_search => {
+                let mut entries = self.lines.iter().map(|line| &line.entry);
+                let first = entries.find_map(|entry| match entry {
+                    Entry::Found(found) => Some(found.spot.clone()),
+                    _ => None,
+                });
+                if let Some(first) = first {
+                    self.go_to_spot(first);
+                }
+            }
+            Key::Escape if self.is_narrow() && self.is_open => self.is_open = false,
+            Key::Escape => self.ask(|query| *query = Query::default()),
             Key::Up => self.scroll.go(self.scroll.at - ROW),
             Key::Down => self.scroll.go(self.scroll.at + ROW),
             // From page to page.
@@ -1416,7 +1766,14 @@ pub fn settings_of(page: Page) -> impl Iterator<Item = &'static Setting> {
 }
 
 /// Returns the height as well.
-fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<Cell>, f64) {
+///
+/// `off` says why something cannot be used.
+fn lay_out(
+    items: Vec<Item>,
+    (x, width): (f64, f64),
+    off: &dyn Fn(&Target) -> Option<String>,
+    measure: Measure,
+) -> (Vec<Cell>, f64) {
     let is_row = |item: Option<&Item>| matches!(item, Some(Item::Row { .. }));
     let columns = (width / PICTURE).round().max(2.0);
     let picture = (width - (columns - 1.0) * PICTURE_GAP) / columns;
@@ -1425,7 +1782,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
     let mut cells: Vec<Cell> = Vec::with_capacity(items.len());
     let nexts: Vec<bool> = (1..=items.len()).map(|at| is_row(items.get(at))).collect();
     let mut was_row = false;
-    for (item, is_next) in items.into_iter().zip(nexts) {
+    for (mut item, is_next) in items.into_iter().zip(nexts) {
         if column > 0.0 && !matches!(item, Item::Picture { .. }) {
             column = 0.0;
             y += picture * 0.625 + PICTURE_GAP;
@@ -1443,6 +1800,13 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
         let mut lines = Vec::new();
         let ends = (!was_row, !is_next);
         was_row = false;
+        let mut why = None;
+        if let Item::Row { target, back, .. } = &mut item {
+            why = off(target);
+            if why.is_some() {
+                *back = None;
+            }
+        }
         match &item {
             Item::Heading(title) => {
                 place.h = if title.is_empty() { 20.0 } else { 48.0 };
@@ -1462,6 +1826,25 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     column = 0.0;
                     y += place.h + PICTURE_GAP;
                 }
+            }
+            Item::Missing(_) => {
+                let inside = width - 2.0 * PAD.0;
+                let mut wide = |text: &str| measure(text, NOTE);
+                lines = wrap(
+                    "These settings have no effect without it.",
+                    inside,
+                    &mut wide,
+                );
+                let text = TITLE_LINE + lines.len() as f64 * NOTE_LINE;
+                // The link has room around it for a finger.
+                control = Rect {
+                    x: x + PAD.0,
+                    y: y + PAD.1 + text,
+                    w: measure(GUIDE, LABEL),
+                    h: BUTTON,
+                };
+                place.h = PAD.1 + text + BUTTON;
+                y += place.h;
             }
             Item::Row {
                 title,
@@ -1503,7 +1886,10 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     size.0 + 16.0
                 };
                 let mut wide = |text: &str| measure(text, NOTE);
-                lines = wrap(note, inside - taken, &mut wide);
+                lines = match why.as_ref().filter(|why| !why.is_empty()) {
+                    Some(why) => wrap(why, inside - taken - OFF_SIGN, &mut wide),
+                    None => wrap(note, inside - taken, &mut wide),
+                };
                 let text = TITLE_LINE + lines.len() as f64 * NOTE_LINE;
                 let mut h = (text + 2.0 * PAD.1).max(ROW);
                 control = Rect {
@@ -1558,6 +1944,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
             handle,
             lines,
             ends,
+            off: why,
         });
     }
     if column > 0.0 {
@@ -1959,8 +2346,11 @@ mod tests {
         let mut view = View::new(None);
         update(&mut view, (683.0, 912.0));
         assert!(view.shows_list() && !view.shows_page());
-        let windows = Page::ALL.iter().position(|page| *page == Page::Windows);
-        let at = middle(view.list_row(windows.unwrap()));
+        let is_it = |line: &Line| matches!(line.entry, Entry::Page(Page::Windows));
+        let mut lines = view.shown_lines();
+        let (.., place) = lines.find(|(_, line, _)| is_it(line)).unwrap();
+        drop(lines);
+        let at = middle(place);
         tap(&mut view, at);
         update(&mut view, (683.0, 912.0));
         assert_eq!(view.page, Page::Windows);
@@ -1970,6 +2360,126 @@ mod tests {
         assert!(view.shows_list());
         update(&mut view, WIDE);
         assert!(view.shows_list() && view.shows_page());
+    }
+
+    /// Type something, one letter after the other.
+    fn enter(view: &mut View, text: &str) {
+        for letter in text.chars() {
+            view.key(&Key::Text(letter.into()));
+        }
+    }
+
+    /// The things that were found, and their places.
+    fn found(view: &View) -> Vec<(String, Rect)> {
+        let lines = view.shown_lines();
+        let found = lines.filter_map(|(_, line, place)| match &line.entry {
+            Entry::Found(found) => Some((found.title.clone(), place)),
+            _ => None,
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn a_search_leads_to_a_setting() {
+        for size in [WIDE, (683.0, 500.0)] {
+            let mut view = View::new(None);
+            update(&mut view, size);
+            assert_eq!(view.writes(), None);
+            let field = middle(view.search_place());
+            tap(&mut view, field);
+            assert_eq!(view.writes(), Some(view.search_place()));
+            enter(&mut view, "pointer sp");
+            update(&mut view, size);
+            let first = found(&view).remove(0);
+            assert_eq!(first.0, "Pointer speed");
+            tap(&mut view, middle(first.1));
+            update(&mut view, size);
+            assert_eq!((view.page, view.writes()), (Page::Touchpad, None));
+            assert!(view.shows_page());
+            let index = row(&view, "Pointer speed");
+            assert_eq!(view.marked, Some(index));
+            let mut shown = view.shown();
+            assert!(shown.any(|(at, _, place)| {
+                at == index && place.y >= HEADER && place.y + place.h <= size.1
+            }));
+            drop(shown);
+            // It stays marked until the next touch, and what was found stays, too.
+            update(&mut view, size);
+            assert_eq!(view.marked, Some(index));
+            if let Some(back) = view.back() {
+                tap(&mut view, middle(back));
+            }
+            assert_eq!(found(&view)[0].0, "Pointer speed");
+            tap(&mut view, (size.0 - 5.0, size.1 - 5.0));
+            view.key(&Key::Escape);
+            update(&mut view, size);
+            assert!(found(&view).is_empty());
+            assert!(view.query.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn typing_searches_and_enter_opens_the_first() {
+        let mut view = view(Page::Bar, WIDE);
+        enter(&mut view, " langx");
+        assert_eq!(view.query.text(), "langx");
+        view.key(&Key::Back);
+        update(&mut view, WIDE);
+        view.key(&Key::Enter);
+        assert_eq!(view.page, Page::Languages);
+        let clear = middle(view.clear().unwrap());
+        tap(&mut view, clear);
+        assert!(view.query.text.is_empty() && view.writes().is_some());
+        // The arrows belong to the field while it is open.
+        view.key(&Key::Right);
+        assert_eq!(view.page, Page::Languages);
+        view.key(&Key::Escape);
+        view.key(&Key::Right);
+        assert_eq!(view.page, Page::Locking);
+    }
+
+    #[test]
+    fn what_needs_a_missing_program_cannot_be_touched() {
+        let about = About {
+            missing: vec![Part::Tapboard, Part::Shell],
+            ..About::default()
+        };
+        let files = files();
+        let show = |page| {
+            let mut view = View::new(Some(page));
+            let mut measure = |text: &str, _: Style| text.chars().count() as f64 * 8.0;
+            view.update((1368.0, 2000.0), &files, &about, &mut measure);
+            view
+        };
+        let mut view = show(Page::Typing);
+        assert_eq!(view.cells[0].control.w, view.control(0).w);
+        let button = middle(view.control(0));
+        assert_eq!(tap(&mut view, button), Some(Act::OpenGuide));
+        let rows = (0..view.cells.len()).filter(|index| view.cells[*index].off.is_some());
+        let rows: Vec<usize> = rows.collect();
+        assert!(!rows.is_empty());
+        for index in rows {
+            // The page says it once.
+            assert!(!view.cells[index].says_why());
+            let at = middle(view.control(index));
+            assert_eq!(tap(&mut view, at), None);
+        }
+
+        let mut view = show(Page::Locking);
+        let at = middle(view.cells[row(&view, "Lock screen program")].place).down();
+        tap(&mut view, at);
+        let Some(Sheet {
+            body: Body::List { options, .. },
+            ..
+        }) = &view.sheet
+        else {
+            panic!("no list");
+        };
+        let is_it = |(label, _): &(String, Pick)| label == "tap-lock (requires tap-shell)";
+        let index = options.iter().position(is_it).unwrap();
+        let at = middle(view.option_place(index));
+        assert_eq!(tap(&mut view, at), None);
+        assert!(view.sheet.is_some());
     }
 
     #[test]

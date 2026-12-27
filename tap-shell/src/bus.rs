@@ -125,6 +125,13 @@ where
     Ok(inbox)
 }
 
+/// The process behind a connection, while that is there.
+pub async fn process_of(connection: &Connection, sender: &str) -> Option<u32> {
+    let method = "GetConnectionUnixProcessID";
+    let call = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), method, &sender);
+    call.await.ok()?.body().deserialize().ok()
+}
+
 /// Tells when another program gets a name on D-Bus, or nobody has it any more.
 pub async fn owner_changes(connection: &Connection, name: &str) -> zbus::Result<MessageStream> {
     let rule = MatchRule::builder()

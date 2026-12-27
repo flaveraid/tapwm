@@ -18,6 +18,7 @@ use crate::{
     glass::Shape,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     pills::{Face, Pill},
+    progress::Progress,
     sheet::{Action, Row, Sheet, LINE, PADDING},
     tray::{Icon, Item, Mark, Status},
 };
@@ -56,6 +57,9 @@ const HOVER: (f64, f64) = (256.0, 160.0);
 const HOVER_GAP: f64 = 8.0;
 /// How much lighter a piece gets under the mouse.
 const HIGHLIGHT: f64 = 0.1;
+/// How much what is done differs from the rest of a piece, and how wide stripes are.
+const PROGRESS: f64 = 0.35;
+const STRIPE: f64 = 7.0;
 
 /// The clock: space at both ends, and the size of the battery.
 const CLOCK_ENDS: f64 = 14.0;
@@ -935,6 +939,10 @@ impl Canvas {
         // The one in use stands out more this way.
         let look_of = (labels.is_blurred, piece.glow, 1.0);
         self.fill_glass(shape, hole, color, look_of);
+        if let Some(progress) = window.progress {
+            let text = mix(colors.active, colors.active_text, piece.glow);
+            self.progress(place, progress, ink(mix(color, text, PROGRESS), 1.0));
+        }
 
         let middle = match picture {
             Some(picture) => (picture.y + picture.h + place.y + place.h) / 2.0,
@@ -992,6 +1000,40 @@ impl Canvas {
             let color = mix(colors.active, colors.active_text, piece.glow);
             self.fill(dot.finish(), ink(color, 1.0));
         }
+    }
+
+    /// Fill as much of a piece as an app is done with. Stripes are for when nobody knows. They do
+    /// not move, as that would keep the processor busy for as long as the app is.
+    fn progress(&mut self, place: Rect, progress: Progress, color: Ink) {
+        let mut path = PathBuilder::new();
+        let (top, end) = (place.y, place.y + place.h);
+        match progress {
+            Progress::Percent(percent) => {
+                let w = place.w * f64::from(percent) / 100.0;
+                add_rounded(&mut path, Rect { w, ..place }, [0.0; 4]);
+            }
+            Progress::Busy => {
+                // They lean to the right. At the ends of the piece, there is only part of one.
+                let mut x = place.x - place.h;
+                while x < place.right() {
+                    let across = [x, x + place.h, x + place.h + STRIPE, x + STRIPE];
+                    let corners: Vec<_> = across.into_iter().zip([end, top, top, end]).collect();
+                    let corners = cut_off(&corners, |x| x - place.x);
+                    let corners = cut_off(&corners, |x| place.right() - x);
+                    for (index, (x, y)) in corners.iter().enumerate() {
+                        let (x, y) = (*x as f32, *y as f32);
+                        if index == 0 {
+                            path.move_to(x, y);
+                        } else {
+                            path.line_to(x, y);
+                        }
+                    }
+                    path.close();
+                    x += 2.0 * STRIPE;
+                }
+            }
+        }
+        self.fill_over(path.finish(), color);
     }
 
     fn icon_and_name(&mut self, labels: &mut Labels, app_id: &str, place: Rect, what: &Content) {
@@ -1485,6 +1527,24 @@ fn corner(look: &Look) -> f64 {
 }
 
 /// Corners from the top left on, clockwise.
+/// The part of a shape without holes or dents where `inside` is positive, which depends on how far
+/// to the right a point is.
+fn cut_off(corners: &[(f64, f64)], inside: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
+    let mut left = Vec::new();
+    for (index, a) in corners.iter().enumerate() {
+        let b = corners[(index + 1) % corners.len()];
+        let (from, to) = (inside(a.0), inside(b.0));
+        if from >= 0.0 {
+            left.push(*a);
+        }
+        if (from < 0.0) != (to < 0.0) {
+            let part = from / (from - to);
+            left.push((a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part));
+        }
+    }
+    left
+}
+
 fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
     /// Makes a curve like a quarter of a circle.
     const ARC: f32 = 0.5523;
@@ -1511,6 +1571,15 @@ fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_cut_off_ends_at_the_line() {
+        let square = [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)];
+        let right = [(1.0, 4.0), (4.0, 4.0), (4.0, 0.0), (1.0, 0.0)];
+        assert_eq!(cut_off(&square, |x| x - 1.0), right);
+        assert_eq!(cut_off(&square, |x| x + 1.0), square);
+        assert_eq!(cut_off(&square, |x| x - 5.0), []);
+    }
 
     fn labels() -> Labels {
         Labels::new(&Config::default(), &Library::of(Vec::new()))

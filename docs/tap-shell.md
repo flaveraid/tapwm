@@ -155,8 +155,8 @@ pinned app, there is a choice:
 
 "Pin category" in the list of categories pins all apps of a category. It includes those that you install later.
 
-To pin two windows that share the screen already, open the menu of one of them on the bar and choose "Pin pair
-to Home".
+To pin two windows that share the screen already, tap "Pin pair" below them in the
+[overview](controls.md#the-overview), or open the menu of one of them on the bar and choose "Pin pair to Home".
 
 What is pinned is in `~/.local/state/tap-shell/pinned.toml`, and the last 30 apps for Recents are in
 `recent-apps` next to it.
@@ -364,6 +364,73 @@ tap-shell.
 What is missing: sounds, replying in the notification itself, and grouping. Buttons only show in the
 bubble, not in the panel. When tap-shell ends, the list is gone. It has been tried with small test
 programs, not yet with everyday apps.
+
+## Progress
+
+The piece of a window fills from left to right as its app gets on with something, such as a build. Stripes mean
+that something goes on, but nobody knows how far it is. If it ends while you are in another window, the piece
+gets a dot until you go there. This is on unless you set `progress = false`, or turn off "Progress on bar items" in
+the [settings app](settings-app.md).
+
+### In a terminal
+
+Terminals such as foot and Alacritty keep to themselves what programs tell them about their progress. The small
+program `tap-progress`, which comes with tap-shell, passes it on. There are two ways to use it, in any terminal.
+
+For a single command, put it in front:
+
+```sh
+tap-progress make
+```
+
+The piece has stripes until the command ends, or fills if the command tells how far it is.
+
+For everything in a terminal, set it as the shell. It then starts your real one, which it finds in `$SHELL`, and the
+piece only shows something while a program tells how far it is. In `~/.config/foot/foot.ini`, this goes above the
+first line with `[`:
+
+```ini
+shell=tap-progress
+```
+
+In `~/.config/alacritty/alacritty.toml`, for Alacritty 0.14 or newer:
+
+```toml
+[terminal]
+shell = "tap-progress"
+```
+
+Only new windows have it. To try it there without a long build:
+
+```sh
+for i in $(seq 0 5 100); do printf '\033]9;4;1;%s\033\\' $i; sleep 0.2; done; printf '\033]9;4;0\033\\'
+```
+
+Programs that tell how far they are include cargo and some of systemd. They use a sequence called OSC 9;4. Some
+only do so in terminals that they know. tap-progress sets `TERM_FEATURES` for them, which recent versions of cargo
+look at. For an older one, put this in `~/.cargo/config.toml`:
+
+```toml
+[term.progress]
+term-integration = true
+```
+
+If anything is missing, such as D-Bus, tap-shell or a terminal, the command runs as it would without tap-progress.
+Some limits:
+
+- Ctrl+Z does nothing in a command with `tap-progress` in front. It works in a shell that tap-progress started.
+- After something that ends without a word on another computer, over SSH, the piece can stay as it is until the next
+  report, or until you leave SSH.
+- Programs that detach from the terminal, such as tmux, do not get through.
+
+### Other apps
+
+Apps can tell docks how far they are with a signal that comes from Unity, and tap-shell understands that. From their
+code, darktable, Shotcut and QGIS send it, but none of them has been tried. Downloads in browsers mostly do not show:
+Firefox does not send it without an add-on, and Chrome only does in KDE and Unity.
+
+The signal names an app, and not one of its windows. If it has several, tap-shell takes the one that is in use when it
+begins.
 
 ## Tray icons
 

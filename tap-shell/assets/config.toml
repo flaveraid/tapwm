@@ -52,6 +52,10 @@ tray = true
 # takes a restart of tap-shell as well.
 notifications = true
 
+# Fill the piece of a window as its app gets on with something, such as a download. What runs in a
+# terminal needs tap-progress for this, see docs/tap-shell.md in the source of tapwm.
+progress = true
+
 # Show apps to start on Home, which comes after the last window, and search in the bar itself. Without
 # this, Home is empty, and both open the launcher that is set in tapwm.
 search = true

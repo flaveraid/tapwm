@@ -182,7 +182,7 @@ pub struct Finder {
 }
 
 /// Lower case, and without the accents that people leave out when they search.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let bare = |letter: char| match letter {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
         'ç' => 'c',

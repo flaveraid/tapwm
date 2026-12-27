@@ -90,7 +90,7 @@ Set `lock-on-sleep = false` to not lock in either case.
 ## Lock after a while
 
 To also lock after five minutes without use, set this, or choose it in the [settings app](settings-app.md) on
-the page "Power":
+the page "Locking":
 
 ```toml
 lock-after = 5

@@ -1,5 +1,6 @@
 //! tapwm, a touch-first scrolling Wayland compositor for Linux tablets.
 
+mod activation;
 pub mod animation;
 pub mod backend;
 mod bar;
@@ -9,6 +10,7 @@ mod capture;
 pub mod closing;
 pub mod colors;
 pub mod config;
+pub mod drift;
 pub mod floating;
 mod foreign;
 pub mod gesture;
@@ -27,6 +29,7 @@ pub mod memory;
 pub mod monitors;
 mod output_settings;
 pub mod overview;
+pub mod overview_buttons;
 mod panels;
 pub mod pip;
 pub mod pip_shell;
@@ -37,6 +40,7 @@ pub mod rotation;
 mod sandbox;
 mod screen;
 pub mod session;
+pub mod shortcut_label;
 pub mod shortcuts;
 pub mod sleep;
 pub mod state;

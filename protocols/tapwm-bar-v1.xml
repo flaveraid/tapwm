@@ -69,6 +69,13 @@
       <entry name="auto" value="4" summary="all the time, without a real keyboard"/>
     </enum>
 
+    <enum name="pair_pin">
+      <description summary="whether two windows are pinned to Home as a pair"/>
+      <entry name="unavailable" value="0" summary="they cannot be"/>
+      <entry name="unpinned" value="1"/>
+      <entry name="pinned" value="2"/>
+    </enum>
+
     <request name="destroy" type="destructor"/>
 
     <request name="go_to_window">
@@ -156,6 +163,16 @@
     <request name="send_shortcut">
       <description summary="press keys in the app in use"/>
       <arg name="shortcut" type="string" summary="a name from the shortcut event, or keys such as Ctrl+C"/>
+    </request>
+
+    <request name="set_pair_pin">
+      <description summary="tell whether two windows that share a page are pinned">
+        While the overview is open, the bar says this for each such pair, and
+        again when it changes. The overview has a button to pin them then.
+      </description>
+      <arg name="first" type="uint" summary="the window on the left or on top"/>
+      <arg name="second" type="uint" summary="the other one"/>
+      <arg name="pin" type="uint" enum="pair_pin"/>
     </request>
 
     <event name="window">
@@ -251,6 +268,18 @@
         that would start it for nothing.
       </description>
       <arg name="display" type="string" summary="what these apps find in DISPLAY, or empty while the X server does not run"/>
+    </event>
+
+    <event name="overview">
+      <description summary="the overview of this screen opened or closed"/>
+      <arg name="open" type="uint" summary="1 if it is open, or else 0"/>
+    </event>
+
+    <event name="pin_pair">
+      <description summary="pin two windows to Home as a pair, or unpin them"/>
+      <arg name="first" type="uint" summary="the window on the left or on top"/>
+      <arg name="second" type="uint" summary="the other one"/>
+      <arg name="pinned" type="uint" summary="1 to pin them, or else 0"/>
     </event>
 
     <event name="toggle_power_menu">

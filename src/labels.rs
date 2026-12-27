@@ -1,4 +1,5 @@
-//! The icons and names below the windows in the overview, and the names of monitors there.
+//! The icons and names below the windows in the overview, the names of monitors there, and what
+//! is on the buttons.
 //!
 //! Finding and painting them takes a while, so a thread does that while the overview is
 //! open. When it closes, the thread ends and with it the fonts that it has loaded.
@@ -7,7 +8,10 @@ use std::{collections::HashMap, sync::mpsc};
 
 use serde::Deserialize;
 use smithay::{
-    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    backend::{
+        allocator::Fourcc,
+        renderer::{element::memory::MemoryRenderBuffer, Color32F},
+    },
     desktop::Window,
     reexports::calloop::{
         channel::{self, Event, Sender},
@@ -17,13 +21,15 @@ use smithay::{
 };
 use tapdraw::{
     tidy,
-    tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform},
+    tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform},
     Font, Library, Painter,
 };
 use tracing::warn;
 
 use crate::{
+    colors::Colors,
     monitors::{monitor_name, MonitorId},
+    overview_buttons::{self, Button},
     state::{app_id, window_title, App},
 };
 
@@ -45,7 +51,7 @@ pub enum Names {
     None,
 }
 
-/// The settings.
+/// The settings of the overview.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Style {
@@ -56,6 +62,10 @@ pub struct Style {
     pub text_size: u32,
     /// Empty for the one that GTK apps use.
     pub icon_theme: String,
+    /// Those to pair windows and to split pairs.
+    pub buttons: bool,
+    /// Blur the wallpaper.
+    pub blur: bool,
 }
 
 /// The same as in the built-in settings file, for a table that leaves some out.
@@ -67,6 +77,8 @@ impl Default for Style {
             icon_size: 24,
             text_size: 14,
             icon_theme: String::new(),
+            buttons: true,
+            blur: false,
         }
     }
 }
@@ -110,6 +122,52 @@ impl Style {
             0.0
         }
     }
+
+    /// The same in the row, where there can be buttons as well.
+    pub fn room_in_row(&self) -> f64 {
+        let buttons = if self.buttons {
+            overview_buttons::ROOM
+        } else {
+            0.0
+        };
+        self.room() + buttons
+    }
+}
+
+/// The shape behind a text, and the text on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shape {
+    height: f64,
+    /// Space at the ends.
+    ends: f64,
+    fill: Color32F,
+    text: [u8; 3],
+    weight: u32,
+}
+
+impl Shape {
+    fn of_name(style: &Style) -> Self {
+        Self {
+            height: style.height(),
+            ends: ENDS,
+            fill: Color32F::new(0.0, 0.0, 0.0, SHAPE_ALPHA),
+            text: [255; 3],
+            weight: 400,
+        }
+    }
+
+    /// In the color of the frame, with the text in that of the background, so that the text is as
+    /// easy to read as the frame is to see.
+    fn of_button(colors: &Colors) -> Self {
+        let (frame, text) = (colors.frame, colors.background);
+        Self {
+            height: overview_buttons::HEIGHT,
+            ends: overview_buttons::ENDS,
+            fill: Color32F::new(frame.r(), frame.g(), frame.b(), 1.0),
+            text: [text.r(), text.g(), text.b()].map(|part| (part * 255.0).round() as u8),
+            weight: 600,
+        }
+    }
 }
 
 /// Everything that decides what a label looks like.
@@ -121,14 +179,43 @@ struct Wanted {
     width: i32,
     scale: i32,
     style: Style,
+    shape: Shape,
 }
 
+/// Something that a thread has painted.
 #[derive(Debug)]
-struct Picture {
+pub struct Picture {
     /// Blue, green, red and alpha.
     pixels: Vec<u8>,
     /// In pixels.
     size: (i32, i32),
+}
+
+impl Picture {
+    pub fn new(canvas: Pixmap) -> Self {
+        let size = (canvas.width() as i32, canvas.height() as i32);
+        let mut pixels = canvas.take();
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Self { pixels, size }
+    }
+
+    /// For the renderer. `scale` is the one that it was painted for.
+    pub fn buffer(&self, scale: i32) -> MemoryRenderBuffer {
+        MemoryRenderBuffer::from_slice(
+            &self.pixels,
+            Fourcc::Argb8888,
+            self.size,
+            scale,
+            Turn::Normal,
+            None,
+        )
+    }
+
+    pub fn logical_size(&self, scale: i32) -> Size<i32, Logical> {
+        (self.size.0 / scale, self.size.1 / scale).into()
+    }
 }
 
 #[derive(Debug)]
@@ -151,6 +238,7 @@ struct Slot {
 pub enum Named {
     Window(Window),
     Monitor(MonitorId),
+    Button(Button),
 }
 
 #[derive(Debug)]
@@ -172,7 +260,7 @@ impl Labels {
 }
 
 impl App {
-    /// The style for names of monitors, which show whether or not those of windows do.
+    /// The style for text without an icon, which shows whether or not the names of windows do.
     fn name_style(&self) -> Style {
         Style {
             icons: false,
@@ -200,7 +288,7 @@ impl App {
                     *slot = Slot::default();
                 }
             }
-            if style.room() == 0.0 {
+            if style.room_in_row() == 0.0 {
                 self.labels.slots.clear();
             }
             return;
@@ -219,21 +307,39 @@ impl App {
                 title: window_title(window),
                 width: self.overview.final_width(window)? as i32,
                 scale,
-                style: self.config.overview.clone(),
+                style: style.clone(),
+                shape: Shape::of_name(style),
             };
             Some((Named::Window(window.clone()), wanted))
         });
+        let name_style = self.name_style();
         let monitors = self.overview.zones().filter_map(|(monitor, area, _)| {
             let wanted = Wanted {
                 app_id: String::new(),
                 title: monitor_name(self.output_of(monitor)?),
                 width: area.size.w as i32,
                 scale,
-                style: self.name_style(),
+                style: name_style.clone(),
+                shape: Shape::of_name(&name_style),
             };
             Some((Named::Monitor(monitor), wanted))
         });
-        let all: Vec<_> = windows.chain(monitors).collect();
+        let buttons = Button::ALL.into_iter().filter(|_| style.buttons);
+        let buttons = buttons.map(|button| {
+            let wanted = Wanted {
+                app_id: String::new(),
+                title: button.text().into(),
+                width: self.output_size().w,
+                scale,
+                style: Style {
+                    text_size: overview_buttons::TEXT,
+                    ..name_style.clone()
+                },
+                shape: Shape::of_button(&self.colors),
+            };
+            (Named::Button(button), wanted)
+        });
+        let all: Vec<_> = windows.chain(monitors).chain(buttons).collect();
         self.labels
             .slots
             .retain(|known, _| all.iter().any(|(named, _)| named == known));
@@ -282,15 +388,8 @@ impl App {
         slot.waiting = false;
         let scale = slot.asked.as_ref().map_or(1, |asked| asked.scale);
         slot.label = picture.map(|picture| Label {
-            buffer: MemoryRenderBuffer::from_slice(
-                &picture.pixels,
-                Fourcc::Argb8888,
-                picture.size,
-                scale,
-                Turn::Normal,
-                None,
-            ),
-            size: (picture.size.0 / scale, picture.size.1 / scale).into(),
+            buffer: picture.buffer(scale),
+            size: picture.logical_size(scale),
         });
         self.on_each(|app| app.needs_redraw |= app.overview.is_open());
     }
@@ -312,7 +411,12 @@ fn work(inbox: &mpsc::Receiver<Request>, outbox: &Sender<(Named, Option<Picture>
 
 /// Returns `None` if there is nothing to show.
 fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
-    let Wanted { style, scale, .. } = wanted;
+    let Wanted {
+        style,
+        scale,
+        shape,
+        ..
+    } = wanted;
     let app_name = painter.app_name(&wanted.app_id);
     let factor = f64::from(*scale);
     let icon_size = style.icon_size * scale.unsigned_abs();
@@ -321,7 +425,7 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
         .icons
         .then(|| painter.icon(&wanted.app_id, theme, icon_size));
     let icon = icon.flatten();
-    let height = style.height();
+    let height = shape.height;
     let icon_room = if icon.is_some() {
         f64::from(style.icon_size)
     } else {
@@ -336,14 +440,14 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
     let mut names = names.into_iter().flatten().map(|name| tidy(name));
     let name = names.find(|name| !name.is_empty()).unwrap_or_default();
     let between = if icon.is_some() { PADDING * 1.5 } else { 0.0 };
-    let room = f64::from(wanted.width) - 2.0 * ENDS - icon_room - between;
+    let room = f64::from(wanted.width) - 2.0 * shape.ends - icon_room - between;
     let text = if name.is_empty() {
         None
     } else {
         let font = Font {
             size: style.text_size,
-            weight: 400,
-            color: [255; 3],
+            weight: shape.weight,
+            color: shape.text,
         };
         painter.fit(&name, font, room)
     };
@@ -352,12 +456,12 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
     }
 
     let text_room = text.as_ref().map_or(0.0, |text| between + text.width);
-    let ends = if text.is_some() { ENDS } else { PADDING };
+    let ends = if text.is_some() { shape.ends } else { PADDING };
     // A whole number of logical pixels, so that it stays sharp.
     let width = (2.0 * ends + icon_room + text_room).ceil();
     let (w, h) = ((width * factor) as u32, (height * factor) as u32);
     let mut canvas = Pixmap::new(w, h)?;
-    fill_shape(&mut canvas);
+    fill_shape(&mut canvas, shape.fill);
     if let Some(icon) = icon {
         let x = (ends * factor).round() as i32;
         let y = (h as i32 - icon.height() as i32) / 2;
@@ -370,33 +474,31 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
         let y = height / 2.0 + f64::from(style.text_size) * 0.35;
         text.draw(&mut canvas.as_mut(), x, y, factor);
     }
-    let mut pixels = canvas.take();
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Some(Picture {
-        pixels,
-        size: (w as i32, h as i32),
-    })
+    Some(Picture::new(canvas))
 }
 
-/// Fill the picture with a dark shape that has round ends.
-fn fill_shape(canvas: &mut Pixmap) {
+/// Fill the picture with a shape that has round ends.
+pub fn fill_shape(canvas: &mut Pixmap, color: Color32F) {
     let (w, h) = (canvas.width() as f32, canvas.height() as f32);
-    let r = h.min(w) / 2.0;
+    let radius = h.min(w) / 2.0;
     let mut shape = PathBuilder::new();
-    let circle = |x| Rect::from_xywh(x, h / 2.0 - r, 2.0 * r, 2.0 * r);
-    for end in [circle(0.0), circle(w - 2.0 * r)].into_iter().flatten() {
+    let circle = |x| Rect::from_xywh(x, h / 2.0 - radius, 2.0 * radius, 2.0 * radius);
+    for end in [circle(0.0), circle(w - 2.0 * radius)]
+        .into_iter()
+        .flatten()
+    {
         shape.push_oval(end);
     }
-    if let Some(middle) = Rect::from_xywh(r, h / 2.0 - r, w - 2.0 * r, 2.0 * r) {
+    if let Some(middle) = Rect::from_xywh(radius, h / 2.0 - radius, w - 2.0 * radius, 2.0 * radius)
+    {
         shape.push_rect(middle);
     }
     let mut paint = Paint {
         anti_alias: true,
         ..Paint::default()
     };
-    paint.set_color_rgba8(0, 0, 0, (SHAPE_ALPHA * 255.0) as u8);
+    let color = Color::from_rgba(color.r(), color.g(), color.b(), color.a());
+    paint.set_color(color.unwrap_or(Color::BLACK));
     if let Some(shape) = shape.finish() {
         canvas.fill_path(
             &shape,
@@ -413,15 +515,17 @@ mod tests {
     use super::*;
 
     fn wanted(title: &str, width: i32) -> Wanted {
+        let style = Style {
+            icons: false,
+            ..Style::default()
+        };
         Wanted {
             app_id: "org.example.no-such-app".into(),
             title: title.into(),
             width,
             scale: 2,
-            style: Style {
-                icons: false,
-                ..Style::default()
-            },
+            shape: Shape::of_name(&style),
+            style,
         }
     }
 

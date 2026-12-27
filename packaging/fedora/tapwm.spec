@@ -102,13 +102,16 @@ Recommends:     ddcutil
 %description -n tap-shell
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
 windows, to slide along, and shows previews of them. tap-lock is a lock screen
-with the same look.
+with the same look. tap-progress shows on the bar how far programs in a terminal
+are.
 
 %package -n tap-settings
 Summary:        Settings app for tapwm
 # It knows the settings of this version
 Requires:       tapwm%{?_isa} = %{version}-%{release}
 Recommends:     default-fonts-core-sans
+# Opens the installation guide
+Recommends:     xdg-utils
 # Shows the wallpaper that is chosen in it
 Recommends:     swaybg
 
@@ -129,7 +132,7 @@ sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings target/rpm/tap-lock assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings target/rpm/tap-lock target/rpm/tap-progress assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
 install -Dpm644 assets/tap-settings.desktop -t %{buildroot}%{_datadir}/applications
 install -Dpm644 assets/tap-settings.svg -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
@@ -165,6 +168,7 @@ export CARGO_PROFILE_RPM_LTO=off
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %{_bindir}/tap-shell
 %{_bindir}/tap-lock
+%{_bindir}/tap-progress
 %config(noreplace) %{_sysconfdir}/pam.d/tap-lock
 
 %files -n tap-settings

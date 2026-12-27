@@ -21,20 +21,25 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 
 ## What it can change
 
-| Page | What is on it |
-|---|---|
-| Wallpaper and colors | The picture, whether the colors follow it, dark or light |
-| Bar and notifications | Where slides start and how long they are, layout, icons, background blur, the clock, and which parts of tap-shell to use |
-| Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
-| Gestures | What each swipe, pinch and tap does |
-| Gesture regions | Parts of the screen with gestures of their own |
-| Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview, apps that always float |
-| Animations | Their speed, and how each looks |
-| Display | Rotation, scale, external monitors, showing touches |
-| Power | Power profile, the power button, when to lock, turn off the screen and sleep, locking on sleep |
-| Touchpad | Tapping, scrolling and speeds |
-| On-screen keyboard | Height, side margins, split keyboard, holding keys, sliding on Space, word suggestions, languages, style, and when it shows |
-| Programs | Terminal, launcher, lock screen, and what starts along with tapwm |
+The list on the left is sorted by the program that a page is about.
+
+| Section | Page | What is on it |
+|---|---|---|
+| | Wallpaper and colors | The picture, whether it moves with the windows, whether the colors follow it, dark or light |
+| Compositor (tapwm) | Gestures | What each swipe, pinch and tap does |
+| | Gesture regions | Parts of the screen with gestures of their own |
+| | Windows | Vertical split in portrait mode, the lines between and above windows, icons, names, buttons and blur in the overview, apps that always float |
+| | Animations | Their speed, and how each looks |
+| | Display | Rotation, scale, external monitors, showing touches |
+| | Touchpad | Tapping, scrolling and speeds |
+| | Power | Power profile, the power button, when to turn off the screen and sleep |
+| | Programs | Terminal, launcher, and what starts along with tapwm |
+| Shell (tap-shell) | Bar and notifications | Where slides start and how long they are, layout, icons, background blur, the clock, and which parts of tap-shell to use |
+| | Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
+| On-screen keyboard (tapboard) | Typing | When it shows, holding keys, sliding on Space, word suggestions |
+| | Size and theme | Height, side margins, split keyboard, style |
+| | Languages | What it has letters and words for |
+| Lock screen | Locking | When to lock, and which lock screen to use |
 
 Most changes show at once. Those that wait for the next login say "Requires a new login".
 
@@ -44,6 +49,30 @@ except for programs that start along with tapwm, apps that always float, languag
 and shortcuts that you named yourself in the file.
 
 The X in the top right corner closes the app.
+
+## Search
+
+Tap "Search settings", or just start typing with a physical keyboard. What fits takes the place of the list.
+Tap a result to open its page at that setting, which stands out until your next touch there. The results stay, so
+that you can try the next one. Enter opens the first one, and Escape or the X in the field ends the search.
+
+The search knows the names of settings, their descriptions and choices, what your gestures do, and other words
+for many settings, such as "osk" for the on-screen keyboard. The start of a word is enough. For Wi-Fi, sound and
+other things in the control panel, it says that they are there.
+
+## Settings that cannot be used
+
+A setting that does nothing at the moment is faded, and says why:
+
+- The program that it is for is not installed. "On-screen keyboard" then says "Not installed" in the
+  list, and its pages have a link to [the installation guide](install.md). The app does not install anything itself.
+- It depends on another setting. "Split half width" needs "Split keyboard", for example.
+
+A gesture for something that is not installed can still be changed.
+
+The app looks for programs in your `PATH` and in its own folder, and for tap-shell and tapboard also where `startup` and
+`on-screen-keyboard` in the settings of tapwm say. It does not notice if tap-shell is installed but not running.
+With another on-screen keyboard than tapboard, "Show automatically" works, but not the settings of tapboard.
 
 ## Gesture regions
 
@@ -70,7 +99,7 @@ fine, and so are Ctrl, Alt, Shift and Super along with it. A key that is not on 
 "Other key…". With a physical keyboard, you can also press a letter instead of tapping it.
 
 Gestures can send the same shortcuts, on the pages "Gestures" and "Gesture regions": choose
-"Send shortcut…".
+"Send shortcut…". A [label at your fingers](controls.md#on-the-touchscreen) shows which one was sent.
 
 ## Apps that always float
 
@@ -99,6 +128,23 @@ tapwm has `swaybg` show the picture, so install that. When you choose a picture 
 `swaybg` command in your `startup` list, the app takes that out, as both would show one. If
 a desktop shell such as Dux shows your wallpaper, keep choosing it there.
 
+### Moving wallpaper
+
+The wallpaper moves a little to the side as you go along your windows, like a landscape far behind them. You see it in the
+overview, on Home and between windows. Each window further moves it a bit less, so it never runs out.
+
+For this, the picture is a quarter wider than the screen. A picture with the shape of the screen is enlarged
+for that, and loses some of its top and bottom. A wide one shows more of its sides instead. To keep the
+wallpaper still, turn off "Moving wallpaper", or put this in the settings file:
+
+```toml
+moving-wallpaper = false
+```
+
+This also works with a `swaybg` of your own, and should work with other programs whose wallpaper takes no touches,
+which was not tried. A background that does take touches, such as one with files on it, stays where it is. So may
+the wallpaper of a desktop shell.
+
 ## Colors from the wallpaper
 
 With [matugen](https://github.com/InioX/matugen) installed, the app can take the colors from the
@@ -112,8 +158,8 @@ This writes the three `colors.toml` files described there. When you turn it off,
 ## Power profile
 
 "Power saver", "Balanced" and "Performance" come from power-profiles-daemon or TuneD, whichever your
-distribution has. The choice is theirs to keep, and is not in a settings file. With neither of them running, the
-page says so.
+distribution has. The choice is theirs to keep, and is not in a settings file. With neither of them running, it is
+faded.
 
 ## What it cannot do
 
@@ -121,7 +167,7 @@ page says so.
   keyboard and what its held keys offer, single colors, and the length and curve of each animation.
 - Wi-Fi, Bluetooth, sound and brightness are in [the panel](tap-shell.md#the-panel) or up to other
   programs. So are users, printers, the time zone and the like.
-- The field for commands knows only the letters of a US keyboard, and you cannot paste into it.
+- You cannot paste into its text fields.
 - It is not made for screen readers.
 
 ## What it uses

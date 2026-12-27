@@ -309,6 +309,11 @@ impl Canvas {
         self.add_shape(path, color, BlendMode::SourceOver);
     }
 
+    /// The same, but only over what is there already.
+    pub(super) fn fill_over(&mut self, path: Option<Path>, color: Ink) {
+        self.add_shape(path, color, BlendMode::SourceAtop);
+    }
+
     /// Fill a shape, except for a hole in it, instead of what is there. It is see-through where
     /// tapwm can blur what is behind it, but not for as much as it is `solid`. `shown` is for
     /// things that come and go.

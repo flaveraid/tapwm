@@ -78,6 +78,7 @@ pub struct Config {
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
+    pub progress: bool,
     pub search: bool,
     pub terminal: String,
     pub colors: Colors,
@@ -101,6 +102,7 @@ struct File {
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
+    progress: Option<bool>,
     search: Option<bool>,
     terminal: Option<String>,
     colors: RawColors,
@@ -142,6 +144,7 @@ impl Default for Config {
             hours: Hours::Auto,
             tray: true,
             notifications: true,
+            progress: true,
             search: true,
             terminal: String::new(),
             colors: Colors {
@@ -190,6 +193,7 @@ impl Config {
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);
+        self.progress = file.progress.unwrap_or(self.progress);
         self.search = file.search.unwrap_or(self.search);
         if let Some(shortcuts) = file.shortcuts {
             self.shortcuts = shortcuts;

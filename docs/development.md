@@ -14,15 +14,17 @@
 | `src/pip_shell.rs` | The protocol for those, which Smithay does not have |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | The row of all windows, and how it slides |
-| `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
+| `src/labels.rs` | Has the icons, names and buttons in the overview painted, in a thread of its own |
+| `src/overview_buttons.rs` | Where the buttons in the overview are, and what they do |
 | `src/problems.rs` | Shows mistakes in the settings on the screen |
 | `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
 | `src/wallpaper.rs` | Has swaybg show the wallpaper |
+| `src/drift.rs` | Moves the wallpaper a little along with the windows |
 | `src/memory.rs` | Keeps the use of memory low |
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
-| `src/blur.rs` | Blurs what is behind see-through panels and windows |
+| `src/blur.rs` | Blurs what is behind see-through panels and windows, and the wallpaper in the overview |
 | `src/blur_shell.rs` | Lets programs ask for that |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/text_input.rs` | Notices when an app has a text field, for the on-screen keyboard |
@@ -31,6 +33,7 @@
 | `src/typing_help.rs` | Tells the on-screen keyboard what is in the text field, so that it can suggest words |
 | `src/sandbox.rs` | Keeps sandboxed apps from features that are not meant for them |
 | `src/limits.rs` | The list of programs that may do more than ordinary apps |
+| `src/activation.rs` | Lets programs bring windows to the front, unless the person has gone elsewhere since |
 | `src/lock.rs` | Locking the screen |
 | `src/lock_keys.rs` | Lets tap-lock say when it needs the on-screen keyboard |
 | `src/lock_surface.rs` | Lets shells take down their lock screen without being cut off |
@@ -50,6 +53,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
+| `tap-progress/` | Runs programs in a terminal and tells tap-shell how far they are, a program of its own. `terminal.rs` passes everything on between the program and the real terminal, `scan.rs` finds the reports in that, and `report.rs` sends them |
 | `tap-lock/` | The lock screen of tap-shell, a program of its own |
 | `tap-settings/` | The settings app, a program of its own |
 | `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too. Changes single settings in their files. Reads the file of a font once and shares it between names, until the program rests |
@@ -57,6 +61,7 @@
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/shortcuts.rs` | Shortcuts that the bar and gestures send, and which keys the app in use gets |
+| `src/shortcut_label.rs` | The label at the fingers that says which shortcut a gesture sent |
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 
@@ -94,6 +99,7 @@ nothing has to say what has changed.
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
+| `progress.rs` | Takes what apps say about their progress, on a thread of its own, and finds the windows that it is about |
 | `home/` | Home: `mod.rs` has what fingers do there, `places.rs` where everything goes, `pins.rs` what is pinned, `fan.rs` the fan, `category.rs` what kind of app something is |
 | `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
 | `page.rs` | Shows Home, and the search there or over the windows |
@@ -114,17 +120,21 @@ A program names the parts of its surface that need a blur. What is below them is
 size, then halved in steps and enlarged again. The graphics chip mixes neighbouring pixels at each step, so there is
 no shader and no unsafe code. The result is kept until something below it changes.
 
+The overview blurs the whole wallpaper in the same way, also where it is larger than the screen. So the result can
+move along with a wallpaper that moves.
+
 ### The settings app
 
 | File in `tap-settings/src/` | What it does |
 |---|---|
-| `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there |
+| `pages.rs` | What is on each page. A new setting goes here, with a literal name and a short note, as described there. So do other words to find it by, and what it needs: a program (`needs`) or another setting (`unless`) |
 | `files.rs` | Changes the settings files and leaves the rest of them alone |
 | `gestures.rs` | The gestures and what they can do |
 | `regions.rs` | Regions, and what a finger that drags one does to it |
 | `shortcuts.rs` | Shortcuts and their keys, and the pad to choose keys on |
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
 | `theme.rs` | Has matugen make the colors |
+| `search.rs` | Finds pages and settings by what is typed |
 | `view.rs` | Where things are, and what fingers and keys do there |
 | `draw.rs` | Paints it |
 | `wayland.rs` | The window |

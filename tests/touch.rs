@@ -2,6 +2,7 @@
 //! fingers, then checks what is on screen and what the clients were told.
 
 use std::{
+    collections::HashMap,
     net::Shutdown,
     os::{
         fd::AsFd,
@@ -37,7 +38,8 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
-    shortcuts::Target,
+    overview_buttons::{Button, Shown},
+    shortcuts::{Outcome, Target},
     state::ClientState as Connected,
     App, Options,
 };
@@ -70,6 +72,10 @@ use wayland_protocols::wp::security_context::v1::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
+};
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
 };
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
@@ -225,6 +231,10 @@ enum Kind {
     SlowPanel,
     /// Fills the screen, below everything.
     Wallpaper,
+    /// 100 pixels high at the bottom, between the wallpaper and the windows.
+    Widget,
+    /// Like the wallpaper, but takes no touches, and its right half is green.
+    Picture,
     /// No surface, only lists windows.
     Taskbar,
     /// Locks the screen.
@@ -285,6 +295,7 @@ struct ClientState {
     lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
     dialogs: Option<XdgWmDialogV1>,
+    activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
     pip_shell: Option<XxPipShellV1>,
@@ -414,6 +425,7 @@ fn run_client(
         lock_surfaces: Vec::new(),
         kind,
         dialogs: None,
+        activation: None,
         exporter: None,
         toplevel: None,
         pip_shell: None,
@@ -480,7 +492,8 @@ fn run_client(
         state.toplevel = Some(toplevel);
     } else {
         let (layer, edge, height) = match kind {
-            Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
+            Kind::Wallpaper | Kind::Picture => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
+            Kind::Widget => (Layer::Bottom, Anchor::Bottom, 100),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
             Kind::Glass => (Layer::Top, Anchor::Top, 100),
@@ -492,7 +505,12 @@ fn run_client(
         layer.set_size(0, height);
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
-            Kind::Wallpaper | Kind::Glass => layer.set_exclusive_zone(-1),
+            Kind::Wallpaper | Kind::Widget | Kind::Glass => layer.set_exclusive_zone(-1),
+            Kind::Picture => {
+                layer.set_exclusive_zone(-1);
+                let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+                surface.set_input_region(Some(&region));
+            }
             _ => layer.set_exclusive_zone(height as i32),
         }
         state.layer = Some(layer);
@@ -553,6 +571,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xx_pip_shell_v1" => state.pip_shell = Some(registry.bind(name, 1, qh, ())),
+            "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
@@ -717,8 +736,16 @@ impl ClientState {
             Kind::Glass => 0,
             _ => state.color | 0xff00_0000,
         };
-        let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
-            .flatten()
+        let is_green = |at: i32| matches!(state.kind, Kind::Picture) && at % w >= w / 2;
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|at| {
+                if is_green(at) {
+                    GREEN | 0xff00_0000
+                } else {
+                    color
+                }
+                .to_le_bytes()
+            })
             .collect();
         std::io::Write::write_all(&mut &file, &pixels).unwrap();
         let pool = state
@@ -786,6 +813,24 @@ impl Dispatch<XxPipV1, ()> for ClientState {
         }
     }
 }
+
+impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        request: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.note(format!("token {token}"));
+            request.destroy();
+        }
+    }
+}
+
+delegate_noop!(ClientState: XdgActivationV1);
 
 impl Dispatch<wl_seat::WlSeat, ()> for ClientState {
     fn event(
@@ -1377,6 +1422,18 @@ impl Rig {
         }
     }
 
+    /// Let programs end their animations, however long these take here.
+    fn until_still(&mut self) {
+        let mut last = (Instant::now(), self.pixels());
+        self.until("a still picture", |rig| {
+            let now = rig.pixels();
+            if now != last.1 {
+                last = (Instant::now(), now);
+            }
+            last.0.elapsed() > Duration::from_millis(200)
+        });
+    }
+
     /// Give clients time to receive anything already sent, and let animations end.
     fn settle(&mut self) {
         let start = Instant::now();
@@ -1711,6 +1768,76 @@ fn background_program_draws_behind_the_windows() {
     rig.until("the wallpaper at the end", |rig| {
         rig.colors() == [GREEN, BLUE]
     });
+}
+
+#[test]
+fn the_wallpaper_moves_a_little_with_the_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
+    // Where its left half ends.
+    let half = |rig: &mut Rig| {
+        let row = rig.row_at(200);
+        row.iter().filter(|color| **color == BLUE).count() as i32
+    };
+    // It is a quarter wider than the screen.
+    let wide = WIDTH * 5 / 4;
+    rig.until("the picture", |rig| half(rig) == wide / 2);
+    assert_eq!(picture.size(), (wide, HEIGHT));
+
+    let _red = rig.open(RED);
+    let _white = rig.open(0xff_ffff);
+    rig.three_finger_drag(-300.0);
+    rig.lift();
+    rig.until("the empty page", |rig| {
+        rig.row_at(200).iter().all(|c| [BLUE, GREEN].contains(c))
+    });
+    rig.settle();
+    let moved = half(&mut rig);
+    assert!((wide / 2 - 100..wide / 2 - 40).contains(&moved), "{moved}");
+    // It does not cost anything once it is there.
+    assert!(!rig.app.is_moving());
+
+    // It stays there behind the lock screen, which makes it darker.
+    let (thread, _) = start_tap_lock(&rig);
+    rig.until("the lock screen", |rig| {
+        rig.app.lock.is_covered() && rig.color_at(5, 200) != BLUE
+    });
+    let row = rig.row_at(100);
+    let is_blue = |color: &u32| (color & 0xff) > (color >> 8 & 0xff);
+    assert!(is_blue(&row[moved as usize - 5]) && !is_blue(&row[moved as usize + 5]));
+    drop(thread);
+}
+
+#[test]
+fn the_wallpaper_can_stay_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "moving-wallpaper = false").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
+    let whole = |rig: &mut Rig| {
+        let row = rig.row_at(200);
+        let middle = WIDTH as usize / 2;
+        picture.size() == (WIDTH, HEIGHT) && row[middle - 1] == BLUE && row[middle] == GREEN
+    };
+    rig.until("the picture", whole);
+
+    std::fs::write(&path, "moving-wallpaper = true").unwrap();
+    rig.until("a wider one", |_| picture.size().0 > WIDTH);
+    std::fs::write(&path, "moving-wallpaper = false").unwrap();
+    rig.until("the picture as before", whole);
+
+    // What takes touches stays within reach.
+    std::fs::write(&path, "moving-wallpaper = true").unwrap();
+    rig.until("a wider one again", |_| picture.size().0 > WIDTH);
+    let files = Client::start_as(&rig.app, RED, Kind::Wallpaper);
+    rig.until("the files on the desktop", |rig| rig.all(RED));
+    assert_eq!(files.size(), (WIDTH, HEIGHT));
 }
 
 /// Settings where the gestures under test leave a file behind.
@@ -2367,6 +2494,106 @@ fn panels_can_list_and_switch_windows() {
     });
 }
 
+/// Have an app ask for a token to bring a window to the front, because of the last touch that
+/// it got.
+fn ask_for_token(rig: &mut Rig, client: &Client) -> String {
+    let before = client.events().len();
+    client.run(|state, qh| {
+        let activation = state.activation.as_ref().unwrap();
+        let request = activation.get_activation_token(qh, ());
+        request.set_serial(state.touch_serial, state.seat.as_ref().unwrap());
+        request.set_surface(state.surface.as_ref().unwrap());
+        request.commit();
+    });
+    let mut token = None;
+    rig.until("a token", |_| {
+        let events = client.events();
+        let mut new = events[before..].iter();
+        token = new.find_map(|event| event.strip_prefix("token ").map(str::to_owned));
+        token.is_some()
+    });
+    token.unwrap()
+}
+
+/// Have an app bring its window to the front with a token.
+fn come_to_the_front(rig: &mut Rig, client: &Client, token: String) {
+    client.run(|state, _| {
+        let activation = state.activation.as_ref().unwrap();
+        activation.activate(token, state.surface.as_ref().unwrap());
+    });
+    rig.settle();
+}
+
+fn tap_at(rig: &mut Rig, client: &Client, x: f64, y: f64) {
+    let before = client.events().len();
+    rig.down(0, x, y);
+    rig.up(0);
+    rig.until("the tap", |_| {
+        client.events()[before..].contains(&"up 0".into())
+    });
+}
+
+#[test]
+fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    tap_at(&mut rig, &green, 300.0, 200.0);
+    rig.command(Command::FocusLeft);
+    rig.until("the red window", |rig| rig.colors() == [RED]);
+    rig.until("focus", |_| red.focused());
+    // Like the console of Proxmox in Firefox, it does not give up.
+    for _ in 0..2 {
+        let token = ask_for_token(&mut rig, &green);
+        come_to_the_front(&mut rig, &green, token);
+        assert_eq!(rig.colors(), [RED]);
+        assert!(red.focused());
+    }
+
+    // Nor does it close the overview, where no window has the keyboard.
+    rig.command(Command::FocusRight);
+    rig.until("the green window", |rig| rig.colors() == [GREEN]);
+    tap_at(&mut rig, &green, 300.0, 200.0);
+    open_overview(&mut rig);
+    let token = ask_for_token(&mut rig, &green);
+    come_to_the_front(&mut rig, &green, token);
+    assert!(rig.app.overview.is_open());
+}
+
+#[test]
+fn a_touch_can_bring_another_window_to_the_front() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let blue = rig.open(BLUE);
+
+    // A panel, which does not take the keyboard.
+    let panel = Client::start_as(&rig.app, 0x00ff_ffff, Kind::Panel);
+    rig.until("the panel", |_| blue.size() == (WIDTH, HEIGHT - 40));
+    tap_at(&mut rig, &panel, 300.0, 20.0);
+    let token = ask_for_token(&mut rig, &panel);
+    come_to_the_front(&mut rig, &red, token);
+    assert_eq!(rig.colors(), [RED]);
+
+    // The touch that gives a window the keyboard counts as well.
+    rig.three_finger_swipe_up();
+    rig.until("the split", |_| red.size().0 == 299);
+    rig.settle();
+    let (other, x) = if red.focused() {
+        (&green, 500.0)
+    } else {
+        (&red, 100.0)
+    };
+    tap_at(&mut rig, other, x, 200.0);
+    rig.until("focus to move", |_| other.focused());
+    let token = ask_for_token(&mut rig, other);
+    // The keyboard may go elsewhere before the token is used.
+    rig.command(Command::FocusLeft);
+    rig.settle();
+    come_to_the_front(&mut rig, &blue, token);
+    assert!(blue.focused());
+}
+
 /// Run the real tapboard, 200 pixels high.
 fn start_tapboard(rig: &mut Rig) -> tapboard::config::Config {
     start_tapboard_watching(rig, None)
@@ -2765,6 +2992,120 @@ fn gestures_send_shortcuts_that_suit_the_app() {
     rig.command(Command::Shortcut("Paste".into()));
     rig.settle();
     assert_eq!(typed(&terminal), Vec::<String>::new());
+}
+
+/// The box around everything that has another color than the window: left, top, right, bottom.
+fn box_of_others(rig: &mut Rig, color: u32) -> Option<(i32, i32, i32, i32)> {
+    let pixels = rig.pixels().into_iter().enumerate();
+    let others = pixels.filter(|(_, pixel)| *pixel != color);
+    others
+        .map(|(at, _)| (at as i32 % WIDTH, at as i32 / WIDTH))
+        .map(|(x, y)| (x, y, x, y))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
+#[test]
+fn a_label_at_the_fingers_says_which_shortcut_was_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let gesture = |movement: &str, keys: &str| {
+        format!("[[gesture]]\nfingers = 2\n{movement}\nregion = 'r'\nshortcut = '{keys}'\n")
+    };
+    let settings = [
+        "[[region]]\nname = 'r'\nx = 40\ny = 0\nwidth = 60\nheight = 100\n".to_string(),
+        gesture("tap = true", "Copy"),
+        gesture("swipe = 'down'", "Undo"),
+        "[[gesture]]\nfingers = 3\nswipe = 'up'\nshortcut = 'F5'\n".to_string(),
+    ];
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, settings.concat()).unwrap();
+    rig.app.watch_config(path);
+    let (_app, terminal) = rig.open_app_and_terminal(dir.path());
+    rig.settle();
+    let tap = |rig: &mut Rig, x: f64, y: f64| {
+        for finger in 0..2 {
+            rig.down(finger, x - 20.0 + 40.0 * f64::from(finger), y);
+        }
+        for finger in 0..2 {
+            rig.up(finger);
+        }
+    };
+    let shown = |rig: &mut Rig| {
+        rig.until("the label", |rig| box_of_others(rig, GREEN).is_some());
+        box_of_others(rig, GREEN).unwrap()
+    };
+
+    tap(&mut rig, 400.0, 250.0);
+    let (left, top, right, bottom) = shown(&mut rig);
+    assert!(((left + right) / 2 - 400).abs() <= 2, "{left} to {right}");
+    assert!(top > 100 && bottom < 220, "{top} to {bottom}");
+    let lit = (0xe5e5e5, bottom - 3);
+    assert_eq!(rig.color_at(400, lit.1), lit.0);
+    // Nothing is drawn while it stays, and then it goes away by itself.
+    assert!(!rig.app.is_moving());
+    rig.until("the label to go", |rig| rig.all(GREEN));
+
+    // It stays on the screen.
+    tap(&mut rig, f64::from(WIDTH) - 25.0, 10.0);
+    let (_, top, right, _) = shown(&mut rig);
+    assert!(top >= 12 && right < WIDTH - 12, "{top}, {right}");
+
+    // It is there where a swipe ends, in another color if nothing was sent. The one before it
+    // goes at once.
+    for finger in 0..2 {
+        rig.down(finger, 380.0 + 40.0 * f64::from(finger), 150.0);
+    }
+    for step in 1..=10 {
+        for finger in 0..2 {
+            let y = 150.0 + 15.0 * f64::from(step);
+            rig.motion(finger, 380.0 + 40.0 * f64::from(finger), y);
+        }
+    }
+    terminal.log.lock().unwrap().keys.clear();
+    for finger in 0..2 {
+        rig.up(finger);
+    }
+    rig.step();
+    let (_, top, _, bottom) = shown(&mut rig);
+    assert!(top > 150 && bottom < 270, "{top} to {bottom}");
+    assert_eq!(rig.color_at(400, bottom - 3), 0x4c4c4c);
+    assert_eq!(terminal.log.lock().unwrap().keys, Vec::<String>::new());
+
+    // The lock screen does not show it.
+    let locker = lock(&mut rig);
+    assert!(rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(GREEN));
+
+    // On a touchpad, there are no fingers to show it at.
+    rig.app.touchpad_begin(3, true, rig.time);
+    for _ in 0..10 {
+        rig.app.touchpad_motion((0.0, -30.0).into(), rig.time);
+    }
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the keys", |_| terminal.log.lock().unwrap().keys.len() == 2);
+    rig.settle();
+    assert!(rig.all(GREEN));
+}
+
+#[test]
+fn a_label_says_if_no_app_gets_the_keys() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.settle();
+    let mut send = |keys: &str| {
+        rig.settle();
+        rig.app.send_shortcut(keys)
+    };
+    let sent = |keys: &str| Outcome::Sent(keys.parse().unwrap());
+    assert_eq!(send("Copy"), sent("Ctrl+C"));
+    assert_eq!(send("F5"), sent("F5"));
+    assert_eq!(send("Ctrl+ß"), Outcome::NoKey);
+    // This one opens the overview, where nothing gets keys, but it still works there.
+    assert_eq!(send("Super+Tab"), sent("Super+Tab"));
+    assert_eq!(send("F5"), Outcome::NoApp);
+    assert_eq!(send("Copy"), Outcome::NoApp);
+    assert_eq!(send("Super+Tab"), sent("Super+Tab"));
 }
 
 #[test]
@@ -4224,6 +4565,134 @@ fn names_show_below_windows_in_the_overview() {
     assert!(place_of(&mut rig, RED)[3] > place[3]);
 }
 
+/// Wait for a button in the overview, and tap it. With a wide font, some of one beside the screen
+/// can show as well, so this takes one whose middle does.
+fn tap_button(rig: &mut Rig, wanted: Button) {
+    let middle = |shown: &Shown| shown.place.loc + shown.place.size.downscale(2.0).to_point();
+    let mut place = None;
+    rig.until("the button", |rig| {
+        let shown = rig.app.overview_buttons().into_iter();
+        let mut places = shown
+            .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
+            .map(|shown| (shown.place, middle(&shown)));
+        place = places.next();
+        place.is_some() && !rig.app.overview.is_moving()
+    });
+    let (place, middle) = place.unwrap();
+    // It is there to see, in the color of the frame.
+    let edge = (middle.x as i32, place.loc.y as i32 + 3);
+    rig.until("its picture", |rig| {
+        rig.color_at(edge.0, edge.1) == 0xe5e5e5
+    });
+    rig.tap((middle.x, middle.y));
+    rig.settle();
+}
+
+#[test]
+fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let _blue = rig.open(BLUE);
+    let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
+    let buttons = |rig: &mut Rig| {
+        let shown = rig.app.overview_buttons().into_iter();
+        shown.map(|shown| shown.button).collect::<Vec<_>>()
+    };
+    open_overview(&mut rig);
+    rig.app.overview.step(-2.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(order(&mut rig), [RED, GREEN]);
+
+    tap_button(&mut rig, Button::PairWithNext);
+    assert!(rig.app.overview.is_open());
+    assert_eq!(rig.app.strip.pages().len(), 2);
+    assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
+    rig.until("the apps to notice", |_| {
+        red.size().0 < WIDTH / 2 && green.size().0 < WIDTH / 2
+    });
+    // The pair is in the middle. There is nothing to pin it to, and nothing to pair the last with.
+    let (left, right) = (middle_of(&mut rig, RED).0, middle_of(&mut rig, GREEN).0);
+    assert!((left + right - f64::from(WIDTH)).abs() < 3.0);
+    assert_eq!(buttons(&mut rig), [Button::SplitApart]);
+
+    tap_button(&mut rig, Button::SplitApart);
+    assert_eq!(rig.app.strip.pages().len(), 3);
+    assert_eq!(order(&mut rig), [RED, GREEN]);
+    assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
+
+    // While a window is moved, the order is not certain.
+    let from = middle_of(&mut rig, RED);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    assert_eq!(buttons(&mut rig), []);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(
+        buttons(&mut rig),
+        [Button::PairWithNext, Button::PairWithNext]
+    );
+
+    // A slide that begins on a button is only a slide.
+    let place = rig.app.overview_buttons()[0].place;
+    let from = (place.loc.x + 20.0, place.loc.y + 20.0);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, (from.0 - 200.0, from.1));
+    rig.up(0);
+    rig.settle();
+    assert_eq!(rig.app.strip.pages().len(), 3);
+    assert!(rig.app.overview.is_open());
+
+    let room = place_of(&mut rig, GREEN)[3];
+    rig.app.config.overview.buttons = false;
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(buttons(&mut rig), []);
+    assert!(place_of(&mut rig, GREEN)[3] > room);
+}
+
+#[test]
+fn the_wallpaper_can_be_blurred_in_the_overview() {
+    let mut rig = Rig::new(1);
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.colors() == [BLUE]);
+    let _widget = Client::start_as(&rig.app, GREEN, Kind::Widget);
+    rig.until("the widget", |rig| rig.color_at(20, 390) == GREEN);
+    let _red = rig.open(RED);
+    // From far above the edge of the widget to far below it, beside the window. The renderer for
+    // tests darkens what is close to the edge of the screen.
+    let greens = |rig: &mut Rig| {
+        let pixels = rig.pixels();
+        let column = (210..360).map(|y| mix(pixels[(y * WIDTH + 20) as usize])[1]);
+        column.collect::<Vec<_>>()
+    };
+    let steps = |greens: &[u32]| {
+        let mut steps = greens.to_vec();
+        steps.dedup();
+        steps.len()
+    };
+    open_overview(&mut rig);
+    let sharp = greens(&mut rig);
+    assert_eq!(steps(&sharp), 2);
+
+    rig.app.config.overview.blur = true;
+    rig.app.needs_redraw = true;
+    rig.settle();
+    let blurred = greens(&mut rig);
+    assert!(steps(&blurred) > 10, "{blurred:?}");
+    assert!(blurred.is_sorted(), "{blurred:?}");
+    // Windows stay sharp, and so does everything after the overview.
+    let [left, right, top, bottom] = place_of(&mut rig, RED);
+    let pixels = rig.pixels();
+    for y in top..=bottom {
+        assert!((left..=right).all(|x| pixels[(y * WIDTH + x) as usize] == RED));
+    }
+    rig.command(Command::Overview);
+    rig.until("the red window", |rig| rig.all(RED));
+}
+
 #[test]
 fn panels_show_one_workspace_for_each_screenful() {
     let mut rig = Rig::new(1);
@@ -4848,7 +5317,8 @@ fn overview_shows_dialogs_over_their_window() {
     let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
-    let row = HEIGHT / 2;
+    // There is room for buttons below, so the middle of the windows is above that of the screen.
+    let row = HEIGHT / 2 - 30;
     // Go back by one, so that the whole dialog shows.
     rig.app.overview.step(-1.0);
     rig.app.needs_redraw = true;
@@ -7145,6 +7615,63 @@ fn windows_have_the_menu_of_their_tray_icon() {
 }
 
 #[test]
+fn a_piece_fills_with_the_progress_of_its_app() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
+    let bar = Bar::with_tray(&mut rig, settings, Some(&bus));
+    let _red = rig.open(RED);
+    rig.wait(Duration::from_millis(800));
+    // Close to the top of the piece, where there is no name.
+    let row = |rig: &mut Rig| rig.row_at(HEIGHT - 5 - 34 + 3);
+    let plain = row(&mut rig);
+    // How many pixels differ, and the last of them.
+    let filled = |rig: &mut Rig| {
+        let now = row(rig);
+        let mut differ = (0..now.len()).filter(|x| now[*x] != plain[*x]);
+        (differ.clone().count(), differ.next_back().unwrap_or(0))
+    };
+    let app = bus.connect();
+    let tell = |progress: f64, is_visible: bool| {
+        let properties = HashMap::from([
+            ("progress", zbus::zvariant::Value::from(progress)),
+            ("progress-visible", is_visible.into()),
+        ]);
+        let body = ("application://example.desktop", properties);
+        let interface = "com.canonical.Unity.LauncherEntry";
+        let sent = app.emit_signal(None::<&str>, "/example", interface, "Update", &body);
+        zbus::block_on(sent).unwrap();
+    };
+    // It may not listen yet.
+    rig.until("some of it", |rig| {
+        tell(0.3, true);
+        filled(rig).0 > 20
+    });
+    let (some, end) = filled(&mut rig);
+    tell(0.6, true);
+    rig.until("more of it", |rig| filled(rig).0 > some * 3 / 2);
+    assert!(filled(&mut rig).1 > end);
+    tell(0.6, false);
+    rig.until("nothing", |rig| filled(rig).0 == 0);
+
+    // The settings can turn it off at once, and on again.
+    tell(0.6, true);
+    rig.until("it again", |rig| filled(rig).0 > some);
+    let path = bar._dir.path().join("config.toml");
+    let off = format!("tray = false\nnotifications = false\nsearch = false\n{settings}");
+    std::fs::write(&path, format!("{off}\nprogress = false")).unwrap();
+    rig.until("nothing", |rig| filled(rig).0 == 0);
+    std::fs::write(&path, off).unwrap();
+    rig.until("it again", |rig| {
+        tell(0.6, true);
+        filled(rig).0 > some
+    });
+    // An app that ends does not say that it is done.
+    drop(app);
+    rig.until("nothing", |rig| filled(rig).0 == 0);
+}
+
+#[test]
 fn previews_have_a_button_for_the_menu() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
@@ -7289,7 +7816,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.slide((300.0, 2.0), (300.0, 200.0));
         rig.up(0);
         rig.until("all of it", |rig| height(rig) > 330);
-        rig.wait(Duration::from_millis(300));
+        rig.until_still();
     };
     open(&mut rig);
     rig.tap((200.0, 182.0));
@@ -8037,6 +8564,57 @@ fn two_apps_open_side_by_side() {
 }
 
 #[test]
+fn pairs_can_be_pinned_in_the_overview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let pinned = || std::fs::read_to_string(dir.path().join("pinned.toml")).unwrap_or_default();
+    let mut windows = Vec::new();
+    for (color, kind) in [
+        (RED, Kind::Of("Alpha")),
+        (GREEN, Kind::Of("Beta")),
+        (BLUE, Kind::Window),
+    ] {
+        windows.push(Client::start_as(&rig.app, color, kind));
+        rig.until("the window", |rig| rig.windows_at(100) == [color]);
+    }
+    rig.command(Command::Overview);
+    rig.app.overview.step(-2.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
+    tap_button(&mut rig, Button::PairWithNext);
+    tap_button(&mut rig, Button::PinPair);
+    let pin = "[[pin]]\npair = [\"Alpha\", \"Beta\"]\n";
+    rig.until("the pin", |_| !pinned().is_empty());
+    assert_eq!(pinned(), pin);
+    // The button is for the opposite now.
+    tap_button(&mut rig, Button::UnpinPair);
+    rig.until("no pin", |_| !pinned().contains("Alpha"));
+    tap_button(&mut rig, Button::PinPair);
+    rig.until("the pin again", |_| pinned().contains("Alpha"));
+
+    // It is still pinned when the overview opens the next time.
+    rig.command(Command::Overview);
+    rig.settle();
+    rig.command(Command::Overview);
+    rig.until("the button", |rig| {
+        let mut buttons = rig.app.overview_buttons().into_iter();
+        buttons.any(|shown| shown.button == Button::UnpinPair)
+    });
+
+    // An app that is not installed cannot be pinned.
+    tap_button(&mut rig, Button::SplitApart);
+    rig.app.move_focus(1);
+    rig.settle();
+    tap_button(&mut rig, Button::PairWithNext);
+    rig.wait(Duration::from_millis(200));
+    let buttons = rig.app.overview_buttons();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0].button, Button::SplitApart);
+}
+
+#[test]
 fn search_finds_windows_and_apps() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);
@@ -8218,26 +8796,27 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
     let app = std::thread::spawn(move || {
         let connection = Connection::from_socket(stream).unwrap();
-        let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Bar));
+        let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Screen));
     });
-    // The first row is below the header and a heading, in a window that has no list beside it.
+    // The first row is below the header and a heading, in a window that has no list beside it. A
+    // setting of tapwm can always be used, whatever else is installed.
     let (x, y) = (f64::from(WIDTH) / 2.0, 72.0 + 48.0 + 30.0);
     rig.until("the window", |rig| rig.color_at(5, 5) == 0x252125);
     rig.settle();
     rig.down(0, x, y);
     rig.up(0);
-    let path = dir.path().join("tap-shell/config.toml");
+    let path = dir.path().join("tapwm/config.toml");
     rig.until("the change", |_| path.exists());
     let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text, "start-anywhere = false\n");
+    assert_eq!(text, "auto-rotate = false\n");
 
     // Something else changes it back, and the next tap knows about it.
-    std::fs::write(&path, "start-anywhere = true # mine\n").unwrap();
+    std::fs::write(&path, "auto-rotate = true # mine\n").unwrap();
     rig.settle();
     rig.down(0, x, y);
     rig.up(0);
     rig.until("the second change", |_| {
-        std::fs::read_to_string(&path).unwrap() == "start-anywhere = false # mine\n"
+        std::fs::read_to_string(&path).unwrap() == "auto-rotate = false # mine\n"
     });
 
     // The cross in the corner.

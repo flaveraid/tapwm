@@ -58,6 +58,11 @@ shortcut = "Paste"
 `shortcut` is the name of one in the settings, which can have [other keys in terminals](tap-shell.md#shortcuts), or any
 keys, such as `"F5"` or `"Ctrl+Shift+T"`.
 
+A label above your fingers then shows for a second which shortcut it was and its keys, such as "Copy" and
+"Ctrl+C". If nothing was sent, it has the color of the line between windows and says why, for example that
+the app does not have this shortcut. It cannot tell what the app did with the keys, such as whether there was any text to copy. Gestures on a touchpad
+have no label. This is new and was tested with simulated fingers, but not on a tablet yet.
+
 ## Two windows on the screen
 
 Swipe up with three fingers to split the screen between a window and its neighbour, and again to undo
@@ -137,7 +142,7 @@ This has been tried in a virtual machine with systemd, not on a tablet yet.
 ## While you do not use it
 
 tapwm can lock, turn off the screen and put the tablet to sleep after some time without a touch, key or mouse
-movement. All of it is off unless you set it, in the [settings app](settings-app.md) on the page "Power", or in
+movement. All of it is off unless you set it, in the [settings app](settings-app.md) on the pages "Locking" and "Power", or in
 minutes in the [settings](settings.md):
 
 ```toml
@@ -179,6 +184,17 @@ To rearrange windows, hold one for a moment until it gets a little larger, or pu
 it to its new place, and the others make room. At the left or right side, the strip moves along. Two
 windows that share the screen
 move together, and dialogs come along with their window. All of this works with the mouse too.
+
+The buttons below the windows do what otherwise takes a gesture or a menu:
+
+- **Pair with next** has a window share the screen with the one after it.
+- **Split apart** gives each of the two its own screen again.
+- **Pin pair** puts both apps on [Home](tap-shell.md#pin-apps-groups-and-pairs), and **Unpin pair** takes them
+  away from there. This needs tap-shell, and both apps have to be installed ones that it can find.
+
+To hide them, set `buttons = false` in the table `[overview]` of the [settings](settings.md). With `blur = true`
+there, the wallpaper is blurred while the overview is open. That is off by default, because it takes more work
+of the graphics chip. How much battery this costs on a tablet has not been measured.
 
 An [external monitor](monitors.md) has a part of the overview, to drag windows there and back.
 

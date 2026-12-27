@@ -263,7 +263,7 @@ impl App {
         if let Some(report) = self.touchpad.take_report() {
             self.report(&format!("Touchpad: {report}"));
         }
-        self.on(self.touchpad_on, |app| app.gesture(action, time));
+        self.on(self.touchpad_on, |app| app.act_on(action, None, time));
     }
 
     /// The surface under the mouse pointer, and where that starts, as the pointer has it.
@@ -664,8 +664,12 @@ impl App {
         self.needs_redraw = true;
         match outcome {
             Outcome::Nothing => {}
-            Outcome::Leave(Some(window)) => self.go_to(&window),
-            Outcome::Leave(None) => self.go_back_from_overview(),
+            Outcome::Leave(window) => self.go_to(&window),
+            Outcome::Beside(point) => {
+                if !self.tap_overview_button(point) {
+                    self.go_back_from_overview();
+                }
+            }
             Outcome::Visit(monitor) => {
                 self.leave_overview();
                 self.use_monitor(monitor);
@@ -854,10 +858,17 @@ impl App {
         }
     }
 
+    /// Do what fingers on the tablet's screen ask for.
     fn gesture(&mut self, action: Action, time: Duration) {
         if let Some(report) = self.recognizer.take_report() {
             self.report(&report);
         }
+        let place = self.recognizer.place().map(Point::from);
+        self.act_on(action, place, time);
+    }
+
+    /// `place` is where the fingers are, if they are on the screen.
+    fn act_on(&mut self, action: Action, place: Option<Point<f64, Logical>>, time: Duration) {
         let now = self.now();
         let is_for_this = match &action {
             Action::Trigger(command) => !leaves_monitor(command),
@@ -881,7 +892,13 @@ impl App {
             }
             Action::Trigger(command) => {
                 debug!(?command, "gesture");
-                self.run_command(&command);
+                match (&command, place) {
+                    (Command::Shortcut(shortcut), Some(place)) if !self.lock.is_locked() => {
+                        let outcome = self.send_shortcut(shortcut);
+                        self.show_shortcut_label(shortcut, outcome, place);
+                    }
+                    _ => self.run_command(&command),
+                }
             }
             // There is nothing to scroll on the lock screen.
             _ if self.lock.is_locked() => return,
@@ -1076,7 +1093,9 @@ impl App {
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Lock => self.start_lock_program(),
             Command::Quit => self.quit(),
-            Command::Shortcut(shortcut) => self.send_shortcut(shortcut),
+            Command::Shortcut(shortcut) => {
+                self.send_shortcut(shortcut);
+            }
             Command::Run(command) => self.spawn(command),
         }
     }
