@@ -1,6 +1,7 @@
 # Control panel
 
-Swipe down from the top edge, press Super+C, or click the time on the bar. Push it up or tap beside it to close.
+Swipe down from the top edge, press Super+C, or tap the time on the bar. Push it up or tap beside it to close.
+From the time, it opens in the corner next to it.
 Requires [tap-shell](bar.md).
 
 Controls only appear if the hardware and software for them are present:

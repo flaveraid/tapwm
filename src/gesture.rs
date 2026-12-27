@@ -33,6 +33,9 @@ const PINCH_SLOP: f64 = 20.0;
 const LAG: f64 = 0.4;
 /// Fingers on a touchpad count as this far from their middle, which it does not tell.
 const TOUCHPAD_REACH: f64 = 100.0;
+/// Once a swipe on a touchpad has opened the overview, the fingers turn to the side when they
+/// go this far mostly sideways.
+const TURN: f64 = 24.0;
 /// Pinching to this size, or spreading by as much, goes all the way to the overview or back.
 const PINCH_SIZE: f64 = 0.5;
 /// Part of that way after which it goes on by itself.
@@ -102,6 +105,9 @@ enum Phase {
     Held,
     /// The compositor owns the fingers but does not know the gesture yet.
     Captured,
+    /// A swipe on a touchpad has opened the overview or left it. The same fingers can go on to
+    /// scroll.
+    Turning,
     /// `origin` is the horizontal travel when scrolling began.
     Scrolling {
         origin: f64,
@@ -327,6 +333,19 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
                 self.try_scroll(time)
             }
             Phase::Captured => self.try_pinch().unwrap_or_else(|| self.try_scroll(time)),
+            Phase::Turning if dx.abs().max(dy.abs()) < TURN => Action::Swallow,
+            Phase::Turning => {
+                let action = if dx.abs() > dy.abs() {
+                    self.try_scroll(time)
+                } else {
+                    Action::Swallow
+                };
+                if self.phase == Phase::Turning {
+                    // However far they went down, only the latest bit counts.
+                    self.travel = (0.0, 0.0);
+                }
+                action
+            }
             Phase::Pinching { pinch, origin } => {
                 Action::PinchUpdate(self.pinch_progress(pinch, origin))
             }
@@ -363,7 +382,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             Phase::Pinched(pinch) => self.pinched(pinch),
             Phase::Held => self.finished(time).unwrap_or(Action::ReleaseTap),
             Phase::Captured => self.finished(time).unwrap_or(Action::Swallow),
-            Phase::Forwarding | Phase::Draining => Action::Swallow,
+            Phase::Forwarding | Phase::Turning | Phase::Draining => Action::Swallow,
         }
     }
 
@@ -685,8 +704,18 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
         let swipe = Trigger::Swipe(direction);
         let command = self.gestures.find(self.most, swipe, &self.places);
+        // Fingers on a touchpad have no place.
+        let is_touchpad = self.landed.is_empty();
         // Measure from here so that nothing jumps by the slop.
         let (phase, action) = match (command, direction) {
+            // It opens before the fingers lift, so that they can go on in it.
+            (Some(command @ Command::Overview), _)
+                if is_touchpad
+                    && self.phase == Phase::Captured
+                    && dx.hypot(dy) >= SWIPE_DISTANCE =>
+            {
+                (Phase::Turning, Action::Trigger(command.clone()))
+            }
             (Some(Command::Scroll), Direction::Left | Direction::Right) => {
                 (Phase::Scrolling { origin: dx }, Action::ScrollBegin)
             }
@@ -699,6 +728,9 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         let movement = format!("swipe {direction:?}").to_lowercase();
         self.report = Some(self.describe(&movement, command));
         self.phase = phase;
+        if phase == Phase::Turning {
+            self.travel = (0.0, 0.0);
+        }
         self.history.clear();
         self.history.push_back((time, 0.0));
         action
@@ -927,15 +959,41 @@ mod tests {
         // One finger lifted before the others.
         assert!(matches!(r.touchpad_end(true, ms(21)), Action::ScrollEnd(v) if v > 0.0));
 
-        let swipe_down = |r: &mut Recognizer<u32>, distance, cancelled| {
+        let swipe_up = |r: &mut Recognizer<u32>, distance: f64, cancelled| {
             r.touchpad_begin(3, true, ms(0));
-            r.touchpad_motion((0.0, distance), ms(50));
+            r.touchpad_motion((0.0, -distance), ms(50));
             r.touchpad_end(cancelled, ms(60))
         };
-        let done = Action::Trigger(Command::Overview);
-        assert_eq!(swipe_down(&mut r, 80.0, false), done);
-        assert_eq!(swipe_down(&mut r, 80.0, true), Action::Swallow);
-        assert_eq!(swipe_down(&mut r, 5.0, false), Action::Swallow);
+        let done = Action::Trigger(Command::Split);
+        assert_eq!(swipe_up(&mut r, 80.0, false), done);
+        assert_eq!(swipe_up(&mut r, 80.0, true), Action::Swallow);
+        assert_eq!(swipe_up(&mut r, 5.0, false), Action::Swallow);
+    }
+
+    #[test]
+    fn fingers_on_a_touchpad_go_on_after_opening_the_overview() {
+        let mut r = recognizer();
+        r.touchpad_begin(3, true, ms(0));
+        assert_eq!(r.touchpad_motion((0.0, 40.0), ms(10)), Action::Swallow);
+        let opened = r.touchpad_motion((0.0, 40.0), ms(20));
+        assert_eq!(opened, Action::Trigger(Command::Overview));
+        // Once is enough, and a swipe down is never quite straight.
+        for step in 0..20 {
+            let moved = r.touchpad_motion((6.0, 20.0), ms(30 + step));
+            assert_eq!(moved, Action::Swallow);
+        }
+        // Then they turn.
+        assert_eq!(r.touchpad_motion((-15.0, 2.0), ms(60)), Action::Swallow);
+        let turned = r.touchpad_motion((-15.0, 2.0), ms(70));
+        assert_eq!(turned, Action::ScrollBegin);
+        let moved = r.touchpad_motion((-50.0, 0.0), ms(80));
+        assert_eq!(moved, Action::ScrollUpdate(-50.0));
+        assert!(matches!(r.touchpad_end(false, ms(90)), Action::ScrollEnd(v) if v < 0.0));
+
+        // Without a turn, lifting does nothing more.
+        r.touchpad_begin(3, true, ms(200));
+        r.touchpad_motion((0.0, 80.0), ms(210));
+        assert_eq!(r.touchpad_end(false, ms(220)), Action::Swallow);
     }
 
     #[test]

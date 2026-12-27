@@ -381,7 +381,14 @@ impl<T: Texture + Clone + Send + 'static> Known<T> {
         };
         if changed || self.pictures.is_empty() {
             let old = std::mem::take(&mut self.pictures);
-            let new = paint(renderer, old, blur.place, &below, scale, background);
+            let name = if blur.whole {
+                "blur overview"
+            } else {
+                "blur surface"
+            };
+            let new = renderer.timed(name, |renderer| {
+                paint(renderer, old, blur.place, &below, scale, background)
+            });
             let Some(new) = new else {
                 return false;
             };

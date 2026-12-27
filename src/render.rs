@@ -128,6 +128,7 @@ where
         return Vec::new();
     };
     let scale = Scale::from(output.current_scale().fractional_scale());
+    let _span = tap_profile::span("scene");
     let mut elements = scene(app, renderer, pictures, scale, pointer_in, leaving);
     let size = output.current_transform().transform_size(mode.size);
     let background = app.colors.background;

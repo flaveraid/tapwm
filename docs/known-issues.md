@@ -51,7 +51,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Bluetooth | Devices without a name are not listed | Open |
 | Bluetooth | A device in use elsewhere is only shown as probable | Upstream |
 | Mobile data | eSIM download, PUK, text messages | Not supported |
-| Control panel | Tapping the time and battery on Home in the tablet layout also opens the on-screen keyboard | Open |
 | Control panel | Brightness of monitors, microphones | Tested with simulated devices only |
 | Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |

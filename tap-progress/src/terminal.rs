@@ -207,6 +207,7 @@ impl Inside {
         let mut is_open = true;
         let status = loop {
             let [from_user, from_program, signal] = self.wait(&typed, is_open)?;
+            let _pass = tap_profile::pass();
             if signal {
                 while let Some(info) = self.signals.read_signal()? {
                     match Signal::try_from(info.ssi_signo as i32) {
@@ -302,6 +303,7 @@ impl Inside {
                 Err(err) => return Err(err.into()),
             }
         }
+        let _span = tap_profile::span("look for progress");
         watch.look(&bytes[..length], self.master.as_fd());
         Ok(Some(length))
     }

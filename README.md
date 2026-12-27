@@ -54,7 +54,8 @@ Other distributions: [build from source](docs/install.md#from-source).
 **Security:** [App permissions](docs/app-permissions.md) · [Program limits](docs/limits.md)
 
 **Project:** [Known issues](docs/known-issues.md) · [Roadmap](docs/roadmap.md) ·
-[Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Packaging](docs/packaging.md)
+[Troubleshooting](docs/troubleshooting.md) · [Profiling](docs/profiling.md) ·
+[Development](docs/development.md) · [Packaging](docs/packaging.md)
 
 ## License
 

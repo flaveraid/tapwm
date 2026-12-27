@@ -27,6 +27,9 @@ All other touches with one or two fingers go to the app.
 Swipes, pinches and holds with three or four fingers work as on the touchscreen. Edge swipes and regions do not.
 A four-finger tap has to last about 0.2 seconds.
 
+In the [overview](overview.md), a three-finger swipe left or right passes several windows. The swipe down that opens
+the overview can turn sideways without lifting.
+
 ## Keyboard
 
 | Shortcut | Action |

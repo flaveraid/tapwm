@@ -12,6 +12,7 @@ publish = false
 libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["user"] }
 rustix = { version = "1", features = ["event", "process"] }
+tap-profile = { path = "../tap-profile" }
 tap-shell = { path = "../tap-shell" }
 tapdraw = { path = "../tapdraw" }
 wayland-backend = "0.3"

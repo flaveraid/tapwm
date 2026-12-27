@@ -1057,6 +1057,7 @@ impl App {
     /// Run after every batch of events: tidy up, draw if needed, and send
     /// everything to clients.
     pub fn after_dispatch(&mut self) {
+        let _pass = tap_profile::pass();
         self.popups.cleanup();
         self.on_each(|app| {
             if let Some(output) = &app.output {
@@ -1083,6 +1084,7 @@ impl App {
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
+        let _span = tap_profile::span("send");
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }
@@ -1266,6 +1268,7 @@ fn dispatch_clients(
     display: &mut smithay::reexports::calloop::generic::NoIoDrop<Display<App>>,
     app: &mut App,
 ) -> std::io::Result<()> {
+    let _span = tap_profile::span("apps");
     // SAFETY: the display is not dropped here, only dispatched.
     unsafe { display.get_mut() }.dispatch_clients(app)?;
     Ok(())

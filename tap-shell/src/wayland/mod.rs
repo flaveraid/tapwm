@@ -270,7 +270,8 @@ pub fn run(
         globals,
         seat,
         has_keys: false,
-        text_manager: list.bind(&qh, 1..=1, ()).ok(),
+        // With version 2, tapwm leaves it to the bar to say when to show the on-screen keyboard.
+        text_manager: list.bind(&qh, 1..=2, ()).ok(),
         touch: None,
         pointer: None,
         views: Vec::new(),
@@ -333,7 +334,10 @@ pub fn run(
     }
 
     loop {
+        let pass = tap_profile::pass();
+        let events = tap_profile::span("events");
         queue.dispatch_pending(&mut state)?;
+        drop(events);
         if files.as_ref().is_some_and(Files::changed) {
             state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
@@ -385,6 +389,7 @@ pub fn run(
             tv_sec: time.as_secs() as i64,
             tv_nsec: i64::from(time.subsec_nanos()),
         });
+        drop(pass);
         match poll(&mut waiting, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),
@@ -532,7 +537,7 @@ impl State {
                     continue;
                 }
                 Ask::Panel => {
-                    self.toggle_panel(view, now, qh);
+                    self.toggle_panel(view, panel::Opener::Clock, now, qh);
                     continue;
                 }
                 Ask::PinPair(window) => {
@@ -1120,7 +1125,9 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 }
             }
             tapwm_bar_v1::Event::Position { position } => view.moved(position),
-            tapwm_bar_v1::Event::TogglePanel => state.toggle_panel(*id, now, qh),
+            tapwm_bar_v1::Event::TogglePanel => {
+                state.toggle_panel(*id, panel::Opener::Command, now, qh)
+            }
             tapwm_bar_v1::Event::X11 { display } => {
                 // Each bar says the same.
                 let display = Some(display).filter(|display| !display.is_empty());
@@ -1143,7 +1150,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {
-                state.open_panel(*id, Some(x), now, qh);
+                state.open_panel(*id, panel::Opener::Finger(x), now, qh);
                 if let Some(panel) = &mut state.panel {
                     panel.grab();
                 }

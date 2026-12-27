@@ -253,6 +253,7 @@ impl Bubble {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
+        let _span = tap_profile::span("notification");
         let is_held = self.is_pointed || self.finger.is_some();
         let stays = self.note.urgency == Urgency::Critical;
         if is_held || stays {

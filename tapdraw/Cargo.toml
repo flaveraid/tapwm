@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+tap-profile = { path = "../tap-profile" }
 toml_edit = "0.25"
 tracing = "0.1"
 xkbcommon = { version = "0.8", default-features = false }

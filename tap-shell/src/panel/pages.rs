@@ -448,7 +448,7 @@ impl Plan {
             y += sizes.slider + sizes.gap;
         }
         y -= sizes.gap;
-        if !self.is_corner {
+        if !self.is_corner() {
             let grip = Rect {
                 x: 0.0,
                 y,
@@ -849,7 +849,10 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        super::{form::Blank, plan::Status},
+        super::{
+            form::Blank,
+            plan::{Place, Status},
+        },
         *,
     };
     use crate::{
@@ -895,7 +898,7 @@ mod tests {
     }
 
     fn plan(around: Around) -> Plan {
-        let mut plan = Plan::new(Status::default(), false, (1368.0, 912.0));
+        let mut plan = Plan::new(Status::default(), Place::Top, (1368.0, 912.0));
         plan.set_around(around);
         plan
     }
@@ -1284,13 +1287,18 @@ mod tests {
             question(Need::Compare("1".into())),
             question(Need::Pin),
         ];
-        for (screen, is_corner) in [(1368.0, false), (300.0, false), (1368.0, true)] {
+        for (screen, place) in [
+            (1368.0, Place::Top),
+            (300.0, Place::Top),
+            (1368.0, Place::Corner { is_dense: false }),
+            (1368.0, Place::Corner { is_dense: true }),
+        ] {
             for page in &pages {
                 let mut around = around(networks.clone(), vec![paired.clone()]);
                 if let Page::Question(question) = page {
                     around.bluetooth.question = Some(question.clone());
                 }
-                let mut plan = Plan::new(Status::default(), is_corner, (screen, 912.0));
+                let mut plan = Plan::new(Status::default(), place, (screen, 912.0));
                 plan.set_around(around);
                 plan.open(page.clone());
                 let places = plan.places();

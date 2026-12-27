@@ -40,6 +40,9 @@ use crate::{
 /// the apps on both sides, so it is no more than needed. A mouse is precise.
 const FINGER_REACH: f64 = 8.0;
 const MOUSE_REACH: f64 = 3.0;
+/// How far three fingers on a touchpad go for each screenful in the overview, before the swipe
+/// speed of the settings.
+const TOUCHPAD_PAGE: f64 = 200.0;
 /// The handle in the middle is easier to hit: distance from its centre.
 const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
 const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
@@ -102,6 +105,7 @@ fn leaves_monitor(command: &Command) -> bool {
 
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let _span = tap_profile::span("input");
         if !matches!(
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
@@ -902,6 +906,15 @@ impl App {
             }
             // There is nothing to scroll on the lock screen.
             _ if self.lock.is_locked() => return,
+            Action::ScrollBegin if self.overview.is_open() => self.overview.swipe_begin(),
+            Action::ScrollUpdate(dx) if self.overview.is_swiped() => {
+                self.overview.swipe_to(dx / self.swipe_per_page(place));
+            }
+            Action::ScrollEnd(velocity) if self.overview.is_swiped() => {
+                self.overview
+                    .swipe_end(velocity / self.swipe_per_page(place));
+            }
+            Action::ScrollCancel if self.overview.is_swiped() => self.overview.swipe_end(0.0),
             Action::ScrollBegin => {
                 self.dismiss_popups();
                 self.strip.drag_begin();
@@ -921,6 +934,15 @@ impl App {
             Action::Swallow | Action::Forward | Action::TakeOver => return,
         }
         self.needs_redraw = true;
+    }
+
+    /// How far fingers go for each screenful in the overview. On the screen, the row stays below
+    /// them.
+    fn swipe_per_page(&self, place: Option<Point<f64, Logical>>) -> f64 {
+        match place {
+            Some(_) => self.overview.pitch(),
+            None => TOUCHPAD_PAGE,
+        }
     }
 
     /// Give the app the fingers it was not told about while they might have

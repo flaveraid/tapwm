@@ -26,6 +26,7 @@ use crate::{
     closing::Pictures,
     render::{self, PointerIn},
     state::{virtual_output, App},
+    timing::Timed,
 };
 
 pub struct Winit {
@@ -150,13 +151,18 @@ impl Winit {
         };
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
-            let elements =
-                render::elements(app, renderer, &mut self.pictures, PointerIn::Host, true);
-            self.damage
-                .render_output(renderer, &mut target, age, &elements, app.colors.background)?
-                .damage
-                .cloned()
+            let (pictures, tracker) = (&mut self.pictures, &mut self.damage);
+            renderer.timed("frame", |renderer| {
+                let elements = render::elements(app, renderer, pictures, PointerIn::Host, true);
+                let background = app.colors.background;
+                renderer.timed("compose", |renderer| {
+                    tracker
+                        .render_output(renderer, &mut target, age, &elements, background)
+                        .map(|drawn| drawn.damage.cloned())
+                })
+            })?
         };
+        let _span = tap_profile::span("show");
         if let Some(damage) = damage {
             if let Err(err) = self.graphics.submit(Some(&damage)) {
                 warn!(%err, "could not show the frame");

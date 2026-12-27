@@ -10,6 +10,7 @@
 | `tap-lock/` | Lock screen of tap-shell |
 | `tap-settings/` | Settings app |
 | `tap-progress/` | Reports the progress of terminal programs to tap-shell |
+| `tap-profile/` | [Profiler](#profiling), and the code for it in all programs |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing settings files |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
@@ -50,6 +51,7 @@
 | `capture.rs`, `touches.rs` | Screenshots and recording; show touches |
 | `session.rs`, `x11.rs` | D-Bus and systemd session; X11 apps |
 | `memory.rs` | Returns memory to the system |
+| `timing.rs` | Times of the graphics chip for `tap-profile` |
 
 **Several screens:** `App` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
 them to work on another screen. Coordinates start at the corner of each screen. Only the pointer has one position
@@ -124,22 +126,37 @@ Runs the compositor in memory with real Wayland clients, simulated fingers and m
 `Xvfb`, but no screen. CI also runs `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
-## Measuring
+## Profiling
 
-```sh
-python3 tools/measure.py
+Use: [Profiling](profiling.md). While nobody records, a step costs one check of a flag.
+
+```rust
+let _span = tap_profile::span("name of the step");
 ```
 
-Measures graphics memory, GPU, CPU and battery use of a running tapwm. Run it on the tablet, on battery, some minutes
-after logging in. Takes about four minutes. Battery use is for the whole tablet: compare it only with runs at the same
-brightness and with the same windows.
+- The main loop of each program holds a `tap_profile::pass()` until it waits.
+- `renderer.timed("name", |renderer| ...)` in tapwm also measures the graphics chip.
+- Names are fixed text, never data of the user.
+
+`tap-profile` makes `$XDG_RUNTIME_DIR/tap-profile/until` with the time at which to stop. Running programs look for it
+when they wake up, at most four times per second, and write their steps next to it.
+
+| File | Purpose |
+|---|---|
+| `tap-profile/src/lib.rs` | Used by all programs to write down their steps |
+| `tap-profile/src/main.rs` | Recorder |
+| `tap-profile/src/system.rs` | Numbers from the kernel |
+| `tap-profile/src/report.rs` | Report, timeline, comparison |
+
+Functions instead of steps: `perf record -g -p $(pidof -s tapwm)`.
 
 ## Unsafe code
 
-Denied by default. Each of the seven exceptions states why it is sound:
+Denied by default. Each of the eight exceptions states why it is sound:
 
 - `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
 - `src/capture.rs`: copies screenshots into shared memory
+- `src/timing.rs`: asks the graphics driver for times
 - `src/memory.rs`, `tap-shell/src/memory.rs`: return memory to the system
 - `tap-lock/src/pam.rs` (two): calls into PAM, only in the process that checks passwords
 

@@ -357,12 +357,21 @@ struct Finger {
     trail: Vec<(f64, f64)>,
 }
 
+/// Where the panel is.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// It came down from the top edge.
+    #[default]
+    Top,
+    /// At the clock. A mouse needs less space than a finger.
+    Corner { is_dense: bool },
+}
+
 /// The panel without its surface.
 #[derive(Debug, Default)]
 pub struct Plan {
     pub status: Status,
-    /// It is at the clock, for the mouse.
-    pub is_corner: bool,
+    pub place: Place,
     pub(super) screen: (f64, f64),
     /// How far the list is scrolled, and how fast it goes on, in pixels per second.
     pub(super) scroll: f64,
@@ -400,21 +409,33 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(status: Status, is_corner: bool, screen: (f64, f64)) -> Self {
+    pub fn new(status: Status, place: Place, screen: (f64, f64)) -> Self {
         Self {
             status,
-            is_corner,
+            place,
             screen,
             ..Self::default()
         }
     }
 
     pub fn sizes(&self) -> Sizes {
-        if self.is_corner {
-            MOUSE
-        } else {
-            TOUCH
+        match self.place {
+            Place::Top => TOUCH,
+            Place::Corner { is_dense: true } => MOUSE,
+            // Without the grip, there is only space at the end.
+            Place::Corner { is_dense: false } => Sizes {
+                grip: TOUCH.pad,
+                ..TOUCH
+            },
         }
+    }
+
+    pub fn is_corner(&self) -> bool {
+        self.place != Place::Top
+    }
+
+    pub fn is_dense(&self) -> bool {
+        self.place == Place::Corner { is_dense: true }
     }
 
     pub fn width(&self) -> f64 {
@@ -620,7 +641,7 @@ impl Plan {
             };
         }
         y -= sizes.gap;
-        if !self.is_corner {
+        if !self.is_corner() {
             let place = Rect {
                 x: 0.0,
                 y,
@@ -730,7 +751,7 @@ impl Plan {
     }
 
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
-        let is_corner = self.is_corner;
+        let is_corner = self.is_corner();
         let places = self.places();
         let most = (places.whole - places.list.h).max(0.0);
         let scroll = self.scroll.clamp(0.0, most);
@@ -1039,7 +1060,7 @@ mod tests {
             notes: Some((1..=2).map(line).collect()),
             ..Status::default()
         };
-        Plan::new(status, false, (1368.0, 912.0))
+        Plan::new(status, Place::Top, (1368.0, 912.0))
     }
 
     fn middle(plan: &Plan, thing: Thing) -> (f64, f64) {
@@ -1053,9 +1074,13 @@ mod tests {
     #[test]
     fn nothing_overlaps_and_only_what_there_is_shows() {
         for screen in [1368.0, 300.0] {
-            for is_corner in [false, true] {
+            for place in [
+                Place::Top,
+                Place::Corner { is_dense: false },
+                Place::Corner { is_dense: true },
+            ] {
                 let mut plan = plan();
-                (plan.screen.0, plan.is_corner) = (screen, is_corner);
+                (plan.screen.0, plan.place) = (screen, place);
                 let places = plan.places();
                 let inside = |place: &Rect| {
                     place.x >= 0.0
@@ -1073,7 +1098,7 @@ mod tests {
                 }
             }
         }
-        let few = Plan::new(Status::default(), false, (1368.0, 912.0)).places();
+        let few = Plan::new(Status::default(), Place::Top, (1368.0, 912.0)).places();
         let things: Vec<_> = few.things.iter().map(|(thing, _)| *thing).collect();
         assert_eq!(things, [Thing::PowerMenu, Thing::Rotation, Thing::Grip]);
         assert_eq!(few.running, None);

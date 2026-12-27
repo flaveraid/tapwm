@@ -411,6 +411,7 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
     R::Error: Send + Sync + 'static,
 {
+    let _span = tap_profile::span("record screen");
     let (elements, layout) = scene(app, renderer, pictures, shot.source, shot.pointer)?;
     // Taken out, so that after an error the next picture starts afresh.
     let known = canvases.remove(&shot.recording);

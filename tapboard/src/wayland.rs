@@ -308,6 +308,7 @@ pub fn run(
         let holds = state.holds.iter().map(|(_, until)| *until);
         let next = holds.chain(state.writing.until).min();
         dispatch(&mut queue, &mut state, next)?;
+        let _pass = tap_profile::pass();
         state.open_menus();
         state.forget_field();
         state.draw(&qh)?;
@@ -366,6 +367,7 @@ fn dispatch(
     let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
     if is_there {
         is_done(reading.read().map(drop))?;
+        let _span = tap_profile::span("events");
         queue.dispatch_pending(state)?;
     }
     Ok(())
@@ -721,6 +723,7 @@ impl State {
             None => return Ok(()),
         };
         self.needs_draw = false;
+        let _span = tap_profile::span("keyboard");
         let damage = self
             .canvas
             .draw(&self.board, size, scale, self.started.elapsed());

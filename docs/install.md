@@ -14,7 +14,7 @@ Log out and choose tapwm on the login screen.
 
 | Package | Contents | Installed by default |
 |---|---|---|
-| `tapwm` | Compositor | Yes |
+| `tapwm` | Compositor, [tap-profile](profiling.md) | Yes |
 | `tapboard` | [On-screen keyboard](on-screen-keyboard.md) | Yes |
 | `tap-settings` | [Settings app](settings-app.md) | Yes |
 | `tap-shell` | [Shell](bar.md), [tap-lock](lock-screen.md#tap-lock), [tap-progress](bar.md#progress) | No |
@@ -69,7 +69,8 @@ Repeat after each build.
 
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
-    target/release/tap-progress target/release/tap-settings assets/tapwm-session -t /usr/local/bin
+    target/release/tap-progress target/release/tap-settings target/release/tap-profile \
+    assets/tapwm-session -t /usr/local/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
 sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
@@ -84,7 +85,7 @@ Run this before installing the packages, not after: some of the paths are the sa
 ```sh
 sudo rm -f /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
     /usr/local/bin/tap-progress /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
-    /usr/local/bin/tap-lock /etc/pam.d/tap-lock \
+    /usr/local/bin/tap-profile /usr/local/bin/tap-lock /etc/pam.d/tap-lock \
     /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
     /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg
 ```
