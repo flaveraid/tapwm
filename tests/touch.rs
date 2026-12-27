@@ -7289,7 +7289,15 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.slide((300.0, 2.0), (300.0, 200.0));
         rig.up(0);
         rig.until("all of it", |rig| height(rig) > 330);
-        rig.wait(Duration::from_millis(300));
+        // It goes a little too far at first, and then back.
+        let mut last = (height(rig), Instant::now());
+        rig.until("it to stand still", |rig| {
+            let now = height(rig);
+            if now != last.0 {
+                last = (now, Instant::now());
+            }
+            last.1.elapsed() > Duration::from_millis(300)
+        });
     };
     open(&mut rig);
     rig.tap((200.0, 182.0));
