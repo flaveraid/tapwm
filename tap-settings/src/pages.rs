@@ -278,6 +278,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),
     setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
     setting(APPEARANCE, (Shell, "icons"), ("App icon colors", "Themed icons use the colors of the bar."), Choice(&[("Original", Text("color")), ("Themed", Text("themed"))])),
+    setting(APPEARANCE, (Shell, "blur"), ("Background blur", "On: the bar and the control panel are see-through. This takes more work of the graphics chip."), Switch),
     setting(APPEARANCE, (Shell, "clock"), ("Time and battery in the desktop layout", "Shown at the right end of the bar."), Switch),
     setting(APPEARANCE, (Shell, "tablet-clock"), ("Time and battery in the tablet layout", "Shown in the bottom right corner."), Switch),
     setting(APPEARANCE, (Shell, "keyboard-button"), ("On-screen keyboard button", "Shown on the bar, left of the time. Shows or hides the keyboard."), Switch),

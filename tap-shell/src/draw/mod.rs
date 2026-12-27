@@ -15,6 +15,7 @@ use tapdraw::{
 use crate::{
     clock::{Battery, Now},
     config::{Color, Colors, Config, Icons},
+    glass::Shape,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     pills::{Face, Pill},
     sheet::{Action, Row, Sheet, LINE, PADDING},
@@ -173,6 +174,8 @@ pub struct Labels {
     /// It has painted something since `rest`.
     is_awake: bool,
     colors: Colors,
+    /// tapwm blurs what is behind see-through surfaces.
+    pub is_blurred: bool,
     icons: Icons,
     icon_theme: String,
     app_names: HashMap<String, String>,
@@ -261,6 +264,7 @@ impl Labels {
             painter: None,
             is_awake: false,
             colors: config.colors,
+            is_blurred: false,
             icons: config.icons,
             icon_theme: config.icon_theme.clone(),
             app_names: HashMap::new(),
@@ -862,13 +866,15 @@ impl Canvas {
         let corners = map::corners(look, scene.pills);
         let shown = map::corner_shown(look);
         if let Some(place) = map::tray(&corners) {
-            self.corner_piece(place, labels.colors.piece, shown);
+            self.corner_piece(labels, place, labels.colors.piece, shown);
         }
         for (corner, place) in corners {
             let is_pressed = scene.pressed == Some(corner);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
-                (Corner::Clock, None) => self.corner_piece(place, labels.colors.piece, shown),
+                (Corner::Clock, None) => {
+                    self.corner_piece(labels, place, labels.colors.piece, shown)
+                }
                 (Corner::Keys, _) => self.keys_button(labels, place, shown),
                 (Corner::Tray(index), _) => {
                     self.tray_button(labels, &scene.tray[index], (place, is_pressed), shown);
@@ -914,15 +920,21 @@ impl Canvas {
             if piece.joined.0 { inner } else { corner },
             if piece.joined.1 { inner } else { corner },
         );
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [left, right, right, left]);
         let picture = picture(piece, look);
-        if let Some(picture) = picture {
+        let hole = picture.map(|picture| {
             let top = |joined| if joined { INNER_CORNER } else { PICTURE_CORNER };
-            let corners = [top(piece.joined.0), top(piece.joined.1), 4.0, 4.0];
-            add_rounded(&mut path, picture, corners);
-        }
-        self.fill(path.finish(), ink(color, 1.0));
+            Shape {
+                place: picture,
+                corners: [top(piece.joined.0), top(piece.joined.1), 4.0, 4.0],
+            }
+        });
+        let shape = Shape {
+            place,
+            corners: [left, right, right, left],
+        };
+        // The one in use stands out more this way.
+        let look_of = (labels.is_blurred, piece.glow, 1.0);
+        self.fill_glass(shape, hole, color, look_of);
 
         let middle = match picture {
             Some(picture) => (picture.y + picture.h + place.y + place.h) / 2.0,
@@ -1083,16 +1095,17 @@ impl Canvas {
     }
 
     /// What is behind each of the things in the corner.
-    fn corner_piece(&mut self, place: Rect, color: Color, shown: f64) {
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [CORNERS.0; 4]);
-        self.fill(path.finish(), ink(color, shown));
+    fn corner_piece(&mut self, labels: &Labels, place: Rect, color: Color, shown: f64) {
+        let corners = [CORNERS.0; 4];
+        let shape = Shape { place, corners };
+        self.fill_glass(shape, None, color, (labels.is_blurred, 0.0, shown));
     }
 
     /// The same with a light while a finger is on it.
-    fn corner_button(&mut self, place: Rect, colors: Colors, is_pressed: bool, shown: f64) {
+    fn corner_button(&mut self, labels: &Labels, place: Rect, is_pressed: bool, shown: f64) {
         let light = if is_pressed { 0.3 } else { 0.0 };
-        self.corner_piece(place, mix(colors.piece, colors.text, light), shown);
+        let color = mix(labels.colors.piece, labels.colors.text, light);
+        self.corner_piece(labels, place, color, shown);
     }
 
     fn tray_button(
@@ -1104,7 +1117,7 @@ impl Canvas {
     ) {
         // The pill that it is in is there already.
         if is_pressed {
-            self.corner_button(place, labels.colors, true, shown);
+            self.corner_button(labels, place, true, shown);
         }
         self.tray_picture(labels, item, place, (TRAY, shown));
     }
@@ -1148,7 +1161,7 @@ impl Canvas {
         shown: f64,
     ) {
         let colors = labels.colors;
-        self.corner_button(place, colors, is_pressed && pill.works, shown);
+        self.corner_button(labels, place, is_pressed && pill.works, shown);
         let shown = if pill.works { shown } else { shown * FAINT };
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
         let picture = match &pill.face {
@@ -1163,7 +1176,7 @@ impl Canvas {
     }
 
     fn keys_button(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
-        self.corner_piece(place, labels.colors.piece, shown);
+        self.corner_piece(labels, place, labels.colors.piece, shown);
         let color = labels.colors.text;
         if let Some(symbol) = labels.symbol(radios::KEYBOARD, KEYS, color, self.scale) {
             let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
@@ -1172,7 +1185,7 @@ impl Canvas {
     }
 
     fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
-        self.corner_piece(place, labels.colors.piece, shown);
+        self.corner_piece(labels, place, labels.colors.piece, shown);
         let middle = place.y + place.h / 2.0;
         // The time ends at the same place whatever it is, and the battery stays beside it.
         let room = labels.time_width(now, self.scale);
@@ -1290,7 +1303,7 @@ impl Canvas {
     }
 
     /// What stands for searching.
-    fn glass(&mut self, (x, y): (f64, f64), shown: f64, color: Color) {
+    fn magnifier(&mut self, (x, y): (f64, f64), shown: f64, color: Color) {
         let (x, y) = (x as f32, y as f32);
         let mut glass = PathBuilder::new();
         glass.push_circle(x - 1.5, y - 1.5, 6.0);
@@ -1301,10 +1314,10 @@ impl Canvas {
 
     fn search(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
         let colors = labels.colors;
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [place.h / 2.0; 4]);
-        self.fill(path.finish(), ink(colors.piece, shown));
-        self.glass(
+        let corners = [place.h / 2.0; 4];
+        let shape = Shape { place, corners };
+        self.fill_glass(shape, None, colors.piece, (labels.is_blurred, 0.0, shown));
+        self.magnifier(
             (place.x + 26.0, place.y + place.h / 2.0),
             shown,
             colors.text,
@@ -1413,11 +1426,16 @@ impl Canvas {
 
     fn hover(&mut self, labels: &mut Labels, window: &Window, at: &HoverPlaces, on_close: bool) {
         let colors = labels.colors;
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, at.card, [CORNERS.2; 4]);
-        let corners = [PICTURE_CORNER, PICTURE_CORNER, 4.0, 4.0];
-        add_rounded(&mut path, at.picture, corners);
-        self.fill(path.finish(), ink(colors.piece, 1.0));
+        let shape = Shape {
+            place: at.card,
+            corners: [CORNERS.2; 4],
+        };
+        let hole = Shape {
+            place: at.picture,
+            corners: [PICTURE_CORNER, PICTURE_CORNER, 4.0, 4.0],
+        };
+        let look_of = (labels.is_blurred, 0.0, 1.0);
+        self.fill_glass(shape, Some(hole), colors.piece, look_of);
         let middle = at.close.y + at.close.h / 2.0;
         let x = at.card.x + RIM + ENDS / 2.0;
         if let Some(icon) = labels.icon(&window.app_id, ICON_FOOT, self.scale, false) {

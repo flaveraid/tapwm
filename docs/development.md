@@ -22,6 +22,8 @@
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
+| `src/blur.rs` | Blurs what is behind see-through panels and windows |
+| `src/blur_shell.rs` | Lets programs ask for that |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/text_input.rs` | Notices when an app has a text field, for the on-screen keyboard |
 | `src/virtual_keyboard.rs` | Typing from on-screen keyboards |
@@ -81,6 +83,7 @@ nothing has to say what has changed.
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
 | `draw/` | Says how the bar, menus, Home and the panel look, and `canvas.rs` paints what is new of that |
+| `glass.rs` | Tells tapwm which parts of a surface are see-through and need the blur |
 | `tray/` | Finds the tray icons of apps and their menus, on a thread of its own. `old.rs` does that for X11 apps, on another one that only runs along with the X server, and `pins.rs` remembers which are on the bar |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
@@ -104,6 +107,12 @@ nothing has to say what has changed.
 | `show_keys.rs` | Remembers when the on-screen keyboard came up by itself, while the panel has that turned off |
 | `view.rs` | Puts these together for one screen |
 | `wayland/` | The connection to tapwm, and everything that is not about one screen only |
+
+### Blur
+
+A program names the parts of its surface that need a blur. What is below them is drawn a second time, at half the
+size, then halved in steps and enlarged again. The graphics chip mixes neighbouring pixels at each step, so there is
+no shader and no unsafe code. The result is kept until something below it changes.
 
 ### The settings app
 
@@ -175,6 +184,7 @@ library. They only run in the process that checks passwords.
 | For | Protocol |
 |---|---|
 | Panels, launchers, wallpaper, on-screen keyboards | wlr-layer-shell |
+| Blur behind see-through panels and windows | ext-background-effect v1 |
 | Typing from on-screen keyboards | virtual-keyboard |
 | Input methods and their suggestions | input-method v2, text-input v3 |
 | Listing windows | wlr-foreign-toplevel-management, which can also switch and close them, and ext-foreign-toplevel-list |

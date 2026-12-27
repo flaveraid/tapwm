@@ -194,7 +194,7 @@ impl Canvas {
             add_rounded(&mut ring, inside, [inside.h / 2.0; 4]);
             self.stroke(ring.finish(), line, ink(colors.active, 1.0));
         }
-        self.glass((place.x + 28.0, place.y + place.h / 2.0), 1.0, colors.text);
+        self.magnifier((place.x + 28.0, place.y + place.h / 2.0), 1.0, colors.text);
         let (left, middle) = (place.x + 52.0, place.y + place.h / 2.0);
         if finder.can_clear() {
             let at = (places.clear.x + places.clear.w / 2.0, middle);

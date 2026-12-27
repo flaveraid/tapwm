@@ -43,8 +43,8 @@ compositors that they do know.
 What they call workspaces are the screenfuls on the strip here: one mark for each, and a tap on
 it goes there. The empty screen after the last window has one while it shows.
 
-Dux reports that background blur is not supported,
-which only means that see-through panels do not blur what is behind them.
+Dux can blur what is behind its panels if the compositor offers `ext-background-effect-v1`, which
+tapwm does. This has not been tried with Dux yet, only with tap-shell.
 
 ## Dux as a systemd service
 

@@ -20,7 +20,7 @@ tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
 wayland-backend = "0.3"
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-scanner = "0.31"
 x11rb = { version = "0.13", features = ["composite", "damage", "res", "shape", "xtest"] }

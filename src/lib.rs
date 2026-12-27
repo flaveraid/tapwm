@@ -3,6 +3,8 @@
 pub mod animation;
 pub mod backend;
 mod bar;
+pub mod blur;
+mod blur_shell;
 mod capture;
 pub mod closing;
 pub mod colors;

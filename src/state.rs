@@ -65,6 +65,7 @@ use crate::{
     animation::Kind,
     backend::Backend,
     bar::{self, Bar},
+    blur_shell,
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
@@ -329,6 +330,7 @@ impl App {
         text_input::create_global(&dh);
         pip_shell::create_global(&dh);
         bar::create_global(&dh);
+        blur_shell::create_global(&dh);
         lock_keys::create_global(&dh);
 
         let config = Config::default();
