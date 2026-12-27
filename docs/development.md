@@ -55,6 +55,7 @@
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
 | `src/shortcuts.rs` | Shortcuts that the bar and gestures send, and which keys the app in use gets |
+| `src/shortcut_label.rs` | The label at the fingers that says which shortcut a gesture sent |
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 

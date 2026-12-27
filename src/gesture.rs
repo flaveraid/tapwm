@@ -527,6 +527,16 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             .map(|(slot, finger)| (*slot, finger.pos))
     }
 
+    /// The middle of the fingers of the last gesture, at the highest one, also once they have
+    /// lifted. `None` on a touchpad.
+    pub fn place(&self) -> Option<Position> {
+        let count = self.landed.len() as f64;
+        let landed = || self.landed.iter().map(|(_, landed)| *landed);
+        let highest = landed().map(|(_, y)| y).reduce(f64::min)?;
+        let middle = landed().map(|(x, _)| x).sum::<f64>() / count;
+        Some((middle + self.travel.0, highest + self.travel.1))
+    }
+
     /// Fingers to hand to the app after `Release` or `ReleaseTap`. For a tap
     /// they have lifted, so their last position is where they landed.
     pub fn held(&self) -> Vec<HeldFinger<S>> {

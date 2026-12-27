@@ -70,7 +70,7 @@ fine, and so are Ctrl, Alt, Shift and Super along with it. A key that is not on 
 "Other key…". With a physical keyboard, you can also press a letter instead of tapping it.
 
 Gestures can send the same shortcuts, on the pages "Gestures" and "Gesture regions": choose
-"Send shortcut…".
+"Send shortcut…". A [label at your fingers](controls.md#on-the-touchscreen) shows which one was sent.
 
 ## Apps that always float
 

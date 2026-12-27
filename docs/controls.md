@@ -58,6 +58,11 @@ shortcut = "Paste"
 `shortcut` is the name of one in the settings, which can have [other keys in terminals](tap-shell.md#shortcuts), or any
 keys, such as `"F5"` or `"Ctrl+Shift+T"`.
 
+A label above your fingers then shows for a second which shortcut it was and its keys, such as "Copy" and
+"Ctrl+C". If nothing was sent, it has the color of the line between windows and says why, for example that the app does not have this shortcut. It
+cannot tell what the app did with the keys, such as whether there was any text to copy. Gestures on a touchpad
+have no label. This is new and was tested with simulated fingers, but not on a tablet yet.
+
 ## Two windows on the screen
 
 Swipe up with three fingers to split the screen between a window and its neighbour, and again to undo

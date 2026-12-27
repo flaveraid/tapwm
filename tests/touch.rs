@@ -37,7 +37,7 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
-    shortcuts::Target,
+    shortcuts::{Outcome, Target},
     state::ClientState as Connected,
     App, Options,
 };
@@ -2739,6 +2739,120 @@ fn gestures_send_shortcuts_that_suit_the_app() {
     rig.command(Command::Shortcut("Paste".into()));
     rig.settle();
     assert_eq!(typed(&terminal), Vec::<String>::new());
+}
+
+/// The box around everything that has another color than the window: left, top, right, bottom.
+fn box_of_others(rig: &mut Rig, color: u32) -> Option<(i32, i32, i32, i32)> {
+    let pixels = rig.pixels().into_iter().enumerate();
+    let others = pixels.filter(|(_, pixel)| *pixel != color);
+    others
+        .map(|(at, _)| (at as i32 % WIDTH, at as i32 / WIDTH))
+        .map(|(x, y)| (x, y, x, y))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
+#[test]
+fn a_label_at_the_fingers_says_which_shortcut_was_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let gesture = |movement: &str, keys: &str| {
+        format!("[[gesture]]\nfingers = 2\n{movement}\nregion = 'r'\nshortcut = '{keys}'\n")
+    };
+    let settings = [
+        "[[region]]\nname = 'r'\nx = 40\ny = 0\nwidth = 60\nheight = 100\n".to_string(),
+        gesture("tap = true", "Copy"),
+        gesture("swipe = 'down'", "Undo"),
+        "[[gesture]]\nfingers = 3\nswipe = 'up'\nshortcut = 'F5'\n".to_string(),
+    ];
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, settings.concat()).unwrap();
+    rig.app.watch_config(path);
+    let (_app, terminal) = rig.open_app_and_terminal(dir.path());
+    rig.settle();
+    let tap = |rig: &mut Rig, x: f64, y: f64| {
+        for finger in 0..2 {
+            rig.down(finger, x - 20.0 + 40.0 * f64::from(finger), y);
+        }
+        for finger in 0..2 {
+            rig.up(finger);
+        }
+    };
+    let shown = |rig: &mut Rig| {
+        rig.until("the label", |rig| box_of_others(rig, GREEN).is_some());
+        box_of_others(rig, GREEN).unwrap()
+    };
+
+    tap(&mut rig, 400.0, 250.0);
+    let (left, top, right, bottom) = shown(&mut rig);
+    assert!(((left + right) / 2 - 400).abs() <= 2, "{left} to {right}");
+    assert!(top > 100 && bottom < 220, "{top} to {bottom}");
+    let lit = (0xe5e5e5, bottom - 3);
+    assert_eq!(rig.color_at(400, lit.1), lit.0);
+    // Nothing is drawn while it stays, and then it goes away by itself.
+    assert!(!rig.app.is_moving());
+    rig.until("the label to go", |rig| rig.all(GREEN));
+
+    // It stays on the screen.
+    tap(&mut rig, f64::from(WIDTH) - 25.0, 10.0);
+    let (_, top, right, _) = shown(&mut rig);
+    assert!(top >= 12 && right < WIDTH - 12, "{top}, {right}");
+
+    // It is there where a swipe ends, in another color if nothing was sent. The one before it
+    // goes at once.
+    for finger in 0..2 {
+        rig.down(finger, 380.0 + 40.0 * f64::from(finger), 150.0);
+    }
+    for step in 1..=10 {
+        for finger in 0..2 {
+            let y = 150.0 + 15.0 * f64::from(step);
+            rig.motion(finger, 380.0 + 40.0 * f64::from(finger), y);
+        }
+    }
+    terminal.log.lock().unwrap().keys.clear();
+    for finger in 0..2 {
+        rig.up(finger);
+    }
+    rig.step();
+    let (_, top, _, bottom) = shown(&mut rig);
+    assert!(top > 150 && bottom < 270, "{top} to {bottom}");
+    assert_eq!(rig.color_at(400, bottom - 3), 0x4c4c4c);
+    assert_eq!(terminal.log.lock().unwrap().keys, Vec::<String>::new());
+
+    // The lock screen does not show it.
+    let locker = lock(&mut rig);
+    assert!(rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(GREEN));
+
+    // On a touchpad, there are no fingers to show it at.
+    rig.app.touchpad_begin(3, true, rig.time);
+    for _ in 0..10 {
+        rig.app.touchpad_motion((0.0, -30.0).into(), rig.time);
+    }
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the keys", |_| terminal.log.lock().unwrap().keys.len() == 2);
+    rig.settle();
+    assert!(rig.all(GREEN));
+}
+
+#[test]
+fn a_label_says_if_no_app_gets_the_keys() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    rig.settle();
+    let mut send = |keys: &str| {
+        rig.settle();
+        rig.app.send_shortcut(keys)
+    };
+    let sent = |keys: &str| Outcome::Sent(keys.parse().unwrap());
+    assert_eq!(send("Copy"), sent("Ctrl+C"));
+    assert_eq!(send("F5"), sent("F5"));
+    assert_eq!(send("Ctrl+ß"), Outcome::NoKey);
+    // This one opens the overview, where nothing gets keys, but it still works there.
+    assert_eq!(send("Super+Tab"), sent("Super+Tab"));
+    assert_eq!(send("F5"), Outcome::NoApp);
+    assert_eq!(send("Copy"), Outcome::NoApp);
+    assert_eq!(send("Super+Tab"), sent("Super+Tab"));
 }
 
 #[test]
