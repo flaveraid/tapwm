@@ -152,6 +152,7 @@ impl App {
             if layer.namespace() == LIST_OF_APPS {
                 origin += self.empty_page_offset();
             }
+            origin += self.drift_of(&layer);
             (layer, origin)
         };
         layers_of(output, wanted).into_iter().map(placed).collect()
@@ -190,7 +191,7 @@ impl App {
         else {
             return false;
         };
-        map.arrange();
+        self.arrange_layers(&mut map);
         drop(map);
         let configured = with_states(surface, |states| {
             states

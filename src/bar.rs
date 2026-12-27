@@ -270,6 +270,12 @@ impl App {
         })
     }
 
+    /// Where the strip or the overview is, in pages from the first one.
+    pub fn position_in_pages(&self) -> f64 {
+        let position = self.overview.position();
+        position.unwrap_or_else(|| self.strip.position())
+    }
+
     /// How far the empty page is from where it fills the screen.
     pub fn empty_page_offset(&self) -> Point<f64, Logical> {
         let page = self.strip.empty_page();
@@ -302,8 +308,7 @@ impl App {
         if self.bar.room.is_moving() {
             self.bar.room.tick(passed, instant);
         }
-        let position = self.overview.position();
-        let position = position.unwrap_or_else(|| self.strip.position());
+        let position = self.position_in_pages();
         if let Some(link) = &self.bar.link {
             if self.bar.position != Some(position) {
                 self.bar.position = Some(position);

@@ -444,11 +444,12 @@ impl App {
     ///
     /// Only the lowest layer counts, as those above it can show what is private, such as the
     /// files on a desktop.
-    pub fn wallpaper_below_lock(&self) -> Option<LayerSurface> {
+    pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
         self.lock_screen.is_ready().filter(|ready| *ready)?;
         let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
-        let fills = Rectangle::new(origin, layer.bbox().size.to_f64());
-        (fills == Rectangle::from_size(self.output_size()).to_f64()).then_some(layer)
+        let place = Rectangle::new(origin, layer.bbox().size.to_f64());
+        let screen = Rectangle::from_size(self.output_size()).to_f64();
+        place.contains_rect(screen).then_some((layer, origin))
     }
 
     /// Layers to draw and to touch.

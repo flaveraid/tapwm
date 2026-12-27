@@ -55,6 +55,10 @@ startup = []
 # empty if a desktop shell or a program in the startup list shows one.
 wallpaper = ""
 
+# Move the wallpaper a little when you move along the windows. The picture is made a quarter wider
+# than the screen for this.
+moving-wallpaper = true
+
 # The program for apps that only know X11. tapwm starts it when the first one opens. With
 # "" they do not run.
 x11-command = "xwayland-satellite"

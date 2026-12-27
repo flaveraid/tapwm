@@ -23,7 +23,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 
 | Page | What is on it |
 |---|---|
-| Wallpaper and colors | The picture, whether the colors follow it, dark or light |
+| Wallpaper and colors | The picture, whether it moves with the windows, whether the colors follow it, dark or light |
 | Bar and notifications | Where slides start and how long they are, layout, icons, background blur, the clock, and which parts of tap-shell to use |
 | Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
 | Gestures | What each swipe, pinch and tap does |
@@ -98,6 +98,23 @@ wallpaper = "~/Downloads/beach.jpg"
 tapwm has `swaybg` show the picture, so install that. When you choose a picture in the app and there is a
 `swaybg` command in your `startup` list, the app takes that out, as both would show one. If
 a desktop shell such as Dux shows your wallpaper, keep choosing it there.
+
+### Moving wallpaper
+
+The wallpaper moves a little to the side as you go along your windows, like a landscape far behind them. You see it in the
+overview, on Home and between windows. Each window further moves it a bit less, so it never runs out.
+
+For this, the picture is a quarter wider than the screen. A picture with the shape of the screen is enlarged
+for that, and loses some of its top and bottom. A wide one shows more of its sides instead. To keep the
+wallpaper still, turn off "Moving wallpaper", or put this in the settings file:
+
+```toml
+moving-wallpaper = false
+```
+
+This also works with a `swaybg` of your own, and should work with other programs whose wallpaper takes no touches,
+which was not tried. A background that does take touches, such as one with files on it, stays where it is. So may
+the wallpaper of a desktop shell.
 
 ## Colors from the wallpaper
 

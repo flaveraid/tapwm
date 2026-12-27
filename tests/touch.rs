@@ -229,6 +229,8 @@ enum Kind {
     Wallpaper,
     /// 100 pixels high at the bottom, between the wallpaper and the windows.
     Widget,
+    /// Like the wallpaper, but takes no touches, and its right half is green.
+    Picture,
     /// No surface, only lists windows.
     Taskbar,
     /// Locks the screen.
@@ -484,7 +486,7 @@ fn run_client(
         state.toplevel = Some(toplevel);
     } else {
         let (layer, edge, height) = match kind {
-            Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
+            Kind::Wallpaper | Kind::Picture => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Widget => (Layer::Bottom, Anchor::Bottom, 100),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
@@ -498,6 +500,11 @@ fn run_client(
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
             Kind::Wallpaper | Kind::Widget | Kind::Glass => layer.set_exclusive_zone(-1),
+            Kind::Picture => {
+                layer.set_exclusive_zone(-1);
+                let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+                surface.set_input_region(Some(&region));
+            }
             _ => layer.set_exclusive_zone(height as i32),
         }
         state.layer = Some(layer);
@@ -722,8 +729,16 @@ impl ClientState {
             Kind::Glass => 0,
             _ => state.color | 0xff00_0000,
         };
-        let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
-            .flatten()
+        let is_green = |at: i32| matches!(state.kind, Kind::Picture) && at % w >= w / 2;
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|at| {
+                if is_green(at) {
+                    GREEN | 0xff00_0000
+                } else {
+                    color
+                }
+                .to_le_bytes()
+            })
             .collect();
         std::io::Write::write_all(&mut &file, &pixels).unwrap();
         let pool = state
@@ -1728,6 +1743,76 @@ fn background_program_draws_behind_the_windows() {
     rig.until("the wallpaper at the end", |rig| {
         rig.colors() == [GREEN, BLUE]
     });
+}
+
+#[test]
+fn the_wallpaper_moves_a_little_with_the_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
+    // Where its left half ends.
+    let half = |rig: &mut Rig| {
+        let row = rig.row_at(200);
+        row.iter().filter(|color| **color == BLUE).count() as i32
+    };
+    // It is a quarter wider than the screen.
+    let wide = WIDTH * 5 / 4;
+    rig.until("the picture", |rig| half(rig) == wide / 2);
+    assert_eq!(picture.size(), (wide, HEIGHT));
+
+    let _red = rig.open(RED);
+    let _white = rig.open(0xff_ffff);
+    rig.three_finger_drag(-300.0);
+    rig.lift();
+    rig.until("the empty page", |rig| {
+        rig.row_at(200).iter().all(|c| [BLUE, GREEN].contains(c))
+    });
+    rig.settle();
+    let moved = half(&mut rig);
+    assert!((wide / 2 - 100..wide / 2 - 40).contains(&moved), "{moved}");
+    // It does not cost anything once it is there.
+    assert!(!rig.app.is_moving());
+
+    // It stays there behind the lock screen, which makes it darker.
+    let (thread, _) = start_tap_lock(&rig);
+    rig.until("the lock screen", |rig| {
+        rig.app.lock.is_covered() && rig.color_at(5, 200) != BLUE
+    });
+    let row = rig.row_at(100);
+    let is_blue = |color: &u32| (color & 0xff) > (color >> 8 & 0xff);
+    assert!(is_blue(&row[moved as usize - 5]) && !is_blue(&row[moved as usize + 5]));
+    drop(thread);
+}
+
+#[test]
+fn the_wallpaper_can_stay_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "moving-wallpaper = false").unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path.clone());
+    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
+    let whole = |rig: &mut Rig| {
+        let row = rig.row_at(200);
+        let middle = WIDTH as usize / 2;
+        picture.size() == (WIDTH, HEIGHT) && row[middle - 1] == BLUE && row[middle] == GREEN
+    };
+    rig.until("the picture", whole);
+
+    std::fs::write(&path, "moving-wallpaper = true").unwrap();
+    rig.until("a wider one", |_| picture.size().0 > WIDTH);
+    std::fs::write(&path, "moving-wallpaper = false").unwrap();
+    rig.until("the picture as before", whole);
+
+    // What takes touches stays within reach.
+    std::fs::write(&path, "moving-wallpaper = true").unwrap();
+    rig.until("a wider one again", |_| picture.size().0 > WIDTH);
+    let files = Client::start_as(&rig.app, RED, Kind::Wallpaper);
+    rig.until("the files on the desktop", |rig| rig.all(RED));
+    assert_eq!(files.size(), (WIDTH, HEIGHT));
 }
 
 /// Settings where the gestures under test leave a file behind.

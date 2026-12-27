@@ -248,6 +248,7 @@ use Kind::{Choice, Switch};
 use Unit::{Milliseconds, Pixels, Plain, Times};
 use Which::{Keyboard, Shell, Tapwm};
 
+const PICTURE: (Page, &str) = (Page::Wallpaper, "General");
 const TOUCH: (Page, &str) = (Page::Bar, "Touch");
 const APPEARANCE: (Page, &str) = (Page::Bar, "Appearance");
 const FEATURES: (Page, &str) = (Page::Bar, "Features");
@@ -274,6 +275,7 @@ const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 /// A title names the thing that is set, as literally as possible: a noun, or what a switch does while
 /// it is on. A note is for what the title cannot say: limits, units and what happens when it is off.
 pub static SETTINGS: &[Setting] = &[
+    setting(PICTURE, (Tapwm, "moving-wallpaper"), ("Moving wallpaper", "Moves the wallpaper a little with the windows. The picture is enlarged by a quarter."), Switch),
     setting(TOUCH, (Shell, "start-anywhere"), ("Slide from anywhere on the bottom edge", "Off: a slide has to start on the bar."), Switch),
     setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),
     setting(APPEARANCE, (Shell, "mode"), ("Layout", "Desktop shows window names, and previews under the mouse. Auto selects Desktop while a keyboard is attached."), Choice(&[("Auto", Text("auto")), ("Tablet", Text("tablet")), ("Desktop", Text("desktop"))])),
