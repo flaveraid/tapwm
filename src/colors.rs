@@ -14,7 +14,7 @@ pub struct Colors {
     pub line: Color32F,
     pub handle: Color32F,
     pub handle_held: Color32F,
-    /// Around the current window in the overview.
+    /// Around the current window in the overview, and for the label of a shortcut that was sent.
     pub frame: Color32F,
 }
 

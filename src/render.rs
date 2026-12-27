@@ -153,6 +153,7 @@ where
     }
     let mut elements = pointer(app, renderer, scale, pointer_in);
     touches(app, renderer, scale, &mut elements);
+    shortcut_label(app, renderer, scale, &mut elements);
     if let Some((picture, alpha)) = app.rotation.before() {
         let before = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -996,6 +997,31 @@ where
         );
         elements.extend(dot.ok().map(Drawable::Pointer));
     }
+}
+
+/// Which shortcut a gesture sent.
+fn shortcut_label<R>(
+    app: &App,
+    renderer: &mut R,
+    scale: Scale<f64>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    let Some((picture, corner, alpha)) = app.shown_shortcut_label() else {
+        return;
+    };
+    let label = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        picture,
+        Some(alpha as f32),
+        None,
+        None,
+        ElementKind::Unspecified,
+    );
+    elements.extend(label.ok().map(Drawable::Pointer));
 }
 
 /// What is wrong with the settings.

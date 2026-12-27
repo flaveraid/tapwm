@@ -7,7 +7,10 @@ use std::{collections::HashMap, sync::mpsc};
 
 use serde::Deserialize;
 use smithay::{
-    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    backend::{
+        allocator::Fourcc,
+        renderer::{element::memory::MemoryRenderBuffer, Color32F},
+    },
     desktop::Window,
     reexports::calloop::{
         channel::{self, Event, Sender},
@@ -17,7 +20,7 @@ use smithay::{
 };
 use tapdraw::{
     tidy,
-    tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform},
+    tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform},
     Font, Library, Painter,
 };
 use tracing::warn;
@@ -123,12 +126,40 @@ struct Wanted {
     style: Style,
 }
 
+/// Something that a thread has painted.
 #[derive(Debug)]
-struct Picture {
+pub struct Picture {
     /// Blue, green, red and alpha.
     pixels: Vec<u8>,
     /// In pixels.
     size: (i32, i32),
+}
+
+impl Picture {
+    pub fn new(canvas: Pixmap) -> Self {
+        let size = (canvas.width() as i32, canvas.height() as i32);
+        let mut pixels = canvas.take();
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Self { pixels, size }
+    }
+
+    /// For the renderer. `scale` is the one that it was painted for.
+    pub fn buffer(&self, scale: i32) -> MemoryRenderBuffer {
+        MemoryRenderBuffer::from_slice(
+            &self.pixels,
+            Fourcc::Argb8888,
+            self.size,
+            scale,
+            Turn::Normal,
+            None,
+        )
+    }
+
+    pub fn logical_size(&self, scale: i32) -> Size<i32, Logical> {
+        (self.size.0 / scale, self.size.1 / scale).into()
+    }
 }
 
 #[derive(Debug)]
@@ -282,15 +313,8 @@ impl App {
         slot.waiting = false;
         let scale = slot.asked.as_ref().map_or(1, |asked| asked.scale);
         slot.label = picture.map(|picture| Label {
-            buffer: MemoryRenderBuffer::from_slice(
-                &picture.pixels,
-                Fourcc::Argb8888,
-                picture.size,
-                scale,
-                Turn::Normal,
-                None,
-            ),
-            size: (picture.size.0 / scale, picture.size.1 / scale).into(),
+            buffer: picture.buffer(scale),
+            size: picture.logical_size(scale),
         });
         self.on_each(|app| app.needs_redraw |= app.overview.is_open());
     }
@@ -357,7 +381,7 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
     let width = (2.0 * ends + icon_room + text_room).ceil();
     let (w, h) = ((width * factor) as u32, (height * factor) as u32);
     let mut canvas = Pixmap::new(w, h)?;
-    fill_shape(&mut canvas);
+    fill_shape(&mut canvas, Color32F::new(0.0, 0.0, 0.0, SHAPE_ALPHA));
     if let Some(icon) = icon {
         let x = (ends * factor).round() as i32;
         let y = (h as i32 - icon.height() as i32) / 2;
@@ -370,18 +394,11 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
         let y = height / 2.0 + f64::from(style.text_size) * 0.35;
         text.draw(&mut canvas.as_mut(), x, y, factor);
     }
-    let mut pixels = canvas.take();
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Some(Picture {
-        pixels,
-        size: (w as i32, h as i32),
-    })
+    Some(Picture::new(canvas))
 }
 
-/// Fill the picture with a dark shape that has round ends.
-fn fill_shape(canvas: &mut Pixmap) {
+/// Fill the picture with a shape that has round ends.
+pub fn fill_shape(canvas: &mut Pixmap, color: Color32F) {
     let (w, h) = (canvas.width() as f32, canvas.height() as f32);
     let r = h.min(w) / 2.0;
     let mut shape = PathBuilder::new();
@@ -396,7 +413,8 @@ fn fill_shape(canvas: &mut Pixmap) {
         anti_alias: true,
         ..Paint::default()
     };
-    paint.set_color_rgba8(0, 0, 0, (SHAPE_ALPHA * 255.0) as u8);
+    let color = Color::from_rgba(color.r(), color.g(), color.b(), color.a());
+    paint.set_color(color.unwrap_or(Color::BLACK));
     if let Some(shape) = shape.finish() {
         canvas.fill_path(
             &shape,

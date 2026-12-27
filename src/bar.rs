@@ -512,7 +512,9 @@ impl App {
                     self.set_show_keys(when);
                 }
             }
-            Request::SendShortcut { shortcut } => self.send_shortcut(&shortcut),
+            Request::SendShortcut { shortcut } => {
+                self.send_shortcut(&shortcut);
+            }
             Request::Run { command } => {
                 let command = match command.into_result() {
                     Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,

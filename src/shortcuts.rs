@@ -59,6 +59,20 @@ pub enum Target {
     Other,
 }
 
+/// What became of a shortcut that was to be sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Sent(Keys),
+    /// This app has no such shortcut.
+    NotIn(String),
+    /// Nothing gets the keys.
+    NoApp,
+    /// It is not known yet which keys are right for the app.
+    NotReady,
+    /// The keyboard layout does not have one of the keys.
+    NoKey,
+}
+
 impl RawShortcut {
     pub fn check(self) -> Result<Shortcut, String> {
         // Empty for an app that has no such shortcut.
@@ -215,32 +229,48 @@ impl App {
     }
 
     /// Press the keys of a shortcut, which has a name in the settings or is just keys.
-    pub fn send_shortcut(&mut self, shortcut: &str) {
+    pub fn send_shortcut(&mut self, shortcut: &str) -> Outcome {
         let differ = self.config.terminal_shortcuts;
         let keys = match self.config.shortcut(shortcut) {
             Some(shortcut) => shortcut.keys_for(&self.shortcut_target, differ),
             None => match shortcut.parse() {
                 Ok(keys) => Some(keys),
-                Err(problem) => return warn!("{problem}"),
+                Err(problem) => {
+                    warn!("{problem}");
+                    return Outcome::NoKey;
+                }
             },
         };
         let Some(keys) = keys else {
             debug!(shortcut, target = ?self.shortcut_target, "not available here");
-            return;
+            return match &self.shortcut_target {
+                Target::App { app_id, .. } => Outcome::NotIn(app_id.clone()),
+                Target::Unknown(_) => Outcome::NotReady,
+                Target::Nothing | Target::Other => Outcome::NoApp,
+            };
         };
         let Some(keymap) = self.physical_keymap() else {
-            return;
+            return Outcome::NoKey;
         };
         let layout = self.keyboard.modifier_state().serialized.layout_effective;
         let Some(codes) = presses(&keymap, layout, keys) else {
-            return warn!("the keyboard layout has no key for {keys}");
+            warn!("the keyboard layout has no key for {keys}");
+            return Outcome::NoKey;
         };
+        let has_target = self.shortcut_target != Target::Nothing;
         let time = self.now().as_millis() as u32;
         for code in &codes {
             self.key(*code, KeyState::Pressed, time);
         }
+        // Without an app, it can still be a shortcut of tapwm.
+        let is_ours = codes.iter().any(|code| self.suppressed_keys.contains(code));
         for code in codes.iter().rev() {
             self.key(*code, KeyState::Released, time);
+        }
+        if has_target || is_ours {
+            Outcome::Sent(keys)
+        } else {
+            Outcome::NoApp
         }
     }
 }

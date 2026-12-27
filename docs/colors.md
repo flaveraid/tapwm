@@ -2,7 +2,9 @@
 
 tapwm draws the line between windows with its handle, a line at the top of the active one of two
 windows, which has the color of the handle, the frame in the overview and the background without
-a wallpaper. Their colors are in the table `[colors]` of the settings file.
+a wallpaper. Their colors are in the table `[colors]` of the settings file. The label for a
+[shortcut that a gesture sent](controls.md#on-the-touchscreen) has the color of the frame, or that of the line
+if nothing was sent.
 
 They can also follow the wallpaper, and so can the on-screen keyboard, the bar of
 [tap-shell](tap-shell.md) and its lock screen. Their colors then come from `colors.toml` in `~/.config/tapwm`,

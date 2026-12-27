@@ -88,6 +88,7 @@ use crate::{
     problems::Problems,
     render::{Cursor, OverviewParts, Separator},
     screen::Screen,
+    shortcut_label::ShortcutLabel,
     shortcuts::{Target, Terminals},
     strip::{Placed, Strip, Timings},
     text_input::{self, TextFields},
@@ -277,6 +278,7 @@ pub struct App {
     pub terminals: Terminals,
     /// What gets the keys of a shortcut from the bar or a gesture.
     pub shortcut_target: Target,
+    pub shortcut_label: ShortcutLabel,
 }
 
 impl App {
@@ -450,6 +452,7 @@ impl App {
             suppressed_keys: Vec::new(),
             terminals: Terminals::default(),
             shortcut_target: Target::default(),
+            shortcut_label: ShortcutLabel::default(),
             display: dh,
         };
         app.set_timings();
@@ -1085,7 +1088,8 @@ impl App {
             || self.panels.is_moving(&self.config.animations)
             || self.bar.is_moving()
             || self.rotation.is_fading()
-            || (self.here == self.tablet && self.touches.is_fading())
+            || (self.here == self.tablet
+                && (self.touches.is_fading() || self.shortcut_label.is_fading()))
     }
 
     fn draw_if_needed(&mut self) {
@@ -1104,6 +1108,7 @@ impl App {
         self.tick_pips(now);
         if self.here == self.tablet {
             self.touches.tick(now);
+            self.shortcut_label.tick(now);
         }
         // Taken out so the backend can borrow the rest of the state.
         let Some(mut backend) = self.backend.take() else {
