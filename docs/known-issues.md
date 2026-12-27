@@ -30,6 +30,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Power | Power button | Untested on a tablet |
 | Wallpaper | Moving wallpaper with a desktop shell, or programs other than `swaybg` | Untested |
 | Recording | Processor use | Measured in a virtual machine only |
+| Profiling | Times of the graphics chip and frames | Tested in a virtual machine only |
 | Night light | Does not work when tapwm runs in a window | Not supported |
 
 ## Shell

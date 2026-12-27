@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rustix = { version = "1", features = ["event", "fs", "process"] }
+tap-profile = { path = "../tap-profile" }
 tapboard = { path = "../tapboard" }
 tapdraw = { path = "../tapdraw" }
 tap-shell = { path = "../tap-shell" }

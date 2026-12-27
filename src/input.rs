@@ -102,6 +102,7 @@ fn leaves_monitor(command: &Command) -> bool {
 
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let _span = tap_profile::span("input");
         if !matches!(
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }

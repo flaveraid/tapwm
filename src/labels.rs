@@ -402,7 +402,9 @@ fn work(inbox: &mpsc::Receiver<Request>, outbox: &Sender<(Named, Option<Picture>
     let mut painter: Option<Painter> = None;
     for (named, wanted) in inbox {
         let painter = painter.get_or_insert_with(|| Painter::new(Library::system()));
+        let span = tap_profile::span("label");
         let picture = paint(painter, &wanted);
+        drop(span);
         if outbox.send((named, picture)).is_err() {
             return;
         }

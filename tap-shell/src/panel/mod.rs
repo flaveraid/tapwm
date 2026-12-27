@@ -289,6 +289,7 @@ impl Panel {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
+        let _span = tap_profile::span("panel");
         self.ready = self.ready.filter(|time| now < *time);
         let height = self.plan.places().height;
         let size = (self.plan.width(), height);

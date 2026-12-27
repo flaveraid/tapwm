@@ -46,6 +46,7 @@ pub mod sleep;
 pub mod state;
 pub mod strip;
 mod text_input;
+mod timing;
 mod toplevels;
 mod touches;
 mod typing_help;

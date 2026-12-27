@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
 wayland-client = "0.31"
