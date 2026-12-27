@@ -26,6 +26,7 @@ BuildRequires:  cargo-rpm-macros >= 25
 BuildRequires:  default-fonts-core-sans
 # And some talk to apps with a tray icon
 BuildRequires:  dbus-daemon
+BuildRequires:  xorg-x11-server-Xvfb
 BuildRequires:  gcc
 BuildRequires:  pam-devel
 BuildRequires:  xkeyboard-config

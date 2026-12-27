@@ -14,7 +14,6 @@ use crate::{
     profiles::Profile,
     protocol::tapwm_bar_v1::ShowKeys,
     radios::Link,
-    tray::Status,
 };
 
 const SUN: &str =
@@ -221,24 +220,8 @@ impl Canvas {
                     let light = if is_lit { HIGHLIGHT } else { 0.0 };
                     let color = mix(colors.piece, colors.text, light);
                     self.block(*place, [place.h * 0.32; 4], color);
-                    let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
                     let size = (place.h / 2.0).round();
-                    if let Some(icon) = labels.tray_icon(item, size, self.scale) {
-                        self.put(&icon, middle, Some(size), 1.0);
-                    } else {
-                        let letter = item.title.trim().chars().next().unwrap_or('?');
-                        let letter = letter.to_uppercase().to_string();
-                        let style = ((size * 0.8) as u32, 600);
-                        if let Some(label) = labels.text(&letter, style, colors.text, self.scale) {
-                            self.put(&label.picture, middle, None, 1.0);
-                        }
-                    }
-                    if item.status == Status::NeedsAttention {
-                        let mut dot = PathBuilder::new();
-                        let (x, y) = (place.right() - 10.0, place.y + 10.0);
-                        dot.push_circle(x as f32, y as f32, 4.0);
-                        self.fill(dot.finish(), ink(colors.active, 1.0));
-                    }
+                    self.tray_picture(labels, item, *place, (size, 1.0));
                 }
                 Thing::Quiet => {
                     let on = plan.status.is_quiet;

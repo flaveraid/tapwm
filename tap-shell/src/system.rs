@@ -65,6 +65,8 @@ pub struct Sources {
     pub airplane: Option<PathBuf>,
     /// Keeps when the on-screen keyboard came up by itself, while it does not.
     pub show_keys: Option<PathBuf>,
+    /// Keeps which tray icons are on the bar.
+    pub tray: Option<PathBuf>,
 }
 
 /// Something that programs may keep between sessions.
@@ -94,6 +96,7 @@ impl Default for Sources {
             recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
             airplane: state_dir().map(|dir| dir.join("tap-shell/airplane-mode")),
             show_keys: state_dir().map(|dir| dir.join("tap-shell/show-keys")),
+            tray: state_dir().map(|dir| dir.join("tap-shell/pinned-tray-icons")),
         }
     }
 }

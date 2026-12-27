@@ -26,7 +26,7 @@ use crate::{
     protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
-    tray::Entry,
+    tray::{Entry, Item},
     wayland::{Globals, State},
 };
 
@@ -44,6 +44,9 @@ const HOVER_REST: Duration = Duration::from_millis(200);
 const HOVER_SWITCH: Duration = Duration::from_millis(90);
 /// One window for each turn of the wheel, and no more often than this.
 const WHEEL: Duration = Duration::from_millis(180);
+/// A finger that rests this long on a tray icon gets its menu, before that would open the
+/// previews.
+const TRAY_HOLD: Duration = Duration::from_millis(450);
 /// Space between a piece and its menu, and the least height of one.
 const MENU_GAP: f64 = 8.0;
 const MENU_LEAST: f64 = 100.0;
@@ -80,6 +83,11 @@ pub enum Ask {
     Choose(String, i32),
     /// The entries below this one will show.
     Prepare(String, i32),
+    /// A click on the tray icon with this key, and the menu of one.
+    Activate(String),
+    TrayMenu(String, Anchor),
+    /// Put it on the bar, or take it away from there.
+    PinTray(String),
     /// The menu is closed.
     Closed,
     /// Open the control panel.
@@ -137,8 +145,10 @@ pub struct View {
 
     now: Option<Now>,
     clock_width: f64,
-    /// A finger on what is in a corner.
-    on_corner: Option<(i32, Corner)>,
+    /// A finger on what is in a corner, and since when.
+    on_corner: Option<(i32, Corner, Duration)>,
+    /// Tray icons that are pinned.
+    tray: Vec<Item>,
 
     pub popup: Option<Popup>,
     pub asks: Vec<Ask>,
@@ -204,6 +214,7 @@ impl View {
             now: None,
             clock_width: 0.0,
             on_corner: None,
+            tray: Vec::new(),
             popup: None,
             asks: Vec::new(),
             canvas: None,
@@ -335,14 +346,26 @@ impl View {
         }
     }
 
-    /// Say which windows have a menu in the tray, and which want to be looked at.
+    /// Say which windows have an icon in the tray, and which want to be looked at.
     pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool)) {
         for window in &mut self.strip.windows {
             let marks = marks(window);
-            if (window.has_menu, window.attention) != marks {
-                (window.has_menu, window.attention) = marks;
+            if (window.in_tray, window.attention) != marks {
+                (window.in_tray, window.attention) = marks;
                 self.needs_draw = true;
             }
+        }
+    }
+
+    /// Show these tray icons beside the clock.
+    pub fn set_tray(&mut self, items: Vec<Item>) {
+        if self.tray != items {
+            // The number may mean another one now.
+            self.on_corner = self
+                .on_corner
+                .filter(|(_, corner, _)| !matches!(corner, Corner::Tray(_)));
+            self.tray = items;
+            self.restyle();
         }
     }
 
@@ -383,12 +406,35 @@ impl View {
         self.asks.extend(ask);
     }
 
-    /// `key` is for the tray icon that the entries are from.
+    /// The same for a tray icon on the bar.
+    fn ask_for_tray_menu(&mut self, index: usize, mouse: bool, config: &Config) {
+        let look = self.look(config);
+        let mut corners = map::corners(&look, &self.pills).into_iter();
+        let place = corners.find_map(|(it, place)| (it == Corner::Tray(index)).then_some(place));
+        let (Some(place), Some(item)) = (place, self.tray.get(index)) else {
+            return;
+        };
+        let anchor = Anchor {
+            x: place.right(),
+            is_end: true,
+            side: Side::Above(look.height - RESERVED - place.y + MENU_GAP),
+            mouse,
+        };
+        let ask = Ask::TrayMenu(item.key.clone(), anchor);
+        self.close_popup();
+        self.hover = None;
+        self.needs_draw = true;
+        self.asks.push(ask);
+    }
+
+    /// `key` is for the tray icon that the entries are from. `offers` are whether there is a Home
+    /// to pin windows to, and whether that icon is on the bar, if there is one.
     pub fn open_popup(
         &mut self,
         (window, anchor): (Option<u32>, Anchor),
         key: Option<String>,
-        (entries, has_home): (Vec<Entry>, bool),
+        entries: Vec<Entry>,
+        (has_home, is_pinned): (bool, Option<bool>),
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
@@ -409,6 +455,9 @@ impl View {
         );
         if has_home && window.is_some_and(|window| self.beside(window).is_some()) {
             sheet.offer_pair();
+        }
+        if let Some(is_pinned) = is_pinned {
+            sheet.offer_tray(is_pinned);
         }
         let screen = ((&self.output, self.id), self.screen().0);
         let popup = Popup::new(window, key, sheet, anchor, screen, globals, qh);
@@ -441,6 +490,10 @@ impl View {
             }
             sheet::Act::PinPair => {
                 self.asks.extend(window.map(Ask::PinPair));
+                self.leave_popup();
+            }
+            sheet::Act::PinTray => {
+                self.asks.extend(key.map(Ask::PinTray));
                 self.leave_popup();
             }
             sheet::Act::CloseWindow => {
@@ -590,6 +643,7 @@ impl View {
                 0.0
             },
             keys: config.keyboard_button && self.strip.show_keys.is_some(),
+            tray: self.tray.len(),
             pills: map::pills_width(&self.pills),
             // They go along with the last window, as they are of no use on Home.
             pills_shown: (self.strip.pages as f64 - self.strip.position).clamp(0.0, 1.0),
@@ -713,14 +767,14 @@ impl View {
             Part::Bar => {
                 if let Some(corner) = self.corner_at(pos, config) {
                     if self.is_desktop(config) {
-                        self.on_corner = Some((id, corner));
+                        self.on_corner = Some((id, corner, now));
                         self.hover = None;
                         self.needs_draw = true;
                         return;
                     }
                     // In tablet mode, a slide can begin there as well.
                     if !self.touch.is_down() {
-                        self.on_corner = Some((id, corner));
+                        self.on_corner = Some((id, corner, now));
                         self.needs_draw = true;
                     }
                 }
@@ -753,7 +807,7 @@ impl View {
     ) {
         match part {
             Part::Bar => {
-                let is_on_corner = self.on_corner.is_some_and(|(on, _)| on == id);
+                let is_on_corner = self.on_corner.is_some_and(|(on, ..)| on == id);
                 if is_on_corner && self.is_desktop(config) {
                     return;
                 }
@@ -779,12 +833,19 @@ impl View {
         self.ticked = self.ticked.max(now);
         match part {
             Part::Bar => {
-                let on_corner = self.on_corner.take_if(|(on, _)| *on == id);
+                let on_corner = self.on_corner.take_if(|(on, ..)| *on == id);
                 self.needs_draw |= on_corner.is_some();
                 match on_corner.filter(|_| self.is_tap(id, config)) {
-                    Some((_, Corner::Clock)) => self.asks.push(Ask::Panel),
-                    Some((_, Corner::Keys)) => self.bar.run(Request::OnScreenKeyboard),
-                    Some((_, Corner::Pill(index))) => {
+                    Some((_, Corner::Clock, _)) => self.asks.push(Ask::Panel),
+                    Some((_, Corner::Keys, _)) => self.bar.run(Request::OnScreenKeyboard),
+                    Some((_, Corner::Tray(index), _)) => match self.tray.get(index) {
+                        Some(item) if item.is_only_menu() => {
+                            self.ask_for_tray_menu(index, id == MOUSE, config);
+                        }
+                        Some(item) => self.asks.push(Ask::Activate(item.key.clone())),
+                        None => {}
+                    },
+                    Some((_, Corner::Pill(index), _)) => {
                         if let Some(pill) = self.pills.get(index) {
                             self.bar.send_shortcut(pill.shortcut.clone());
                         }
@@ -952,9 +1013,12 @@ impl View {
         }
     }
 
-    /// The other button of the mouse opens the menu of a window.
+    /// The other button of the mouse opens the menu of a window, or of a tray icon.
     pub fn second_button(&mut self, config: &Config) {
         let Some(pos) = self.mouse else { return };
+        if let Some(Corner::Tray(index)) = self.corner_at(pos, config) {
+            return self.ask_for_tray_menu(index, true, config);
+        }
         let look = self.look(config);
         let on_hover = draw::hover_places(&look, self.hover_x.now)
             .card
@@ -998,6 +1062,7 @@ impl View {
             self.touch.deadline(self.open),
             self.recenter,
             self.hover_change(config).map(|(time, _)| time),
+            self.held_tray(config).map(|(time, _)| time),
         ]
         .into_iter()
         .flatten()
@@ -1022,7 +1087,23 @@ impl View {
         Some((self.pointed_since + delay, wanted))
     }
 
+    /// The tray icon with a finger on it, and when that opens its menu.
+    fn held_tray(&self, config: &Config) -> Option<(Duration, usize)> {
+        match self.on_corner? {
+            (id, Corner::Tray(index), since) if id != MOUSE && self.is_tap(id, config) => {
+                Some((since + TRAY_HOLD, index))
+            }
+            _ => None,
+        }
+    }
+
     pub fn wait(&mut self, now: Duration, config: &Config) {
+        if let Some((_, index)) = self.held_tray(config).filter(|(time, _)| now >= *time) {
+            // Nothing else comes of this finger.
+            self.on_corner = None;
+            self.touched(config, |touch, scene| touch.cancel(scene));
+            self.ask_for_tray_menu(index, false, config);
+        }
         self.touched(config, |touch, scene| touch.wait(now, scene));
         if self.recenter.is_some_and(|time| now >= time) && !self.touch.is_down() {
             self.recenter = None;
@@ -1171,10 +1252,7 @@ impl View {
         });
         let pointed = self.mouse.and_then(|pos| map::piece_at(&pieces, pos));
         let pointed = pointed.filter(|_| look.desktop && !self.open);
-        let pressed = self.on_corner.and_then(|(id, corner)| match corner {
-            Corner::Pill(index) if self.is_tap(id, config) => Some(index),
-            _ => None,
-        });
+        let pressed = self.on_corner.filter(|(id, ..)| self.is_tap(*id, config));
         let scene = draw::Scene {
             strip: &self.strip,
             needs: self.needs.as_deref().unwrap_or_default(),
@@ -1184,7 +1262,8 @@ impl View {
             hover,
             now: self.now.as_ref(),
             pills: &self.pills,
-            pressed,
+            tray: &self.tray,
+            pressed: pressed.map(|(_, corner, _)| corner),
         };
         let Some(canvas) = &mut self.canvas else {
             return Ok(());

@@ -474,7 +474,7 @@ fn menu_at(pos: (f64, f64), scene: &Scene) -> Option<u32> {
     let piece = &scene.pieces[map::piece_at(scene.pieces, pos)?];
     let window = &scene.strip.windows[piece.window?];
     let button = map::menu_button(piece.place)?;
-    (window.has_menu && button.contains(pos)).then_some(window.id)
+    (window.in_tray && button.contains(pos)).then_some(window.id)
 }
 
 /// Go to what is under a finger. The empty screen is for opening something.

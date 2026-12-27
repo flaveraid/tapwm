@@ -870,8 +870,7 @@ impl Plan {
         let item = self.status.running.get(index)?;
         let places = self.places().things;
         let (_, place) = places.iter().find(|(known, _)| Some(*known) == thing)?;
-        let act = Act::Menu(item.key.clone(), *place);
-        item.has_menu.then_some(act)
+        Some(Act::Menu(item.key.clone(), *place))
     }
 
     /// When a finger that stays where it is opens a menu.
@@ -1081,7 +1080,6 @@ mod tests {
         let mut plan = plan();
         let a = middle(&plan, Thing::App(0));
         plan.down(1, a, 0.0, START);
-        assert_eq!(plan.deadline(), None);
         assert_eq!(plan.up(1, 9.0)[1], Act::Activate("a".into()));
         let b = middle(&plan, Thing::App(1));
         plan.down(1, b, 0.0, START);

@@ -54,6 +54,11 @@ impl X11 {
         let display = self.display.as_ref()?;
         Some(format!(":{}", display.number))
     }
+
+    /// The same, but only while an app has started the X server.
+    pub fn display_in_use(&self) -> Option<String> {
+        self.started.and_then(|_| self.display())
+    }
 }
 
 /// A display number that nobody else uses, for as long as this exists.

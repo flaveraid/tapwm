@@ -42,6 +42,22 @@ impl Owner {
         }
     }
 
+    /// What the app goes by. It is the same each time that it runs.
+    pub fn name(&self) -> &str {
+        let names = [
+            self.sandbox.as_deref(),
+            self.own_id(),
+            self.program.as_deref(),
+        ];
+        names.into_iter().flatten().next().unwrap_or_default()
+    }
+
+    /// The name of its icon, if that says something about the app.
+    fn own_id(&self) -> Option<&str> {
+        let is_generic = GENERIC.iter().any(|name| self.id.starts_with(name));
+        Some(self.id.as_str()).filter(|id| !id.is_empty() && !is_generic)
+    }
+
     /// Whether a window with this app ID, of this process, is from the same app.
     pub fn has_window(&self, app_id: &str, process: Option<u32>) -> bool {
         if process.is_some() && process == self.process {
@@ -53,9 +69,8 @@ impl Owner {
         if let Some(sandbox) = &self.sandbox {
             return sandbox.eq_ignore_ascii_case(app_id);
         }
-        let is_generic = GENERIC.iter().any(|name| self.id.starts_with(name));
-        let id = Some(self.id.as_str()).filter(|id| !id.is_empty() && !is_generic);
-        id.into_iter()
+        self.own_id()
+            .into_iter()
             .chain(self.program.as_deref())
             .any(|name| is_same(name, app_id))
     }

@@ -105,7 +105,11 @@ pub struct State {
     mouse_at: (f64, f64),
     clock: Option<Clock>,
     tray: Option<Tray>,
+    /// The display of X11 apps, once there are some.
+    x11: Option<String>,
     items: Vec<Item>,
+    /// Those on the bar.
+    tray_pins: tray::Pins,
     waiting: Option<Waiting>,
     panel: Option<Panel>,
     notices: Option<Notices>,
@@ -252,7 +256,9 @@ pub fn run(
         mouse_at: (0.0, 0.0),
         clock: None,
         tray: None,
+        x11: None,
         items: Vec::new(),
+        tray_pins: tray::Pins::load(sources.tray.clone()),
         waiting: None,
         panel: None,
         notices: None,
@@ -331,7 +337,8 @@ pub fn run(
             waiting.extend(clock.fds().map(news));
         }
         if let Some(tray) = &state.tray {
-            waiting.push(PollFd::new(tray, PollFlags::IN));
+            let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
+            waiting.extend(tray.fds().map(news));
         }
         if let Some(notices) = &state.notices {
             waiting.push(PollFd::new(notices, PollFlags::IN));
@@ -455,7 +462,7 @@ impl State {
 
     /// Take what is new in the tray, and do what the bars want from it.
     fn update_tray(&mut self, now: Duration, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
-        for update in self.tray.as_ref().map(Tray::updates).unwrap_or_default() {
+        for update in self.tray.as_mut().map(Tray::updates).unwrap_or_default() {
             match update {
                 Update::Items(items) => {
                     self.items = items;
@@ -483,6 +490,17 @@ impl State {
                     self.pin_pair(view, window);
                     continue;
                 }
+                Ask::TrayMenu(key, anchor) => {
+                    self.menu_wanted(view, (None, anchor), Some(key), now, qh)?;
+                    continue;
+                }
+                Ask::PinTray(key) => {
+                    if let Some(item) = self.items.iter().find(|item| item.key == key) {
+                        self.tray_pins.flip(item);
+                        self.mark_windows();
+                    }
+                    continue;
+                }
                 Ask::Search => {
                     self.toggle_search(view, true, qh);
                     continue;
@@ -498,6 +516,7 @@ impl State {
                         panel.close();
                     }
                 }
+                Ask::Activate(key) => tray.activate(&key),
                 Ask::Prepare(key, entry) => tray.prepare(&key, entry),
                 Ask::Closed if !is_open => tray.close_menu(),
                 _ => {}
@@ -546,8 +565,14 @@ impl State {
         qh: &QueueHandle<Self>,
     ) -> Result<(), Box<dyn Error>> {
         let view = self.views.iter_mut().find(|known| known.id == view);
+        let item = self
+            .items
+            .iter()
+            .find(|item| Some(&item.key) == key.as_ref());
+        let is_pinned = item.map(|item| self.tray_pins.has(item));
+        let offers = (self.config.search, is_pinned);
         view.map_or(Ok(()), |view| {
-            view.open_popup(to, key, (entries, self.config.search), &self.globals, qh)
+            view.open_popup(to, key, entries, offers, &self.globals, qh)
         })
     }
 
@@ -571,21 +596,24 @@ impl State {
         Ok(())
     }
 
-    /// The tray icon with a menu that belongs to a window.
+    /// The tray icon that belongs to a window, with a menu if there is such a one.
     fn tray_icon_of(&self, view: u32, window: u32) -> Option<String> {
         let view = self.views.iter().find(|known| known.id == view)?;
         let window = view.strip.windows.iter().find(|w| w.id == window)?;
-        let mut own = items_of(&self.items, window).filter(|item| item.has_menu);
-        own.next().map(|item| item.key.clone())
+        let own = items_of(&self.items, window);
+        own.max_by_key(|item| item.has_menu)
+            .map(|item| item.key.clone())
     }
 
+    /// Show on the bars what is new in the tray.
     fn mark_windows(&mut self) {
         for view in &mut self.views {
+            view.set_tray(self.tray_pins.shown(&self.items));
             view.mark_windows(|window| {
                 let own = || items_of(&self.items, window);
                 let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
                 let is_wanted = own().any(wants) || self.board.has_new(window);
-                (own().any(|item| item.has_menu), is_wanted)
+                (own().next().is_some(), is_wanted)
             });
         }
     }
@@ -1018,6 +1046,16 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
             tapwm_bar_v1::Event::Position { position } => view.moved(position),
             tapwm_bar_v1::Event::TogglePanel => state.toggle_panel(*id, now, qh),
+            tapwm_bar_v1::Event::X11 { display } => {
+                // Each bar says the same.
+                let display = Some(display).filter(|display| !display.is_empty());
+                if state.x11 != display {
+                    state.x11.clone_from(&display);
+                    if let Some(tray) = &mut state.tray {
+                        tray.set_x11(display, state.config.colors.text);
+                    }
+                }
+            }
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::Pull { x } => {
