@@ -9,6 +9,7 @@ mod capture;
 pub mod closing;
 pub mod colors;
 pub mod config;
+pub mod drift;
 pub mod floating;
 mod foreign;
 pub mod gesture;

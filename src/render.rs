@@ -18,7 +18,7 @@ use smithay::{
             Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
         },
     },
-    desktop::{LayerSurface, PopupManager, Window},
+    desktop::{PopupManager, Window},
     input::pointer::{CursorImageAttributes, CursorImageStatus},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
@@ -177,12 +177,14 @@ where
             elements.extend(blur(layer.wl_surface(), Placed::plain(origin), scale));
         }
         let wallpaper = app.wallpaper_below_lock();
-        let wallpaper = wallpaper.as_ref().map(LayerSurface::wl_surface);
-        for surface in app.lock_screen.surface().into_iter().chain(wallpaper) {
+        let wallpaper = wallpaper.as_ref();
+        let wallpaper = wallpaper.map(|(layer, origin)| (layer.wl_surface(), *origin));
+        let lock_screen = app.lock_screen.surface().map(|s| (s, Point::default()));
+        for (surface, origin) in lock_screen.into_iter().chain(wallpaper) {
             elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
                 renderer,
                 surface,
-                (0, 0),
+                origin.to_physical_precise_round::<_, i32>(scale),
                 scale,
                 1.0,
                 ElementKind::Unspecified,

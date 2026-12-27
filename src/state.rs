@@ -69,6 +69,7 @@ use crate::{
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
+    drift::Drift,
     floating::Floats,
     foreign::Foreign,
     gesture::Recognizer,
@@ -175,6 +176,7 @@ pub struct App {
     pub overview: Overview<Window>,
     pub panels: Panels,
     pub bar: Bar,
+    pub drift: Drift,
     pub separator: Separator,
     /// What is dragging the separator, and how far from its centre it is.
     pub separator_drag: Option<(Holder, f64)>,
@@ -405,6 +407,7 @@ impl App {
             problems: Problems::default(),
             panels: Panels::default(),
             bar: Bar::default(),
+            drift: Drift::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -506,7 +509,7 @@ impl App {
         }
         self.place_monitors();
         if let Some(output) = &self.output {
-            layer_map_for_output(output).arrange();
+            self.arrange_layers(&mut layer_map_for_output(output));
         }
         self.usable = self
             .unreserved_area(false)
@@ -609,6 +612,9 @@ impl App {
             app.strip.set_gap(app.config.separator_width);
             app.set_timings();
             app.resize_windows();
+            if let Some(output) = &app.output {
+                app.arrange_layers(&mut layer_map_for_output(output));
+            }
         });
         self.use_monitor_settings(&before);
         self.update_wallpaper();
@@ -1084,6 +1090,7 @@ impl App {
             || self.overview.is_moving()
             || self.panels.is_moving(&self.config.animations)
             || self.bar.is_moving()
+            || self.drift.is_moving()
             || self.rotation.is_fading()
             || (self.here == self.tablet && self.touches.is_fading())
     }
@@ -1100,6 +1107,7 @@ impl App {
         }
         self.strip.tick(now);
         self.tick_bar(now);
+        self.tick_drift(now);
         self.tick_floats(now);
         self.tick_pips(now);
         if self.here == self.tablet {
