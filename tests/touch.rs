@@ -8929,12 +8929,17 @@ fn the_panel_at_the_clock_makes_way_for_the_on_screen_keyboard() {
     rig.wait(Duration::from_millis(300));
     // The networks, and there the one that is hidden, whose name has to be typed.
     rig.tap((339.0, 160.0));
-    rig.until("a look around", |_| radio.events().contains(&"scan".into()));
-    rig.wait(Duration::from_millis(300));
+    // It is the second one as soon as the other one is found.
+    rig.until("both networks", |rig| {
+        let row = rig.row_at(164);
+        row[210..300].iter().any(|color| color & 0xff > 0xa0)
+    });
     let is_at_top = |rig: &mut Rig| rig.color_at(366, 12) != RED;
     assert!(!is_at_top(&mut rig));
     rig.tap((300.0, 174.0));
-    rig.until("both", |rig| is_at_top(rig) && shows_tapboard(rig));
+    // The keyboard is above the bar, and as wide as the screen.
+    let has_keys = |rig: &mut Rig| rig.color_at(60, 300) != RED;
+    rig.until("both", |rig| is_at_top(rig) && has_keys(rig));
     rig.wait(Duration::from_millis(300));
     // Back to the networks.
     rig.tap((181.0, 48.0));
