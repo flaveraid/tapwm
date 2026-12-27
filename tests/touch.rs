@@ -2003,6 +2003,71 @@ fn three_finger_swipe_down_opens_the_overview_and_goes_back() {
 }
 
 #[test]
+fn three_fingers_on_a_touchpad_go_through_the_overview() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let _green = rig.open(GREEN);
+    let _blue = rig.open(BLUE);
+    let swipe = |rig: &mut Rig, (x, y): (f64, f64)| {
+        for _ in 0..20 {
+            rig.time += Duration::from_millis(5);
+            let step = (x / 20.0, y / 20.0);
+            rig.app.touchpad_motion(step.into(), rig.time);
+        }
+    };
+    let rest = |rig: &mut Rig| {
+        rig.time += Duration::from_millis(200);
+        rig.app.touchpad_end(false, rig.time);
+        rig.until("the overview", |rig| !rig.app.overview.is_moving());
+    };
+
+    // Down and on to the side, past two windows.
+    rig.app.touchpad_begin(3, true, rig.time);
+    swipe(&mut rig, (0.0, 100.0));
+    assert!(rig.app.overview.is_open());
+    swipe(&mut rig, (430.0, 0.0));
+    rest(&mut rig);
+    assert!(rig.app.overview.is_open());
+    assert_eq!(rig.app.overview.position(), Some(0.0));
+    assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
+    assert!(!red.focused());
+
+    // A swipe of its own does the same.
+    rig.app.touchpad_begin(3, true, rig.time);
+    swipe(&mut rig, (-430.0, 0.0));
+    rest(&mut rig);
+    assert_eq!(rig.app.overview.position(), Some(2.0));
+    rig.app.touchpad_begin(3, true, rig.time);
+    swipe(&mut rig, (430.0, 0.0));
+    rest(&mut rig);
+
+    // On the screen, the row stays below the fingers.
+    for i in 0..3 {
+        rig.down(i, 300.0 + 40.0 * f64::from(i), 200.0);
+    }
+    for step in 1..=20 {
+        for i in 0..3 {
+            let x = 300.0 + 40.0 * f64::from(i) - 5.0 * f64::from(step);
+            rig.motion(i, x, 200.0);
+        }
+    }
+    let way = rig.app.overview.position().unwrap() * rig.app.overview.pitch();
+    assert!((85.0..=100.0).contains(&way), "{way}");
+    (0..3).for_each(|i| rig.up(i));
+    rig.until("the overview", |rig| !rig.app.overview.is_moving());
+    assert_eq!(rig.app.overview.position(), Some(1.0));
+    rig.app.touchpad_begin(3, true, rig.time);
+    swipe(&mut rig, (200.0, 0.0));
+    rest(&mut rig);
+
+    // Swiping down again goes to the window in the middle.
+    rig.app.touchpad_begin(3, true, rig.time);
+    swipe(&mut rig, (0.0, 100.0));
+    rig.app.touchpad_end(false, rig.time);
+    rig.until("the red window", |rig| rig.all(RED) && red.focused());
+}
+
+#[test]
 fn four_finger_pinches_open_the_overview_and_go_to_a_window() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);

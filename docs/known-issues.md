@@ -15,6 +15,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 |---|---|---|
 | Picture-in-picture | Chromium 159 and mpv open a normal window | Upstream |
 | Overview | Some apps have a generic icon or none | Upstream |
+| Overview | Three-finger scrolling on the touchpad | Untested on a tablet |
 | Overview | Battery cost of the wallpaper blur | Not measured |
 | Rotation | Without systemd, the sensor may only work with elogind | Upstream |
 | Monitors | Choosing resolution and refresh rate | Not supported |

@@ -318,6 +318,8 @@ pub struct Overview<T> {
     /// Which screenful is in the middle of the row.
     view: f64,
     glide: Option<Glide>,
+    /// Where the row was when a swipe with several fingers took hold of it.
+    swiped_from: Option<f64>,
     /// From one screenful in the row to the next, in logical pixels.
     pitch: f64,
     /// The user moved the row, so what is in the middle was chosen.
@@ -341,6 +343,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             press: None,
             view: 0.0,
             glide: None,
+            swiped_from: None,
             pitch: 1.0,
             is_chosen: false,
             current: None,
@@ -450,6 +453,7 @@ impl<T: PartialEq + Clone> Overview<T> {
         self.phase = Phase::Open { since: now, shade };
         self.press = None;
         (self.glide, self.is_chosen, self.current) = (None, false, None);
+        self.swiped_from = None;
         self.pinch = None;
     }
 
@@ -461,6 +465,7 @@ impl<T: PartialEq + Clone> Overview<T> {
         let shade = self.shade(now);
         self.phase = Phase::Leaving { since: now, shade };
         self.press = None;
+        self.swiped_from = None;
         let mut windows: Vec<_> = windows
             .map(|(item, place)| (item, place, place.size.w))
             .collect();
@@ -549,6 +554,55 @@ impl<T: PartialEq + Clone> Overview<T> {
         if self.glide.is_none() {
             self.glide_to(self.view.round(), 0.0);
         }
+    }
+
+    /// From one screenful in the row to the next, in logical pixels.
+    pub fn pitch(&self) -> f64 {
+        self.pitch
+    }
+
+    /// A swipe with several fingers takes hold of the row.
+    pub fn swipe_begin(&mut self) {
+        self.glide = None;
+        self.swiped_from = Some(self.view);
+    }
+
+    /// Whether such a swipe has hold of it.
+    pub fn is_swiped(&self) -> bool {
+        self.swiped_from.is_some()
+    }
+
+    /// The fingers went `pages` screenfuls to the right since they took hold.
+    pub fn swipe_to(&mut self, pages: f64) {
+        if let Some(from) = self.swiped_from {
+            self.glide = None;
+            self.pull_row(from - pages);
+        }
+    }
+
+    /// The fingers lifted at this speed, in screenfuls per second to the right.
+    pub fn swipe_end(&mut self, speed: f64) {
+        if let Some(from) = self.swiped_from.take() {
+            self.fling(from, -speed);
+        }
+    }
+
+    /// Move the row to where fingers want it. It resists beyond its ends.
+    fn pull_row(&mut self, view: f64) {
+        let inside = view.clamp(0.0, self.last());
+        self.is_chosen = true;
+        self.set_view(inside + (view - inside) * RESISTANCE);
+    }
+
+    /// Fingers let go of the row, which was at `from` before, at this speed in screenfuls per
+    /// second.
+    fn fling(&mut self, from: f64, speed: f64) {
+        let speed = speed.clamp(-FASTEST, FASTEST);
+        let mut page = (self.view + speed * COAST).round();
+        if speed.abs() > FLICK && page == from.round() {
+            page += speed.signum();
+        }
+        self.glide_to(page, speed);
     }
 
     /// The window to go to if none was tapped, after the user moved the row.
@@ -685,7 +739,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             }
             self.current = current.or(self.current.take());
             let is_beyond = self.glide.map_or(self.view, |glide| glide.to) > last as f64;
-            if is_beyond && self.press.is_none() {
+            if is_beyond && self.press.is_none() && !self.is_swiped() {
                 let to = last as f64;
                 self.glide = Some(Glide { to, velocity: 0.0 });
             }
@@ -885,9 +939,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             press.trail.retain(|(time, _)| *time + TRAIL >= now);
             press.trail.push((now, point.x));
             let view = from - moved.x / self.pitch;
-            let inside = view.clamp(0.0, self.last());
-            self.is_chosen = true;
-            self.set_view(inside + (view - inside) * RESISTANCE);
+            self.pull_row(view);
         } else if press.moved {
             // There is nothing to do below, so it resists.
             press.pulled = (-moved.y).max(-moved.y * 0.2);
@@ -908,7 +960,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             });
         }
         if let Some(from) = press.slides {
-            self.fling(&press, from, now);
+            self.fling(from, self.speed_of(&press, now));
             return Some(Outcome::Nothing);
         }
         let height = self.let_go(&press, now);
@@ -928,19 +980,13 @@ impl<T: PartialEq + Clone> Overview<T> {
         }
     }
 
-    /// A finger lets go of the row, which was at `from` before.
-    fn fling(&mut self, press: &Press<T>, from: f64, now: Duration) {
+    /// How fast a finger moves the row, in screenfuls per second.
+    fn speed_of(&self, press: &Press<T>, now: Duration) -> f64 {
         let trail = press.trail.iter().find(|(time, _)| *time + TRAIL >= now);
-        let speed = trail.map_or(0.0, |(time, x)| {
+        trail.map_or(0.0, |(time, x)| {
             let passed = now.saturating_sub(*time).as_secs_f64();
-            let speed = (x - press.last.x) / passed.max(0.008) / self.pitch;
-            speed.clamp(-FASTEST, FASTEST)
-        });
-        let mut page = (self.view + speed * COAST).round();
-        if speed.abs() > FLICK && page == from.round() {
-            page += speed.signum();
-        }
-        self.glide_to(page, speed);
+            (x - press.last.x) / passed.max(0.008) / self.pitch
+        })
     }
 
     /// Let windows go on from where they were pulled to. Returns the height of the one that
@@ -1353,6 +1399,42 @@ mod tests {
         assert_eq!(overview.view, at);
         let up = overview.release(MOUSE, now + Duration::from_millis(300));
         assert_eq!(up, Some(Outcome::Nothing));
+    }
+
+    #[test]
+    fn a_swipe_can_pass_many_screenfuls() {
+        let mut overview = open();
+        let (now, _) = rest(&mut overview, &alone(&pages()), T0);
+        overview.swipe_begin();
+        overview.swipe_to(-1.6);
+        assert_eq!(overview.view, 1.6);
+        overview.swipe_end(0.0);
+        assert!(!overview.is_swiped());
+        let (now, _) = rest(&mut overview, &alone(&pages()), now);
+        assert_eq!(overview.view, 2.0);
+
+        // A quick one goes on by itself.
+        overview.swipe_begin();
+        overview.swipe_to(0.4);
+        overview.swipe_end(8.0);
+        let (now, _) = rest(&mut overview, &alone(&pages()), now);
+        assert_eq!(overview.view, 0.0);
+
+        // The ends hold the fingers back for as long as they are there.
+        overview.swipe_begin();
+        overview.swipe_to(-4.0);
+        let pulled = overview.view;
+        assert!(pulled > 2.0 && pulled < 4.0);
+        overview.arrange(&alone(&pages()), now + Duration::from_millis(16));
+        assert_eq!(overview.view, pulled);
+        overview.swipe_end(0.0);
+        rest(&mut overview, &alone(&pages()), now);
+        assert_eq!(overview.view, 2.0);
+
+        // Leaving it ends the swipe.
+        overview.swipe_begin();
+        overview.leave(strip(), now);
+        assert!(!overview.is_swiped());
     }
 
     #[test]

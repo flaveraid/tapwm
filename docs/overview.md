@@ -5,7 +5,7 @@ Super+Tab.
 
 | Action | Touch or mouse | Keyboard |
 |---|---|---|
-| Browse | Slide sideways, or scroll | Left, Right |
+| Browse | Slide sideways, scroll, or swipe sideways with three fingers | Left, Right |
 | Go to a window | Tap it | Return, Escape |
 | Close a window | Swipe it up | |
 | Move a window | Hold it, or pull it down, then drag | |
