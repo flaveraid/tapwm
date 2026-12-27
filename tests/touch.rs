@@ -38,6 +38,7 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
+    overview_buttons::{Button, Shown},
     shortcuts::{Outcome, Target},
     state::ClientState as Connected,
     App, Options,
@@ -226,6 +227,8 @@ enum Kind {
     SlowPanel,
     /// Fills the screen, below everything.
     Wallpaper,
+    /// 100 pixels high at the bottom, between the wallpaper and the windows.
+    Widget,
     /// No surface, only lists windows.
     Taskbar,
     /// Locks the screen.
@@ -482,6 +485,7 @@ fn run_client(
     } else {
         let (layer, edge, height) = match kind {
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
+            Kind::Widget => (Layer::Bottom, Anchor::Bottom, 100),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
             Kind::Glass => (Layer::Top, Anchor::Top, 100),
@@ -493,7 +497,7 @@ fn run_client(
         layer.set_size(0, height);
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
-            Kind::Wallpaper | Kind::Glass => layer.set_exclusive_zone(-1),
+            Kind::Wallpaper | Kind::Widget | Kind::Glass => layer.set_exclusive_zone(-1),
             _ => layer.set_exclusive_zone(height as i32),
         }
         state.layer = Some(layer);
@@ -4351,6 +4355,134 @@ fn names_show_below_windows_in_the_overview() {
     assert!(place_of(&mut rig, RED)[3] > place[3]);
 }
 
+/// Wait for a button in the overview, and tap it. With a wide font, some of one beside the screen
+/// can show as well, so this takes one whose middle does.
+fn tap_button(rig: &mut Rig, wanted: Button) {
+    let middle = |shown: &Shown| shown.place.loc + shown.place.size.downscale(2.0).to_point();
+    let mut place = None;
+    rig.until("the button", |rig| {
+        let shown = rig.app.overview_buttons().into_iter();
+        let mut places = shown
+            .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
+            .map(|shown| (shown.place, middle(&shown)));
+        place = places.next();
+        place.is_some() && !rig.app.overview.is_moving()
+    });
+    let (place, middle) = place.unwrap();
+    // It is there to see, in the color of the frame.
+    let edge = (middle.x as i32, place.loc.y as i32 + 3);
+    rig.until("its picture", |rig| {
+        rig.color_at(edge.0, edge.1) == 0xe5e5e5
+    });
+    rig.tap((middle.x, middle.y));
+    rig.settle();
+}
+
+#[test]
+fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
+    let colors = [RED, GREEN, BLUE];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    let _blue = rig.open(BLUE);
+    let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
+    let buttons = |rig: &mut Rig| {
+        let shown = rig.app.overview_buttons().into_iter();
+        shown.map(|shown| shown.button).collect::<Vec<_>>()
+    };
+    open_overview(&mut rig);
+    rig.app.overview.step(-2.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(order(&mut rig), [RED, GREEN]);
+
+    tap_button(&mut rig, Button::PairWithNext);
+    assert!(rig.app.overview.is_open());
+    assert_eq!(rig.app.strip.pages().len(), 2);
+    assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
+    rig.until("the apps to notice", |_| {
+        red.size().0 < WIDTH / 2 && green.size().0 < WIDTH / 2
+    });
+    // The pair is in the middle. There is nothing to pin it to, and nothing to pair the last with.
+    let (left, right) = (middle_of(&mut rig, RED).0, middle_of(&mut rig, GREEN).0);
+    assert!((left + right - f64::from(WIDTH)).abs() < 3.0);
+    assert_eq!(buttons(&mut rig), [Button::SplitApart]);
+
+    tap_button(&mut rig, Button::SplitApart);
+    assert_eq!(rig.app.strip.pages().len(), 3);
+    assert_eq!(order(&mut rig), [RED, GREEN]);
+    assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
+
+    // While a window is moved, the order is not certain.
+    let from = middle_of(&mut rig, RED);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, (from.0, from.1 + 40.0));
+    assert_eq!(buttons(&mut rig), []);
+    rig.up(0);
+    rig.settle();
+    assert_eq!(
+        buttons(&mut rig),
+        [Button::PairWithNext, Button::PairWithNext]
+    );
+
+    // A slide that begins on a button is only a slide.
+    let place = rig.app.overview_buttons()[0].place;
+    let from = (place.loc.x + 20.0, place.loc.y + 20.0);
+    rig.down(0, from.0, from.1);
+    drag(&mut rig, from, (from.0 - 200.0, from.1));
+    rig.up(0);
+    rig.settle();
+    assert_eq!(rig.app.strip.pages().len(), 3);
+    assert!(rig.app.overview.is_open());
+
+    let room = place_of(&mut rig, GREEN)[3];
+    rig.app.config.overview.buttons = false;
+    rig.app.needs_redraw = true;
+    rig.settle();
+    assert_eq!(buttons(&mut rig), []);
+    assert!(place_of(&mut rig, GREEN)[3] > room);
+}
+
+#[test]
+fn the_wallpaper_can_be_blurred_in_the_overview() {
+    let mut rig = Rig::new(1);
+    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.colors() == [BLUE]);
+    let _widget = Client::start_as(&rig.app, GREEN, Kind::Widget);
+    rig.until("the widget", |rig| rig.color_at(20, 390) == GREEN);
+    let _red = rig.open(RED);
+    // From far above the edge of the widget to far below it, beside the window. The renderer for
+    // tests darkens what is close to the edge of the screen.
+    let greens = |rig: &mut Rig| {
+        let pixels = rig.pixels();
+        let column = (210..360).map(|y| mix(pixels[(y * WIDTH + 20) as usize])[1]);
+        column.collect::<Vec<_>>()
+    };
+    let steps = |greens: &[u32]| {
+        let mut steps = greens.to_vec();
+        steps.dedup();
+        steps.len()
+    };
+    open_overview(&mut rig);
+    let sharp = greens(&mut rig);
+    assert_eq!(steps(&sharp), 2);
+
+    rig.app.config.overview.blur = true;
+    rig.app.needs_redraw = true;
+    rig.settle();
+    let blurred = greens(&mut rig);
+    assert!(steps(&blurred) > 10, "{blurred:?}");
+    assert!(blurred.is_sorted(), "{blurred:?}");
+    // Windows stay sharp, and so does everything after the overview.
+    let [left, right, top, bottom] = place_of(&mut rig, RED);
+    let pixels = rig.pixels();
+    for y in top..=bottom {
+        assert!((left..=right).all(|x| pixels[(y * WIDTH + x) as usize] == RED));
+    }
+    rig.command(Command::Overview);
+    rig.until("the red window", |rig| rig.all(RED));
+}
+
 #[test]
 fn panels_show_one_workspace_for_each_screenful() {
     let mut rig = Rig::new(1);
@@ -4975,7 +5107,8 @@ fn overview_shows_dialogs_over_their_window() {
     let dialog = open_dialog(&mut rig, GREEN, Dialog::Fixed);
     let blue = rig.open(BLUE);
     open_overview(&mut rig);
-    let row = HEIGHT / 2;
+    // There is room for buttons below, so the middle of the windows is above that of the screen.
+    let row = HEIGHT / 2 - 30;
     // Go back by one, so that the whole dialog shows.
     rig.app.overview.step(-1.0);
     rig.app.needs_redraw = true;
@@ -8218,6 +8351,57 @@ fn two_apps_open_side_by_side() {
     let _alpha = Client::start(&rig.app, GREEN);
     rig.until("both", are_together);
     assert!(!dir.path().join("Beta").exists());
+}
+
+#[test]
+fn pairs_can_be_pinned_in_the_overview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let sources = some_apps(dir.path(), &["Alpha", "Beta"]);
+    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
+    let pinned = || std::fs::read_to_string(dir.path().join("pinned.toml")).unwrap_or_default();
+    let mut windows = Vec::new();
+    for (color, kind) in [
+        (RED, Kind::Of("Alpha")),
+        (GREEN, Kind::Of("Beta")),
+        (BLUE, Kind::Window),
+    ] {
+        windows.push(Client::start_as(&rig.app, color, kind));
+        rig.until("the window", |rig| rig.windows_at(100) == [color]);
+    }
+    rig.command(Command::Overview);
+    rig.app.overview.step(-2.0);
+    rig.app.needs_redraw = true;
+    rig.settle();
+    tap_button(&mut rig, Button::PairWithNext);
+    tap_button(&mut rig, Button::PinPair);
+    let pin = "[[pin]]\npair = [\"Alpha\", \"Beta\"]\n";
+    rig.until("the pin", |_| !pinned().is_empty());
+    assert_eq!(pinned(), pin);
+    // The button is for the opposite now.
+    tap_button(&mut rig, Button::UnpinPair);
+    rig.until("no pin", |_| !pinned().contains("Alpha"));
+    tap_button(&mut rig, Button::PinPair);
+    rig.until("the pin again", |_| pinned().contains("Alpha"));
+
+    // It is still pinned when the overview opens the next time.
+    rig.command(Command::Overview);
+    rig.settle();
+    rig.command(Command::Overview);
+    rig.until("the button", |rig| {
+        let mut buttons = rig.app.overview_buttons().into_iter();
+        buttons.any(|shown| shown.button == Button::UnpinPair)
+    });
+
+    // An app that is not installed cannot be pinned.
+    tap_button(&mut rig, Button::SplitApart);
+    rig.app.move_focus(1);
+    rig.settle();
+    tap_button(&mut rig, Button::PairWithNext);
+    rig.wait(Duration::from_millis(200));
+    let buttons = rig.app.overview_buttons();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0].button, Button::SplitApart);
 }
 
 #[test]

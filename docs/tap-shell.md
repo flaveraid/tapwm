@@ -155,8 +155,8 @@ pinned app, there is a choice:
 
 "Pin category" in the list of categories pins all apps of a category. It includes those that you install later.
 
-To pin two windows that share the screen already, open the menu of one of them on the bar and choose "Pin pair
-to Home".
+To pin two windows that share the screen already, tap "Pin pair" below them in the
+[overview](controls.md#the-overview), or open the menu of one of them on the bar and choose "Pin pair to Home".
 
 What is pinned is in `~/.local/state/tap-shell/pinned.toml`, and the last 30 apps for Recents are in
 `recent-apps` next to it.

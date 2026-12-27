@@ -415,7 +415,7 @@ pub struct Config {
     pub terminal_shortcuts: bool,
     /// Names of apps whose windows always float.
     pub floating_apps: Vec<String>,
-    /// What to show below the windows in the overview.
+    /// How the overview looks.
     pub overview: Style,
     pub monitors: Settings,
 }

@@ -872,7 +872,6 @@ impl App {
         if !self.overview.is_showing() {
             return;
         }
-        self.overview.footer = self.config.overview.room();
         let groups = self.overview_groups();
         self.overview_parts.prepare(&groups);
         self.overview.arrange(&groups, now);
@@ -922,6 +921,7 @@ impl App {
             size: self.usable.size.to_f64(),
             area,
             header: 0.0,
+            footer: self.config.overview.room_in_row(),
             current: self.strip.focused_page(),
         }];
         for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
@@ -931,6 +931,7 @@ impl App {
                 size,
                 area,
                 header: self.name_room(),
+                footer: self.config.overview.room(),
                 current,
             });
         }

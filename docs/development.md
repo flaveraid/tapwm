@@ -14,7 +14,8 @@
 | `src/pip_shell.rs` | The protocol for those, which Smithay does not have |
 | `src/foreign.rs` | Lets dialogs belong to windows of other programs |
 | `src/overview.rs` | The row of all windows, and how it slides |
-| `src/labels.rs` | Has the icons and names in the overview painted, in a thread of its own |
+| `src/labels.rs` | Has the icons, names and buttons in the overview painted, in a thread of its own |
+| `src/overview_buttons.rs` | Where the buttons in the overview are, and what they do |
 | `src/problems.rs` | Shows mistakes in the settings on the screen |
 | `src/bar.rs` | Moves and shrinks windows for the bar of tap-shell, and shows previews on it |
 | `src/wallpaper.rs` | Has swaybg show the wallpaper |
@@ -22,7 +23,7 @@
 | `src/animation.rs` | Settings for animations, and their curves |
 | `src/panels.rs` | Lets launchers, panels and the on-screen keyboard come and go gently |
 | `src/closing.rs` | Pictures of closed windows and panels, so that they can slide or fade away |
-| `src/blur.rs` | Blurs what is behind see-through panels and windows |
+| `src/blur.rs` | Blurs what is behind see-through panels and windows, and the wallpaper in the overview |
 | `src/blur_shell.rs` | Lets programs ask for that |
 | `src/keyboards.rs` | Keyboard detaching and the on-screen keyboard |
 | `src/text_input.rs` | Notices when an app has a text field, for the on-screen keyboard |
@@ -116,6 +117,9 @@ nothing has to say what has changed.
 A program names the parts of its surface that need a blur. What is below them is drawn a second time, at half the
 size, then halved in steps and enlarged again. The graphics chip mixes neighbouring pixels at each step, so there is
 no shader and no unsafe code. The result is kept until something below it changes.
+
+The overview blurs the whole wallpaper in the same way, also where it is larger than the screen. So the result can
+move along with a wallpaper that moves.
 
 ### The settings app
 

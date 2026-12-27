@@ -21,6 +21,7 @@ use crate::{
     map::Window,
     page::{self, Page},
     panel::Panel,
+    protocol::tapwm_bar_v1::PairPin,
     view::{Part, View},
 };
 
@@ -315,7 +316,7 @@ impl State {
                     }
                     self.leave_page(view, part);
                 }
-                Act::Pins(pins) => self.pins.set(pins),
+                Act::Pins(pins) => self.set_pins(pins),
                 Act::Search => {
                     if let Some(page) = self.page(view, part) {
                         page.search();
@@ -412,20 +413,56 @@ impl State {
 
     /// Pin a window and the one that shares its page.
     pub(super) fn pin_pair(&mut self, view: u32, window: u32) {
-        let apps = self.installed();
         let view = self.views.iter().find(|known| known.id == view);
-        let Some(both) = view.and_then(|view| view.beside(window)) else {
+        let both = view.and_then(|view| view.beside(window));
+        if let Some(both) = both.map(|both| both.map(|window| window.id)) {
+            self.set_pinned(both, true);
+        }
+    }
+
+    /// Pin two windows as a pair, or unpin them.
+    pub(super) fn set_pinned(&mut self, both: [u32; 2], pinned: bool) {
+        let apps = self.installed();
+        let windows = || self.views.iter().flat_map(|view| &view.strip.windows);
+        let app_id = |id| windows().find(|window| window.id == id).map(|w| &*w.app_id);
+        let [Some(first), Some(second)] = both.map(app_id) else {
             return;
         };
-        let app = |window: &Window| apps.iter().find(|app| app.is_called(&window.app_id));
-        let [Some(first), Some(second)] = both.map(app) else {
+        let Some(pin) = pair_of(&apps, [first, second]) else {
             return eprintln!("tap-shell: these windows are not from apps that can be pinned");
         };
-        let pin = Pin::Pair([first.id.clone(), second.id.clone()]);
-        if !self.pins.all.contains(&pin) {
-            let mut pins = self.pins.all.to_vec();
+        let mut pins = self.pins.all.to_vec();
+        pins.retain(|known| *known != pin);
+        if !pinned {
+            self.set_pins(pins);
+        } else if pins.len() == self.pins.all.len() {
             pins.push(pin);
-            self.pins.set(pins);
+            self.set_pins(pins);
+        }
+    }
+
+    fn set_pins(&mut self, pins: Vec<Pin>) {
+        self.pins.set(pins);
+        self.tell_pair_pins();
+    }
+
+    /// Tell the overviews that are open which pairs are pinned.
+    pub(super) fn tell_pair_pins(&mut self) {
+        let pairs = self.views.iter().filter(|view| view.in_overview);
+        if pairs.flat_map(View::pairs).next().is_none() {
+            // Looking for apps takes a while.
+            return;
+        }
+        let apps = self.installed();
+        for view in self.views.iter().filter(|view| view.in_overview) {
+            for both in view.pairs() {
+                let pin = match pair_of(&apps, both.map(|window| &*window.app_id)) {
+                    Some(pin) if self.pins.all.contains(&pin) => PairPin::Pinned,
+                    Some(_) => PairPin::Unpinned,
+                    None => PairPin::Unavailable,
+                };
+                view.tell_pair_pin(both.map(|window| window.id), pin);
+            }
         }
     }
 
@@ -465,6 +502,13 @@ impl State {
             }
         }
     }
+}
+
+/// What to pin for windows with these app IDs, if both apps are installed.
+fn pair_of(apps: &[App], app_ids: [&str; 2]) -> Option<Pin> {
+    let app = |app_id: &str| apps.iter().find(|app| app.is_called(app_id));
+    let [first, second] = app_ids.map(app);
+    Some(Pin::Pair([first?.id.clone(), second?.id.clone()]))
 }
 
 impl Dispatch<WlKeyboard, ()> for State {

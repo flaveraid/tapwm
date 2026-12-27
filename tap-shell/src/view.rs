@@ -25,7 +25,7 @@ use crate::{
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
     progress::Progress,
-    protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
+    protocol::tapwm_bar_v1::{Command as Request, PairPin, ShowKeys, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::{Entry, Item},
@@ -115,6 +115,8 @@ pub struct View {
     width: Option<f64>,
     height: f64,
     pub strip: Strip,
+    /// The overview is open on this screen.
+    pub in_overview: bool,
     /// Windows that belong to the next list.
     incoming: Vec<Window>,
     /// What `Labels::needs` said about the strip.
@@ -194,6 +196,7 @@ impl View {
             width: None,
             height: RESERVED,
             strip: Strip::default(),
+            in_overview: false,
             incoming: Vec::new(),
             needs: None,
             shortcuts: Vec::new(),
@@ -563,8 +566,20 @@ impl View {
     pub fn beside(&self, window: u32) -> Option<[&Window; 2]> {
         let windows = &self.strip.windows;
         let page = windows.iter().find(|own| own.id == window)?.page;
-        let mut both = windows.iter().filter(|own| own.page == page);
-        Some([both.next()?, both.next()?])
+        self.pairs().find(|[first, _]| first.page == page)
+    }
+
+    /// All windows that share a page with another one.
+    pub fn pairs(&self) -> impl Iterator<Item = [&Window; 2]> {
+        let pages = self.strip.windows.chunk_by(|a, b| a.page == b.page);
+        pages.filter_map(|page| match page {
+            [first, second] => Some([first, second]),
+            _ => None,
+        })
+    }
+
+    pub fn tell_pair_pin(&self, [first, second]: [u32; 2], pin: PairPin) {
+        self.bar.set_pair_pin(first, second, pin);
     }
 
     /// Have these two share a page.

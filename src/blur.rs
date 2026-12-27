@@ -1,4 +1,5 @@
-//! Blurs what is behind see-through windows and panels that ask for it, see `blur_shell.rs`.
+//! Blurs what is behind see-through windows and panels that ask for it, see `blur_shell.rs`, and
+//! the wallpaper behind the overview.
 //!
 //! What is below such a surface is drawn a second time, into a small picture. That is made
 //! smaller and smaller, half as large each time, and then larger again in the same steps. The
@@ -91,6 +92,8 @@ pub struct Blur<T> {
     /// Where it shows, from the corner of `place`.
     areas: Vec<Area>,
     alpha: f32,
+    /// Also blur what is not on the screen, for something that moves there.
+    whole: bool,
     /// What is on `place`, once it is known.
     picture: Option<T>,
 }
@@ -121,6 +124,22 @@ impl<T> Blur<T> {
             place: Rectangle::default(),
             areas: areas.collect(),
             alpha,
+            whole: false,
+            picture: None,
+        }
+    }
+
+    /// Everything on `area`, which moves along with what is there. So that does not have to be
+    /// blurred again when it moves. `id` is always the same for the same thing.
+    pub fn moving(id: Id, area: Area, alpha: f32) -> Self {
+        Self {
+            surface: id,
+            id: Id::new(),
+            commit: CommitCounter::default(),
+            place: Rectangle::default(),
+            areas: vec![area],
+            alpha,
+            whole: true,
             picture: None,
         }
     }
@@ -129,7 +148,10 @@ impl<T> Blur<T> {
     fn fit(&mut self, screen: Area) -> bool {
         let areas = self.areas.iter();
         self.areas = areas
-            .filter_map(|area| area.intersection(screen))
+            .filter_map(|area| {
+                let on_screen = area.intersection(screen)?;
+                Some(if self.whole { *area } else { on_screen })
+            })
             .filter(|area| !area.is_empty())
             .collect();
         let Some(place) = self.areas.iter().copied().reduce(Rectangle::merge) else {
