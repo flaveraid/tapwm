@@ -15,6 +15,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     buffers::Buffers,
     draw::{Canvas, Rows},
+    glass::Background,
     view::Part,
     wayland::{Globals, State},
 };
@@ -141,6 +142,7 @@ pub struct Card {
     moved: bool,
     configured: bool,
     canvas: Option<Canvas>,
+    background: Background,
     buffers: Buffers,
     pub needs_draw: bool,
     /// The canvas has a picture that the compositor does not know yet.
@@ -172,6 +174,7 @@ impl Card {
             moved: false,
             configured: false,
             canvas: None,
+            background: Background::default(),
             buffers: Buffers::default(),
             needs_draw: true,
             is_new: false,
@@ -284,6 +287,8 @@ impl Card {
             };
             let changed = canvas.paint();
             let buffer = self.buffers.write(index, canvas, &changed)?;
+            let glass = canvas.glass();
+            self.background.show(&self.surface, glass, globals, qh);
             self.surface.set_buffer_scale(canvas.scale() as i32);
             self.surface.attach(Some(&buffer), 0, 0);
             damage(&self.surface, size.0, &changed);
@@ -334,6 +339,7 @@ impl Card {
 
     pub fn destroy(&self) {
         self.layer.destroy();
+        self.background.destroy();
         self.surface.destroy();
         self.buffers.destroy();
     }

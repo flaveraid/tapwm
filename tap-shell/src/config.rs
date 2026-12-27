@@ -67,6 +67,7 @@ pub struct Config {
     pub mode: Mode,
     pub icons: Icons,
     pub icon_theme: String,
+    pub blur: bool,
     pub clock: bool,
     pub tablet_clock: bool,
     pub keyboard_button: bool,
@@ -91,6 +92,7 @@ struct File {
     mode: Option<Mode>,
     icons: Option<Icons>,
     icon_theme: Option<String>,
+    blur: Option<bool>,
     clock: Option<bool>,
     tablet_clock: Option<bool>,
     keyboard_button: Option<bool>,
@@ -132,6 +134,7 @@ impl Default for Config {
             mode: Mode::Auto,
             icons: Icons::Color,
             icon_theme: String::new(),
+            blur: false,
             clock: true,
             tablet_clock: false,
             keyboard_button: true,
@@ -181,6 +184,7 @@ impl Config {
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
         self.mode = file.mode.unwrap_or(self.mode);
         self.icons = file.icons.unwrap_or(self.icons);
+        self.blur = file.blur.unwrap_or(self.blur);
         self.clock = file.clock.unwrap_or(self.clock);
         self.tablet_clock = file.tablet_clock.unwrap_or(self.tablet_clock);
         self.keyboard_button = file.keyboard_button.unwrap_or(self.keyboard_button);

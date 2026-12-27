@@ -230,10 +230,10 @@ impl Canvas {
         let label = labels.text("Search", BUTTON, colors.text, self.scale);
         let width = label.as_ref().map_or(0.0, |label| label.width);
         if place.w < width + 60.0 {
-            return self.glass((place.x + place.w / 2.0, middle), 1.0, colors.text);
+            return self.magnifier((place.x + place.w / 2.0, middle), 1.0, colors.text);
         }
         let left = place.x + (place.w - width - 26.0) / 2.0;
-        self.glass((left + 8.0, middle), 1.0, colors.text);
+        self.magnifier((left + 8.0, middle), 1.0, colors.text);
         self.write(labels, ("Search", BUTTON), (left + 26.0, middle), 1.0);
     }
 

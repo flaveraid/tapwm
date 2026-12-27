@@ -19,6 +19,7 @@ use crate::{
     config::{Config, Mode},
     draw::{self, Canvas, Hover, Labels},
     finder,
+    glass::Background,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
     pills::{self, Pill, Shortcut},
@@ -156,6 +157,7 @@ pub struct View {
     pub asks: Vec<Ask>,
 
     canvas: Option<Canvas>,
+    background: Background,
     buffers: Buffers,
     previews: Vec<(u32, Rect)>,
     region: Vec<Rect>,
@@ -220,6 +222,7 @@ impl View {
             popup: None,
             asks: Vec::new(),
             canvas: None,
+            background: Background::default(),
             buffers: Buffers::default(),
             previews: Vec::new(),
             region: Vec::new(),
@@ -233,6 +236,7 @@ impl View {
         self.uncover();
         self.bar.destroy();
         self.layer.destroy();
+        self.background.destroy();
         self.surface.destroy();
         self.close_popup();
         self.buffers.destroy();
@@ -1281,6 +1285,8 @@ impl View {
         canvas.describe(|canvas| canvas.bar(labels, &scene));
         let changed = canvas.paint();
         let buffer = self.buffers.write(index, canvas, &changed)?;
+        let glass = canvas.glass();
+        self.background.show(&self.surface, glass, globals, qh);
 
         self.send_previews(
             &pieces,
