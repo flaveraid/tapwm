@@ -4232,8 +4232,6 @@ fn names_show_below_windows_in_the_overview() {
 /// can show as well, so this takes one whose middle does.
 fn tap_button(rig: &mut Rig, wanted: Button) {
     let middle = |shown: &Shown| shown.place.loc + shown.place.size.downscale(2.0).to_point();
-    let middle_of =
-        |place: Rectangle<f64, Logical>| place.loc + place.size.downscale(2.0).to_point();
     let mut place = None;
     rig.until("the button", |rig| {
         let shown = rig.app.overview_buttons().into_iter();
