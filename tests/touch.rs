@@ -6720,6 +6720,19 @@ impl Rig {
         }
     }
 
+    /// Wait until what programs show has not changed for a while. They have animations that
+    /// tapwm does not know about, which take longer on a slow computer.
+    fn rest(&mut self) {
+        let (mut last, mut since) = (self.pixels(), Instant::now());
+        self.until("a picture that stays", |rig| {
+            let now = rig.pixels();
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+            since.elapsed() > Duration::from_millis(300)
+        });
+    }
+
     /// Move a finger that is down in small steps.
     fn slide(&mut self, from: (f64, f64), to: (f64, f64)) {
         for step in 1..=10 {
@@ -7422,7 +7435,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.slide((300.0, 2.0), (300.0, 200.0));
         rig.up(0);
         rig.until("all of it", |rig| height(rig) > 330);
-        rig.wait(Duration::from_millis(300));
+        rig.rest();
     };
     open(&mut rig);
     rig.tap((200.0, 182.0));
