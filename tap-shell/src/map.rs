@@ -137,8 +137,10 @@ const WIDEST_GROWN: f64 = 116.0;
 const WIDEST_OPEN: f64 = 230.0;
 const WIDEST_DESKTOP: (f64, f64) = (130.0, 260.0);
 
-/// The width of the button for the on-screen keyboard, and of a tray icon.
+/// The width of the button for the on-screen keyboard.
 const KEYS: f64 = 44.0;
+/// The width of a tray icon, which are all in one pill.
+const TRAY: f64 = 40.0;
 /// The most of the width that tray icons can take from the map.
 const MOST_TRAY: f64 = 0.25;
 
@@ -191,7 +193,7 @@ fn desktop_piece(look: &Look) -> f64 {
 /// The width between the sides of the screen, and how much of that the right corner takes.
 fn widths(look: &Look) -> (f64, f64) {
     let most = (look.width - 2.0 * SIDE).max(1.0);
-    let beside = corner(look).iter().map(|(_, width)| width + GAP).sum();
+    let beside = corner(look).iter().map(|(_, width, gap)| width + gap).sum();
     (most, beside)
 }
 
@@ -270,15 +272,18 @@ pub enum Corner {
     Pill(usize),
 }
 
-/// What the right corner has, from the right, and how wide that is.
-fn corner(look: &Look) -> Vec<(Corner, f64)> {
+/// What the right corner has, from the right, how wide that is, and the gap to its left.
+fn corner(look: &Look) -> Vec<(Corner, f64, f64)> {
     let keys = if look.keys { KEYS } else { 0.0 };
-    let mut all = vec![(Corner::Clock, look.clock), (Corner::Keys, keys)];
-    all.retain(|(_, width)| *width > 0.0);
+    let mut all = vec![(Corner::Clock, look.clock, GAP), (Corner::Keys, keys, GAP)];
+    all.retain(|(_, width, _)| *width > 0.0);
     // The first ones count if there is no room for all.
-    let most = (look.width * MOST_TRAY / (KEYS + GAP)) as usize;
+    let most = (look.width * MOST_TRAY / TRAY) as usize;
     let tray = (0..look.tray.min(most)).rev();
-    all.extend(tray.map(|index| (Corner::Tray(index), KEYS)));
+    all.extend(tray.map(|index| {
+        let gap = if index == 0 { GAP } else { 0.0 };
+        (Corner::Tray(index), TRAY, gap)
+    }));
     all
 }
 
@@ -300,9 +305,9 @@ pub fn corners(look: &Look, pills: &[Pill]) -> Vec<(Corner, Rect)> {
     };
     let y = look.height - below - h;
     let mut right = look.width - SIDE;
-    let place = |(what, w)| {
+    let place = |(what, w, gap)| {
         let x = right - w;
-        right = x - GAP;
+        right = x - gap;
         (what, Rect { x, y, w, h })
     };
     let mut all: Vec<_> = corner(look).into_iter().map(place).collect();
@@ -320,6 +325,16 @@ pub fn corners(look: &Look, pills: &[Pill]) -> Vec<(Corner, Rect)> {
         }));
     }
     all
+}
+
+/// The pill that all tray icons among these are in.
+pub fn tray(corners: &[(Corner, Rect)]) -> Option<Rect> {
+    let is_tray = |(what, _): &&(Corner, Rect)| matches!(what, Corner::Tray(_));
+    let mut icons = corners.iter().filter(is_tray).map(|(_, place)| *place);
+    let last = icons.next()?;
+    let first = icons.next_back().unwrap_or(last);
+    let w = last.right() - first.x;
+    Some(Rect { w, ..first })
 }
 
 /// Where the clock is.
@@ -621,18 +636,22 @@ pub mod tests {
                 assert!(map.x >= SIDE && map.right() < end);
             }
         }
-        // Tray icons go to the left of these, in order, as far as there is room.
-        for (width, count) in [(1368.0, 3), (912.0, 4), (500.0, 2)] {
+        // Tray icons go to the left of these in one pill, in order, as far as there is room.
+        assert_eq!(tray(&corners(&look(), &[])), None);
+        for (width, count) in [(1368.0, 1), (1368.0, 8), (912.0, 5), (500.0, 3)] {
             let look = Look {
                 width,
-                tray: if count == 3 { 3 } else { 9 },
+                tray: if count == 1 { 1 } else { 9 },
                 keys: true,
                 ..look()
             };
             let corners = corners(&look, &[]);
             let icons: Vec<_> = corners[1..].iter().rev().map(|(what, _)| *what).collect();
             assert_eq!(icons, (0..count).map(Corner::Tray).collect::<Vec<_>>());
-            assert!(frame(&look).right() < corners[count].1.x);
+            let pill = tray(&corners).unwrap();
+            assert_eq!(pill.w, count as f64 * TRAY);
+            assert_eq!(pill.right() + GAP, corners[0].1.x);
+            assert!(frame(&look).right() + GAP <= pill.x);
         }
         // Shortcuts are on the other side, and the map gives way to them.
         for (desktop, width, units) in [

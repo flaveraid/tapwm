@@ -859,8 +859,12 @@ impl Canvas {
                 None => self.empty(labels, piece, look, lit),
             }
         }
-        for (corner, place) in map::corners(look, scene.pills) {
-            let shown = map::corner_shown(look);
+        let corners = map::corners(look, scene.pills);
+        let shown = map::corner_shown(look);
+        if let Some(place) = map::tray(&corners) {
+            self.corner_piece(place, labels.colors.piece, shown);
+        }
+        for (corner, place) in corners {
             let is_pressed = scene.pressed == Some(corner);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
@@ -1098,8 +1102,10 @@ impl Canvas {
         (place, is_pressed): (Rect, bool),
         shown: f64,
     ) {
-        let colors = labels.colors;
-        self.corner_button(place, colors, is_pressed, shown);
+        // The pill that it is in is there already.
+        if is_pressed {
+            self.corner_button(place, labels.colors, true, shown);
+        }
         self.tray_picture(labels, item, place, (TRAY, shown));
     }
 

@@ -362,11 +362,11 @@ means that its app wants you to look at it.
 
 ### Pin icons to the bar
 
-To always see an icon, open the menu of its app and choose "Pin tray icon to bar". It goes to the left of the
-keyboard button, in desktop mode and in tablet mode. Tap it for what a click on the icon does. Hold it, or use the
-right mouse button, for the menu of the app and to unpin it.
+To always see an icon, open the menu of its app and choose "Pin tray icon to bar". All pinned icons
+share one pill to the left of the keyboard button, in desktop mode and in tablet mode. Tap an icon for
+what a click on it does. Hold it, or use the right mouse button, for the menu of the app and to unpin it.
 
-Pinned icons take up to a quarter of the width of the screen, which is six on a Surface in landscape. If there are
+Pinned icons take up to a quarter of the width of the screen, which is eight on a Surface in landscape. If there are
 more, the last ones do not show. An icon is only there while its app runs, and comes back in the same place. What is
 pinned is in `~/.local/state/tap-shell/pinned-tray-icons`, one name in each line, which is also where to change the
 order while tap-shell does not run.

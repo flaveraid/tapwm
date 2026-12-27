@@ -7131,7 +7131,7 @@ fn tray_icons_can_be_pinned_to_the_bar() {
     };
     let icon = |rig: &mut Rig| {
         let row = rig.row_at(ON_BAR as i32);
-        row[WIDTH as usize - 14 - 44..WIDTH as usize - 14].to_vec()
+        row[WIDTH as usize - 14 - 40..WIDTH as usize - 14].to_vec()
     };
     let empty = icon(&mut rig);
 
