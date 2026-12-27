@@ -1,112 +1,63 @@
 # Lock screen
 
-Super+L or a four-finger swipe down from the top edge locks the screen. A separate
-program draws the lock screen and checks your password. The default is `swaylock`. There is
-also [tap-lock](#tap-lock), made for touch, and you can set `lock-command` to any other that
-supports the ext-session-lock protocol. tapwm never sees whether a password was right, only
-that the program unlocked.
+Super+L, or a four-finger swipe down from the top edge.
+
+A separate program shows the lock screen and checks the password. The default is `swaylock`. Any program that
+supports `ext-session-lock` works; set `lock-command`.
+
+## Before you rely on it
+
+1. Install `swaylock` from your distribution. Keep it installed: it takes over if another lock program fails.
+2. Lock once and unlock.
+3. If your password is not accepted, press Ctrl+Alt+F4, log in and run `pkill -n -x tapwm`. **This closes your apps.**
 
 ## tap-lock
 
-This is the lock screen of [tap-shell](tap-shell.md), and has its look. It shows the time, the
-date and the battery over your wallpaper.
+A lock screen for touch, with the look of [tap-shell](bar.md). tap-shell does not have to run.
 
-- Swipe up, tap or press a key to get the field for the password. Without a keyboard, the
-  on-screen keyboard comes along.
-- Hold the eye to see what you typed.
-- Swipe down, or press Escape twice, to put the field away. After 30 seconds without use it goes by
-  itself, and what you typed is forgotten.
+- Swipe up, tap or press a key for the password field.
+- Hold the eye to show the password.
+- Swipe down, or press Escape twice, to close the field. It also closes after 30 seconds without input.
 
-It is new. It has been tested with simulated fingers and in a window on another desktop, with real
-passwords, but not on a tablet yet.
+**Fedora:** part of the `tap-shell` package.
 
-It comes with the package of tap-shell. If you build tapwm yourself, it needs a file that allows it to
-check passwords. From the folder with the tapwm source:
+**From source:**
 
 ```sh
 sudo install -Dm755 target/release/tap-lock -t /usr/local/bin
 sudo install -Dm644 tap-lock/assets/pam.conf /etc/pam.d/tap-lock
 ```
 
-That file is for systems where `/etc/pam.d/login` exists, as on Fedora, Debian and most others.
-Without it, tap-lock does not lock, and tapwm starts `swaylock` instead. So keep that installed.
+The second file requires `/etc/pam.d/login`. Without it, `swaylock` starts instead.
 
-Then set it in the [settings of tapwm](settings.md), which works from the next time you lock:
+**Enable** in [Settings](settings-app.md) > **Locking**, or:
 
 ```toml
 lock-command = "tap-lock"
 ```
 
-If you lock after a while with `swayidle`, change the command there too.
+Security: passwords only, no PIN or fingerprint, and no second factor. A separate process checks the password through
+PAM. Other programs of the same user cannot read the memory of tap-lock, and it overwrites the password after use, but
+copies of single keys can remain.
 
-The colors and the way to write the time are those in the settings of tap-shell, which does not have to
-run for this. In another compositor with ext-session-lock it should work too, but there is no
-wallpaper then, and it does not bring an on-screen keyboard.
+## While locked
 
-What it does not do:
+- Only the lock screen, the on-screen keyboard and, behind see-through lock screens, the wallpaper are visible.
+- Gestures and shortcuts are off, except for the on-screen keyboard and switching virtual terminals.
 
-- It only knows passwords: no PIN, fingerprint or face. If your system asks for something else as
-  well, such as a code, it cannot unlock.
-- Keys that combine, such as an accent and then a letter, do not work in the password.
-- It does not show notifications or what is playing.
+## Sleep and cover
 
-The password goes to PAM, the part of the system that decides about logins, in a process of its own.
-tap-lock keeps other programs of yours from reading its memory, and overwrites the password after
-use. That lowers the risk, but copies can remain, for example of single keys.
+- **Sleep:** the screen locks first. Requires logind or elogind. With seatd only, also run the lock program from
+  whatever puts the tablet to sleep.
+- **Closing the cover:** locks and turns off the screen. logind decides about sleep, and ignores the cover for 30
+  seconds after starting or waking (`HoldoffTimeoutSec`).
+- **Turn off:** `lock-on-sleep = false`.
 
-## While it is locked
+To lock when idle, see [Power](power.md#idle).
 
-While the screen is locked, tapwm shows nothing but the lock screen and the on-screen
-keyboard that it started itself. That one works as usual: it is there when the keyboard
-is detached, and a two-finger swipe up from the bottom edge shows or hides it. Other
-gestures and shortcuts are off, except for switching to another virtual terminal.
+## Crashes while locked
 
-A lock screen that is see-through, as tap-lock is, has the wallpaper behind it. That is the lowest thing
-in the background, and only if it fills the screen, so files on a desktop or widgets should not
-show. `swaylock` with its default settings in tapwm is not see-through.
-
-## Before you rely on it
-
-Install `swaylock` from your distribution, because it needs permission to check
-passwords. Try it once before you rely on it. If it does not accept your password, press
-Ctrl+Alt+F4, log in there and run `pkill -n -x tapwm`, which closes your apps.
-
-## Sleep and closing the cover
-
-The screen also locks before the tablet sleeps. tapwm hides everything itself, before the
-lock program has even started, and holds up sleep until that is done. So the windows should
-not show on waking, whatever the lock program or shell does. This needs systemd-logind or
-elogind, which tell tapwm that the tablet is about to sleep.
-
-Closing the cover locks the screen and turns it off at once, also with only seatd.
-Opening it, or waking the tablet, turns the screen on again. Putting the tablet to sleep
-is up to the system. systemd-logind ignores the cover for the first 30 seconds after
-starting or waking up (`HoldoffTimeoutSec` in `logind.conf`), so it can take a while.
-With only seatd, also run the lock program from whatever puts the tablet to sleep in
-other ways, such as acpid when you press the power button.
-
-Set `lock-on-sleep = false` to not lock in either case.
-
-## Lock after a while
-
-To also lock after five minutes without use, set this, or choose it in the [settings app](settings-app.md) on
-the page "Locking":
-
-```toml
-lock-after = 5
-```
-
-tapwm can also [turn off the screen and sleep](controls.md#while-you-do-not-use-it) by itself. `swayidle` still
-works, for anything else that you want to happen then.
-
-## If something crashes
-
-If something crashes while the screen is locked:
-
-- The lock program: the screen stays locked and empty, and tapwm starts it again. It stops
-  one that hangs, and takes turns between `lock-command` and `swaylock` until one works.
-  Only if neither is installed does the screen unlock, because nothing else could do it.
-- tapwm: your login on that console ends, so whoever holds the tablet gets a login prompt
-  and not your shell. For this, `tapwm` runs as two processes, and the first one watches
-  the second. If it cannot tell whether the screen was locked, it ends the login too. It
-  does not apply when tapwm runs in a window.
+- **Lock program:** the screen stays locked. tapwm restarts it, alternating with `swaylock`. The screen unlocks only
+  if neither is installed.
+- **tapwm:** the login session ends, so nobody gets to your apps or a shell. Does not apply when tapwm runs in a
+  window.

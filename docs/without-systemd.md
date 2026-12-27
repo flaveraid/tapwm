@@ -1,17 +1,12 @@
 # Without systemd
 
-tapwm has been tried in a virtual machine on Alpine (OpenRC, musl, seatd) and on Void
-(runit, glibc, elogind). For the touchscreen of a Surface you still need a kernel with
-the linux-surface patches.
+Requirements:
 
-It needs three things that systemd would otherwise take care of:
+- `udev` or `eudev`
+- `seatd` or `elogind`
+- `XDG_RUNTIME_DIR`: set by elogind; with seatd, set it yourself
 
-- `udev`, to find the screen and input devices. eudev will do.
-- `seatd` or `elogind`, to open them without being root.
-- `XDG_RUNTIME_DIR`. elogind sets it when you log in. With seatd, do that yourself.
-
-With elogind, the [power button](controls.md#the-power-button) works as it does with systemd. With
-only seatd, sleep and powering off are up to another program, such as acpid.
+With seatd only, tapwm cannot sleep or power off. Use another program, such as acpid.
 
 ## Alpine
 
@@ -44,7 +39,12 @@ xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel 
 ln -s /etc/sv/dbus /etc/sv/elogind /var/service/
 ```
 
-Log out and in again before you start tapwm.
+Log out and in again.
 
-On both, start it with `dbus-run-session -- ./target/release/tapwm` if you use programs
-that need D-Bus, such as notifications.
+## Start
+
+[Build](install.md#from-source), then start with D-Bus, which notifications and file pickers need:
+
+```sh
+dbus-run-session -- ./target/release/tapwm
+```
