@@ -29,6 +29,7 @@ use smithay::{
 use crate::{
     animation::{Kind, Pose},
     bar::Shrunk,
+    blur::{Blur, Placed, Wish},
     closing::{KeepTexture, Pictures, Subject},
     labels::{self, Named},
     layers::{ABOVE, BELOW, LIST_OF_APPS},
@@ -51,6 +52,7 @@ render_elements! {
         RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     >,
     Handle = SolidColorRenderElement,
+    Blur = Blur<<R as RendererSuper>::TextureId>,
 }
 
 /// Anything that a monitor shows which mirrors the tablet.
@@ -117,13 +119,38 @@ where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let Some(output) = &app.output else {
+    let Some((output, mode)) = app
+        .output
+        .as_ref()
+        .and_then(|output| Some((output, output.current_mode()?)))
+    else {
         return Vec::new();
     };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let mut elements = scene(app, renderer, pictures, scale, pointer_in, leaving);
+    let size = output.current_transform().transform_size(mode.size);
+    let background = app.colors.background;
+    let blurs = &mut pictures.blurs;
+    blurs.fill(renderer, &mut elements, size, scale, background);
+    elements
+}
+
+/// The same, where blurred backgrounds are not known yet.
+fn scene<R>(
+    app: &App,
+    renderer: &mut R,
+    pictures: &mut Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    pointer_in: PointerIn,
+    leaving: bool,
+) -> Vec<Drawable<R>>
+where
+    R: Renderer + ImportAll + ImportMem + KeepTexture,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
     if app.screen.is_off() {
         return Vec::new();
     }
-    let scale = Scale::from(output.current_scale().fractional_scale());
     let mut elements = pointer(app, renderer, scale, pointer_in);
     touches(app, renderer, scale, &mut elements);
     if let Some((picture, alpha)) = app.rotation.before() {
@@ -147,6 +174,7 @@ where
         for (layer, origin) in app.layers_over_lock() {
             let origin = origin.to_physical_precise_round(scale);
             elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
+            elements.extend(blur(layer.wl_surface(), Placed::plain(origin), scale));
         }
         let wallpaper = app.wallpaper_below_lock();
         let wallpaper = wallpaper.as_ref().map(LayerSurface::wl_surface);
@@ -252,6 +280,9 @@ where
             let surfaces =
                 surfaces.filter_map(|part| CropRenderElement::from_element(part, scale, slot));
             elements.extend(surfaces.map(Drawable::Window));
+            let mut placed = Placed::plain(origin);
+            placed.clip = Some(slot);
+            elements.extend(blur(&surface, placed, scale));
         } else {
             small_window(
                 renderer,
@@ -272,6 +303,16 @@ where
 }
 
 type Surface<R> = WaylandSurfaceRenderElement<R>;
+
+/// The blurred background of a surface, if it wants one. This goes right below the surface.
+fn blur<R>(surface: &WlSurface, placed: Placed, scale: Scale<f64>) -> Option<Drawable<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    let wish = Wish::of(surface)?;
+    Some(Drawable::Blur(Blur::new(&wish, placed, scale)))
+}
 
 fn surfaces<R>(
     renderer: &mut R,
@@ -314,8 +355,12 @@ fn layers<R>(
         }
         match app.panels.look(&layer, &app.config.animations) {
             Look::Normal => {
+                let corner = origin;
                 let origin = origin.to_physical_precise_round(scale);
-                elements.extend(layer.render_elements::<Drawable<R>>(renderer, origin, scale, 1.0));
+                menus(renderer, scale, layer.wl_surface(), corner, elements);
+                let parts = surfaces(renderer, layer.wl_surface(), origin, scale, 1.0);
+                elements.extend(parts.map(Drawable::Surface));
+                elements.extend(blur(layer.wl_surface(), Placed::plain(origin), scale));
             }
             Look::Posed(pose) => {
                 let place = Rectangle::new(origin, layer.bbox().size.to_f64());
@@ -325,6 +370,9 @@ fn layers<R>(
                 elements.extend(parts.into_iter().map(|part| {
                     Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
                 }));
+                let mut placed = Placed::plain(corner);
+                (placed.zoom, placed.alpha) = (pose.zoom, pose.alpha);
+                elements.extend(blur(layer.wl_surface(), placed, scale));
             }
             Look::Gone => continue,
         }
@@ -419,6 +467,16 @@ fn picture<R>(
     let place = place.to_physical_precise_round(scale);
     let pieces = pictures.elements(renderer, subject, corner, scale, pose.alpha);
     elements.extend(cut(pieces, corner, pose.zoom, scale, place));
+    if let Some(wish) = pictures.blur(subject) {
+        let placed = Placed {
+            origin: corner,
+            fixed: corner,
+            zoom: pose.zoom,
+            alpha: pose.alpha,
+            clip: Some(place),
+        };
+        elements.push(Drawable::Blur(Blur::new(wish, placed, scale)));
+    }
 }
 
 /// Zoom the pieces of a picture around `corner` and leave out what is not in `area`.
@@ -481,6 +539,14 @@ fn small_window_in<R>(
         // Parts can get so small that nothing is left, which not every renderer can draw.
         .filter(|part| !part.geometry(scale).is_empty());
     elements.extend(parts.map(Drawable::Small));
+    let placed = Placed {
+        origin,
+        fixed: corner,
+        zoom: pose.zoom,
+        alpha: pose.alpha,
+        clip: Some(place),
+    };
+    elements.extend(blur(&surface, placed, scale));
 }
 
 /// How dark the wallpaper gets behind the overview.
@@ -650,6 +716,14 @@ fn floats<R>(
                 Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
             }));
         }
+        let placed = Placed {
+            origin,
+            fixed: corner,
+            zoom: pose.zoom,
+            alpha: pose.alpha,
+            clip: None,
+        };
+        elements.extend(blur(&surface, placed, scale));
     }
     let style = animations.style(Kind::WindowClose);
     for (window, place, left) in app.closing_floats() {
@@ -803,14 +877,10 @@ fn menus<R>(
 {
     for (popup, offset) in PopupManager::popups_for_surface(surface) {
         let origin = corner + (offset - popup.geometry().loc).to_f64();
-        elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
-            renderer,
-            popup.wl_surface(),
-            origin.to_physical_precise_round(scale),
-            scale,
-            1.0,
-            ElementKind::Unspecified,
-        ));
+        let origin = origin.to_physical_precise_round(scale);
+        let parts = surfaces(renderer, popup.wl_surface(), origin, scale, 1.0);
+        elements.extend(parts.map(Drawable::Surface));
+        elements.extend(blur(popup.wl_surface(), Placed::plain(origin), scale));
     }
 }
 

@@ -19,6 +19,10 @@ icons = "color"
 # Name of an icon theme. Empty for the one that GTK apps use.
 icon-theme = ""
 
+# Let the bar and the control panel be see-through, with what is behind them blurred. This takes a
+# little more work of the graphics chip while something behind them moves.
+blur = true
+
 # Show the time and the battery in the corner next to the bar, in desktop mode and in tablet mode.
 clock = true
 tablet-clock = false

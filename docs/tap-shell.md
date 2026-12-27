@@ -86,6 +86,16 @@ The time and the battery are at the end of the bar then. A click on them opens t
 `hours` in the settings change or hide them. With `tablet-clock = true`, they also show without a keyboard,
 in the corner next to the bar. They go away there while you slide on the bar.
 
+## See-through
+
+The bar and the panel let a little of what is behind them through, blurred, so that text on them stays easy to
+read. Menus, notifications and Home have solid colors.
+
+The blur is only worked out anew when something behind it changes. A video behind the open panel does change all
+the time, so the graphics chip has more to do then. Windows end above the bar, so they do not cause that work for it.
+How much the battery notices has not been measured, and it has not been tried on a tablet yet. `blur = false`, or
+"Background blur" in the [settings app](settings-app.md), brings back solid colors.
+
 ## The keyboard button
 
 The button with a keyboard, to the left of the time, shows or hides the [on-screen keyboard](keyboards.md). Without

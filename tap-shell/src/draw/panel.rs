@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     config::Color,
+    glass::Shape,
     map::Rect,
     panel::{Line, Pick, Places, Plan, Thing},
     profiles::Profile,
@@ -64,21 +65,29 @@ impl Canvas {
             ..Rect::default()
         };
         let behind = behind(labels);
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, whole, [sizes.corner; 4]);
+        let whole = Shape {
+            place: whole,
+            corners: [sizes.corner; 4],
+        };
+        let look = (labels.is_blurred, 0.0, 1.0);
+        let list = Shape {
+            place: places.list,
+            corners: [0.0; 4],
+        };
+        let mut hole = None;
         let is_home = places.title.w == 0.0;
         let notes = plan.status.notes.as_ref().filter(|_| is_home);
         if let Some(lines) = notes.filter(|lines| !lines.is_empty()) {
-            self.block(places.list, [0.0; 4], behind);
+            self.fill_glass(list, None, behind, look);
             self.list(labels, plan, places, lines, behind);
-            // A hole for the list, so that what sticks out of it does not show.
-            add_rounded(&mut path, places.list, [0.0; 4]);
+            hole = Some(list);
         } else if places.list.h > 0.0 {
-            self.block(places.list, [0.0; 4], behind);
+            self.fill_glass(list, None, behind, look);
             self.radio_list(labels, plan, places, behind);
-            add_rounded(&mut path, places.list, [0.0; 4]);
+            hole = Some(list);
         }
-        self.fill(path.finish(), ink(behind, 1.0));
+        // This also covers what sticks out of the list.
+        self.fill_glass(whole, hole, behind, look);
         if !is_home {
             self.radio_page(labels, plan, places, behind);
         } else {
@@ -234,8 +243,10 @@ impl Canvas {
                     );
                 }
                 Thing::Clear => {
-                    let light = if is_lit { 2.0 * HIGHLIGHT } else { 0.0 };
-                    self.block(*place, [place.h / 2.0; 4], mix(behind, colors.text, light));
+                    if is_lit {
+                        let light = mix(behind, colors.text, 2.0 * HIGHLIGHT);
+                        self.block(*place, [place.h / 2.0; 4], light);
+                    }
                     let label = labels.text("Clear all", SMALL, colors.text, self.scale);
                     if let Some(label) = label {
                         let at = (place.x + place.w / 2.0, place.y + place.h / 2.0);

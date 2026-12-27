@@ -39,6 +39,10 @@ use wayland_client::{
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self, Capability, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
 use wayland_protocols::wp::{
     text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
@@ -87,6 +91,8 @@ pub struct Globals {
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
     pub manager: TapwmBarManagerV1,
+    /// Blurs what is behind something.
+    pub effects: Option<ExtBackgroundEffectManagerV1>,
 }
 
 pub struct State {
@@ -141,6 +147,8 @@ pub struct State {
     known_radios: bool,
     sources: Sources,
     config: Config,
+    /// tapwm can blur what is behind something.
+    has_blur: bool,
     labels: Labels,
     /// When the labels were last needed.
     busy: Duration,
@@ -252,6 +260,7 @@ pub fn run(
         manager: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("the bar protocol of tapwm"))?,
+        effects: list.bind(&qh, 1..=1, ()).ok(),
     };
     let seat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
     let mut state = State {
@@ -294,6 +303,7 @@ pub fn run(
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
+        has_blur: false,
         busy: Duration::ZERO,
         is_untidy: false,
         started: Instant::now(),
@@ -440,7 +450,13 @@ impl State {
         }
         self.config = config;
         self.clock = None;
+        self.restyle();
+    }
+
+    /// Paint everything anew.
+    fn restyle(&mut self) {
         self.labels = Labels::new(&self.config, &self.sources.apps);
+        self.labels.is_blurred = self.has_blur && self.config.blur;
         for view in &mut self.views {
             view.restyle();
         }
@@ -1267,6 +1283,23 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     }
 }
 
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        event: ext_background_effect_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
+            state.has_blur = matches!(flags, WEnum::Value(can) if can.contains(Capability::Blur));
+            state.restyle();
+        }
+    }
+}
+
+delegate_noop!(State: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: WlSubcompositor);

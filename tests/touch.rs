@@ -44,10 +44,14 @@ use tapwm::{
 use wayland_client::{
     delegate_noop, event_created_child,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat,
-        wl_shm, wl_shm_pool, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_region, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, QueueHandle, WEnum,
+};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -214,6 +218,9 @@ enum Kind {
     Keys,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
+    /// 100 pixels high at the top, and does not show itself, only what is behind it. That is
+    /// blurred from 100 to 500 pixels from the left.
+    Glass,
     /// The same, but takes a while to draw.
     SlowPanel,
     /// Fills the screen, below everything.
@@ -287,6 +294,7 @@ struct ClientState {
     importer: Option<ZxdgImporterV1>,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
+    effects: Option<ExtBackgroundEffectManagerV1>,
     shell: Shell,
 }
 
@@ -414,6 +422,7 @@ fn run_client(
         importer: None,
         surface: None,
         layer: None,
+        effects: None,
         shell: Shell::default(),
     };
     queue.roundtrip(&mut state).unwrap();
@@ -474,6 +483,7 @@ fn run_client(
             Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
+            Kind::Glass => (Layer::Top, Anchor::Top, 100),
             _ => (Layer::Top, Anchor::Top, 40),
         };
         let shell = state.layer_shell.as_ref().unwrap();
@@ -482,10 +492,17 @@ fn run_client(
         layer.set_size(0, height);
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
-            Kind::Wallpaper => layer.set_exclusive_zone(-1),
+            Kind::Wallpaper | Kind::Glass => layer.set_exclusive_zone(-1),
             _ => layer.set_exclusive_zone(height as i32),
         }
         state.layer = Some(layer);
+        if let Kind::Glass = kind {
+            let effects = state.effects.as_ref().unwrap();
+            let effect = effects.get_background_effect(&surface, &qh, ());
+            let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+            region.add(100, -20, 400, 500);
+            effect.set_blur_region(Some(&region));
+        }
     }
     if !matches!(kind, Kind::Locker | Kind::InputMethod) {
         surface.commit();
@@ -539,6 +556,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
+            "ext_background_effect_manager_v1" if matches!(state.kind, Kind::Glass) => {
+                state.effects = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_output" => state.outputs.push(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => {
                 state.lock_manager = Some(registry.bind(name, 1, qh, ()));
@@ -693,7 +713,10 @@ impl ClientState {
         let (w, h) = state.log.lock().unwrap().size;
         let file = tempfile::tempfile().unwrap();
         // The renderer for tests can only fade what has an alpha channel.
-        let color = state.color | 0xff00_0000;
+        let color = match state.kind {
+            Kind::Glass => 0,
+            _ => state.color | 0xff00_0000,
+        };
         let pixels: Vec<u8> = std::iter::repeat_n(color.to_le_bytes(), (w * h) as usize)
             .flatten()
             .collect();
@@ -1269,6 +1292,9 @@ delegate_noop!(ClientState: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(ClientState: ZwpVirtualKeyboardV1);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
+delegate_noop!(ClientState: ignore ExtBackgroundEffectManagerV1);
+delegate_noop!(ClientState: ExtBackgroundEffectSurfaceV1);
+delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
 impl Dispatch<ZxdgExportedV2, ()> for ClientState {
     fn event(
@@ -4511,6 +4537,51 @@ fn split_windows_slide_apart_without_a_hole() {
 }
 
 #[test]
+fn what_is_behind_glass_is_blurred() {
+    let mut rig = Rig::new(1);
+    let _red = rig.open(RED);
+    let mut green = rig.open(GREEN);
+    rig.command(Command::Split);
+    let is_split = |rig: &mut Rig, y: i32| {
+        let row = rig.row_at(y);
+        row[..290].iter().all(|c| *c == RED) && row[310..].iter().all(|c| *c == GREEN)
+    };
+    rig.until("two windows", |rig| is_split(rig, 50));
+    rig.settle();
+    let sharp = rig.pixels();
+
+    let mut glass = Client::start_as(&rig.app, 0, Kind::Glass);
+    let is_mixed = |color: u32| {
+        let [red, green, _] = mix(color);
+        red > 20 && green > 20
+    };
+    rig.until("a blur", |rig| is_mixed(rig.color_at(285, 50)));
+    let row = rig.row_at(50);
+    assert!(is_mixed(row[315]));
+    // One color goes over into the other. The renderer for tests darkens the edges.
+    let greens: Vec<_> = row[180..420].iter().map(|c| mix(*c)[1]).collect();
+    assert!(greens.is_sorted(), "{greens:?}");
+    // It is only blurred where it is meant to be.
+    let blurred = rig.pixels();
+    let is_glass = |x: i32, y: i32| (100..500).contains(&x) && y < 100;
+    for y in 0..HEIGHT {
+        for x in (0..WIDTH).filter(|x| !is_glass(*x, y)) {
+            let at = (y * WIDTH + x) as usize;
+            assert_eq!(blurred[at], sharp[at], "{x} {y}");
+        }
+    }
+
+    // It follows what is behind it.
+    green.kill();
+    rig.until("one window", |rig| {
+        mix(rig.color_at(400, 50))[0] > 98 && !rig.app.is_moving()
+    });
+    assert!(mix(rig.color_at(400, 50))[1] < 2);
+    glass.kill();
+    rig.until("nothing", |rig| rig.all(RED));
+}
+
+#[test]
 fn panels_come_and_go_gently_but_are_not_in_the_way_of_screenshots() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
@@ -4950,6 +5021,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
     assert_eq!(
         names,
         [
+            "ext_background_effect_manager_v1",
             "ext_idle_notifier_v1",
             "wl_compositor",
             "wl_data_device_manager",

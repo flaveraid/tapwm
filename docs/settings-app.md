@@ -24,7 +24,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 | Page | What is on it |
 |---|---|
 | Wallpaper and colors | The picture, whether the colors follow it, dark or light |
-| Bar and notifications | Where slides start and how long they are, layout, icons, the clock, and which parts of tap-shell to use |
+| Bar and notifications | Where slides start and how long they are, layout, icons, background blur, the clock, and which parts of tap-shell to use |
 | Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
 | Gestures | What each swipe, pinch and tap does |
 | Gesture regions | Parts of the screen with gestures of their own |

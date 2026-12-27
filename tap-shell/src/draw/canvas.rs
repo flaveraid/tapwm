@@ -4,9 +4,19 @@
 use std::rc::Rc;
 
 use tapdraw::tiny_skia::{
-    BlendMode, Color as Ink, FillRule, FilterQuality, LineCap, Paint, Path, Pixmap, PixmapMut,
-    PixmapPaint, Stroke, Transform,
+    BlendMode, Color as Ink, FillRule, FilterQuality, LineCap, Paint, Path, PathBuilder, Pixmap,
+    PixmapMut, PixmapPaint, Stroke, Transform,
 };
+
+use super::{add_rounded, ink};
+use crate::{
+    config::Color,
+    glass::{Glass, Shape},
+};
+
+/// How much of what is behind glass comes through. More looks nicer, but makes text harder to
+/// read.
+const SEE_THROUGH: f64 = 0.3;
 
 /// Rows of the picture, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +191,8 @@ pub struct Canvas {
     painted: Option<Vec<Step>>,
     /// That one, unless its memory was freed.
     pixels: Option<Pixmap>,
+    /// Where the new picture is see-through, and what is behind it is to be blurred.
+    glass: Vec<Glass>,
 }
 
 impl Canvas {
@@ -193,6 +205,7 @@ impl Canvas {
             steps: Vec::new(),
             painted: None,
             pixels: None,
+            glass: Vec::new(),
         }
     }
 
@@ -210,6 +223,10 @@ impl Canvas {
         self.pixels.as_ref().map_or(&[], Pixmap::data)
     }
 
+    pub fn glass(&self) -> &[Glass] {
+        &self.glass
+    }
+
     pub fn has_pixels(&self) -> bool {
         self.pixels.is_some()
     }
@@ -223,6 +240,7 @@ impl Canvas {
     /// Describe a new picture. Returns whether it differs from the last one that was painted.
     pub fn describe(&mut self, draw: impl FnOnce(&mut Self)) -> bool {
         self.steps.clear();
+        self.glass.clear();
         draw(self);
         self.painted.as_ref() != Some(&self.steps)
     }
@@ -289,6 +307,32 @@ impl Canvas {
 
     pub(super) fn fill(&mut self, path: Option<Path>, color: Ink) {
         self.add_shape(path, color, BlendMode::SourceOver);
+    }
+
+    /// Fill a shape, except for a hole in it, instead of what is there. It is see-through where
+    /// tapwm can blur what is behind it, but not for as much as it is `solid`. `shown` is for
+    /// things that come and go.
+    pub(super) fn fill_glass(
+        &mut self,
+        shape: Shape,
+        hole: Option<Shape>,
+        color: Color,
+        (is_blurred, solid, shown): (bool, f64, f64),
+    ) {
+        let mut path = PathBuilder::new();
+        for shape in [Some(shape), hole].into_iter().flatten() {
+            add_rounded(&mut path, shape.place, shape.corners);
+        }
+        let see_through = if is_blurred {
+            SEE_THROUGH * (1.0 - solid)
+        } else {
+            0.0
+        };
+        let color = ink(color, (1.0 - see_through) * shown);
+        self.add_shape(path.finish(), color, BlendMode::Source);
+        if see_through > 0.0 && shown > 0.5 {
+            self.glass.push(Glass { shape, hole });
+        }
     }
 
     /// Take away what is there.
@@ -362,7 +406,7 @@ impl Canvas {
 mod tests {
     use std::{rc::Rc, time::Duration};
 
-    use tapdraw::{tiny_skia::PathBuilder, App, Library};
+    use tapdraw::{App, Library};
 
     use super::*;
     use crate::{
