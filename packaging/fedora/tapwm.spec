@@ -92,6 +92,8 @@ Requires:       pam
 Requires:       util-linux
 # The names on the bar
 Recommends:     default-fonts-core-sans
+# Opens the pages of networks to sign in on
+Recommends:     xdg-utils
 # Volume, and the brightness of external monitors, in the panel
 Recommends:     wireplumber
 Recommends:     ddcutil

@@ -30,7 +30,7 @@ const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/3";
 const ADAPTER: &str = "/org/bluez/hci0";
 const HEADPHONES: &str = "/org/bluez/hci0/dev_00_11_22_33_44_55";
 
-type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+pub type Settings = HashMap<String, HashMap<String, OwnedValue>>;
 
 #[derive(Clone, Default)]
 pub struct Radio {
@@ -38,6 +38,14 @@ pub struct Radio {
     pub bluetooth: Arc<Mutex<bool>>,
     /// Devices answer with this instead of pairing or connecting.
     pub trouble: Arc<Mutex<Option<BlueError>>>,
+    /// The network only shows to those who ask for it by name.
+    pub hides: Arc<Mutex<bool>>,
+    /// It wants to know who someone is, and not only a password.
+    pub has_accounts: Arc<Mutex<bool>>,
+    /// It has a page to sign in on.
+    pub has_portal: Arc<Mutex<bool>>,
+    /// What was asked for to add it.
+    pub settings: Arc<Mutex<Settings>>,
     /// What was asked for.
     pub log: Arc<Mutex<Vec<String>>>,
 }
@@ -88,10 +96,10 @@ impl Network {
         #[zbus(connection)] connection: &Connection,
     ) -> (OwnedObjectPath, OwnedObjectPath) {
         assert_eq!((card.as_str(), point.as_str()), (CARD, POINT));
-        let security = &settings["802-11-wireless-security"];
-        let password: &str = security["psk"].downcast_ref().unwrap();
+        let password = password(&settings);
         self.0.note(format!("join with {password}"));
-        let saved = Saved(self.0.clone(), settings.clone());
+        *self.0.settings.lock().unwrap() = settings.clone();
+        let saved = Saved(self.0.clone(), settings);
         connection.object_server().at(SAVED, saved).await.unwrap();
         connect(connection, password == PASSWORD).await;
         (path(SAVED), path(ACTIVE))
@@ -119,6 +127,33 @@ impl Network {
         self.0.note("leave");
         leave(connection).await;
     }
+
+    #[zbus(property)]
+    fn connectivity_check_available(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn connectivity_check_enabled(&self) -> bool {
+        true
+    }
+
+    /// Someone has signed in meanwhile.
+    async fn check_connectivity(&self, #[zbus(connection)] connection: &Connection) -> u32 {
+        self.0.note("check");
+        let server = connection.object_server();
+        let card = server.interface::<_, Card>(CARD).await.unwrap();
+        let emitter = card.signal_emitter();
+        let card = card.get().await;
+        card.ip4_connectivity_changed(emitter).await.unwrap();
+        4
+    }
+}
+
+fn password(settings: &Settings) -> String {
+    let password = settings["802-11-wireless-security"].get("psk");
+    let password = password.unwrap_or_else(|| &settings["802-1x"]["password"]);
+    password.downcast_ref().unwrap()
 }
 
 /// Do something a moment after the answer to a call.
@@ -133,7 +168,7 @@ async fn set_state(connection: &Connection, state: u32) {
     let server = connection.object_server();
     let card = server.interface::<_, Card>(CARD).await.unwrap();
     let emitter = card.signal_emitter();
-    let old = std::mem::replace(&mut card.get_mut().await.0, state);
+    let old = std::mem::replace(&mut card.get_mut().await.state, state);
     Card::moved(emitter, state, old, 7).await.unwrap();
     card.get().await.state_changed(emitter).await.unwrap();
 }
@@ -157,7 +192,10 @@ async fn leave(connection: &Connection) {
 }
 
 /// The Wi-Fi device, with its state.
-struct Card(u32);
+struct Card {
+    state: u32,
+    has_portal: Arc<Mutex<bool>>,
+}
 
 #[interface(name = "org.freedesktop.NetworkManager.Device")]
 impl Card {
@@ -168,12 +206,22 @@ impl Card {
 
     #[zbus(property)]
     fn state(&self) -> u32 {
-        self.0
+        self.state
+    }
+
+    #[zbus(property, name = "Ip4Connectivity")]
+    fn ip4_connectivity(&self) -> u32 {
+        let has_portal = *self.has_portal.lock().unwrap();
+        match self.state {
+            100 if has_portal => 2,
+            100 => 4,
+            _ => 1,
+        }
     }
 
     #[zbus(property)]
     fn active_connection(&self) -> OwnedObjectPath {
-        path(if self.0 > 30 { ACTIVE } else { "/" })
+        path(if self.state > 30 { ACTIVE } else { "/" })
     }
 
     #[zbus(signal, name = "StateChanged")]
@@ -191,15 +239,26 @@ struct Wireless(Radio);
 impl Wireless {
     #[zbus(property)]
     fn access_points(&self) -> Vec<OwnedObjectPath> {
-        vec![path(POINT)]
+        let hides = *self.0.hides.lock().unwrap();
+        (!hides).then(|| path(POINT)).into_iter().collect()
     }
 
-    fn request_scan(&self, _options: HashMap<String, OwnedValue>) {
+    async fn request_scan(
+        &self,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
         self.0.note("scan");
+        let names = options.get("ssids").and_then(|it| it.try_clone().ok());
+        let names = names.and_then(|names| Vec::<Vec<u8>>::try_from(names).ok());
+        if names.is_some_and(|names| names.contains(&"Café".into())) {
+            *self.0.hides.lock().unwrap() = false;
+            self.access_points_changed(&emitter).await.unwrap();
+        }
     }
 }
 
-struct Point;
+struct Point(Radio);
 
 #[interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
 impl Point {
@@ -225,7 +284,11 @@ impl Point {
 
     #[zbus(property)]
     fn rsn_flags(&self) -> u32 {
-        0x188
+        if *self.0.has_accounts.lock().unwrap() {
+            0x288
+        } else {
+            0x188
+        }
     }
 }
 
@@ -251,10 +314,16 @@ impl Saved {
     /// As NetworkManager does, without the password.
     fn get_settings(&self) -> HashMap<&str, HashMap<&str, Value<'_>>> {
         let name = [("ssid", Value::from("Café".as_bytes()))];
-        let kind = [("key-mgmt", Value::from("wpa-psk"))];
+        let mut kind = HashMap::from([("key-mgmt", Value::from("wpa-psk"))]);
+        let mut account = HashMap::new();
+        if let Some(own) = self.1.get("802-1x") {
+            kind.insert("key-mgmt", "wpa-eap".into());
+            account.insert("identity", own["identity"].try_clone().unwrap().into());
+        }
         [
             ("802-11-wireless", name.into()),
-            ("802-11-wireless-security", kind.into()),
+            ("802-11-wireless-security", kind),
+            ("802-1x", account),
         ]
         .into()
     }
@@ -455,9 +524,13 @@ impl Radio {
             let manager = "/org/freedesktop";
             server.at(manager, fdo::ObjectManager).await.unwrap();
             server.at(MANAGER, Network(radio.clone())).await.unwrap();
-            server.at(CARD, Card(30)).await.unwrap();
+            let card = Card {
+                state: 30,
+                has_portal: radio.has_portal.clone(),
+            };
+            server.at(CARD, card).await.unwrap();
             server.at(CARD, Wireless(radio.clone())).await.unwrap();
-            server.at(POINT, Point).await.unwrap();
+            server.at(POINT, Point(radio.clone())).await.unwrap();
             server.at("/", fdo::ObjectManager).await.unwrap();
             server.at(ADAPTER, Adapter(radio.clone())).await.unwrap();
             let agents = Agents(Mutex::default());

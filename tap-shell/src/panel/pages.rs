@@ -1,13 +1,15 @@
 //! The pages of the panel, most of them to choose a network or a device.
 
-use super::plan::{Act, Places, Plan, Thing, ABOVE_AND_BELOW};
+use super::{
+    form::Form,
+    plan::{Act, Places, Plan, Thing, ABOVE_AND_BELOW},
+};
 use crate::{
-    finder::Key,
     map::Rect,
     radios::{
         bluetooth::{self, Need},
-        mobile, wifi, Around, Device, Link, Lock, Network, Question, Secret, Sim, SimLock, Trouble,
-        Update,
+        mobile, wifi, Around, Device, Link, Lock, Login, Network, Portal, Question, Search, Sim,
+        SimLock, Trouble, Update,
     },
 };
 
@@ -20,8 +22,6 @@ const POWER: f64 = 52.0;
 const BACK: f64 = 44.0;
 /// The end of the field, to see what is in it.
 const EYE: f64 = 52.0;
-/// Nobody has a longer password.
-const LONGEST: usize = 128;
 /// The height of a number to compare.
 const CODE: f64 = 64.0;
 /// The height of a line of an explanation, and the width of its letters, rather too wide.
@@ -37,6 +37,12 @@ pub enum Page {
     /// What to do with this one.
     Network(Network),
     Password(Network),
+    /// This one wants to know who someone is.
+    Account(Network),
+    /// How to check the server of that one.
+    Checks(Network),
+    /// To join one that hides its name.
+    Hidden,
     Devices,
     Device(Device),
     /// Why this one could not be paired or connected.
@@ -67,13 +73,10 @@ pub enum Button {
     Close,
     Retry,
     Unlock,
-}
-
-/// What was typed.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Field {
-    pub text: Secret,
-    pub is_shown: bool,
+    /// Look for a hidden network.
+    Find,
+    /// Open the page of a network to sign in on.
+    SignIn,
 }
 
 /// How to put something into a list: its number, whether it is connected, whether it is
@@ -135,18 +138,14 @@ impl Plan {
     /// Whether to look for networks, and for devices.
     pub fn looks(&self) -> (bool, bool) {
         match self.page() {
-            Page::Networks | Page::Network(_) | Page::Password(_) => (true, false),
+            Page::Networks
+            | Page::Network(_)
+            | Page::Password(_)
+            | Page::Account(_)
+            | Page::Checks(_)
+            | Page::Hidden => (true, false),
             Page::Devices | Page::Device(_) | Page::Trouble(_) | Page::Question(_) => (false, true),
             _ => (false, false),
-        }
-    }
-
-    /// Whether there is something to type in.
-    pub fn types(&self) -> bool {
-        match self.page() {
-            Page::Password(_) | Page::Pin(_) => true,
-            Page::Question(question) => matches!(question.need, Need::Number | Need::Pin),
-            _ => false,
         }
     }
 
@@ -219,7 +218,7 @@ impl Plan {
             (device.id, device.link == Link::On, device.paired, 0)
         });
         if around.bluetooth.question != self.status.around.bluetooth.question {
-            self.field = Field::default();
+            self.form = Form::default();
         }
         self.status.around = around;
         // What is at the top stays there, whatever comes and goes above it.
@@ -238,6 +237,28 @@ impl Plan {
         if let Some(device) = failed.filter(|_| self.opened == Page::Devices) {
             self.open(Page::Trouble(device));
         }
+        self.follow_networks();
+    }
+
+    /// Go on with the network that someone chose or looks for.
+    fn follow_networks(&mut self) {
+        let wifi = &self.status.around.wifi;
+        let found = match &wifi.search {
+            Some((name, Search::Found(id))) if self.sought.as_ref() == Some(name) => Some(*id),
+            _ => None,
+        };
+        if let Some(network) = found.and_then(|id| self.network(id)) {
+            self.open(Page::Networks);
+            self.due = self.choose_network(network);
+        }
+        let joined = self.joined.and_then(|id| self.network(id));
+        if let Some(network) = joined.filter(|network| network.link == Link::On) {
+            // What was typed is right.
+            self.attempt = None;
+            if network.portal == Portal::Yes && self.opened == Page::Networks {
+                self.open(Page::Network(network));
+            }
+        }
     }
 
     pub fn open(&mut self, page: Page) {
@@ -246,11 +267,16 @@ impl Plan {
             self.kept_scroll = self.scroll;
         }
         let is_back = matches!(page, Page::Networks | Page::Devices) && !was_home;
+        // The certificate is a part of the form.
+        let is_form = |page: &Page| matches!(page, Page::Account(_) | Page::Checks(_));
+        if !(is_form(&self.opened) && is_form(&page)) {
+            self.form = Form::default();
+        }
         self.opened = page;
         self.scroll = if is_back { self.kept_scroll } else { 0.0 };
         self.speed = 0.0;
         self.pointed = None;
-        self.field = Field::default();
+        (self.sought, self.joined) = (None, None);
         if was_home {
             // It may have been a while, so the best comes first again.
             self.orders = Default::default();
@@ -258,34 +284,19 @@ impl Plan {
         }
     }
 
-    fn back(&mut self) -> Vec<Act> {
+    pub(super) fn back(&mut self) -> Vec<Act> {
         let to = match self.page() {
             Page::Question(_) => return self.press(Button::No),
-            Page::Network(_) | Page::Password(_) => Page::Networks,
+            Page::Network(_) | Page::Password(_) | Page::Account(_) | Page::Hidden => {
+                Page::Networks
+            }
+            Page::Checks(network) => Page::Account(network),
             Page::Device(_) | Page::Trouble(_) => Page::Devices,
             Page::Pin(_) => Page::Mobile,
             _ => Page::Home,
         };
         self.open(to);
         vec![Act::Redraw]
-    }
-
-    /// Whether what was typed can be right.
-    pub fn is_complete(&self) -> bool {
-        let text = &self.field.text.0;
-        match self.page() {
-            Page::Password(network) => network.lock.accepts(text),
-            Page::Pin(_) => {
-                (4..=8).contains(&text.len()) && text.bytes().all(|digit| digit.is_ascii_digit())
-            }
-            Page::Question(Question { need, .. }) => match need {
-                // Six digits at most.
-                Need::Number => text.parse::<u32>().is_ok_and(|number| number < 1_000_000),
-                Need::Pin => (1..=16).contains(&text.len()),
-                _ => true,
-            },
-            _ => true,
-        }
     }
 
     // ---- Where everything goes ----
@@ -338,9 +349,9 @@ impl Plan {
             places.code = Some((code.clone(), line(y, CODE)));
             y += CODE + sizes.gap;
         }
-        if self.types() {
+        for (index, blank) in self.blanks().iter().enumerate() {
             let mut field = line(y, sizes.slider);
-            if let Page::Password(_) | Page::Pin(_) = page {
+            if blank.is_secret() {
                 field.w -= EYE;
                 let eye = Rect {
                     x: field.right(),
@@ -349,7 +360,7 @@ impl Plan {
                 };
                 places.things.push((Thing::Eye, eye));
             }
-            places.things.push((Thing::Field, field));
+            places.things.push((Thing::Field(index), field));
             y += sizes.slider + sizes.gap;
         }
         let rows: Vec<_> = match page {
@@ -359,7 +370,10 @@ impl Plan {
                     let more = network.known.then_some(Thing::NetworkMore(network.id));
                     (Thing::Network(network.id), more)
                 };
-                networks.map(row).collect()
+                let hidden = (Thing::Hidden, None);
+                let has_hidden = self.status.around.wifi.on == Some(true);
+                let hidden = has_hidden.then_some(hidden);
+                networks.map(row).chain(hidden).collect()
             }
             Page::Devices => {
                 let devices = self.status.around.bluetooth.devices.iter();
@@ -458,7 +472,11 @@ impl Plan {
             Page::Power => "Power".into(),
             Page::Networks => "Wi-Fi".into(),
             Page::Devices => "Bluetooth".into(),
-            Page::Network(network) | Page::Password(network) => network.name,
+            Page::Network(network) | Page::Password(network) | Page::Account(network) => {
+                network.name
+            }
+            Page::Checks(_) => "Check the network".into(),
+            Page::Hidden => "Hidden network".into(),
             Page::Device(device) | Page::Trouble(device) => device.name,
             Page::Question(question) => {
                 let device = self.device(question.device);
@@ -470,12 +488,27 @@ impl Plan {
     /// The small text below the title.
     fn text(&self, page: &Page) -> Option<String> {
         let text = match page {
+            Page::Network(network) if network.portal == Portal::Maybe => {
+                "Connected. Some need you to sign in first.".into()
+            }
             Page::Network(network) => network_state(network),
             Page::Device(device) => device_state(device),
             Page::Password(network) if network.link == Link::Refused => {
                 "That did not work. Is the password right?".into()
             }
             Page::Password(_) => "Password of this network".into(),
+            Page::Account(network) if matches!(network.link, Link::Refused | Link::Failed) => {
+                "That did not work. Is all of this right?".into()
+            }
+            Page::Account(_) => "Your account for this network".into(),
+            Page::Hidden => match &self.status.around.wifi.search {
+                Some((name, state)) if self.sought.as_ref() == Some(name) => match state {
+                    Search::Missing => "No answer. Upper and lower case count.",
+                    _ => "Looking for it",
+                },
+                _ => "Type its name exactly",
+            }
+            .into(),
             Page::Question(question) => match question.need {
                 Need::Compare(_) => "Does it show the same number?",
                 Need::Type(_) => "Type this on it, and then Enter",
@@ -524,11 +557,18 @@ impl Plan {
             _ => vec![Button::Forget, Button::Connect],
         };
         match page {
-            Page::Network(network) => for_link(network.link),
+            Page::Network(network) => {
+                let mut buttons = for_link(network.link);
+                if network.portal != Portal::No && self.status.has_browser {
+                    buttons.push(Button::SignIn);
+                }
+                buttons
+            }
             Page::Device(device) => for_link(device.link),
             Page::Trouble(device) if device.paired => vec![Button::Forget, Button::Retry],
             Page::Trouble(_) => vec![Button::Close, Button::Retry],
-            Page::Password(_) => vec![Button::Connect],
+            Page::Password(_) | Page::Account(_) => vec![Button::Connect],
+            Page::Hidden => vec![Button::Find],
             Page::Pin(_) => vec![Button::Unlock],
             Page::Question(question) => match question.need {
                 Need::Type(_) => vec![Button::No],
@@ -577,6 +617,8 @@ impl Plan {
             }
             Thing::WifiMore => Page::Networks,
             Thing::BluetoothMore => Page::Devices,
+            Thing::Hidden => Page::Hidden,
+            Thing::Check | Thing::Method | Thing::Certificate(_) => return self.tap_account(thing),
             Thing::Network(id) => match self.network(id) {
                 Some(network) => return self.choose_network(network),
                 None => return vec![Act::Redraw],
@@ -590,10 +632,13 @@ impl Plan {
             Thing::DeviceMore(id) => self.device(id).map_or(Page::Devices, Page::Device),
             Thing::Back => return self.back(),
             Thing::Eye => {
-                self.field.is_shown ^= true;
+                self.form.is_shown ^= true;
                 return vec![Act::Redraw];
             }
-            Thing::Field => return vec![Act::Redraw, Act::Type],
+            Thing::Field(index) => {
+                self.form.focus = index;
+                return vec![Act::Redraw, Act::Type];
+            }
             Thing::Button(button) => return self.press(button),
             _ => return vec![Act::Redraw],
         };
@@ -602,25 +647,26 @@ impl Plan {
     }
 
     fn choose_network(&mut self, network: Network) -> Vec<Act> {
-        let needs_password =
-            network.lock.has_password() && (!network.known || network.link == Link::Refused);
+        let needs_login = !network.known || network.link == Link::Refused;
         match network.link {
             Link::Joining => {}
             Link::On => self.open(Page::Network(network)),
-            _ if needs_password => self.open(Page::Password(network)),
+            _ if needs_login && network.lock.has_password() => self.open(Page::Password(network)),
+            _ if needs_login && network.lock == Lock::Account => self.open_account(network),
             _ if network.lock == Lock::Other && !network.known => {}
             _ => return self.join(network.id, None),
         }
         vec![Act::Redraw]
     }
 
-    fn join(&mut self, id: u32, password: Option<Secret>) -> Vec<Act> {
+    fn join(&mut self, id: u32, login: Option<Login>) -> Vec<Act> {
+        self.joined = Some(id);
         for network in &mut self.status.around.wifi.networks {
             if network.id == id {
                 network.link = Link::Joining;
             }
         }
-        vec![Act::Redraw, Act::Wifi(wifi::Command::Join(id, password))]
+        vec![Act::Redraw, Act::Wifi(wifi::Command::Join(id, login))]
     }
 
     fn connect(&mut self, id: u32) -> Vec<Act> {
@@ -634,7 +680,7 @@ impl Plan {
         vec![Act::Redraw, Act::Bluetooth(command)]
     }
 
-    fn press(&mut self, button: Button) -> Vec<Act> {
+    pub(super) fn press(&mut self, button: Button) -> Vec<Act> {
         let is_yes = !matches!(
             button,
             Button::No | Button::Close | Button::Forget | Button::Disconnect
@@ -644,10 +690,22 @@ impl Plan {
         }
         match self.page() {
             Page::Password(network) => {
-                let password = std::mem::take(&mut self.field.text);
+                let password = std::mem::take(&mut self.form.texts[0]);
                 self.open(Page::Networks);
-                self.join(network.id, Some(password))
+                self.join(network.id, Some(Login::Password(password)))
             }
+            Page::Account(network) => {
+                let account = self.take_account(network.id);
+                self.open(Page::Networks);
+                self.join(network.id, Some(Login::Account(account)))
+            }
+            Page::Hidden => {
+                let name = self.form.texts[0].0.clone();
+                self.sought = Some(name.clone());
+                self.status.around.wifi.search = Some((name.clone(), Search::Looking));
+                vec![Act::Redraw, Act::Wifi(wifi::Command::Find(name))]
+            }
+            Page::Network(_) if button == Button::SignIn => vec![Act::Redraw, Act::SignIn],
             Page::Network(network) => {
                 self.open(Page::Networks);
                 let id = network.id;
@@ -671,49 +729,32 @@ impl Plan {
                 vec![Act::Redraw, Act::Bluetooth(command)]
             }
             Page::Question(_) => {
-                let text = std::mem::take(&mut self.field.text.0);
+                let text = std::mem::take(&mut self.form.texts[0].0);
                 self.status.around.bluetooth.question = None;
                 self.open(Page::Devices);
                 let answer = bluetooth::Command::Answer(is_yes.then_some(text));
                 vec![Act::Redraw, Act::Bluetooth(answer)]
             }
             Page::Pin(_) => {
-                let pin = std::mem::take(&mut self.field.text);
-                self.field = Field::default();
+                let pin = std::mem::take(&mut self.form).texts[0].clone();
                 vec![Act::Redraw, Act::Mobile(mobile::Command::Unlock(pin))]
             }
             _ => vec![Act::Redraw],
         }
-    }
-
-    pub fn key(&mut self, key: Key) -> Vec<Act> {
-        if !self.types() {
-            return Vec::new();
-        }
-        let text = &mut self.field.text.0;
-        match key {
-            Key::Text(new) if text.len() + new.len() <= LONGEST => text.push_str(&new),
-            Key::Back => {
-                text.pop();
-            }
-            Key::BackWord => text.clear(),
-            Key::Enter => return self.press(Button::Yes),
-            Key::Escape => return self.back(),
-            _ => return Vec::new(),
-        }
-        vec![Act::Redraw]
     }
 }
 
 /// How it is with a network, or nothing if there is nothing to say.
 pub fn network_state(network: &Network) -> String {
     match network.link {
+        Link::On if network.portal == Portal::Yes => "Connected, but you have to sign in",
         Link::On => "Connected",
         Link::Joining => "Connecting",
         Link::Failed => "Could not connect",
+        Link::Refused if network.lock == Lock::Account => "Failed. Is your account right?",
         Link::Refused => "Failed. Is the password right?",
         Link::Off if network.known => "Saved",
-        Link::Off if network.lock == Lock::Other => "Needs a sign-in that is missing here",
+        Link::Off if network.lock == Lock::Other => "Needs a certificate, or is too old",
         Link::Off => "",
     }
     .into()
@@ -807,8 +848,17 @@ fn wrap(text: &str, most: f64) -> Vec<String> {
 mod tests {
     use std::time::Duration;
 
-    use super::{super::plan::Status, *};
-    use crate::radios::{Bluetooth, Wifi};
+    use super::{
+        super::{form::Blank, plan::Status},
+        *,
+    };
+    use crate::{
+        finder::Key,
+        radios::{
+            account::{Account, Check, Method},
+            Bluetooth, Secret, Wifi,
+        },
+    };
 
     fn network(id: u32, signal: u8) -> Network {
         Network {
@@ -833,6 +883,7 @@ mod tests {
             wifi: Wifi {
                 on: Some(true),
                 networks,
+                search: None,
             },
             bluetooth: Bluetooth {
                 on: Some(true),
@@ -895,12 +946,12 @@ mod tests {
         plan.set_around(around(Vec::new(), Vec::new()));
         assert!(plan.types());
         plan.set_around(around(vec![network(7, 3)], Vec::new()));
-        let password = Some(Secret("short one".into()));
+        let password = Some(Login::Password(Secret("short one".into())));
         let join = Act::Wifi(wifi::Command::Join(7, password));
         let acts = tap(&mut plan, Thing::Button(Button::Connect));
         assert_eq!(acts, [Act::Redraw, join]);
         assert_eq!(plan.page(), Page::Networks);
-        assert_eq!(plan.field.text.0, "");
+        assert_eq!(plan.form, Form::default());
 
         // Another tap does not disturb it. With a wrong password, it asks again.
         assert_eq!(tap(&mut plan, Thing::Network(7)), [Act::Redraw]);
@@ -917,6 +968,114 @@ mod tests {
     }
 
     #[test]
+    fn hidden_networks_go_on_like_others_once_they_are_found() {
+        let mut plan = plan(around(Vec::new(), Vec::new()));
+        tap(&mut plan, Thing::WifiMore);
+        tap(&mut plan, Thing::Hidden);
+        assert_eq!((plan.types(), plan.looks()), (true, (true, false)));
+        assert_eq!(plan.key(Key::Enter), [Act::Redraw]);
+        plan.key(Key::Text("Attic".into()));
+        let find = Act::Wifi(wifi::Command::Find("Attic".into()));
+        assert_eq!(plan.key(Key::Enter), [Act::Redraw, find]);
+        let text = |plan: &Plan| plan.places().texts[0].0.clone();
+        assert_eq!(text(&plan), "Looking for it");
+        let mut now = around(vec![network(7, 3)], Vec::new());
+        now.wifi.search = Some(("Attic".into(), Search::Missing));
+        plan.set_around(now.clone());
+        assert!(text(&plan).starts_with("No answer"));
+        // One that takes a password asks for it, and an open one is joined.
+        plan.key(Key::Enter);
+        now.wifi.search = Some(("Attic".into(), Search::Found(7)));
+        plan.set_around(now.clone());
+        assert_eq!(plan.page(), Page::Password(network(7, 3)));
+        plan.key(Key::Escape);
+        tap(&mut plan, Thing::Hidden);
+        plan.key(Key::Text("Attic".into()));
+        // This is still from before.
+        plan.set_around(now.clone());
+        assert_eq!(plan.page(), Page::Hidden);
+        plan.key(Key::Enter);
+        now.wifi.networks[0].lock = Lock::Open;
+        plan.set_around(now);
+        assert_eq!(plan.page(), Page::Networks);
+        let join = Act::Wifi(wifi::Command::Join(7, None));
+        assert_eq!(plan.wait(Duration::ZERO), [Act::Redraw, join]);
+        assert_eq!(plan.wait(Duration::ZERO), []);
+    }
+
+    #[test]
+    fn some_networks_take_an_account() {
+        let work = || Network {
+            lock: Lock::Account,
+            ..network(7, 3)
+        };
+        let mut plan = plan(around(vec![work()], Vec::new()));
+        tap(&mut plan, Thing::WifiMore);
+        tap(&mut plan, Thing::Network(7));
+        assert_eq!(plan.page(), Page::Account(work()));
+        plan.key(Key::Text("me".into()));
+        plan.key(Key::Enter);
+        plan.key(Key::Text("hush".into()));
+        // Without the name of the server, a certificate means nothing.
+        assert_eq!(plan.key(Key::Enter), [Act::Redraw]);
+        assert_eq!((plan.form.focus, plan.is_complete()), (2, false));
+        tap(&mut plan, Thing::Field(0));
+        plan.key(Key::Text("@example.edu".into()));
+        assert!(plan.is_complete());
+        assert_eq!(plan.hint(Blank::Server), "Server: example.edu");
+
+        // Another check keeps what was typed.
+        let acts = tap(&mut plan, Thing::Check);
+        assert_eq!(acts, [Act::Redraw, Act::Certificates]);
+        plan.certificates = vec!["/x/school.pem".into()];
+        assert_eq!(plan.choices(&plan.page()).unwrap().len(), 3);
+        tap(&mut plan, Thing::Certificate(1));
+        tap(&mut plan, Thing::Method);
+        let wanted = |check: Check| {
+            let account = Account {
+                user: "me@example.edu".into(),
+                password: Secret("hush".into()),
+                check,
+                method: Method::Plain,
+            };
+            Act::Wifi(wifi::Command::Join(7, Some(Login::Account(account))))
+        };
+        let file = Check::File {
+            path: "/x/school.pem".into(),
+            server: String::new(),
+        };
+        let acts = tap(&mut plan, Thing::Button(Button::Connect));
+        assert_eq!(acts, [Act::Redraw, wanted(file)]);
+        assert_eq!(
+            (plan.page(), &plan.form),
+            (Page::Networks, &Form::default())
+        );
+
+        // Nobody has to type all of it again if it does not work.
+        let mut refused = work();
+        refused.link = Link::Refused;
+        plan.set_around(around(vec![refused], Vec::new()));
+        tap(&mut plan, Thing::Network(7));
+        assert!(plan.is_complete());
+        tap(&mut plan, Thing::Check);
+        tap(&mut plan, Thing::Certificate(2));
+        assert_eq!(plan.blanks(), [Blank::User, Blank::Password]);
+        let acts = plan.key(Key::Enter);
+        assert_eq!(acts, [Act::Redraw, wanted(Check::Never)]);
+        let mut on = work();
+        (on.link, on.known, on.user) = (Link::On, true, "me@example.edu".into());
+        plan.set_around(around(vec![on.clone()], Vec::new()));
+        assert_eq!(plan.attempt, None);
+
+        // Later on, only the password may be new.
+        on.link = Link::Refused;
+        plan.set_around(around(vec![on], Vec::new()));
+        tap(&mut plan, Thing::Network(7));
+        assert_eq!(plan.form.texts[0].0, "me@example.edu");
+        assert_eq!(plan.choices(&plan.page()), None);
+    }
+
+    #[test]
     fn known_networks_connect_right_away_and_can_be_forgotten() {
         let (mut known, mut open, mut other) = (network(1, 3), network(2, 2), network(3, 1));
         known.known = true;
@@ -930,6 +1089,20 @@ mod tests {
             assert_eq!(tap(&mut plan, Thing::Network(id)), [Act::Redraw, join]);
         }
         assert_eq!(tap(&mut plan, Thing::Network(3)), [Act::Redraw]);
+        assert_eq!(plan.page(), Page::Networks);
+        // This one may have a page of its own.
+        known.portal = Portal::Yes;
+        plan.status.has_browser = true;
+        plan.set_around(around(vec![known.clone()], Vec::new()));
+        tap(&mut plan, Thing::Network(1));
+        known.link = Link::On;
+        plan.set_around(around(vec![known.clone()], Vec::new()));
+        assert_eq!(plan.page(), Page::Network(known.clone()));
+        let acts = tap(&mut plan, Thing::Button(Button::SignIn));
+        assert_eq!(acts, [Act::Redraw, Act::SignIn]);
+        // It does not come up again by itself.
+        tap(&mut plan, Thing::Back);
+        plan.set_around(around(vec![known.clone()], Vec::new()));
         assert_eq!(plan.page(), Page::Networks);
         known.link = Link::On;
         plan.set_around(around(vec![known.clone()], Vec::new()));
@@ -1102,6 +1275,9 @@ mod tests {
             Page::Networks,
             Page::Network(known.clone()),
             Page::Password(known),
+            Page::Account(network(1, 1)),
+            Page::Checks(network(1, 1)),
+            Page::Hidden,
             Page::Devices,
             Page::Device(paired.clone()),
             Page::Trouble(failed.clone()),

@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -60,7 +60,7 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<(SystemTime, PathBuf)>) {
 /// The pictures of the user, the newest first, and then those that came with the system.
 pub fn folders() -> Vec<Folder> {
     let mut own = Vec::new();
-    let dir = own_dir();
+    let dir = tapdraw::user_folder("PICTURES", "Pictures");
     if let Some(dir) = &dir {
         collect(dir, DEEPEST, &mut own);
     }
@@ -92,29 +92,6 @@ pub fn folders() -> Vec<Folder> {
         .into_iter()
         .chain(has_some.then_some(shared))
         .collect()
-}
-
-fn own_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME")?);
-    let settings = env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
-    let settings = settings.map_or_else(|| home.join(".config"), PathBuf::from);
-    let text = fs::read_to_string(settings.join("user-dirs.dirs")).unwrap_or_default();
-    Some(pictures_in(&text, &home).unwrap_or_else(|| home.join("Pictures")))
-}
-
-/// What the file `user-dirs.dirs` says about pictures.
-fn pictures_in(text: &str, home: &Path) -> Option<PathBuf> {
-    let line = |line: &str| {
-        let path = line.trim().strip_prefix("XDG_PICTURES_DIR=")?;
-        Some(path.trim_matches('"').to_string())
-    };
-    let path = text.lines().find_map(line)?;
-    let path = match path.strip_prefix("$HOME") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(path),
-    };
-    // Without a folder for pictures, it is the home folder, which has too much else in it.
-    (path.is_absolute() && path != home).then_some(path)
 }
 
 /// Read a picture and cut it to this size, in the order of colors that screens want.
@@ -247,19 +224,6 @@ impl Drop for Pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_folder_for_pictures_can_have_another_name() {
-        let home = Path::new("/home/me");
-        let find = |text: &str| pictures_in(text, home);
-        assert_eq!(
-            find("# x\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\n"),
-            Some("/home/me/Bilder".into())
-        );
-        assert_eq!(find("XDG_PICTURES_DIR=\"/data\""), Some("/data".into()));
-        assert_eq!(find("XDG_PICTURES_DIR=\"$HOME/\""), None);
-        assert_eq!(find(""), None);
-    }
 
     #[test]
     fn pictures_are_found_below_a_folder_and_cut_to_size() {

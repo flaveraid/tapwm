@@ -216,9 +216,43 @@ another tap asks again.
 NetworkManager keeps the passwords, as it does for other desktops, so networks that you saved there work here
 too. If it lets you, it saves new ones for everyone who uses the computer.
 
-What is missing: networks that hide their name, those that ask for a user name or a certificate, as many
-companies and universities have, and the sign-in pages of hotels. Use another program for these, such as
-`nmtui`. Once saved there, they show up here.
+#### Hidden networks
+
+"Hidden network" at the end of the list joins one that does not show its name. Type the name exactly, as upper
+and lower case count. Once it answers, it goes on like any other network. After that, your tablet calls for it by
+name wherever you are, which others nearby can see. Every device does that for hidden networks.
+
+#### Hotels, trains and cafés
+
+Some networks want you to sign in on a page first. If you have just joined one from the panel, it says so by
+itself. Otherwise, tap the network that you are connected to. "Sign in" there opens the page in your browser,
+which takes `xdg-open` from xdg-utils.
+
+NetworkManager finds out whether there is such a page. Fedora sets that up with the package
+`NetworkManager-config-connectivity-fedora`. Without that, "Sign in" is there for every open network that you are
+connected to. The panel does not tell you of such a page while it is closed.
+
+#### Work and school
+
+Networks that ask for an account take a user name and a password, as eduroam does. Before they get your password,
+the panel wants to know how to tell the real network from one that only has the same name:
+
+- **System certificates** is the usual way. It takes the name of the server that checks your account, such as
+  `example.edu`. If your user name ends with `@example.edu`, that is used unless you type another one.
+- **A certificate from your downloads**, if your school or company has one for you to download. Files that end
+  with `.pem`, `.crt`, `.cer` or `.der` show up. The name of the server is optional then, but safer.
+- **No check** also works with networks that you know nothing about, but anyone can set up a fake one and get your
+  password.
+
+"Usual sign-in" fits most networks. Tap it to change to PAP, if your school or company says so. If it does not
+work, neither NetworkManager nor the panel can tell which part is wrong. What you typed is still there when you
+tap the network again, until you close the panel.
+
+What is missing: networks that take a certificate of your own instead of a password. Use another program for
+these, such as `nmtui` or the installer of your school. Once saved there, they show up here.
+
+All three have been tested with the real NetworkManager, but only with simulated networks: not in a hotel, nor
+with a real school or company.
 
 ### Bluetooth
 

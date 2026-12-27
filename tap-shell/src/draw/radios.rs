@@ -32,6 +32,9 @@ pub(super) const BARS: [&str; 4] = [
 ];
 const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3";
 const BACK: &str = "M15 5l-7 7 7 7";
+const PLUS: &str = "M12 5v14M5 12h14";
+const SHIELD: &str = "M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z";
+const KEY: &str = "M8 11a4 4 0 100 8 4 4 0 000-8M11 12l8-8M16 7l3 3";
 const EYE: &str =
     "M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7M12 9a3 3 0 100 6 3 3 0 000-6";
 const HEADPHONES: &str = "M4 17v-4a8 8 0 0116 0v4M4 14h3v6H4zM17 14h3v6h-3z";
@@ -176,7 +179,10 @@ impl Canvas {
                 | Thing::Speaker(_)
                 | Thing::Microphone(_)
                 | Thing::Sim(_)
-                | Thing::Roaming => {
+                | Thing::Roaming
+                | Thing::Check
+                | Thing::Method
+                | Thing::Certificate(_) => {
                     let Some(choice) = plan.choice(*thing) else {
                         continue;
                     };
@@ -187,6 +193,8 @@ impl Canvas {
                         Thing::Speaker(_) => speaker_symbol(&choice.name),
                         Thing::Microphone(_) => super::panel::MICROPHONE,
                         Thing::Sim(_) => SIM,
+                        Thing::Check | Thing::Certificate(_) => SHIELD,
+                        Thing::Method => KEY,
                         _ => GLOBE,
                     };
                     self.behind_row(labels, *place, choice.is_used, is_lit, behind);
@@ -203,6 +211,13 @@ impl Canvas {
                         self.power(labels, end, on, is_lit);
                     }
                     self.row(labels, (&choice.name, choice.state), *place, room);
+                }
+                Thing::Hidden => {
+                    self.behind_row(labels, *place, false, is_lit, behind);
+                    let at = (place.x + 24.0, place.y + place.h / 2.0);
+                    self.sign(labels, PLUS, at, 1.0);
+                    let text = ("Hidden network", "Join one that is not in the list".into());
+                    self.row(labels, text, *place, place.w);
                 }
                 Thing::NetworkMore(_) | Thing::DeviceMore(_) => {
                     if is_lit {
@@ -233,6 +248,8 @@ impl Canvas {
     ) {
         let colors = labels.colors;
         let lit = plan.lit();
+        let mut buttons = places.things.iter().rev().map(|(thing, _)| *thing);
+        let last = buttons.find(|thing| matches!(thing, Thing::Button(_)));
         for (thing, place) in &places.things {
             let is_lit = lit == Some(*thing);
             match thing {
@@ -253,9 +270,9 @@ impl Canvas {
                     self.power(labels, *place, on == Some(true), is_lit);
                 }
                 Thing::Deed(what) => self.deed(labels, plan, *what, *place, behind),
-                Thing::Field => self.password(labels, plan, *place),
+                Thing::Field(index) => self.blank(labels, plan, *index, *place),
                 Thing::Eye => {
-                    let shown = if plan.field.is_shown { 1.0 } else { FAINT };
+                    let shown = if plan.form.is_shown { 1.0 } else { FAINT };
                     self.sign(labels, EYE, middle(*place), shown);
                 }
                 Thing::Button(button) => {
@@ -268,7 +285,11 @@ impl Canvas {
                         Button::Close => ("Close", false),
                         Button::Retry => ("Try again", true),
                         Button::Unlock => ("Unlock", true),
+                        Button::Find => ("Look for it", true),
+                        Button::SignIn => ("Sign in", true),
                     };
+                    // If there are several, it is the one at the end.
+                    let is_main = is_main && last == Some(*thing);
                     let is_off = is_main && !plan.is_complete();
                     let (mut color, ink) = if is_main && !is_off {
                         (colors.active, colors.active_text)
@@ -408,14 +429,26 @@ impl Canvas {
         self.fill(round.finish(), ink(knob, 1.0));
     }
 
-    fn password(&mut self, labels: &mut Labels, plan: &Plan, place: Rect) {
+    fn blank(&mut self, labels: &mut Labels, plan: &Plan, index: usize, place: Rect) {
         let colors = labels.colors;
         self.block(place, [place.h * 0.375; 4], colors.piece);
-        let text = plan.field.text.0.as_str();
+        let blanks = plan.blanks();
+        let Some(blank) = blanks.get(index) else {
+            return;
+        };
+        let text = plan.form.texts[index].0.as_str();
         let (left, middle) = (place.x + 18.0, place.y + place.h / 2.0);
         let room = place.w - 36.0;
-        let is_shown =
-            plan.field.is_shown || !matches!(plan.page(), Page::Password(_) | Page::Pin(_));
+        let is_shown = plan.form.is_shown || !blank.is_secret();
+        if text.is_empty() {
+            let hint = plan.hint(*blank);
+            let hint = labels.text_within(&hint, NORMAL, colors.text, (room, self.scale));
+            if let Some((_, label)) = hint {
+                // After the caret.
+                let at = (left + 8.0 + label.width / 2.0, middle);
+                self.put(&label.picture, at, None, DIM);
+            }
+        }
         let mut width = 0.0;
         if is_shown {
             // The end counts while typing.
@@ -439,6 +472,9 @@ impl Canvas {
             }
             self.fill(dots.finish(), ink(colors.text, 1.0));
             width = count as f64 * DOTS;
+        }
+        if index != plan.form.focus.min(blanks.len() - 1) {
+            return;
         }
         let caret = Rect {
             x: left + width + 2.0,

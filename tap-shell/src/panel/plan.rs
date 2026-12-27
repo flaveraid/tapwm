@@ -3,9 +3,12 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
-use std::{rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
-use super::pages::{Button, Field, Page};
+use super::{
+    form::{Attempt, Form},
+    pages::{Button, Page},
+};
 use crate::{
     clock::Now,
     map::Rect,
@@ -47,6 +50,8 @@ pub struct Status {
     pub airplane: Option<WasOn>,
     /// There is a settings app.
     pub has_settings: bool,
+    /// There is something that opens a page in the browser.
+    pub has_browser: bool,
 }
 
 /// Which monitors to change.
@@ -127,6 +132,13 @@ pub enum Thing {
     /// These have the numbers of a network or device.
     Network(u32),
     NetworkMore(u32),
+    /// To join one that hides its name.
+    Hidden,
+    /// How to check the server of a network, how to send it the password, and what there is to
+    /// choose from for the first.
+    Check,
+    Method,
+    Certificate(usize),
     Device(u32),
     DeviceMore(u32),
     Monitor(Pick),
@@ -136,8 +148,8 @@ pub enum Thing {
     /// Whether to use mobile data abroad.
     Roaming,
     Deed(Deed),
-    /// To type in, and to see what was typed.
-    Field,
+    /// To type in, by its number on the page, and to see what was typed.
+    Field(usize),
     Eye,
     Button(Button),
 }
@@ -154,6 +166,10 @@ impl Thing {
             Self::Note(_)
                 | Self::Network(_)
                 | Self::NetworkMore(_)
+                | Self::Hidden
+                | Self::Check
+                | Self::Method
+                | Self::Certificate(_)
                 | Self::Device(_)
                 | Self::DeviceMore(_)
                 | Self::Monitor(_)
@@ -284,6 +300,10 @@ pub enum Act {
     /// Remember what airplane mode turned off, or that it is off.
     Airplane(Option<WasOn>),
     Settings,
+    /// Open the page of a network to sign in on.
+    SignIn,
+    /// Look for certificates to choose from.
+    Certificates,
     Deed(Deed),
     /// There has to be something to type with.
     Type,
@@ -355,7 +375,17 @@ pub struct Plan {
     pub pointed: Option<Thing>,
     /// What was opened last. `page()` is what shows.
     pub(super) opened: Page,
-    pub field: Field,
+    pub form: Form,
+    /// What was typed for a network that wants to know who someone is, as it may not work.
+    pub(super) attempt: Option<Attempt>,
+    /// Files to choose from, to check such a network.
+    pub certificates: Vec<PathBuf>,
+    /// The hidden network that someone looks for.
+    pub(super) sought: Option<String>,
+    /// The network that was tapped last. It may want something on a page in the browser.
+    pub(super) joined: Option<u32>,
+    /// What follows from news, for the next `wait`.
+    pub(super) due: Vec<Act>,
     /// The networks and devices in the order that they stay in.
     pub(super) orders: [Vec<u32>; 2],
 }
@@ -854,6 +884,9 @@ impl Plan {
     }
 
     pub fn wait(&mut self, now: Duration) -> Vec<Act> {
+        if !self.due.is_empty() {
+            return std::mem::take(&mut self.due);
+        }
         if let Some(Grab::Hold(deed, since)) = self.finger.as_ref().map(|finger| finger.grab) {
             let part = now.saturating_sub(since).as_secs_f64() / LONG_HOLD.as_secs_f64();
             if part < 1.0 {

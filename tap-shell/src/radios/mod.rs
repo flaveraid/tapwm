@@ -19,7 +19,7 @@ use futures_util::{
     pin_mut, stream, FutureExt, StreamExt,
 };
 use zbus::{
-    message::{Message, Type},
+    message::{Flags, Message, Type},
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value},
     Connection, MatchRule, MessageStream,
 };
@@ -28,8 +28,9 @@ use crate::bus::{self, owner_changes, Inbox, Which, BUS, BUS_PATH};
 
 pub use bluetooth::{Device, Kind, Question, Trouble};
 pub use mobile::{Sim, SimLock};
-pub use wifi::{Lock, Network};
+pub use wifi::{Lock, Login, Network, Portal, Search};
 
+pub mod account;
 pub mod bluetooth;
 pub mod mobile;
 pub mod wifi;
@@ -77,6 +78,8 @@ pub struct Around {
 pub struct Wifi {
     pub on: Option<bool>,
     pub networks: Vec<Network>,
+    /// The name of the hidden network that was looked for last.
+    pub search: Option<(String, Search)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -214,6 +217,16 @@ impl Service<'_> {
         B: serde::Serialize + DynamicType,
     {
         self.call_for(PATIENCE, path, what, body).await
+    }
+
+    /// Call something, and do not wait for an answer.
+    async fn send(&self, path: &str, (interface, method): (&str, &str)) -> zbus::Result<()> {
+        let call = Message::method_call(path, method)?
+            .destination(self.name)?
+            .interface(interface)?
+            .with_flags(Flags::NoReplyExpected)?
+            .build(&())?;
+        self.connection.send(&call).await
     }
 
     async fn set(&self, path: &str, interface: &str, name: &str, on: bool) {

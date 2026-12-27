@@ -14,10 +14,12 @@ use resvg::{
 use tracing::debug;
 
 mod apps;
+mod folders;
 mod fonts;
 mod icons;
 pub mod settings;
 pub use apps::App;
+pub use folders::user_folder;
 pub use icons::{Entry, Library};
 
 /// Longer names are cut before looking at how wide they are.
