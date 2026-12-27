@@ -3,9 +3,11 @@
 mod draw;
 pub mod files;
 pub mod gestures;
+pub mod install;
 pub mod pages;
 pub mod pictures;
 pub mod regions;
+pub mod search;
 pub mod shortcuts;
 pub mod theme;
 pub mod view;

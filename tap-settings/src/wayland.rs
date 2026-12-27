@@ -25,7 +25,9 @@ use rustix::{
 };
 use tap_shell::{
     config::Config,
+    finder::Key,
     keys::Keys,
+    map::Rect,
     profiles::{self, Profile, Profiles},
 };
 use tapdraw::{App, Library};
@@ -59,6 +61,10 @@ use wayland_protocols::{
         wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
         wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     },
+    wp::text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        zwp_text_input_v3::{self, ZwpTextInputV3},
+    },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
@@ -69,7 +75,8 @@ use wayland_protocols::{
 use crate::{
     draw::{is_light, Canvas, Scene, Texts},
     files::{Files, Val, Which},
-    pages::{self, About, Control, Item, Page},
+    install,
+    pages::{self, About, Control, Item, Page, Part},
     pictures::{self, Pictures},
     theme,
     view::{self, Act, View},
@@ -149,6 +156,7 @@ struct State {
     /// Where the mouse is.
     pointer_at: (f64, f64),
     keys: Keys,
+    writing: Writing,
     outputs: Vec<Output>,
     /// Windows of all apps, and the app IDs of those.
     windows: Vec<(ExtForeignToplevelHandleV1, String)>,
@@ -182,6 +190,41 @@ struct State {
     busy: Option<Duration>,
     started: Instant,
     done: bool,
+}
+
+/// What an on-screen keyboard and an input method have to know about the fields.
+#[derive(Default)]
+struct Writing {
+    input: Option<ZwpTextInputV3>,
+    /// The window has the keys.
+    is_here: bool,
+    /// The field that they were told about.
+    field: Option<Rect>,
+    /// What an input method has for the field, until it is done.
+    ready: String,
+}
+
+impl Writing {
+    /// Tell about the field that gets what is typed, if there is one.
+    fn tell(&mut self, field: Option<Rect>) {
+        let field = field.filter(|_| self.is_here);
+        let Some(input) = self.input.as_ref().filter(|_| self.field != field) else {
+            return;
+        };
+        match field {
+            Some(place) => {
+                input.enable();
+                let [x, y, w, h] = [place.x, place.y, place.w, place.h].map(|at| at as i32);
+                input.set_cursor_rectangle(x, y, w, h);
+                if self.field.is_none() && input.version() >= 2 {
+                    input.show_input_panel();
+                }
+            }
+            None => input.disable(),
+        }
+        input.commit();
+        self.field = field;
+    }
 }
 
 /// Sends news to the main thread and wakes it up.
@@ -291,6 +334,12 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         profiles::watch(None, |profiles| for_profiles.tell(News::Profiles(profiles)));
     });
 
+    let texts: Option<ZwpTextInputManagerV3> = globals.bind(&qh, 1..=2, ()).ok();
+    let writing = Writing {
+        input: texts.map(|texts| texts.get_text_input(&seat, &qh, ())),
+        ..Writing::default()
+    };
+
     let mut state = State {
         qh: qh.clone(),
         compositor,
@@ -304,12 +353,14 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         shape: None,
         pointer_at: (0.0, 0.0),
         keys: Keys::default(),
+        writing,
         outputs,
         windows: Vec::new(),
         shown_on: Vec::new(),
         about: About {
             languages: tapboard::languages::all(Some(&layouts)),
-            has_matugen: theme::is_installed("matugen"),
+            missing: Part::missing(&files),
+            can_install: install::is_possible(),
             profiles: Some(Profiles::unknown()),
             ..About::default()
         },
@@ -341,6 +392,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         if changes.as_ref().is_some_and(has_changed) {
             state.files.reload();
             state.load_colors();
+            state.look_for_parts();
             state.needs_update = true;
         }
         state.hear();
@@ -426,6 +478,15 @@ impl State {
         // tap-shell itself tells what is wrong with them.
         self.colors = Config::load(Some(&path)).0;
         self.about.is_light = is_light(&self.colors.colors);
+    }
+
+    /// Something can be installed or removed at any time.
+    fn look_for_parts(&mut self) {
+        let missing = Part::missing(&self.files);
+        if self.about.missing != missing {
+            self.about.missing = missing;
+            self.needs_update = true;
+        }
     }
 
     fn hear(&mut self) {
@@ -576,7 +637,10 @@ impl State {
                 files.set(Which::Tapwm, "wallpaper", Some(&text))?;
                 // tapwm shows it now, so nothing else has to.
                 files.remove_from_list(Which::Tapwm, "startup", pages::is_wallpaper)?;
-                if path.is_some() && self.about.has_matugen && pages::colors_follow(&self.files) {
+                if path.is_some()
+                    && !self.about.missing.contains(&Part::Matugen)
+                    && pages::colors_follow(&self.files)
+                {
                     self.color(self.about.is_light);
                 }
                 Ok(())
@@ -617,6 +681,13 @@ impl State {
                     self.use_profile(Profile::Balanced);
                 }
                 Ok(())
+            }
+            Act::Install(part) => {
+                let terminal = match files.get(Which::Shell, "terminal") {
+                    Some(Val::Text(command)) => command,
+                    _ => String::new(),
+                };
+                install::in_terminal(&terminal, part)
             }
             Act::Close => {
                 self.done = true;
@@ -684,6 +755,7 @@ impl State {
             self.view
                 .update(size, &self.files, &self.about, &mut measure);
         }
+        self.writing.tell(self.view.writes());
         self.want_pictures(scale);
         self.flip = self.flip.filter(|(_, since)| now - *since < FLIP);
         let flip = self.flip.map(|(at, since)| {
@@ -824,6 +896,8 @@ impl Dispatch<XdgToplevel, ()> for State {
         match event {
             xdg_toplevel::Event::Configure { width, height, .. } => {
                 state.wanted = (width.max(0) as u32, height.max(0) as u32);
+                // This also comes when somebody returns to the window, maybe from a terminal.
+                state.look_for_parts();
             }
             xdg_toplevel::Event::Close => state.done = true,
             _ => {}
@@ -947,6 +1021,39 @@ impl Dispatch<WlKeyboard, ()> for State {
                 .keys
                 .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
             wl_keyboard::Event::RepeatInfo { rate, delay } => state.keys.set_repeat(rate, delay),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => {
+                state.writing.is_here = true;
+                state.writing.tell(state.view.writes());
+            }
+            zwp_text_input_v3::Event::Leave { .. } => {
+                state.writing.is_here = false;
+                state.writing.tell(None);
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                state.writing.ready = text.unwrap_or_default();
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                let ready = std::mem::take(&mut state.writing.ready);
+                if !ready.is_empty() {
+                    let act = state.view.key(&Key::Text(ready));
+                    state.act(act);
+                }
+            }
             _ => {}
         }
     }
@@ -1178,6 +1285,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
 }
 
 delegate_noop!(State: WlCompositor);
+delegate_noop!(State: ZwpTextInputManagerV3);
 delegate_noop!(State: WlRegion);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlShm);

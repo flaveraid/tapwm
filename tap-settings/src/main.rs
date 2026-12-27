@@ -8,8 +8,8 @@ tap-settings, the settings of tapwm, tap-shell and tapboard
 
 Usage: tap-settings [OPTIONS] [PAGE]
 
-The page can be wallpaper, bar, shortcuts, gestures, regions, windows, animations, screen,
-power, touchpad, keyboard or programs.
+The page can be wallpaper, gestures, regions, windows, animations, screen, touchpad, power,
+programs, bar, shortcuts, keyboard, keyboard-size, languages or lock.
 
   -h, --help           Show this help
   -V, --version        Show the version
