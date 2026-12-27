@@ -53,7 +53,7 @@ tray = true
 notifications = true
 
 # Fill the piece of a window as its app gets on with something, such as a download. What runs in a
-# terminal needs tap-progress for this, see docs/tap-shell.md in the source of tapwm.
+# terminal needs tap-progress for this, see docs/bar.md in the source of tapwm.
 progress = true
 
 # Show apps to start on Home, which comes after the last window, and search in the bar itself. Without
@@ -63,7 +63,7 @@ search = true
 # the end of it.
 terminal = "foot"
 
-# matugen can replace these, see docs/colors.md in the source of tapwm.
+# matugen can replace these, see docs/themes.md in the source of tapwm.
 [colors]
 piece = "#393339"
 text = "#eae0e7"

@@ -1,94 +1,81 @@
-# Programs to use with tapwm
+# Other programs
 
-tapwm handles the screen, input, gestures and window placement. Everything else is up
-to other programs: the launcher, panel, wallpaper, notifications, lock screen and so on.
-You can pick a program for each, or use a [desktop shell](desktop-shells.md) that has them all.
+tapwm handles the screen, input, gestures and windows. Other programs do the rest: [tap-shell](bar.md), a desktop
+shell, or single programs.
 
-## One program for each
+## Desktop shells
 
-These are examples. Others that use the same protocols should work too.
+In `~/.config/tapwm/config.toml`:
 
-| For | Program |
+**[Noctalia](https://noctalia.dev)** 5.8
+
+```toml
+startup = ["noctalia"]
+launcher = "noctalia msg panel-toggle launcher"
+lock-command = "noctalia msg session lock || swaylock --indicator-idle-visible -c 1e1e1e"
+```
+
+**[Dux](https://duxlabs.dev)** 2.2 (formerly Dank Material Shell)
+
+```toml
+startup = ["dms run"]
+launcher = "dms ipc call launcher toggle"
+lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
+```
+
+Keep `swaylock` installed. It takes over if the shell fails to lock.
+
+To run Dux with systemd instead, leave it out of `startup`:
+
+```sh
+systemctl --user add-wants tapwm-session.service dms.service
+```
+
+In the shell, each workspace is one screen of the strip.
+
+## Single programs
+
+| Purpose | Program |
 |---|---|
-| Wallpaper | `swaybg`, which tapwm starts itself if you [choose a picture](settings-app.md#wallpaper). Without one, the background is dark gray |
+| [Wallpaper](themes.md#wallpaper) | `swaybg` |
 | Notifications | `mako` |
-| Lock screen | `swaylock`, or `tap-lock` for touch, see [Lock screen](lock-screen.md) |
-| Turning off the screen when idle | `swayidle` with `wlopm` |
+| [Lock screen](lock-screen.md) | `swaylock`, `tap-lock` |
+| [Idle](power.md#idle) | Built in, or `swayidle` with `wlopm` |
 | Screenshots | `grim` |
 | Clipboard history | `cliphist` with `wl-paste --watch` |
 | Night light | `wlsunset` |
 | Display scale and rotation | `wlr-randr` |
 
-For example, put this in the [settings file](settings.md) for a wallpaper, notifications, and
-a screen that goes off after five minutes:
-
-```toml
-wallpaper = "~/tapwm/assets/wallpaper.jpg"
-startup = [
-    "mako",
-    "swayidle -w timeout 300 'wlopm --off \"*\"' resume 'wlopm --on \"*\"'",
-]
-```
+Programs that use the same [protocols](development.md#protocols) should work too.
 
 ## X11 apps
 
-Apps that only know X11, such as many games and older programs, need `xwayland-satellite`
-0.7 or newer. On Fedora:
+Install `xwayland-satellite` 0.7 or newer. tapwm starts it when needed. To turn it off: `x11-command = ""`.
 
 ```sh
 sudo dnf install xwayland-satellite
 ```
 
-There is nothing to set up. tapwm starts it when the first such app opens, and gives
-everything that it starts the right `DISPLAY`. Set `x11-command = ""` to turn this off.
-
 ## File pickers, dark mode and screen sharing
 
-Apps ask xdg-desktop-portal for these. Install it with two of its helpers. On Fedora:
+Install the portals. The packages have the same names on Alpine and Void.
 
 ```sh
 sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr bemenu
 ```
 
-On Alpine and Void the packages have the same names. There is nothing to enable. When
-tapwm starts on a console, it tells D-Bus which screen to use, and systemd, if there is
-one, that a graphical session has started. The portal waits for both. Without systemd,
-start tapwm with `dbus-run-session`, see [Without systemd](without-systemd.md).
+- Without systemd, start tapwm with [`dbus-run-session`](without-systemd.md#start).
+- From source, with portals older than 1.22:
 
-Portals older than 1.22 also need a file that says which helper does what. Copy it from the
-folder with the tapwm source:
+  ```sh
+  mkdir -p ~/.config/xdg-desktop-portal
+  cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
+  ```
 
-```sh
-mkdir -p ~/.config/xdg-desktop-portal
-cp assets/tapwm-portals.conf ~/.config/xdg-desktop-portal/
-```
+### Screen sharing
 
-### Sharing the screen
+Requires PipeWire and a program to choose the screen: `slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, or `fuzzel` with
+newer portals. `slurp` is not used when the app can also share single windows, as in Firefox.
 
-This also needs PipeWire, and a program with which you choose the screen to share. The portal
-starts the first of these that it finds: `slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, and in
-newer versions `fuzzel`. It skips `slurp` when the app could share single windows too, as
-Firefox can, so have one of the others. Sharing a screen from Firefox was tried on one tablet,
-with `bemenu`.
-
-If the app says right away that sharing is not allowed, and nothing asked you to choose, that
-program is probably missing. If you use [limits](limits.md), it can also be missing from the list.
-
-### What recording costs
-
-tapwm only gives a recording a new picture when something on the screen changed. Programs can
-have it drawn straight into memory of the graphics card, which leaves the least to do for the
-processor. Whether they do is up to them. For those that want it in main memory, tapwm draws
-only what changed again, and copies only that if the program uses the newer of the two
-protocols, ext-image-copy-capture. This was measured in a virtual machine without a real
-graphics card, not on a tablet yet.
-
-## Good to know
-
-- A touch, key or click turns the screen on again and does nothing else.
-- Of the display settings, only the scale and the rotation can be changed, and they are
-  back to normal after a restart. `scale` in the settings file keeps the scale, but takes
-  whole numbers only.
-- Night light needs the real screen. It does not work when tapwm runs in a window.
-- Not every app can use everything here, see [What apps may do](app-permissions.md). While
-  the screen is locked, pictures only show the lock screen.
+If sharing fails without asking for a screen, that program is missing, or not in the list of
+[program limits](limits.md).

@@ -1,35 +1,31 @@
-# When something goes wrong
+# Troubleshooting
 
-## Get a log
+See also [Known issues](known-issues.md).
 
-If you start tapwm from the login screen, the log is in `~/.local/state/tapwm/tapwm.log`, and
-that of the time before in `tapwm.log.old`.
+| Problem | Solution |
+|---|---|
+| Empty screen after login | Super+Return opens a terminal. Run `tapwm --check-config`, then look for the names of your `startup` programs in the log |
+| A setting has no effect | `tapwm --check-config` |
+| A program quits | Look for "Disconnected a program" in the log |
+| A program lacks access | Look for "Limits:" in the log. See [Program limits](limits.md) |
+| A window floats, or does not | [Floating windows](windows.md#floating-windows) |
+| Colors do not follow the wallpaper | [Themes](themes.md#no-colors) |
+| The lock screen rejects your password | [Lock screen](lock-screen.md#before-you-rely-on-it) |
+| The on-screen keyboard does not appear | [When it shows](on-screen-keyboard.md#when-it-shows) |
 
-Otherwise, run it like this and look at `tapwm.log`:
+## Logs
+
+Started from the login screen: `~/.local/state/tapwm/tapwm.log`. The previous log is `tapwm.log.old`.
+
+Otherwise:
 
 ```sh
 TAPWM_LOG=debug ./target/release/tapwm -e foot 2> tapwm.log
 ```
 
-## Common questions
+## Events
 
-- **A program quits by itself.** Look for "Disconnected a program" in the log: that is tapwm
-  cutting off a program, with the reason.
-- **The screen is empty after you log in.** If there is a mistake in the settings file, a message
-  on the screen says what it is. Otherwise a program in `startup` did not start: look in the log
-  for its name, and for "Limits:" if you use [limits](limits.md). Super+Return opens a terminal.
-- **A setting does nothing.** `tapwm --check-config` explains mistakes in the settings file.
-- **A window floats and should not, or the other way around.** See
-  [why a window floats](floating-windows.md#see-why-a-window-floats).
-- **The colors do not follow the wallpaper.** See
-  [if the colors do not appear](colors.md#if-the-colors-do-not-appear).
-- **The lock screen does not take your password.** See
-  [before you rely on it](lock-screen.md#before-you-rely-on-it).
-
-## Seeing what happens
-
-To see gestures, keyboard changes and other events as they happen, set `event-command`.
-With `mako` and `notify-send` installed, this shows them as notifications:
+Show gestures and keyboard changes as notifications (requires `mako` and `notify-send`):
 
 ```toml
 startup = ["mako"]

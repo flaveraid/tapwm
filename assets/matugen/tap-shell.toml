@@ -1,4 +1,4 @@
-# Template for matugen, and for desktop shells that take its templates. See docs/colors.md in
+# Template for matugen, and for desktop shells that take its templates. See docs/themes.md in
 # the source of tapwm. The result goes to ~/.config/tap-shell/colors.toml.
 [colors]
 piece = "{{colors.surface_container_highest.default.hex}}"
