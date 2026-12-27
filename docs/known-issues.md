@@ -13,9 +13,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 
 | Area | Issue | Status |
 |---|---|---|
-| Gestures | Label of a sent shortcut | Untested on a tablet |
-| Windows | Vertical split in portrait mode | Untested on a tablet |
-| Windows | Fix for windows that return to the front, as with the Proxmox console in Firefox | Untested with Proxmox |
 | Picture-in-picture | Chromium 159 and mpv open a normal window | Upstream |
 | Overview | Some apps have a generic icon or none | Upstream |
 | Overview | Battery cost of the wallpaper blur | Not measured |
@@ -27,7 +24,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Monitors | Touching a monitor with a touchscreen acts on the tablet | Open |
 | Monitors | Two monitors of the same model can swap windows after unplugging | Open |
 | Monitors | More than one monitor | Untested on hardware |
-| Power | Power button | Untested on a tablet |
 | Wallpaper | Moving wallpaper with a desktop shell, or programs other than `swaybg` | Untested |
 | Recording | Processor use | Measured in a virtual machine only |
 | Profiling | Times of the graphics chip and frames | Tested in a virtual machine only |
@@ -39,7 +35,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 |---|---|---|
 | Bar | Running next to a desktop shell | Untested on a tablet |
 | Bar | Battery cost of the background blur | Not measured |
-| Shortcuts | Shortcuts on the bar | Untested on a tablet |
 | Shortcuts | Terminals inside other apps, such as code editors, get the normal keys. Workaround: set keys for that app | Open |
 | Shortcuts | Keys missing from the keyboard layout do nothing | Open |
 | Progress | Most browser downloads. Firefox needs an add-on; Chrome reports only in KDE and Unity | Upstream |
@@ -57,14 +52,15 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Bluetooth | Devices without a name are not listed | Open |
 | Bluetooth | A device in use elsewhere is only shown as probable | Upstream |
 | Mobile data | eSIM download, PUK, text messages | Not supported |
-| Control panel | Mobile data, airplane mode, power menu, brightness of monitors, choosing audio devices | Tested with simulated devices only |
-| Control panel | Power profiles with TuneD, or on a tablet | Untested |
+| Control panel | Tapping the time and battery on Home in the tablet layout also opens the on-screen keyboard | Open |
+| Control panel | Brightness of monitors, microphones | Tested with simulated devices only |
+| Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
 | Notifications | Everyday apps | Untested |
 | Tray | Menus of X11 apps do not always close on an outside tap | Open |
 | Tray | Menus of X11 apps open at the bottom or in the middle of the screen | Open |
 | Tray | Messages of X11 tray icons | Not supported |
-| Tray | X11 icons with Wine, or on a tablet | Untested |
+| Tray | X11 icons with Wine | Untested |
 | Tray | Some apps are matched to the wrong window or to none | Open |
 | Tray | Apps that signal only by changing their icon get no dot | Open |
 
@@ -88,7 +84,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | tap-lock | PIN, fingerprint, face, second factor | Not supported |
 | tap-lock | Accent keys that combine with a letter | Not supported |
 | tap-lock | Notifications and media controls | Not supported |
-| tap-lock | Unlocking on a tablet | Untested |
 
 ## Settings app
 
