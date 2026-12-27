@@ -33,7 +33,7 @@ impl OtherList {
     ) -> zbus::Result<()>;
 }
 
-fn items(tray: &Tray, what: &str, wanted: impl Fn(&[Item]) -> bool) -> Vec<Item> {
+fn items(tray: &mut Tray, what: &str, wanted: impl Fn(&[Item]) -> bool) -> Vec<Item> {
     until(what, || {
         tray.updates().into_iter().find_map(|update| match update {
             Update::Items(items) if wanted(&items) => Some(items),
@@ -42,7 +42,7 @@ fn items(tray: &Tray, what: &str, wanted: impl Fn(&[Item]) -> bool) -> Vec<Item>
     })
 }
 
-fn menu(tray: &Tray) -> Option<Vec<Entry>> {
+fn menu(tray: &mut Tray) -> Option<Vec<Entry>> {
     until("a menu", || {
         tray.updates().into_iter().find_map(|update| match update {
             Update::Menu(_, menu) => Some(menu),
@@ -74,10 +74,10 @@ fn emitter(connection: &Connection, path: &'static str) -> SignalEmitter<'static
 #[test]
 fn icons_come_change_and_go() {
     let bus = Bus::new();
-    let tray = start(&bus);
+    let mut tray = start(&bus);
     let app = App::start(&bus);
     app.sign_up();
-    let found = items(&tray, "the icon", |items| items.len() == 1);
+    let found = items(&mut tray, "the icon", |items| items.len() == 1);
     assert_eq!(found[0].key, app.key());
     assert_eq!(found[0].title, "Example");
     assert_eq!(found[0].status, Status::NeedsAttention);
@@ -87,34 +87,36 @@ fn icons_come_change_and_go() {
 
     *app.title.lock().unwrap() = "Another".into();
     block_on(Icon::new_title(&emitter(&app.connection, ICON))).unwrap();
-    items(&tray, "the new title", |items| items[0].title == "Another");
+    items(&mut tray, "the new title", |items| {
+        items[0].title == "Another"
+    });
 
     tray.activate(&app.key());
     until("the click", || (app.events() == ["activate"]).then_some(()));
 
     let other = App::start(&bus);
     other.sign_up();
-    items(&tray, "another icon", |items| items.len() == 2);
+    items(&mut tray, "another icon", |items| items.len() == 2);
     app.quit();
-    let left = items(&tray, "it to go", |items| items.len() == 1);
+    let left = items(&mut tray, "it to go", |items| items.len() == 1);
     assert_eq!(left[0].key, other.key());
 }
 
 #[test]
 fn menus_open_change_and_take_clicks() {
     let bus = Bus::new();
-    let tray = start(&bus);
+    let mut tray = start(&bus);
     let app = App::start(&bus);
     app.sign_up();
-    items(&tray, "the icon", |items| items.len() == 1);
+    items(&mut tray, "the icon", |items| items.len() == 1);
     tray.open_menu(&app.key());
-    let entries = menu(&tray).unwrap();
+    let entries = menu(&mut tray).unwrap();
     assert_eq!((entries[0].id, entries[0].label.as_str()), (7, "Quit"));
 
     *app.label.lock().unwrap() = "Stop".into();
     let emitter = emitter(&app.connection, MENU);
     block_on(Menu::layout_updated(&emitter, 2, 0)).unwrap();
-    assert_eq!(menu(&tray).unwrap()[0].label, "Stop");
+    assert_eq!(menu(&mut tray).unwrap()[0].label, "Stop");
 
     tray.choose(&app.key(), 7);
     until("the click", || {
@@ -129,7 +131,7 @@ fn menus_open_change_and_take_clicks() {
     assert_eq!(tray.updates(), []);
 
     tray.open_menu("nobody/there");
-    assert_eq!(menu(&tray), None);
+    assert_eq!(menu(&mut tray), None);
 }
 
 #[test]
@@ -140,8 +142,8 @@ fn the_list_of_another_shell_is_shared() {
     let list = OtherList(vec![first.key()]);
     block_on(shell.object_server().at(WATCHER_PATH, list)).unwrap();
     block_on(shell.request_name(WATCHER)).unwrap();
-    let tray = start(&bus);
-    items(&tray, "the icon on the list", |items| items.len() == 1);
+    let mut tray = start(&bus);
+    items(&mut tray, "the icon on the list", |items| items.len() == 1);
 
     let emitter = emitter(&shell, WATCHER_PATH);
     block_on(OtherList::status_notifier_item_registered(
@@ -149,13 +151,13 @@ fn the_list_of_another_shell_is_shared() {
         &second.key(),
     ))
     .unwrap();
-    items(&tray, "a new one", |items| items.len() == 2);
+    items(&mut tray, "a new one", |items| items.len() == 2);
     block_on(OtherList::status_notifier_item_unregistered(
         &emitter,
         &second.key(),
     ))
     .unwrap();
-    items(&tray, "it to go", |items| items.len() == 1);
+    items(&mut tray, "it to go", |items| items.len() == 1);
     // It is not looked after any more.
     *second.title.lock().unwrap() = "Another".into();
     let own = SignalEmitter::new(&second.connection, ICON).unwrap();
@@ -179,9 +181,9 @@ fn the_list_of_another_shell_is_shared() {
         listed().filter(|list| *list == [own.clone()])
     });
     second.sign_up();
-    items(&tray, "the other one", |items| items.len() == 2);
+    items(&mut tray, "the other one", |items| items.len() == 2);
     first.quit();
-    items(&tray, "it to go", |items| items.len() == 1);
+    items(&mut tray, "it to go", |items| items.len() == 1);
     until("it to go from the list", || {
         listed().filter(|list| *list == [second.key()])
     });
@@ -190,7 +192,7 @@ fn the_list_of_another_shell_is_shared() {
 #[test]
 fn strange_icons_do_no_harm() {
     let bus = Bus::new();
-    let tray = start(&bus);
+    let mut tray = start(&bus);
     let stranger = bus.connect();
     for service in ["", "/no path", "/nothing/here", "org.example.Nobody", "a b"] {
         let method = "RegisterStatusNotifierItem";
@@ -200,6 +202,6 @@ fn strange_icons_do_no_harm() {
     }
     let app = App::start(&bus);
     app.sign_up();
-    let found = items(&tray, "the good one", |items| !items.is_empty());
+    let found = items(&mut tray, "the good one", |items| !items.is_empty());
     assert_eq!(found[0].key, app.key());
 }

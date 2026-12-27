@@ -360,14 +360,45 @@ windows of the app instead, so that there is no second icon to look for. Apps wi
 the [panel](#the-panel). A dot on the piece of a window
 means that its app wants you to look at it.
 
+### Pin icons to the bar
+
+To always see an icon, open the menu of its app and choose "Pin tray icon to bar". It goes to the left of the
+keyboard button, in desktop mode and in tablet mode. Tap it for what a click on the icon does. Hold it, or use the
+right mouse button, for the menu of the app and to unpin it.
+
+Pinned icons take up to a quarter of the width of the screen, which is six on a Surface in landscape. If there are
+more, the last ones do not show. An icon is only there while its app runs, and comes back in the same place. What is
+pinned is in `~/.local/state/tap-shell/pinned-tray-icons`, one name in each line, which is also where to change the
+order while tap-shell does not run.
+
+### Older apps
+
+Apps that only know the tray of X11 show up as well, such as many Java programs and older GTK ones. This needs
+[`xwayland-satellite`](programs.md#x11-apps), as these apps do in general.
+
+Only the app itself can show the menu of such an icon. So its menu in tap-shell has "Click the tray icon",
+"Double-click the tray icon" and "Right-click the tray icon", and the app does the rest. Most open their menu with
+the right button. Some limits:
+
+- The app's own menu shows at the bottom of the screen if an X11 window is in use, otherwise in the middle. A few,
+  such as those of Java, then fill the whole screen instead.
+- A tap on a Wayland window or on the bar does not always close that menu. Choose something in it, or tap an X11
+  window.
+- The small messages that these apps can show next to their icon are left out.
+- Apps made with GTK 3 use Wayland if they can, and have no such icon there. Some even crash. Start these with
+  `GDK_BACKEND=x11` in front of the command.
+
+It has been tried in a virtual screen with four older GTK programs (cbatticon, Parcellite, PNMixer and Volume Icon),
+a small one of our own and a Java one, but not with Wine, and not on a tablet yet.
+
 This has limits so far:
 
 - Few apps ask for the dot. Many only change the picture of their icon, which does not show.
 - An app says nothing about which windows go with its icon. tap-shell goes by the process and by names,
   and that will not always work.
-- Old X11 apps that only know the tray of X11 do not show up.
 
-It can run at the same time as another shell with a tray. Both show the same apps then. It has been
+It can run at the same time as another shell with a tray. Both show the same apps then, except for the older
+ones, which can only be in one tray. It has been
 tried with small test apps made with GTK and Qt, not yet with everyday apps or next to a real shell.
 
 To turn it off, set `tray = false` in the settings and start tap-shell again.

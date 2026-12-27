@@ -35,8 +35,8 @@ pub struct Window {
     pub process: Option<u32>,
     pub app_id: String,
     pub title: String,
-    /// Its app has a menu in the tray.
-    pub has_menu: bool,
+    /// Its app has an icon in the tray.
+    pub in_tray: bool,
     /// Its app wants to be looked at.
     pub attention: bool,
 }
@@ -119,6 +119,8 @@ pub struct Look {
     pub clock: f64,
     /// Whether there is a button for the on-screen keyboard, to the left of the clock.
     pub keys: bool,
+    /// How many tray icons are pinned, which are to the left of that.
+    pub tray: usize,
     /// Width of the shortcuts on the left, and how much of them there is to see.
     pub pills: f64,
     pub pills_shown: f64,
@@ -135,8 +137,10 @@ const WIDEST_GROWN: f64 = 116.0;
 const WIDEST_OPEN: f64 = 230.0;
 const WIDEST_DESKTOP: (f64, f64) = (130.0, 260.0);
 
-/// The width of the button for the on-screen keyboard.
+/// The width of the button for the on-screen keyboard, and of a tray icon.
 const KEYS: f64 = 44.0;
+/// The most of the width that tray icons can take from the map.
+const MOST_TRAY: f64 = 0.25;
 
 /// How many pieces a bar has room for, where that of the active window counts for more.
 pub fn units(strip: &Strip) -> f64 {
@@ -260,6 +264,8 @@ pub enum Corner {
     Clock,
     /// The button for the on-screen keyboard.
     Keys,
+    /// One of the tray icons that are pinned.
+    Tray(usize),
     /// One of the shortcuts, which are on the left.
     Pill(usize),
 }
@@ -269,6 +275,10 @@ fn corner(look: &Look) -> Vec<(Corner, f64)> {
     let keys = if look.keys { KEYS } else { 0.0 };
     let mut all = vec![(Corner::Clock, look.clock), (Corner::Keys, keys)];
     all.retain(|(_, width)| *width > 0.0);
+    // The first ones count if there is no room for all.
+    let most = (look.width * MOST_TRAY / (KEYS + GAP)) as usize;
+    let tray = (0..look.tray.min(most)).rev();
+    all.extend(tray.map(|index| (Corner::Tray(index), KEYS)));
     all
 }
 
@@ -610,6 +620,19 @@ pub mod tests {
                 }
                 assert!(map.x >= SIDE && map.right() < end);
             }
+        }
+        // Tray icons go to the left of these, in order, as far as there is room.
+        for (width, count) in [(1368.0, 3), (912.0, 4), (500.0, 2)] {
+            let look = Look {
+                width,
+                tray: if count == 3 { 3 } else { 9 },
+                keys: true,
+                ..look()
+            };
+            let corners = corners(&look, &[]);
+            let icons: Vec<_> = corners[1..].iter().rev().map(|(what, _)| *what).collect();
+            assert_eq!(icons, (0..count).map(Corner::Tray).collect::<Vec<_>>());
+            assert!(frame(&look).right() < corners[count].1.x);
         }
         // Shortcuts are on the other side, and the map gives way to them.
         for (desktop, width, units) in [

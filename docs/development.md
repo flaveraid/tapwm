@@ -81,7 +81,7 @@ nothing has to say what has changed.
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
 | `draw/` | Says how the bar, menus, Home and the panel look, and `canvas.rs` paints what is new of that |
-| `tray/` | Finds the tray icons of apps and their menus, on a thread of its own |
+| `tray/` | Finds the tray icons of apps and their menus, on a thread of its own. `old.rs` does that for X11 apps, on another one that only runs along with the X server, and `pins.rs` remembers which are on the bar |
 | `sheet.rs` | What is in the menu of a window, and what fingers do there |
 | `popup.rs` | Shows that menu |
 | `panel/` | The panel: `plan.rs` has what is on it and what fingers do there, `pages.rs` the same for its pages, `choices.rs` for choosing monitors, audio outputs and SIM cards, airplane mode and the power menu, `mod.rs` moves it |
@@ -150,7 +150,7 @@ of them, measured from the corner of the tablet's screen.
 
 `cargo test` runs the whole compositor in memory with real Wayland clients and
 simulated fingers and monitors. It needs no screen, but `dbus-daemon` for pretend apps
-and services.
+and services, and `Xvfb` for an app with an old tray icon.
 
 ## Measuring on a tablet
 

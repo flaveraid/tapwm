@@ -154,6 +154,7 @@ pub struct Bar {
     previews: Vec<Preview>,
     told: Option<Told>,
     shortcuts: Option<Vec<Known>>,
+    x11: Option<String>,
     position: Option<f64>,
     /// The time of the last frame.
     now: Duration,
@@ -314,6 +315,11 @@ impl App {
             }
             link.bar.shortcuts();
             self.bar.shortcuts = Some(shortcuts);
+        }
+        let x11 = self.x11.display_in_use();
+        if self.bar.x11 != x11 {
+            link.bar.x11(x11.clone().unwrap_or_default());
+            self.bar.x11 = x11;
         }
         let pages = self.strip.pages();
         let this = &*self;

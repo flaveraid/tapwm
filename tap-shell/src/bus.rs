@@ -55,6 +55,17 @@ impl<T> Outbox<T> {
     }
 }
 
+/// A way from one thread to another.
+pub fn channel<T>() -> std::io::Result<(Outbox<T>, Inbox<T>)> {
+    let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+    let (sender, updates) = mpsc::channel();
+    let outbox = Outbox {
+        updates: sender,
+        news: news.try_clone()?,
+    };
+    Ok((outbox, Inbox { updates, news }))
+}
+
 /// Which D-Bus to use. An address takes the place of the usual one.
 #[derive(Debug, Clone, Copy)]
 pub enum Which<'a> {
@@ -73,12 +84,7 @@ where
     T: Send + 'static,
     F: Future<Output = zbus::Result<()>>,
 {
-    let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-    let (sender, updates) = mpsc::channel();
-    let outbox = Outbox {
-        updates: sender,
-        news: news.try_clone()?,
-    };
+    let (outbox, inbox) = channel()?;
     let (is_system, address) = match which {
         Which::Session(address) => (false, address),
         Which::System(address) => (true, address),
@@ -116,7 +122,7 @@ where
                 eprintln!("tap-shell: there are no {what}: {err}");
             }
         })?;
-    Ok(Inbox { updates, news })
+    Ok(inbox)
 }
 
 /// Tells when another program gets a name on D-Bus, or nobody has it any more.

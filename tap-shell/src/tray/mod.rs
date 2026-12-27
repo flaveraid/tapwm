@@ -3,6 +3,8 @@
 //! Apps offer them over D-Bus, by the StatusNotifierItem protocol. They sign up on a list
 //! that only one program has at a time. If another shell has it, this uses that one, and
 //! takes over once it is gone.
+//!
+//! Older apps only know the tray of X11, which is in `old`. Their icons are on the same list.
 
 use std::{
     cell::RefCell,
@@ -29,16 +31,23 @@ use zbus::{
     Connection, MatchRule, MessageStream,
 };
 
-use crate::bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH};
+use crate::{
+    bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH},
+    config::Color,
+};
 
 pub use item::{Icon, Item, Picture, Status};
 pub use menu::{Entry, Mark};
+use old::OldTray;
 pub use owner::Owner;
+pub use pins::Pins;
 use watcher::Watcher;
 
 mod item;
 mod menu;
+mod old;
 mod owner;
+mod pins;
 mod watcher;
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -73,6 +82,10 @@ enum Command {
 pub struct Tray {
     commands: Sender<Command>,
     updates: Inbox<Update>,
+    old: Option<OldTray>,
+    /// The icons of apps on D-Bus, and the older ones.
+    items: [Vec<Item>; 2],
+    is_new: bool,
 }
 
 impl Tray {
@@ -91,12 +104,60 @@ impl Tray {
                 Rc::new(host).run(received)
             },
         )?;
-        Ok(Self { commands, updates })
+        Ok(Self {
+            commands,
+            updates,
+            old: None,
+            items: Default::default(),
+            is_new: false,
+        })
     }
 
     /// What happened since the last call.
-    pub fn updates(&self) -> Vec<Update> {
-        self.updates.updates()
+    pub fn updates(&mut self) -> Vec<Update> {
+        let old = self.old.as_ref().map(|old| old.updates.updates());
+        let mut others = Vec::new();
+        for (own, updates) in [self.updates.updates(), old.unwrap_or_default()]
+            .into_iter()
+            .enumerate()
+        {
+            for update in updates {
+                match update {
+                    Update::Items(items) => {
+                        self.items[own] = items;
+                        self.is_new = true;
+                    }
+                    menu => others.push(menu),
+                }
+            }
+        }
+        let is_new = std::mem::take(&mut self.is_new);
+        let items = is_new.then(|| Update::Items(self.items.concat()));
+        items.into_iter().chain(others).collect()
+    }
+
+    /// Readable when there are updates.
+    pub fn fds(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        let old = self.old.as_ref().map(|old| old.updates.as_fd());
+        [self.updates.as_fd()].into_iter().chain(old)
+    }
+
+    /// Have the icons of X11 apps as well, which run on this display. `None` is for no such
+    /// apps. Connecting to X11 is what starts it, so this has to wait for the first one.
+    /// `text` is the color of text on the bar.
+    pub fn set_x11(&mut self, display: Option<String>, text: Color) {
+        self.old = display.and_then(|display| {
+            OldTray::start(display, text)
+                .inspect_err(|err| eprintln!("tap-shell: no tray icons of X11 apps: {err}"))
+                .ok()
+        });
+        self.items[1].clear();
+        self.is_new = true;
+    }
+
+    /// The tray and the window of an icon, if it is one of an X11 app.
+    fn old(&self, key: &str) -> Option<(&OldTray, u32)> {
+        Some((self.old.as_ref()?, old::window(key)?))
     }
 
     fn send(&self, command: Command) {
@@ -106,12 +167,18 @@ impl Tray {
 
     /// Do what a click on the icon does, which for some apps is to open the menu.
     pub fn activate(&self, key: &str) {
-        self.send(Command::Activate(key.into()));
+        match self.old(key) {
+            Some((old, window)) => old.click(window),
+            None => self.send(Command::Activate(key.into())),
+        }
     }
 
     /// Ask for the menu, and for changes to it from now on. Only one is open at a time.
     pub fn open_menu(&self, key: &str) {
-        self.send(Command::OpenMenu(key.into()));
+        match self.old(key) {
+            Some((old, window)) => old.open_menu(window),
+            None => self.send(Command::OpenMenu(key.into())),
+        }
     }
 
     pub fn close_menu(&self) {
@@ -125,14 +192,10 @@ impl Tray {
 
     /// Choose an entry of a menu.
     pub fn choose(&self, key: &str, entry: i32) {
-        self.send(Command::Choose(key.into(), entry));
-    }
-}
-
-/// Readable when there are updates.
-impl AsFd for Tray {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.updates.as_fd()
+        match self.old(key) {
+            Some((old, window)) => old.choose(window, entry),
+            None => self.send(Command::Choose(key.into(), entry)),
+        }
     }
 }
 

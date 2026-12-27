@@ -6465,6 +6465,7 @@ impl Bar {
             downloads: None,
             airplane: None,
             show_keys: None,
+            tray: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
@@ -7048,8 +7049,8 @@ fn windows_have_the_menu_of_their_tray_icon() {
     rig.mouse_to(elsewhere.0, elsewhere.1);
     rig.until("the bar as before", |rig| bar(rig) == plain);
 
-    // From the bottom: a gap, "Close window", a line and "Quit".
-    let quit = ON_BAR - 90.0;
+    // From the bottom: a gap, "Close window", "Pin tray icon to bar", a line and "Quit".
+    let quit = ON_BAR - 124.0;
     open(&mut rig);
     rig.mouse_to(on_piece.0, quit);
     rig.mouse_button(ButtonState::Pressed);
@@ -7101,10 +7102,70 @@ fn previews_have_a_button_for_the_menu() {
     rig.tap((right - 12.0, 373.0));
     rig.until("the menu", |rig| (1..whole).contains(&picture(rig)));
     // The rows are taller for fingers.
-    rig.tap((190.0, 356.0 - 8.0 - 46.0 - 9.0 - 23.0));
+    rig.tap((190.0, 356.0 - 8.0 - 2.0 * 46.0 - 9.0 - 23.0));
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("large windows", |rig| rig.app.shrunk().is_none());
     assert!(!red.events().contains(&"close".to_string()));
+}
+
+#[test]
+fn tray_icons_can_be_pinned_to_the_bar() {
+    let bus = pretend::Bus::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pinned");
+    let mut rig = Rig::new(1);
+    rig.app.config.on_screen_keyboard.clear();
+    let sources = tap_shell::Sources {
+        tray: Some(file.clone()),
+        ..Bar::sources(Some(&bus))
+    };
+    let _bar = Bar::with_sources(&mut rig, "search = false\nshortcuts = []", sources);
+    let app = pretend::App::start(&bus);
+    let _red = rig.open(RED);
+    let bare = rig.pixels();
+    app.sign_up();
+    rig.until("the dot", |rig| rig.pixels() != bare);
+    let has_menu = |rig: &mut Rig| {
+        let row = rig.row_at(330);
+        row.iter().filter(|color| **color != RED).count() > 100
+    };
+    let icon = |rig: &mut Rig| {
+        let row = rig.row_at(ON_BAR as i32);
+        row[WIDTH as usize - 14 - 44..WIDTH as usize - 14].to_vec()
+    };
+    let empty = icon(&mut rig);
+
+    // Pin it from the menu of its window, below "Quit" and a line.
+    rig.open_previews();
+    let row = rig.row_at(PREVIEWS);
+    let right = row.iter().rposition(|color| *color == RED).unwrap() as f64;
+    let whole = row.iter().filter(|color| **color == RED).count();
+    rig.tap((right - 12.0, 373.0));
+    rig.until("the menu", |rig| {
+        let row = rig.row_at(PREVIEWS);
+        (1..whole).contains(&row.iter().filter(|color| **color == RED).count())
+    });
+    rig.tap((190.0, 356.0 - 8.0 - 46.0 - 23.0));
+    rig.until("large windows", |rig| rig.app.shrunk().is_none());
+    rig.until("the icon", |rig| icon(rig) != empty);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "example\n");
+    rig.wait(Duration::from_millis(500));
+
+    // A tap is a click, and holding opens its menu instead of the previews.
+    let on_icon = (WIDTH as f64 - 36.0, ON_BAR);
+    rig.tap(on_icon);
+    rig.until("the click", |_| app.events() == ["activate"]);
+    rig.down(0, on_icon.0, on_icon.1);
+    rig.until("the menu", has_menu);
+    rig.wait(Duration::from_millis(300));
+    rig.up(0);
+    rig.wait(Duration::from_millis(100));
+    assert!(has_menu(&mut rig) && rig.app.shrunk().is_none());
+    // "Unpin" is the last one there.
+    rig.tap((WIDTH as f64 - 60.0, 356.0 - 8.0 - 23.0));
+    rig.until("no icon", |rig| icon(rig) == empty);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(app.events(), ["activate"]);
 }
 
 /// The colors of the bar's right end, where the clock is.
@@ -7187,9 +7248,9 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.down(0, icon.0, icon.1);
     rig.wait(Duration::from_millis(800));
     rig.up(0);
-    // There is more room for the menu above it.
+    // There is more room for the menu above it. "Pin tray icon to bar" is the last entry.
     rig.wait(Duration::from_millis(300));
-    rig.tap((icon.0, 326.0 - 6.0 - 8.0 - 23.0));
+    rig.tap((icon.0, 326.0 - 6.0 - 8.0 - 46.0 - 9.0 - 23.0));
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("nothing", |rig| rig.pixels() == bare);
     open(&mut rig);

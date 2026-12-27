@@ -18,7 +18,7 @@ use crate::{
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     pills::{Face, Pill},
     sheet::{Action, Row, Sheet, LINE, PADDING},
-    tray::{Icon, Item, Mark},
+    tray::{Icon, Item, Mark, Status},
 };
 
 mod canvas;
@@ -63,6 +63,8 @@ const BATTERY: (f64, f64) = (20.0, 11.0);
 const LOW: u32 = 15;
 /// The symbol on the button for the on-screen keyboard.
 const KEYS: f64 = 20.0;
+/// Tray icons on the bar.
+const TRAY: f64 = 20.0;
 const BOLT: &str = "M13 3L6 13h5l-1 8 8-11h-6z";
 
 /// Menus: how wide they can be, and what a row needs beside its name.
@@ -144,8 +146,10 @@ pub struct Scene<'a> {
     pub hover: Option<Hover>,
     pub now: Option<&'a Now>,
     pub pills: &'a [Pill],
-    /// The one with a finger on it.
-    pub pressed: Option<usize>,
+    /// Tray icons that are pinned.
+    pub tray: &'a [Item],
+    /// What has a finger on it.
+    pub pressed: Option<Corner>,
 }
 
 /// A name as a picture.
@@ -857,12 +861,15 @@ impl Canvas {
         }
         for (corner, place) in map::corners(look, scene.pills) {
             let shown = map::corner_shown(look);
+            let is_pressed = scene.pressed == Some(corner);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
                 (Corner::Clock, None) => self.corner_piece(place, labels.colors.piece, shown),
                 (Corner::Keys, _) => self.keys_button(labels, place, shown),
+                (Corner::Tray(index), _) => {
+                    self.tray_button(labels, &scene.tray[index], (place, is_pressed), shown);
+                }
                 (Corner::Pill(index), _) => {
-                    let is_pressed = scene.pressed == Some(index);
                     let shown = shown * look.pills_shown;
                     self.pill(labels, &scene.pills[index], (place, is_pressed), shown);
                 }
@@ -919,7 +926,7 @@ impl Canvas {
         };
         let is_open = look.open > 0.5;
         let (name, shown) = if is_open {
-            let button = map::menu_button(place).filter(|_| window.has_menu);
+            let button = map::menu_button(place).filter(|_| window.in_tray);
             let ends = 2.0 * ENDS + button.map_or(0.0, |button| button.w - ENDS);
             let room = width - ends - ICON_FOOT - BETWEEN;
             let settled = ((piece.glow - 0.5).abs() * 2.0).min(1.0);
@@ -942,7 +949,7 @@ impl Canvas {
             glow: piece.glow,
             icon,
         };
-        let button = map::menu_button(place).filter(|_| window.has_menu && is_open);
+        let button = map::menu_button(place).filter(|_| window.in_tray && is_open);
         let inner = Rect {
             w: place.w - button.map_or(0.0, |button| button.w - ENDS),
             ..place
@@ -1078,6 +1085,54 @@ impl Canvas {
         self.fill(path.finish(), ink(color, shown));
     }
 
+    /// The same with a light while a finger is on it.
+    fn corner_button(&mut self, place: Rect, colors: Colors, is_pressed: bool, shown: f64) {
+        let light = if is_pressed { 0.3 } else { 0.0 };
+        self.corner_piece(place, mix(colors.piece, colors.text, light), shown);
+    }
+
+    fn tray_button(
+        &mut self,
+        labels: &mut Labels,
+        item: &Item,
+        (place, is_pressed): (Rect, bool),
+        shown: f64,
+    ) {
+        let colors = labels.colors;
+        self.corner_button(place, colors, is_pressed, shown);
+        self.tray_picture(labels, item, place, (TRAY, shown));
+    }
+
+    /// The icon of an app in the tray, or else the first letter of its name, and a dot if it wants
+    /// to be looked at.
+    fn tray_picture(
+        &mut self,
+        labels: &mut Labels,
+        item: &Item,
+        place: Rect,
+        (size, shown): (f64, f64),
+    ) {
+        let colors = labels.colors;
+        let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+        if let Some(icon) = labels.tray_icon(item, size, self.scale) {
+            self.put(&icon, middle, Some(size), shown);
+        } else {
+            let letter = item.title.trim().chars().next().unwrap_or('?');
+            let letter = letter.to_uppercase().to_string();
+            let style = ((size * 0.8) as u32, 600);
+            if let Some(label) = labels.text(&letter, style, colors.text, self.scale) {
+                self.put(&label.picture, middle, None, shown);
+            }
+        }
+        if item.status == Status::NeedsAttention {
+            let mut dot = PathBuilder::new();
+            let inset = (place.h * 0.23).round();
+            let (x, y) = (place.right() - inset, place.y + inset);
+            dot.push_circle(x as f32, y as f32, (place.h * 0.09) as f32);
+            self.fill(dot.finish(), ink(colors.active, shown));
+        }
+    }
+
     /// A shortcut, which is faint if the app in use does not have it.
     fn pill(
         &mut self,
@@ -1087,13 +1142,7 @@ impl Canvas {
         shown: f64,
     ) {
         let colors = labels.colors;
-        let is_pressed = is_pressed && pill.works;
-        let color = if is_pressed {
-            mix(colors.piece, colors.text, 0.3)
-        } else {
-            colors.piece
-        };
-        self.corner_piece(place, color, shown);
+        self.corner_button(place, colors, is_pressed && pill.works, shown);
         let shown = if pill.works { shown } else { shown * FAINT };
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
         let picture = match &pill.face {
