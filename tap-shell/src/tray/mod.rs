@@ -66,12 +66,25 @@ pub enum Update {
     /// The menu that was asked for, or how it is now. Without one, there is none, or it is
     /// gone along with its app.
     Menu(String, Option<Vec<Entry>>),
+    /// The app with this key does nothing by itself after a click, but has a menu.
+    WantsMenu(String),
+}
+
+/// How far a wheel turned over an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// More than 0 is down, or to the right.
+    pub steps: i32,
+    pub is_sideways: bool,
 }
 
 /// What the user does. Each is for the icon with a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
     Activate(String),
+    /// A click with the middle button.
+    ActivateOther(String),
+    Scroll(String, Turn),
     OpenMenu(String),
     CloseMenu,
     Choose(String, i32),
@@ -165,11 +178,27 @@ impl Tray {
         let _ = self.commands.try_send(command);
     }
 
-    /// Do what a click on the icon does, which for some apps is to open the menu.
+    /// Do what a click on the icon does. For some apps that is to open the menu, which is an
+    /// update.
     pub fn activate(&self, key: &str) {
         match self.old(key) {
             Some((old, window)) => old.click(window),
             None => self.send(Command::Activate(key.into())),
+        }
+    }
+
+    /// The same for the middle button.
+    pub fn activate_other(&self, key: &str) {
+        match self.old(key) {
+            Some((old, window)) => old.click_other(window),
+            None => self.send(Command::ActivateOther(key.into())),
+        }
+    }
+
+    pub fn scroll(&self, key: &str, turn: Turn) {
+        match self.old(key) {
+            Some((old, window)) => old.scroll(window, turn),
+            None => self.send(Command::Scroll(key.into(), turn)),
         }
     }
 
@@ -312,6 +341,12 @@ impl Host {
                     Some(Command::CloseMenu) => menu = future::pending().boxed_local(),
                     Some(Command::Activate(key)) => {
                         jobs.push(self.clone().activate(key).boxed_local());
+                    }
+                    Some(Command::ActivateOther(key)) => {
+                        jobs.push(self.clone().activate_other(key).boxed_local());
+                    }
+                    Some(Command::Scroll(key, turn)) => {
+                        jobs.push(self.clone().scroll(key, turn).boxed_local());
                     }
                     Some(Command::Choose(key, entry)) => {
                         jobs.push(self.clone().choose(key, entry).boxed_local());
@@ -472,7 +507,33 @@ impl Host {
                 return;
             }
         }
-        self.outbox.send(Update::Menu(key, self.menu(&item).await));
+        self.outbox.send(Update::WantsMenu(key));
+    }
+
+    async fn activate_other(self: Rc<Self>, key: String) {
+        if let Some(address) = split(&key) {
+            let _ = call(
+                &self.connection,
+                address,
+                ITEM,
+                "SecondaryActivate",
+                &(0, 0),
+            )
+            .await;
+        }
+    }
+
+    async fn scroll(self: Rc<Self>, key: String, turn: Turn) {
+        if let (Some(item), Some(address)) = (self.item(&key), split(&key)) {
+            let _ = call(
+                &self.connection,
+                address,
+                ITEM,
+                "Scroll",
+                &item.scroll(turn),
+            )
+            .await;
+        }
     }
 
     async fn menu(&self, item: &Item) -> Option<Vec<Entry>> {

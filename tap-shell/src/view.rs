@@ -83,8 +83,9 @@ pub enum Ask {
     Choose(String, i32),
     /// The entries below this one will show.
     Prepare(String, i32),
-    /// A click on the tray icon with this key, and the menu of one.
-    Activate(String),
+    /// A click on the tray icon with this key, and the menu of one. Both have the place for the
+    /// menu, as a click can open that, too.
+    Activate(String, Anchor),
     TrayMenu(String, Anchor),
     /// Put it on the bar, or take it away from there.
     PinTray(String),
@@ -406,19 +407,23 @@ impl View {
         self.asks.extend(ask);
     }
 
-    /// The same for a tray icon on the bar.
-    fn ask_for_tray_menu(&mut self, index: usize, mouse: bool, config: &Config) {
+    /// Where the menu of a tray icon on the bar goes.
+    fn tray_anchor(&self, index: usize, mouse: bool, config: &Config) -> Option<Anchor> {
         let look = self.look(config);
         let mut corners = map::corners(&look, &self.pills).into_iter();
-        let place = corners.find_map(|(it, place)| (it == Corner::Tray(index)).then_some(place));
-        let (Some(place), Some(item)) = (place, self.tray.get(index)) else {
-            return;
-        };
-        let anchor = Anchor {
+        let place = corners.find_map(|(it, place)| (it == Corner::Tray(index)).then_some(place))?;
+        Some(Anchor {
             x: place.right(),
             is_end: true,
             side: Side::Above(look.height - RESERVED - place.y + MENU_GAP),
             mouse,
+        })
+    }
+
+    fn ask_for_tray_menu(&mut self, index: usize, mouse: bool, config: &Config) {
+        let anchor = self.tray_anchor(index, mouse, config);
+        let (Some(anchor), Some(item)) = (anchor, self.tray.get(index)) else {
+            return;
         };
         let ask = Ask::TrayMenu(item.key.clone(), anchor);
         self.close_popup();
@@ -842,7 +847,11 @@ impl View {
                         Some(item) if item.is_only_menu() => {
                             self.ask_for_tray_menu(index, id == MOUSE, config);
                         }
-                        Some(item) => self.asks.push(Ask::Activate(item.key.clone())),
+                        Some(item) => {
+                            let anchor = self.tray_anchor(index, id == MOUSE, config);
+                            let ask = anchor.map(|it| Ask::Activate(item.key.clone(), it));
+                            self.asks.extend(ask);
+                        }
                         None => {}
                     },
                     Some((_, Corner::Pill(index), _)) => {

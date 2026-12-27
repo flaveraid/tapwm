@@ -16,7 +16,7 @@ use crate::{
     protocol::tapwm_bar_v1::ShowKeys,
     radios::{bluetooth, mobile, wifi, Around},
     system::{Change, Levels},
-    tray::Item,
+    tray::{Item, Turn},
 };
 
 /// A notification in the list.
@@ -257,6 +257,8 @@ const LONG_HOLD: Duration = Duration::from_millis(900);
 const TRAIL: f64 = 80.0;
 /// Between a switch and what opens its page.
 const SPLIT: f64 = 2.0;
+/// How far a list goes for each step of a wheel.
+const STEP: f64 = 15.0;
 /// Between notifications.
 const NOTE_GAP: f64 = 6.0;
 /// What the panel leaves free of the height of the screen.
@@ -309,7 +311,12 @@ pub enum Act {
     Type,
     Rotation,
     ShowKeys,
-    Activate(String),
+    /// Click on the icon of an app, which is at this place.
+    Activate(String, Rect),
+    /// The same with the middle button.
+    ActivateOther(String),
+    /// Turn the wheel on it.
+    Turn(String, Turn),
     /// Open the menu of an app, for the icon at this place.
     Menu(String, Rect),
     /// The panel follows, this far from where it was.
@@ -373,6 +380,8 @@ pub struct Plan {
     pub held_for: Option<(Deed, f64)>,
     /// What the mouse is on.
     pub pointed: Option<Thing>,
+    /// How far the wheel turned there since the last whole step, sideways and down.
+    turned: (f64, f64),
     /// What was opened last. `page()` is what shows.
     pub(super) opened: Page,
     pub form: Form,
@@ -841,21 +850,20 @@ impl Plan {
                 return [Act::Redraw].into_iter().chain(menu).collect();
             }
         }
+        if let Some((item, place)) = self.app(Some(thing)) {
+            return vec![Act::Redraw, Act::Activate(item.key.clone(), place)];
+        }
         let act = match thing {
             Thing::Rotation => Act::Rotation,
             Thing::ShowKeys => Act::ShowKeys,
             Thing::Quiet => Act::Quiet,
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
-            Thing::App(index) => match self.status.running.get(index) {
-                Some(item) => Act::Activate(item.key.clone()),
-                None => return Vec::new(),
-            },
             Thing::Settings => Act::Settings,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
             Thing::Airplane => return self.tap_airplane(),
             Thing::Profile => return self.next_profile(),
-            Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip => {
+            Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip | Thing::App(_) => {
                 return vec![Act::Redraw]
             }
             thing => return self.tap_radio(thing),
@@ -863,14 +871,20 @@ impl Plan {
         vec![Act::Redraw, act]
     }
 
-    fn menu_at(&self, thing: Option<Thing>) -> Option<Act> {
+    /// The app with this icon, and where that is.
+    fn app(&self, thing: Option<Thing>) -> Option<(&Item, Rect)> {
         let Some(Thing::App(index)) = thing else {
             return None;
         };
         let item = self.status.running.get(index)?;
         let places = self.places().things;
         let (_, place) = places.iter().find(|(known, _)| Some(*known) == thing)?;
-        Some(Act::Menu(item.key.clone(), *place))
+        Some((item, *place))
+    }
+
+    fn menu_at(&self, thing: Option<Thing>) -> Option<Act> {
+        let (item, place) = self.app(thing)?;
+        Some(Act::Menu(item.key.clone(), place))
     }
 
     /// When a finger that stays where it is opens a menu.
@@ -928,12 +942,37 @@ impl Plan {
         true
     }
 
-    pub fn wheel(&mut self, way: f64) -> Vec<Act> {
+    /// `way` is how far a list would go, down or to the right.
+    pub fn wheel(&mut self, way: f64, is_sideways: bool) -> Vec<Act> {
+        // Over the icon of an app, it is for that app, which only knows whole steps.
+        if let Some((item, _)) = self.app(self.pointed) {
+            let key = item.key.clone();
+            let turned = if is_sideways {
+                &mut self.turned.0
+            } else {
+                &mut self.turned.1
+            };
+            *turned += way / STEP;
+            let steps = turned.trunc();
+            *turned -= steps;
+            let turn = Turn {
+                steps: steps as i32,
+                is_sideways,
+            };
+            let act = (turn.steps != 0).then_some(Act::Turn(key, turn));
+            return act.into_iter().collect();
+        }
         let places = self.places();
         let most = (places.whole - places.list.h).max(0.0);
         let to = (self.scroll.clamp(0.0, most) + 3.0 * way).clamp(0.0, most);
         let is_new = std::mem::replace(&mut self.scroll, to) != to;
         is_new.then_some(Act::Redraw).into_iter().collect()
+    }
+
+    pub fn middle_button(&self) -> Vec<Act> {
+        let app = self.app(self.pointed);
+        let act = app.map(|(item, _)| Act::ActivateOther(item.key.clone()));
+        act.into_iter().collect()
     }
 
     /// The other button of the mouse.
@@ -947,6 +986,9 @@ impl Plan {
     pub fn point(&mut self, pos: Option<(f64, f64)>) -> Vec<Act> {
         let pointed = pos.and_then(|pos| self.at(pos));
         let is_new = std::mem::replace(&mut self.pointed, pointed) != pointed;
+        if is_new {
+            self.turned = (0.0, 0.0);
+        }
         is_new.then_some(Act::Redraw).into_iter().collect()
     }
 }
@@ -1080,13 +1122,40 @@ mod tests {
         let mut plan = plan();
         let a = middle(&plan, Thing::App(0));
         plan.down(1, a, 0.0, START);
-        assert_eq!(plan.up(1, 9.0)[1], Act::Activate("a".into()));
+        let acts = plan.up(1, 9.0);
+        assert!(matches!(&acts[1], Act::Activate(key, _) if key == "a"));
         let b = middle(&plan, Thing::App(1));
         plan.down(1, b, 0.0, START);
         let time = plan.deadline().unwrap();
         assert!(plan.wait(START).is_empty());
         assert!(matches!(&plan.wait(time)[0], Act::Menu(key, _) if key == "b"));
         assert_eq!(plan.up(1, 900.0), [Act::Redraw]);
+    }
+
+    #[test]
+    fn the_wheel_on_an_app_is_for_that_app() {
+        let mut plan = plan();
+        plan.status.notes = Some((1..=40).map(line).collect());
+        let turn = |key: &str, steps, is_sideways| {
+            let turn = Turn { steps, is_sideways };
+            vec![Act::Turn(key.into(), turn)]
+        };
+        plan.point(Some(middle(&plan, Thing::App(0))));
+        assert_eq!(plan.wheel(15.0, false), turn("a", 1, false));
+        assert_eq!(plan.wheel(-30.0, false), turn("a", -2, false));
+        assert_eq!(plan.wheel(15.0, true), turn("a", 1, true));
+        assert_eq!(plan.middle_button(), [Act::ActivateOther("a".into())]);
+        // Fingers on a touchpad go in small steps, which count only for one icon.
+        assert_eq!(plan.wheel(10.0, false), []);
+        assert_eq!(plan.wheel(10.0, false), turn("a", 1, false));
+        plan.point(Some(middle(&plan, Thing::App(1))));
+        assert_eq!(plan.wheel(10.0, false), []);
+        assert_eq!(plan.scroll, 0.0);
+        // Everywhere else, it is for the list.
+        plan.point(Some(middle(&plan, Thing::Note(1))));
+        assert_eq!(plan.middle_button(), []);
+        assert_eq!(plan.wheel(15.0, false), [Act::Redraw]);
+        assert!(plan.scroll > 0.0);
     }
 
     #[test]

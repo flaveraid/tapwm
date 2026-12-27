@@ -111,6 +111,8 @@ pub struct State {
     /// Those on the bar.
     tray_pins: tray::Pins,
     waiting: Option<Waiting>,
+    /// The tray icon that was clicked last.
+    clicked: Option<Clicked>,
     panel: Option<Panel>,
     notices: Option<Notices>,
     board: Board,
@@ -158,6 +160,15 @@ struct Waiting {
     key: String,
     /// Then it opens without that.
     until: Duration,
+}
+
+/// The last click on a tray icon.
+struct Clicked {
+    view: u32,
+    key: String,
+    anchor: Anchor,
+    /// The windows that there were, as in `panel::windows`.
+    windows: Vec<(u32, Vec<u32>)>,
 }
 
 /// The settings files, and what tells that they changed.
@@ -260,6 +271,7 @@ pub fn run(
         items: Vec::new(),
         tray_pins: tray::Pins::load(sources.tray.clone()),
         waiting: None,
+        clicked: None,
         panel: None,
         notices: None,
         board: Board::default(),
@@ -469,6 +481,12 @@ impl State {
                     self.mark_windows();
                 }
                 Update::Menu(key, entries) => self.menu_changed(&key, entries, qh)?,
+                Update::WantsMenu(key) => {
+                    if let Some(clicked) = self.clicked.take_if(|clicked| clicked.key == key) {
+                        let to = (None, clicked.anchor);
+                        self.menu_wanted(clicked.view, to, Some(key), now, qh)?;
+                    }
+                }
             }
         }
         let mut asks = Vec::new();
@@ -494,6 +512,10 @@ impl State {
                     self.menu_wanted(view, (None, anchor), Some(key), now, qh)?;
                     continue;
                 }
+                Ask::Activate(key, anchor) => {
+                    self.click(view, key, anchor);
+                    continue;
+                }
                 Ask::PinTray(key) => {
                     if let Some(item) = self.items.iter().find(|item| item.key == key) {
                         self.tray_pins.flip(item);
@@ -516,7 +538,6 @@ impl State {
                         panel.close();
                     }
                 }
-                Ask::Activate(key) => tray.activate(&key),
                 Ask::Prepare(key, entry) => tray.prepare(&key, entry),
                 Ask::Closed if !is_open => tray.close_menu(),
                 _ => {}
@@ -527,6 +548,19 @@ impl State {
             self.open_popup(late.view, to, Some(late.key), Vec::new(), qh)?;
         }
         Ok(())
+    }
+
+    /// Click on a tray icon. `anchor` is for its menu, in case that it has nothing else.
+    fn click(&mut self, view: u32, key: String, anchor: Anchor) {
+        if let Some(tray) = &self.tray {
+            tray.activate(&key);
+            self.clicked = Some(Clicked {
+                view,
+                key,
+                anchor,
+                windows: panel::windows(&self.views),
+            });
+        }
     }
 
     /// Open the menu of a window or of a tray icon, or ask its app for what is in it first.
@@ -810,6 +844,7 @@ impl Dispatch<WlPointer, ()> for State {
         /// From linux/input-event-codes.h.
         const LEFT_BUTTON: u32 = 0x110;
         const RIGHT_BUTTON: u32 = 0x111;
+        const MIDDLE_BUTTON: u32 = 0x112;
         let now = state.now();
         let config = state.config.clone();
         match event {
@@ -881,6 +916,7 @@ impl Dispatch<WlPointer, ()> for State {
                         (LEFT_BUTTON, true) => plan.down(MOUSE, pos, at, now),
                         (LEFT_BUTTON, false) => plan.up(MOUSE, at),
                         (RIGHT_BUTTON, true) => plan.second_button(),
+                        (MIDDLE_BUTTON, true) => plan.middle_button(),
                         _ => Vec::new(),
                     };
                     if part == Part::Panel || pressed {
@@ -909,7 +945,7 @@ impl Dispatch<WlPointer, ()> for State {
                     _ => {}
                 }
             }
-            wl_pointer::Event::Axis { value, .. } => {
+            wl_pointer::Event::Axis { value, axis, .. } => {
                 let Some((view, part)) = state.mouse_on else {
                     return;
                 };
@@ -920,7 +956,10 @@ impl Dispatch<WlPointer, ()> for State {
                 match (part, state.view(view)) {
                     (Part::Bar, Some(view)) => view.wheel(value, now),
                     (Part::Menu, Some(view)) => view.wheel_on_menu(value),
-                    (Part::Panel, _) => state.on_panel(part, now, qh, |plan| plan.wheel(value)),
+                    (Part::Panel, _) => {
+                        let is_sideways = axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll);
+                        state.on_panel(part, now, qh, |plan| plan.wheel(value, is_sideways));
+                    }
                     _ => {}
                 }
             }

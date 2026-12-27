@@ -7254,9 +7254,47 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("nothing", |rig| rig.pixels() == bare);
     open(&mut rig);
+    // Clicks and the wheel leave the panel open.
+    let all = height(&mut rig);
     rig.tap(icon);
     rig.until("the app", |_| app.events().last().unwrap() == "activate");
-    rig.until("nothing", |rig| rig.pixels() == bare);
+    rig.mouse_to(icon.0, icon.1);
+    let turn = AxisFrame::new(0)
+        .source(AxisSource::Wheel)
+        .value(Axis::Vertical, -15.0);
+    let pointer = rig.app.pointer.clone();
+    pointer.axis(&mut rig.app, turn);
+    pointer.frame(&mut rig.app);
+    let turned = "scroll 120 vertical";
+    rig.until("the wheel", |_| app.events().last().unwrap() == turned);
+    rig.button(0x112, ButtonState::Pressed);
+    rig.button(0x112, ButtonState::Released);
+    let other = "activate other";
+    rig.until("the other", |_| app.events().last().unwrap() == other);
+    rig.wait(Duration::from_millis(500));
+    assert_eq!(height(&mut rig), all);
+    // An app that has only a menu refuses the click, which opens that.
+    app.only_menu
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = rig.pixels();
+    rig.tap(icon);
+    rig.until("the menu", |rig| rig.pixels() != before);
+    rig.wait(Duration::from_millis(300));
+    rig.tap((20.0, 200.0));
+    rig.wait(Duration::from_millis(300));
+    assert_eq!(height(&mut rig), all);
+    // It does not stay in front of a window that the app opens.
+    app.only_menu
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    rig.tap(icon);
+    let clicks = |app: &pretend::App| app.events().iter().filter(|it| *it == "activate").count();
+    rig.until("the click", |_| clicks(&app) == 2);
+    let red = rig.open(RED);
+    rig.until("only the window", |rig| rig.color_at(300, 200) == RED);
+    drop(red);
+    rig.until("nothing", |rig| {
+        rig.color_at(300, 200) == bare[(200 * WIDTH + 300) as usize]
+    });
 
     // A push up closes it, and so does a tap beside it.
     open(&mut rig);

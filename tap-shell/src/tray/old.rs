@@ -20,7 +20,7 @@ use rustix::{
 use x11rb::{
     connection::{Connection, RequestConnection},
     errors::{ConnectionError, ReplyError, ReplyOrIdError},
-    properties::WmClass,
+    properties::{WmClass, WmSizeHints},
     protocol::{
         composite::{self, ConnectionExt as _},
         damage::{self, ConnectionExt as _},
@@ -41,7 +41,7 @@ use x11rb::{
     CURRENT_TIME, NONE,
 };
 
-use super::{Entry, Icon, Item, Owner, Picture, Update};
+use super::{Entry, Icon, Item, Owner, Picture, Turn, Update};
 use crate::{
     bus::{self, Inbox, Outbox},
     config::Color,
@@ -95,12 +95,33 @@ impl Click {
         all.find(|click| *click as i32 == id)
     }
 
-    fn button(self) -> u8 {
-        if self == Self::Right {
-            3
-        } else {
-            1
-        }
+    fn press(self) -> Press {
+        let (button, times) = match self {
+            Self::Single => (1, 1),
+            Self::Double => (1, 2),
+            Self::Right => (3, 1),
+        };
+        Press { button, times }
+    }
+}
+
+/// A button of the mouse by its number in X11, where each step of the wheel is one as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Press {
+    button: u8,
+    times: u32,
+}
+
+impl From<Turn> for Press {
+    fn from(turn: Turn) -> Self {
+        let button = match (turn.is_sideways, turn.steps > 0) {
+            (false, false) => 4,
+            (false, true) => 5,
+            (true, false) => 6,
+            (true, true) => 7,
+        };
+        let times = turn.steps.unsigned_abs();
+        Self { button, times }
     }
 }
 
@@ -125,7 +146,7 @@ pub(super) fn window(key: &str) -> Option<Window> {
 }
 
 enum Command {
-    Click(Window, Click),
+    Press(Window, Press),
     OpenMenu(Window),
     End,
 }
@@ -152,8 +173,22 @@ impl OldTray {
         Ok(Self { commands, updates })
     }
 
+    fn press(&self, window: Window, press: Press) {
+        self.commands.send(Command::Press(window, press));
+    }
+
     pub fn click(&self, window: Window) {
-        self.commands.send(Command::Click(window, Click::Single));
+        self.press(window, Click::Single.press());
+    }
+
+    /// Click with the middle button.
+    pub fn click_other(&self, window: Window) {
+        let (button, times) = (2, 1);
+        self.press(window, Press { button, times });
+    }
+
+    pub fn scroll(&self, window: Window, turn: Turn) {
+        self.press(window, turn.into());
     }
 
     pub fn open_menu(&self, window: Window) {
@@ -163,7 +198,7 @@ impl OldTray {
     /// Do what an entry of the menu says.
     pub fn choose(&self, window: Window, entry: i32) {
         if let Some(click) = Click::numbered(entry) {
-            self.commands.send(Command::Click(window, click));
+            self.press(window, click.press());
         }
     }
 }
@@ -189,7 +224,7 @@ fn run(
         }
         for command in commands.updates() {
             match command {
-                Command::Click(window, click) => host.click(window, click)?,
+                Command::Press(window, press) => host.press(window, press)?,
                 Command::OpenMenu(window) => {
                     let menu = host.icons.contains_key(&window).then(menu);
                     outbox.send(Update::Menu(key(window), menu));
@@ -340,6 +375,9 @@ impl<'a> Host<'a> {
                 return Ok(());
             }
         }
+        // Menus of its apps come as children of this one.
+        let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        connection.change_window_attributes(self.root, &watch)?;
         connection.set_selection_owner(self.own, self.selection, CURRENT_TIME)?;
         let news = [CURRENT_TIME, self.selection, self.own, 0, 0];
         let news = ClientMessageEvent::new(32, self.root, self.atoms.MANAGER, news);
@@ -399,7 +437,14 @@ impl<'a> Host<'a> {
                     self.remove(change.window)?;
                 }
             }
-            Event::DestroyNotify(gone) => {
+            Event::CreateNotify(new) if new.override_redirect => {
+                self.keep_size(new.window, (new.width, new.height))?;
+            }
+            Event::ConfigureNotify(change) if change.override_redirect => {
+                self.keep_size(change.window, (change.width, change.height))?;
+            }
+            // The root tells about all windows, others only about themselves.
+            Event::DestroyNotify(gone) if gone.event == gone.window => {
                 if self.icons.contains_key(&gone.window) {
                     self.remove(gone.window)?;
                 } else {
@@ -409,6 +454,20 @@ impl<'a> Host<'a> {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Menus and the like say to X11 that nobody should arrange them, but not to Wayland. If no
+    /// other X11 window is in use, xwayland-satellite makes ordinary windows of them, which would
+    /// fill the screen. A fixed size is what it passes on, and tapwm lets such windows float.
+    fn keep_size(&self, window: Window, (width, height): (u16, u16)) -> Result<(), ReplyError> {
+        let size = Some((width.into(), height.into()));
+        let hints = WmSizeHints {
+            min_size: size,
+            max_size: size,
+            ..WmSizeHints::new()
+        };
+        hints.set_normal_hints(self.connection, window)?;
         Ok(())
     }
 
@@ -621,8 +680,8 @@ impl<'a> Host<'a> {
         }))
     }
 
-    /// Click on an icon as with a real mouse. Many apps ignore anything else.
-    fn click(&self, window: Window, click: Click) -> Result<(), ReplyOrIdError> {
+    /// Press a button on an icon as with a real mouse. Many apps ignore anything else.
+    fn press(&self, window: Window, press: Press) -> Result<(), ReplyOrIdError> {
         let Some(icon) = self.icons.get(&window) else {
             return Ok(());
         };
@@ -655,10 +714,9 @@ impl<'a> Host<'a> {
             connection.xtest_fake_input(what, detail, CURRENT_TIME, self.root, x, y, 0)
         };
         fake(MOTION_NOTIFY_EVENT, 0)?;
-        let times = if click == Click::Double { 2 } else { 1 };
-        for _ in 0..times {
-            fake(BUTTON_PRESS_EVENT, click.button())?;
-            fake(BUTTON_RELEASE_EVENT, click.button())?;
+        for _ in 0..press.times {
+            fake(BUTTON_PRESS_EVENT, press.button)?;
+            fake(BUTTON_RELEASE_EVENT, press.button)?;
         }
         // The server has to be done with that before the shape goes away again.
         connection.sync()?;
@@ -860,6 +918,34 @@ mod tests {
         };
         let press = until("click", press);
         assert_eq!((press.detail, press.event_x, press.event_y), (3, 32, 32));
+        // The wheel is buttons, too.
+        tray.click_other(icon);
+        for (steps, is_sideways) in [(-2, false), (1, false), (-1, true), (1, true)] {
+            tray.scroll(icon, Turn { steps, is_sideways });
+        }
+        for button in [2, 4, 4, 5, 6, 7] {
+            let press = || match app.poll_for_event().unwrap()? {
+                Event::ButtonPress(press) => Some(press),
+                _ => None,
+            };
+            assert_eq!(until("button", press).detail, button);
+        }
+
+        // A menu gets the size that it has as its limits.
+        let menu = app.generate_id().unwrap();
+        let look = CreateWindowAux::new().override_redirect(1);
+        app.create_window(0, menu, root, 0, 0, 10, 10, 0, kind, 0, &look)
+            .unwrap();
+        let size = ConfigureWindowAux::new().width(120).height(80);
+        app.configure_window(menu, &size).unwrap();
+        app.flush().unwrap();
+        let has_limits = || {
+            let hints = WmSizeHints::get_normal_hints(&app, menu).unwrap();
+            let hints = hints.reply().unwrap()?;
+            let is_right = (hints.min_size, hints.max_size) == (Some((120, 80)), Some((120, 80)));
+            is_right.then_some(())
+        };
+        until("limits", has_limits);
 
         // It is there for the next tray as well, but not without its app.
         let next = start();
@@ -880,7 +966,7 @@ mod tests {
         app.flush().unwrap();
         let count = || match next.updates.updates().pop()? {
             Update::Items(items) => Some(items.len()),
-            Update::Menu(..) => None,
+            _ => None,
         };
         assert_eq!(until("icon", count), 1);
         drop(app);

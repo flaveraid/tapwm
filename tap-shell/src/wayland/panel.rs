@@ -4,7 +4,7 @@ use std::{error::Error, path::Path, time::Duration};
 
 use wayland_client::QueueHandle;
 
-use super::{is_panel, State};
+use super::{is_panel, Clicked, State};
 use crate::{
     airplane, launch,
     notices::Entry,
@@ -19,6 +19,23 @@ use crate::{
 /// Any page would do that is not encrypted, as the network then shows its own instead. This one
 /// is made for that: browsers never ask for an encrypted one there, which cannot be replaced.
 const SIGN_IN: &str = "http://detectportal.firefox.com/canonical.html";
+
+/// The active window of each screen, and all that there are.
+pub(super) fn windows(views: &[View]) -> Vec<(u32, Vec<u32>)> {
+    let of = |view: &View| {
+        let ids = view.strip.windows.iter().map(|window| window.id);
+        (view.strip.active, ids.collect())
+    };
+    views.iter().map(of).collect()
+}
+
+/// Whether there is a window that was not there `before`, or another one is active.
+fn has_new_window(before: &[(u32, Vec<u32>)], views: &[View]) -> bool {
+    let known = |id: &u32| before.iter().any(|(_, ids)| ids.contains(id));
+    let was_active = |id: &u32| before.iter().any(|(active, _)| active == id);
+    let mut now = windows(views).into_iter();
+    now.any(|(active, ids)| active != 0 && !was_active(&active) || !ids.iter().all(known))
+}
 
 fn start(program: &Path, arguments: &[&str]) {
     let arguments = arguments.iter().map(|it| it.to_string());
@@ -63,6 +80,7 @@ impl State {
     ) {
         self.drop_panel();
         self.drop_search();
+        self.clicked = None;
         for view in &mut self.views {
             view.close_popup();
         }
@@ -144,6 +162,11 @@ impl State {
             }
         }
         self.pick = panel.plan.status.pick;
+        // The panel would be in front of a window that an app opened after a click on its icon.
+        let is_in_front = |clicked: &mut Clicked| has_new_window(&clicked.windows, &self.views);
+        if self.clicked.take_if(is_in_front).is_some() {
+            panel.close();
+        }
         let updates = self.radios.as_ref().map(Radios::updates);
         for update in updates.unwrap_or_default() {
             self.known_radios = true;
@@ -160,7 +183,11 @@ impl State {
             };
             let items = self.items.iter();
             let items = items.filter(|item| item.status != tray::Status::Passive);
-            let mut running: Vec<Item> = items.filter(|item| !has_window(item)).cloned().collect();
+            // What is on the panel stays there if its app opens something. It may be in use.
+            let old = &panel.plan.status.running;
+            let is_shown = |item: &Item| old.iter().any(|it| it.key == item.key);
+            let belongs = |item: &&Item| is_shown(item) || !has_window(item);
+            let mut running: Vec<Item> = items.filter(belongs).cloned().collect();
             running.sort_by_key(|item| item.title.to_lowercase());
             panel.scale = view.scale;
             panel.set_status(Status {
@@ -233,6 +260,8 @@ impl State {
             return Ok(());
         };
         let id = panel.view;
+        let view = self.views.iter().find(|view| view.id == id);
+        let screen = view.map_or((0.0, 0.0), View::screen);
         for act in panel.follow(acts) {
             let Some(panel) = &mut self.panel else { break };
             match act {
@@ -311,15 +340,21 @@ impl State {
                 }
                 Act::Dismiss(id) => self.dismiss(id),
                 Act::Clear => self.dismiss_all(),
-                Act::Activate(key) => {
-                    panel.close();
+                Act::Activate(key, place) => {
+                    let anchor = panel.anchor(place, screen);
+                    self.click(id, key, anchor);
+                }
+                Act::ActivateOther(key) => {
                     if let Some(tray) = &self.tray {
-                        tray.activate(&key);
+                        tray.activate_other(&key);
+                    }
+                }
+                Act::Turn(key, turn) => {
+                    if let Some(tray) = &self.tray {
+                        tray.scroll(&key, turn);
                     }
                 }
                 Act::Menu(key, place) => {
-                    let view = self.views.iter().find(|view| view.id == id);
-                    let screen = view.map_or((0.0, 0.0), View::screen);
                     let anchor = panel.anchor(place, screen);
                     self.menu_wanted(id, (None, anchor), Some(key), now, qh)?;
                 }
