@@ -65,8 +65,7 @@ other things in the control panel, it says that they are there.
 A setting that does nothing at the moment is faded, and says why:
 
 - The program that it is for is not installed. "On-screen keyboard" then says "Not installed" in the
-  list, and its pages have a button that installs tapboard in a terminal. The button is only there if tap-settings
-  came with [the Fedora package](packaging.md). If you built tapwm yourself, install the missing program the same way.
+  list, and its pages have a link to [the installation guide](install.md). The app does not install anything itself.
 - It depends on another setting. "Split half width" needs "Split keyboard", for example.
 
 A gesture for something that is not installed can still be changed.

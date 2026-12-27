@@ -187,7 +187,7 @@ impl Query {
 }
 
 const CUSTOM_KEYS: &str = "Custom keys…";
-pub const INSTALL: &str = "Install in terminal";
+pub const GUIDE: &str = "Open installation guide";
 
 /// What is chosen in a sheet.
 #[derive(Debug, Clone)]
@@ -324,8 +324,8 @@ pub enum Act {
     Light(bool),
     Profile(Profile),
     Reset(Page),
-    /// Open a terminal that installs this.
-    Install(Part),
+    /// Show in a browser how to install programs.
+    OpenGuide,
     /// Close the window.
     Close,
 }
@@ -976,7 +976,7 @@ impl View {
                 Control::Nothing => None,
                 _ => Some(Thing::Item(index)),
             },
-            Item::Missing { .. } => control.contains(at).then_some(Thing::Item(index)),
+            Item::Missing(_) => control.contains(at).then_some(Thing::Item(index)),
             _ => None,
         }
     }
@@ -1287,7 +1287,7 @@ impl View {
     fn touch_item(&mut self, index: usize, files: &Files) -> Option<Act> {
         let (title, target, control) = match &self.cells.get(index)?.item {
             Item::Picture { path, .. } => return Some(Act::Wallpaper(path.clone())),
-            Item::Missing { part, .. } => return Some(Act::Install(*part)),
+            Item::Missing(_) => return Some(Act::OpenGuide),
             Item::Row {
                 title,
                 target,
@@ -1827,7 +1827,7 @@ fn lay_out(
                     y += place.h + PICTURE_GAP;
                 }
             }
-            Item::Missing { can_install, .. } => {
+            Item::Missing(_) => {
                 let inside = width - 2.0 * PAD.0;
                 let mut wide = |text: &str| measure(text, NOTE);
                 lines = wrap(
@@ -1835,20 +1835,15 @@ fn lay_out(
                     inside,
                     &mut wide,
                 );
-                if !can_install {
-                    lines.extend(wrap("Install it the same way as tapwm.", inside, &mut wide));
-                }
-                place.h = 2.0 * PAD.0 + TITLE_LINE + lines.len() as f64 * NOTE_LINE;
-                if *can_install {
-                    let w = measure(INSTALL, LABEL) + 40.0;
-                    control = Rect {
-                        x: x + PAD.0,
-                        y: y + place.h - PAD.0 + 12.0,
-                        w,
-                        h: BUTTON,
-                    };
-                    place.h += 12.0 + BUTTON;
-                }
+                let text = TITLE_LINE + lines.len() as f64 * NOTE_LINE;
+                // The link has room around it for a finger.
+                control = Rect {
+                    x: x + PAD.0,
+                    y: y + PAD.1 + text,
+                    w: measure(GUIDE, LABEL),
+                    h: BUTTON,
+                };
+                place.h = PAD.1 + text + BUTTON;
                 y += place.h;
             }
             Item::Row {
@@ -2447,7 +2442,6 @@ mod tests {
     fn what_needs_a_missing_program_cannot_be_touched() {
         let about = About {
             missing: vec![Part::Tapboard, Part::Shell],
-            can_install: true,
             ..About::default()
         };
         let files = files();
@@ -2460,7 +2454,7 @@ mod tests {
         let mut view = show(Page::Typing);
         assert_eq!(view.cells[0].control.w, view.control(0).w);
         let button = middle(view.control(0));
-        assert_eq!(tap(&mut view, button), Some(Act::Install(Part::Tapboard)));
+        assert_eq!(tap(&mut view, button), Some(Act::OpenGuide));
         let rows = (0..view.cells.len()).filter(|index| view.cells[*index].off.is_some());
         let rows: Vec<usize> = rows.collect();
         assert!(!rows.is_empty());

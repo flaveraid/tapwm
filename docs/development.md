@@ -134,7 +134,6 @@ move along with a wallpaper that moves.
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
 | `theme.rs` | Has matugen make the colors |
 | `search.rs` | Finds pages and settings by what is typed |
-| `install.rs` | Installs a missing program in a terminal |
 | `view.rs` | Where things are, and what fingers and keys do there |
 | `draw.rs` | Paints it |
 | `wayland.rs` | The window |

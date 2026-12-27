@@ -204,7 +204,7 @@ pub enum Part {
 }
 
 impl Part {
-    /// What to install.
+    /// Its name.
     pub fn program(self) -> &'static str {
         match self {
             Self::Shell => "tap-shell",
@@ -788,10 +788,7 @@ pub enum Item {
         chosen: bool,
     },
     /// Most settings of the page do nothing without this.
-    Missing {
-        part: Part,
-        can_install: bool,
-    },
+    Missing(Part),
 }
 
 /// What else there is to know than the files.
@@ -800,8 +797,6 @@ pub struct About {
     pub folders: Vec<Folder>,
     /// What is not installed.
     pub missing: Vec<Part>,
-    /// This came as a package of a distribution that has the others, too.
-    pub can_install: bool,
     /// The colors of the bar are light ones.
     pub is_light: bool,
     /// `None` if nothing here can switch them.
@@ -821,7 +816,6 @@ impl Default for About {
         Self {
             folders: Vec::new(),
             missing: Vec::new(),
-            can_install: false,
             is_light: false,
             profiles: None,
             apps: Vec::new(),
@@ -906,10 +900,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
     let missing = page.section().part;
     let missing = missing.filter(|part| about.missing.contains(part));
     if let Some(part) = missing {
-        items.push(Item::Missing {
-            part,
-            can_install: about.can_install,
-        });
+        items.push(Item::Missing(part));
     }
     let mut group = "";
     if page == Page::Power {

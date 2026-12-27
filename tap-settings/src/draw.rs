@@ -15,7 +15,6 @@ use tapdraw::{
 };
 
 use crate::{
-    install,
     pages::{Control, Item, Page},
     pictures::Pictures,
     regions::Area,
@@ -639,14 +638,14 @@ impl Canvas {
         }
     }
 
-    /// Tell that a program is not there, and offer to install it.
+    /// Tell that a program is not there, and where to read about it.
     fn missing(
         &mut self,
         texts: &mut Texts,
         scene: &Scene,
         (index, cell, place): (usize, &Cell, Rect),
     ) {
-        let Item::Missing { part, can_install } = &cell.item else {
+        let Item::Missing(part) = &cell.item else {
             return;
         };
         let colors = &scene.colors;
@@ -658,23 +657,13 @@ impl Canvas {
         self.write(texts, (&title, TITLE, colors.text), at, Align::Left);
         let dim = mix(behind, colors.text, DIM);
         self.lines(texts, &cell.lines, (x, y + view::TITLE_LINE), dim);
-        if !can_install {
-            return;
-        }
-        let button = scene.view.control(index);
-        let mut color = colors.active;
+        let link = scene.view.control(index);
+        let mut color = mix(behind, colors.active, 0.95);
         if scene.view.lit() == Some(Thing::Item(index)) {
-            color = mix(color, colors.text, HIGHLIGHT);
+            color = mix(color, behind, FADED);
         }
-        self.block(button, button.h / 2.0, color);
-        let y = button.y + button.h / 2.0;
-        let middle = (button.x + button.w / 2.0, y);
-        let label = (view::INSTALL, LABEL, colors.active_text);
-        self.write(texts, label, middle, Align::Middle);
-        let x = button.right() + 16.0;
-        let command = install::command(*part);
-        let command = texts.within(&command, NOTE, place.right() - PAD.0 - x);
-        self.write(texts, (&command, NOTE, dim), (x, y), Align::Left);
+        let at = (link.x, link.y + link.h / 2.0);
+        self.write(texts, (view::GUIDE, LABEL, color), at, Align::Left);
     }
 
     fn page(&mut self, texts: &mut Texts, scene: &Scene, behind: Color) {
@@ -698,7 +687,7 @@ impl Canvas {
                 Item::Picture { path, chosen } => {
                     self.picture(texts, scene, place, (path.as_ref(), *chosen, index));
                 }
-                Item::Missing { .. } => self.missing(texts, scene, (index, cell, place)),
+                Item::Missing(_) => self.missing(texts, scene, (index, cell, place)),
                 Item::Row { .. } => self.row(texts, scene, index, cell, place),
             }
         }
