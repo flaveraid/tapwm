@@ -11,7 +11,7 @@ use std::{
 };
 
 use smithay::backend::{
-    egl::get_proc_address,
+    egl::{ffi::egl, get_proc_address},
     renderer::{
         gles::{
             ffi::{self, types::GLuint, Gles2},
@@ -59,7 +59,31 @@ impl Timed for GlesRenderer {
 }
 
 /// Use the clock of the chip, if it has one.
+///
+/// Reaching it takes the renderer off the window that it draws to, which is the case while tapwm runs
+/// in one. It is put back, as the frame could not be shown otherwise.
+#[allow(unsafe_code)]
 fn with_clock<T>(
+    renderer: &mut GlesRenderer,
+    what: impl FnOnce(&mut Clock, &Gles2) -> T,
+) -> Option<T> {
+    // SAFETY: these only read what is current in this thread.
+    let (display, context, window) = unsafe {
+        (
+            egl::GetCurrentDisplay(),
+            egl::GetCurrentContext(),
+            egl::GetCurrentSurface(egl::DRAW as i32),
+        )
+    };
+    let result = use_clock(renderer, what);
+    if window != egl::NO_SURFACE {
+        // SAFETY: all three were current in this thread a moment ago, and nothing removed them.
+        unsafe { egl::MakeCurrent(display, window, window, context) };
+    }
+    result
+}
+
+fn use_clock<T>(
     renderer: &mut GlesRenderer,
     what: impl FnOnce(&mut Clock, &Gles2) -> T,
 ) -> Option<T> {
