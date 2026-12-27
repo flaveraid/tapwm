@@ -59,8 +59,8 @@ shortcut = "Paste"
 keys, such as `"F5"` or `"Ctrl+Shift+T"`.
 
 A label above your fingers then shows for a second which shortcut it was and its keys, such as "Copy" and
-"Ctrl+C". If nothing was sent, it has the color of the line between windows and says why, for example that the app does not have this shortcut. It
-cannot tell what the app did with the keys, such as whether there was any text to copy. Gestures on a touchpad
+"Ctrl+C". If nothing was sent, it has the color of the line between windows and says why, for example that
+the app does not have this shortcut. It cannot tell what the app did with the keys, such as whether there was any text to copy. Gestures on a touchpad
 have no label. This is new and was tested with simulated fingers, but not on a tablet yet.
 
 ## Two windows on the screen
