@@ -15,6 +15,7 @@ use toml_edit::{
 use crate::{
     gestures::{Doing, Slot},
     regions::{self, Area, Region},
+    shortcuts::{Choice, For, Shortcut},
 };
 
 /// The program that a setting is for.
@@ -40,7 +41,7 @@ impl Which {
         match self {
             Self::Tapwm => include_str!("../../assets/config.toml"),
             Self::Shell => tap_shell::config::DEFAULT,
-            Self::Keyboard => include_str!("../../tapboard/assets/config.toml"),
+            Self::Keyboard => tapboard::config::DEFAULT,
         }
     }
 }
@@ -262,13 +263,15 @@ impl Files {
         })
     }
 
-    /// Texts in a list, such as `startup`.
+    /// Texts in a list, such as `startup`, or those of the default.
     pub fn list(&self, which: Which, key: &str) -> Vec<String> {
-        let list = find(&self.file(which).doc, key).and_then(Item::as_array);
-        let texts = list.into_iter().flatten();
-        texts
-            .map(|text| text.as_str().unwrap_or_default().to_string())
-            .collect()
+        let file = self.file(which);
+        let list = find(&file.doc, key).or_else(|| find(&file.defaults, key));
+        texts(list.and_then(Item::as_array))
+    }
+
+    pub fn default_list(&self, which: Which, key: &str) -> Vec<String> {
+        texts(find(&self.file(which).defaults, key).and_then(Item::as_array))
     }
 
     fn edit_list(
@@ -277,11 +280,12 @@ impl Files {
         key: &str,
         change: impl FnOnce(&mut Array),
     ) -> Result<(), String> {
+        let default: Array = self.default_list(which, key).into_iter().collect();
         self.file_mut(which).edit(|doc| {
             let (table, name) = table_of(doc, key)?;
             let item = table
                 .entry(name)
-                .or_insert_with(|| Item::Value(Array::new().into()));
+                .or_insert_with(|| Item::Value(default.into()));
             change(item.as_array_mut().ok_or(format!("{key} is not a list"))?);
             Ok(())
         })
@@ -331,12 +335,141 @@ impl Files {
     }
 
     /// Take out one that is at this place, unless the list has changed meanwhile.
-    pub fn remove_startup(&mut self, index: usize, command: &str) -> Result<(), String> {
-        self.edit_list(Which::Tapwm, "startup", |list| {
-            if list.get(index).and_then(Value::as_str) == Some(command) {
+    pub fn remove_at(
+        &mut self,
+        which: Which,
+        key: &str,
+        index: usize,
+        text: &str,
+    ) -> Result<(), String> {
+        self.edit_list(which, key, |list| {
+            if list.get(index).and_then(Value::as_str) == Some(text) {
                 take(list, index);
             }
         })
+    }
+
+    /// Write other texts into a list. Comments stay at their places.
+    fn rewrite_list(&mut self, which: Which, key: &str, texts: &[String]) -> Result<(), String> {
+        self.edit_list(which, key, |list| {
+            for (value, text) in list.iter_mut().zip(texts) {
+                let mut new = Value::from(text.as_str());
+                *new.decor_mut() = value.decor().clone();
+                *value = new;
+            }
+        })
+    }
+
+    /// Have another text at this place, unless the list has changed meanwhile.
+    pub fn replace_at(
+        &mut self,
+        which: Which,
+        key: &str,
+        index: usize,
+        (old, new): (&str, &str),
+    ) -> Result<(), String> {
+        self.file_mut(which).load();
+        let mut texts = self.list(which, key);
+        match texts.get_mut(index).filter(|text| *text == old) {
+            Some(text) => *text = new.into(),
+            None => return Ok(()),
+        }
+        self.rewrite_list(which, key, &texts)
+    }
+
+    /// Move a text to another place in its list.
+    pub fn move_in_list(
+        &mut self,
+        which: Which,
+        key: &str,
+        (from, to): (usize, usize),
+    ) -> Result<(), String> {
+        self.file_mut(which).load();
+        let mut texts = self.list(which, key);
+        if from.max(to) >= texts.len() {
+            return Ok(());
+        }
+        let text = texts.remove(from);
+        texts.insert(to, text);
+        self.rewrite_list(which, key, &texts)
+    }
+
+    /// Have the default list again.
+    pub fn reset_list(&mut self, which: Which, key: &str) -> Result<(), String> {
+        self.file_mut(which).edit(|doc| {
+            if find(doc, key).is_some() {
+                let (table, name) = table_of(doc, key)?;
+                table.remove(name);
+            }
+            Ok(())
+        })
+    }
+
+    /// Shortcuts with a name, the defaults first.
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        let mut all = self.default_shortcuts();
+        for own in shortcuts_in(&self.file(Which::Tapwm).doc) {
+            match all.iter_mut().find(|known| known.name == own.name) {
+                Some(known) => *known = own,
+                None => all.push(own),
+            }
+        }
+        all
+    }
+
+    pub fn shortcut(&self, name: &str) -> Option<Shortcut> {
+        let mut all = self.shortcuts().into_iter();
+        all.find(|shortcut| shortcut.name == name)
+    }
+
+    pub fn default_shortcuts(&self) -> Vec<Shortcut> {
+        shortcuts_in(&self.file(Which::Tapwm).defaults)
+    }
+
+    /// Change the keys of a shortcut for some apps.
+    pub fn set_keys(&mut self, name: &str, apps: &For, choice: Choice) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).load();
+        let Some(old) = self.shortcut(name) else {
+            return Ok(());
+        };
+        let mut new = old.clone();
+        new.set(apps, choice);
+        if new == old {
+            return Ok(());
+        }
+        if self.default_shortcuts().contains(&new) {
+            return self.reset_shortcut(name);
+        }
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            let tables = tables_mut(doc, "shortcut")?;
+            let mut table = new.table();
+            let Some(own) = tables.iter_mut().find(|own| is_text(*own, "name", name)) else {
+                tables.push(table);
+                return Ok(());
+            };
+            table.remove("name");
+            for key in ["terminal", "apps"] {
+                if !table.contains_key(key) {
+                    own.remove(key);
+                }
+            }
+            for (key, item) in table {
+                if let Item::Value(value) = item {
+                    // Those of single apps can be a table of their own.
+                    if own.get(&key).is_some_and(|old| !old.is_value()) {
+                        own.remove(&key);
+                    }
+                    put(own, &key, value);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Have the default keys of a shortcut again.
+    pub fn reset_shortcut(&mut self, name: &str) -> Result<(), String> {
+        self.file_mut(Which::Tapwm)
+            .edit(|doc| remove_tables(doc, "shortcut", |table| is_text(table, "name", name)))
     }
 
     /// Those of the defaults do again what they did, and the ones that were added do nothing.
@@ -396,12 +529,11 @@ impl Files {
                     tables.get_mut(last).expect("it was just added")
                 }
             };
-            let (name, other, value) = match doing {
-                Doing::Action(action) => ("action", "run", action),
-                Doing::Run(command) => ("run", "action", command),
-            };
-            table.remove(other);
-            put(table, name, value.as_str().into());
+            let (name, value) = doing.written();
+            for (other, _) in Doing::KINDS.iter().filter(|(kind, _)| *kind != name) {
+                table.remove(other);
+            }
+            put(table, name, value.into());
             Ok(())
         })
     }
@@ -467,6 +599,18 @@ impl Files {
             remove_tables(doc, "region", |table| is_text(table, "name", name))
         })
     }
+}
+
+fn texts(list: Option<&Array>) -> Vec<String> {
+    let texts = list.into_iter().flatten();
+    texts
+        .map(|text| text.as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn shortcuts_in(doc: &DocumentMut) -> Vec<Shortcut> {
+    let found = tables(doc.get("shortcut")).into_iter();
+    found.filter_map(Shortcut::read).collect()
 }
 
 fn is_text(table: &dyn TableLike, key: &str, text: &str) -> bool {
@@ -688,18 +832,101 @@ mod tests {
     }
 
     #[test]
+    fn a_default_list_can_be_changed_in_every_way() {
+        const KEY: &str = "shortcuts";
+        let (_dir, mut files, _) = files("");
+        let default = ["Copy", "Paste", "Undo"];
+        assert_eq!(files.list(Which::Shell, KEY), default);
+        files.move_in_list(Which::Shell, KEY, (2, 0)).unwrap();
+        assert_eq!(files.list(Which::Shell, KEY), ["Undo", "Copy", "Paste"]);
+        files.add_to_list(Which::Shell, KEY, "F5").unwrap();
+        let new = ("Paste", "Esc");
+        files.replace_at(Which::Shell, KEY, 1, new).unwrap();
+        files.replace_at(Which::Shell, KEY, 2, new).unwrap();
+        files.remove_at(Which::Shell, KEY, 1, "Copy").unwrap();
+        assert_eq!(files.list(Which::Shell, KEY), ["Undo", "Esc", "F5"]);
+        let text = fs::read_to_string(files.dir(Which::Shell).join("config.toml"));
+        assert_eq!(text.unwrap(), "shortcuts = [\"Undo\", \"Esc\", \"F5\"]\n");
+        files.reset_list(Which::Shell, KEY).unwrap();
+        assert_eq!(files.list(Which::Shell, KEY), default);
+    }
+
+    #[test]
+    fn keys_of_shortcuts_change_and_go_back() {
+        let text = "[[shortcut]]\nname = 'Mine'\nkeys = 'F9' # x\n";
+        let (_dir, mut files, path) = files(text);
+        let find = |files: &Files, name: &str| {
+            let all = files.shortcuts();
+            all.into_iter().find(|known| known.name == name).unwrap()
+        };
+        let before = find(&files, "Copy");
+        let set = |files: &mut Files, name: &str, apps: &For, choice: Choice| {
+            files.set_keys(name, apps, choice).unwrap();
+            files.reload();
+        };
+        let keys = |keys: &str| Choice::Keys(keys.into());
+        let emacs = For::App("emacs".into());
+        set(&mut files, "Copy", &For::Terminals, keys("Ctrl+Insert"));
+        set(&mut files, "Copy", &emacs, keys("Alt+W"));
+        set(
+            &mut files,
+            "Copy",
+            &For::App("game".into()),
+            Choice::Nothing,
+        );
+        let copy = find(&files, "Copy");
+        assert_eq!(copy.get(&For::Terminals), Some("Ctrl+Insert"));
+        assert_eq!(copy.get(&emacs), Some("Alt+W"));
+        assert_eq!(copy.get(&For::App("Game".into())), Some(""));
+        set(&mut files, "Copy", &For::Terminals, Choice::Same);
+        assert_eq!(find(&files, "Copy").get(&For::Terminals), None);
+
+        // It goes from the file once it is the default again.
+        for apps in [&emacs, &For::App("game".into())] {
+            set(&mut files, "Copy", apps, Choice::Same);
+        }
+        set(&mut files, "Copy", &For::Terminals, keys("Ctrl+Shift+C"));
+        assert_eq!(find(&files, "Copy"), before);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        set(&mut files, "Mine", &For::All, keys("F8"));
+        let now = fs::read_to_string(&path).unwrap();
+        assert_eq!(now, text.replace("'F9'", "\"F8\""));
+        // The apps can be in a table.
+        let more = format!("{text}[shortcut.apps]\na = 'F1'\n");
+        fs::write(&path, more).unwrap();
+        set(&mut files, "Mine", &emacs, keys("F2"));
+        let mine = find(&files, "Mine");
+        assert_eq!(
+            mine.apps,
+            [("a".into(), "F1".into()), ("emacs".into(), "F2".into())]
+        );
+        files.reset_shortcut("Mine").unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("F2"));
+    }
+
+    #[test]
     fn a_list_in_one_line_stays_tidy() {
         let (_dir, mut files, path) = files("startup = [\"swaybg -i x\", \"mako\", \"b\"]\n");
-        files.remove_startup(0, "mako").unwrap();
+        files.remove_at(TAPWM, "startup", 0, "mako").unwrap();
         files
             .remove_from_list(TAPWM, "startup", |text| text.starts_with("swaybg"))
             .unwrap();
         let now = fs::read_to_string(&path).unwrap();
         assert_eq!(now, "startup = [\"mako\", \"b\"]\n");
-        files.remove_startup(0, "mako").unwrap();
+        files.remove_at(TAPWM, "startup", 0, "mako").unwrap();
         files.add_to_list(TAPWM, "startup", "c").unwrap();
         let now = fs::read_to_string(&path).unwrap();
         assert_eq!(now, "startup = [\"b\", \"c\"]\n");
+    }
+
+    #[test]
+    fn a_list_starts_with_its_default() {
+        let (_dir, mut files, _) = files("");
+        let layouts = |files: &Files| files.list(Which::Keyboard, "layouts");
+        assert_eq!(layouts(&files), ["en"]);
+        files.add_to_list(Which::Keyboard, "layouts", "de").unwrap();
+        assert_eq!(layouts(&files), ["en", "de"]);
     }
 
     #[test]

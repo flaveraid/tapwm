@@ -1076,6 +1076,7 @@ impl App {
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Lock => self.start_lock_program(),
             Command::Quit => self.quit(),
+            Command::Shortcut(shortcut) => self.send_shortcut(shortcut),
             Command::Run(command) => self.spawn(command),
         }
     }

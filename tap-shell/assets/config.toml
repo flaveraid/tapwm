@@ -27,6 +27,16 @@ tablet-clock = false
 # keyboard.
 keyboard-button = true
 
+# Shortcuts at the left of the bar, in this order. A tap sends the keys to the app in use. Each is
+# the name of a shortcut in the settings of tapwm, which has its keys, also those for terminals, or
+# any keys, such as "Ctrl+Shift+T", "F5" or "Esc". [] is for none.
+shortcuts = ["Copy", "Paste", "Undo"]
+# What they say: "keys", "names" or "icons". If there is no space for that, they say the next one
+# of these.
+shortcut-labels = "keys"
+# Show them in desktop mode as well.
+desktop-shortcuts = true
+
 # "12", "24", or "auto" for what is usual in the region of the system's language settings.
 hours = "auto"
 

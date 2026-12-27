@@ -1,6 +1,9 @@
 //! What is on each page, and what it says right now.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use tap_shell::profiles::{Profile, Profiles};
 use tapdraw::App;
@@ -10,6 +13,7 @@ use crate::{
     gestures::{self, Doing, Slot},
     pictures::Folder,
     regions::Area,
+    shortcuts::{self, For},
     view::Act,
 };
 
@@ -17,6 +21,7 @@ use crate::{
 pub enum Page {
     Wallpaper,
     Bar,
+    Shortcuts,
     Gestures,
     Regions,
     Windows,
@@ -29,9 +34,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Wallpaper,
         Self::Bar,
+        Self::Shortcuts,
         Self::Gestures,
         Self::Regions,
         Self::Windows,
@@ -47,6 +53,7 @@ impl Page {
         match self {
             Self::Wallpaper => "Wallpaper and colors",
             Self::Bar => "Bar and notifications",
+            Self::Shortcuts => "Shortcuts",
             Self::Gestures => "Gestures",
             Self::Regions => "Gesture regions",
             Self::Windows => "Windows",
@@ -64,6 +71,7 @@ impl Page {
         match self {
             Self::Wallpaper => "wallpaper",
             Self::Bar => "bar",
+            Self::Shortcuts => "shortcuts",
             Self::Gestures => "gestures",
             Self::Regions => "regions",
             Self::Windows => "windows",
@@ -243,6 +251,8 @@ use Which::{Keyboard, Shell, Tapwm};
 const TOUCH: (Page, &str) = (Page::Bar, "Touch");
 const APPEARANCE: (Page, &str) = (Page::Bar, "Appearance");
 const FEATURES: (Page, &str) = (Page::Bar, "Features");
+const PILLS: (Page, &str) = (Page::Shortcuts, "Appearance");
+const IN_TERMINALS: (Page, &str) = (Page::Shortcuts, "Terminals");
 const EDGES: (Page, &str) = (Page::Gestures, "Edge swipes");
 const SPLIT: (Page, &str) = (Page::Windows, "Split view");
 const OVERVIEW: (Page, &str) = (Page::Windows, "Overview");
@@ -275,6 +285,9 @@ pub static SETTINGS: &[Setting] = &[
     setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch),
     setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
     setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
+    setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])),
+    setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch),
+    setting(IN_TERMINALS, (Tapwm, "terminal-shortcuts"), ("Use terminal keys in terminals", "Copy sends Ctrl+Shift+C instead of Ctrl+C. Off: the same keys in all apps."), Switch),
     setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)),
     setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch),
     setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)),
@@ -322,6 +335,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(KEYS, (Keyboard, "hold-keys"), ("Hold keys for more characters", "Accents and symbols. Off: letters repeat while they are held."), Switch),
     setting(KEYS, (Keyboard, "hold-delay"), ("Hold time", ""), slider(200.0, 1000.0, 50.0, Milliseconds)),
     setting(KEYS, (Keyboard, "slide-on-space"), ("Slide on Space to move the cursor", "Off: Space repeats while it is held."), Switch),
+    setting(KEYS, (Keyboard, "suggestions"), ("Word suggestions", "Above the keys, in apps that support it."), Switch),
     setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),
@@ -395,6 +409,8 @@ pub enum Control {
     },
     Remove,
     Button,
+    /// There is nothing to touch.
+    Nothing,
 }
 
 /// What a row or picture is about.
@@ -405,10 +421,13 @@ pub enum Target {
     /// A program that starts along with tapwm, and where in the list it is.
     Startup(usize),
     AddStartup,
-    /// An app whose windows always float, by its app ID.
-    Floating(String),
+    /// One of the texts in a list.
+    Listed(&'static List, String),
     /// Those that can be added, with what to call them.
-    AddFloating(Vec<(String, String)>),
+    AddTo(&'static List, Vec<(String, String)>),
+    Shortcut(OnBar),
+    /// Names of those that are not on the bar.
+    AddShortcut(Vec<String>),
     /// The place of a region, by the name of that.
     Region(String),
     RegionName(String),
@@ -424,6 +443,22 @@ pub enum Target {
     Profile(Vec<Profile>),
     Picture(Option<PathBuf>),
     Reset(Page),
+}
+
+/// Apps to choose from: what to call them, and their app IDs.
+pub type Choices = Rc<[(String, String)]>;
+
+/// A shortcut on the bar.
+#[derive(Debug, Clone)]
+pub struct OnBar {
+    /// Where in the list it is.
+    pub index: usize,
+    /// Its name or keys.
+    pub text: String,
+    /// The apps with their own keys for it.
+    pub own: Vec<(String, String)>,
+    /// All apps.
+    pub apps: Choices,
 }
 
 #[derive(Debug, Clone)]
@@ -457,6 +492,8 @@ pub struct About {
     pub apps: Vec<App>,
     /// The app IDs of open windows.
     pub open: Vec<String>,
+    /// Those of the on-screen keyboard, with their titles.
+    pub languages: Vec<(String, String)>,
     /// How high the screen is for its width.
     pub shape: f64,
 }
@@ -470,6 +507,7 @@ impl Default for About {
             profiles: None,
             apps: Vec::new(),
             open: Vec::new(),
+            languages: tapboard::languages::all(None),
             shape: 2.0 / 3.0,
         }
     }
@@ -479,6 +517,22 @@ impl About {
     fn app_name(&self, app_id: &str) -> String {
         let app = self.apps.iter().find(|app| app.is_called(app_id));
         app.map_or(app_id, |app| &app.name).into()
+    }
+
+    /// Apps to choose from, but not those that are listed already.
+    fn choices(&self, listed: &[String]) -> Vec<(String, String)> {
+        // An open window says for certain what its app calls itself, so those come first.
+        let is_same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let open = self.open.iter();
+        let open = open.filter(|open| !listed.iter().any(|app_id| is_same(app_id, open)));
+        let open = open.map(|open| (format!("{} (open)", self.app_name(open)), open.clone()));
+        let is_known = |app: &&App| {
+            let mut known = listed.iter().chain(&self.open);
+            known.any(|app_id| app.is_called(app_id))
+        };
+        let others = self.apps.iter().filter(|app| !is_known(app));
+        let others = others.map(|app| (app.name.clone(), app.id.clone()));
+        open.chain(others).collect()
     }
 }
 
@@ -530,6 +584,9 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         items.push(Item::Heading(group.into()));
         items.push(profile_row(about.profiles.as_ref()));
     }
+    if page == Page::Shortcuts {
+        add_shortcuts(&mut items, files, about);
+    }
     for setting in SETTINGS.iter().filter(|setting| setting.page == page) {
         if setting.group != group {
             group = setting.group;
@@ -542,12 +599,16 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         Page::Gestures => add_gestures(&mut items, files),
         Page::Regions => add_regions(&mut items, files, about.shape),
         Page::Windows => add_floating(&mut items, files, about),
+        Page::Keyboard => add_languages(&mut items, files, about),
         Page::Programs => add_startup(&mut items, files),
         _ => {}
     }
     if ![Page::Wallpaper, Page::Regions].contains(&page) {
         let is_changed = |item: &&Item| matches!(item, Item::Row { back: Some(_), .. });
-        let mut note: String = match items.iter().filter(is_changed).count() {
+        let is_list_changed = page == Page::Shortcuts
+            && files.list(Which::Shell, ON_BAR) != files.default_list(Which::Shell, ON_BAR);
+        let changed = items.iter().filter(is_changed).count() + usize::from(is_list_changed);
+        let mut note: String = match changed {
             0 => "All settings on this page have their default values.".into(),
             1 => "1 setting on this page is changed.".into(),
             count => format!("{count} settings on this page are changed."),
@@ -555,6 +616,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         note.push_str(match page {
             Page::Programs => " Startup programs are not reset.",
             Page::Windows => " Always-floating apps are not reset.",
+            Page::Keyboard => " Languages are not reset.",
             _ => "",
         });
         items.push(Item::Heading(String::new()));
@@ -707,15 +769,69 @@ fn add_regions(items: &mut Vec<Item>, files: &Files, shape: f64) {
     items.push(button("Add region", Target::AddRegion));
 }
 
-/// The setting with the app IDs of apps that always float.
-pub const FLOATING: &str = "floating-apps";
+/// A setting with a list of texts, each of them once.
+#[derive(Debug, PartialEq)]
+pub struct List {
+    pub which: Which,
+    pub key: &'static str,
+    /// The title of the sheet to add one.
+    pub add: &'static str,
+    /// What one that is not on that sheet is called, if there can be others.
+    pub other: Option<&'static str>,
+}
+
+/// The app IDs of apps that always float.
+pub static FLOATING: List = List {
+    which: Tapwm,
+    key: "floating-apps",
+    add: "Add always-floating app",
+    other: Some("app ID"),
+};
+
+/// What the on-screen keyboard has letters and words for.
+pub static LANGUAGES: List = List {
+    which: Keyboard,
+    key: "layouts",
+    add: "Add language",
+    other: None,
+};
+
+fn add_languages(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Heading("Languages".into()));
+    items.push(Item::Text(
+        "With more than one, a key with a globe switches between them.".into(),
+    ));
+    let listed = files.list(LANGUAGES.which, LANGUAGES.key);
+    for id in &listed {
+        let known = about.languages.iter().find(|(known, _)| known == id);
+        items.push(Item::Row {
+            title: known.map_or(id, |(_, title)| title).clone(),
+            note: String::new(),
+            // The keyboard needs one.
+            control: if listed.len() > 1 {
+                Control::Remove
+            } else {
+                Control::Nothing
+            },
+            target: Target::Listed(&LANGUAGES, id.clone()),
+            back: None,
+        });
+    }
+    let others = about
+        .languages
+        .iter()
+        .filter(|(id, _)| !listed.contains(id));
+    let choices = others.map(|(id, title)| (title.clone(), id.clone()));
+    let choices = Target::AddTo(&LANGUAGES, choices.collect());
+    items.push(button("Add language", choices));
+}
 
 fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
     items.push(Item::Heading("Always-floating apps".into()));
     items.push(Item::Text(
         "Applies to windows that open after the change.".into(),
     ));
-    let listed = files.list(Which::Tapwm, FLOATING);
+    let listed = files.list(FLOATING.which, FLOATING.key);
     for app_id in &listed {
         let name = about.app_name(app_id);
         let is_named = name != *app_id;
@@ -723,23 +839,57 @@ fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
             title: name,
             note: if is_named { app_id } else { "" }.into(),
             control: Control::Remove,
-            target: Target::Floating(app_id.clone()),
+            target: Target::Listed(&FLOATING, app_id.clone()),
             back: None,
         });
     }
-    // An open window says for certain what its app calls itself, so those come first.
-    let is_same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    let open = about.open.iter();
-    let open = open.filter(|open| !listed.iter().any(|app_id| is_same(app_id, open)));
-    let open = open.map(|open| (format!("{} (open)", about.app_name(open)), open.clone()));
-    let is_known = |app: &&App| {
-        let mut known = listed.iter().chain(&about.open);
-        known.any(|app_id| app.is_called(app_id))
-    };
-    let others = about.apps.iter().filter(|app| !is_known(app));
-    let others = others.map(|app| (app.name.clone(), app.id.clone()));
-    let choices = open.chain(others).collect();
-    items.push(button("Add app", Target::AddFloating(choices)));
+    let choices = about.choices(&listed);
+    items.push(button("Add app", Target::AddTo(&FLOATING, choices)));
+}
+
+/// The setting with what is on the bar.
+pub const ON_BAR: &str = "shortcuts";
+
+fn add_shortcuts(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Heading("Shortcuts on the bar".into()));
+    let known = files.shortcuts();
+    let defaults = files.default_shortcuts();
+    let on_bar = files.list(Which::Shell, ON_BAR);
+    let apps: Choices = about.choices(&[]).into();
+    for (index, text) in on_bar.iter().enumerate() {
+        let shortcut = known.iter().find(|shortcut| shortcut.name == *text);
+        let (title, note, value) = match shortcut {
+            Some(shortcut) => {
+                let terminal = shortcut.get(&For::Terminals);
+                let note = terminal.map(|keys| format!("Terminals: {}", shortcuts::label(keys)));
+                let keys = shortcuts::label(&shortcut.keys);
+                (text.clone(), note.unwrap_or_default(), keys)
+            }
+            None if shortcuts::is_valid(text) => {
+                (shortcuts::tidy(text), String::new(), "Custom keys".into())
+            }
+            None => (text.clone(), String::new(), "Unknown".into()),
+        };
+        let default = defaults.iter().find(|default| default.name == *text);
+        let is_changed = default.is_some() && default != shortcut;
+        let own = shortcut.map_or(&[][..], |shortcut| &shortcut.apps);
+        let own = own.iter().map(|(id, _)| (about.app_name(id), id.clone()));
+        items.push(Item::Row {
+            title,
+            note,
+            control: Control::Open(value),
+            target: Target::Shortcut(OnBar {
+                index,
+                text: text.clone(),
+                own: own.collect(),
+                apps: apps.clone(),
+            }),
+            back: is_changed.then(|| Act::ResetShortcut(text.clone()).into()),
+        });
+    }
+    let others = known.into_iter().map(|shortcut| shortcut.name);
+    let others = others.filter(|name| !on_bar.contains(name)).collect();
+    items.push(button("Add shortcut", Target::AddShortcut(others)));
 }
 
 fn profile_row(profiles: Option<&Profiles>) -> Item {
@@ -902,11 +1052,53 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_shortcut_is_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        let keys = shortcuts::Choice::Keys("Alt+W".into());
+        let app = For::App("emacs".into());
+        files.set_keys("Copy", &app, keys).unwrap();
+        let back = Act::ResetShortcut("Copy".into());
+        assert_eq!(changed(Page::Shortcuts, &files), (1, Some(back)));
+        for text in ["f5", "nothing"] {
+            files.add_to_list(Which::Shell, ON_BAR, text).unwrap();
+        }
+        // The list itself counts, too.
+        let mut rows = Vec::new();
+        for item in items(Page::Shortcuts, &files, &About::default()) {
+            match item {
+                Item::Row {
+                    title,
+                    note,
+                    control: Control::Open(value),
+                    ..
+                } => rows.push([title, note, value]),
+                Item::Row {
+                    note,
+                    target: Target::Reset(_),
+                    ..
+                } => assert_eq!(note, "2 settings on this page are changed."),
+                _ => {}
+            }
+        }
+        let wanted = [
+            ["Copy", "Terminals: Ctrl+Shift+C", "Ctrl+C"],
+            ["Paste", "Terminals: Ctrl+Shift+V", "Ctrl+V"],
+            ["Undo", "Terminals: Not available", "Ctrl+Z"],
+            ["F5", "", "Custom keys"],
+            ["nothing", "", "Unknown"],
+        ];
+        assert_eq!(rows, wanted);
+    }
+
+    #[test]
     fn apps_that_can_float_are_offered_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut files = Files::new(dir.path());
         for app_id in ["org.Mail", "other"] {
-            files.add_to_list(Which::Tapwm, FLOATING, app_id).unwrap();
+            files
+                .add_to_list(FLOATING.which, FLOATING.key, app_id)
+                .unwrap();
         }
         let app = |id: &str, name: &str, class: Option<&str>| App {
             id: id.into(),
@@ -936,8 +1128,8 @@ mod tests {
             } = item
             {
                 match target {
-                    Target::Floating(_) => rows.push((title, note)),
-                    Target::AddFloating(apps) => offered = apps,
+                    Target::Listed(..) => rows.push((title, note)),
+                    Target::AddTo(_, apps) => offered = apps,
                     _ => {}
                 }
             }

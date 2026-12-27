@@ -116,6 +116,10 @@ show-touches = false
 # How close to the edge an edge swipe has to start, in logical pixels.
 edge-size = 20
 
+# Shortcuts that a gesture or the bar of tap-shell sends use the keys for terminals in a terminal,
+# such as Ctrl+Shift+C to copy. With false they are the same in all apps.
+terminal-shortcuts = true
+
 # The touchpad, for example the one in a keyboard cover.
 [touchpad]
 natural-scrolling = true     # the page follows your fingers; false for the reverse
@@ -222,6 +226,73 @@ enabled = true
 duration = 250
 curve = "ease-in-out"
 
+# Shortcuts
+#
+# A gesture or the bar of tap-shell can send keys to the app in use. These are the ones with a
+# name.
+#
+#   name      what to call it
+#   keys      the keys, such as "Ctrl+C", "Alt+Left", "F5" or "Esc". Before the last one there can
+#             be Ctrl, Alt, Shift and Super
+#   terminal  the keys for terminals, or "" if these have no such shortcut. Without this line
+#             they are the same
+#   apps      the keys for single apps, by their app IDs, such as
+#             apps = { "org.gnu.emacs" = "Alt+W", "org.example.Game" = "" }
+#
+# A terminal is an app whose .desktop file has the category TerminalEmulator.
+#
+# A shortcut here replaces the default with the same name.
+
+[[shortcut]]
+name = "Copy"
+keys = "Ctrl+C"
+terminal = "Ctrl+Shift+C"
+
+[[shortcut]]
+name = "Paste"
+keys = "Ctrl+V"
+terminal = "Ctrl+Shift+V"
+
+[[shortcut]]
+name = "Cut"
+keys = "Ctrl+X"
+terminal = ""
+
+[[shortcut]]
+name = "Undo"
+keys = "Ctrl+Z"
+terminal = ""
+
+[[shortcut]]
+name = "Redo"
+keys = "Ctrl+Shift+Z"
+terminal = ""
+
+[[shortcut]]
+name = "Select all"
+keys = "Ctrl+A"
+terminal = ""
+
+[[shortcut]]
+name = "Find"
+keys = "Ctrl+F"
+terminal = "Ctrl+Shift+F"
+
+[[shortcut]]
+name = "Save"
+keys = "Ctrl+S"
+terminal = ""
+
+[[shortcut]]
+name = "New tab"
+keys = "Ctrl+T"
+terminal = "Ctrl+Shift+T"
+
+[[shortcut]]
+name = "Close tab"
+keys = "Ctrl+W"
+terminal = "Ctrl+Shift+W"
+
 # Gestures
 #
 #   fingers  1 to 4
@@ -256,6 +327,8 @@ curve = "ease-in-out"
 #              "lock"          lock the screen
 #              "quit"
 #              "none"          turn off a default gesture
+#   shortcut keys to send to the app in use, instead of an action: the name of a shortcut from
+#            above, such as "Paste", or any keys, such as "Ctrl+Shift+T" or "F5"
 #   run      a command to run, instead of an action
 #
 # Apps need one and two finger touches for themselves, so those gestures must have
@@ -370,3 +443,11 @@ action = "lock"
 # tap = true
 # region = "corner"
 # run = "grim ~/screenshot.png"
+#
+# And this makes a swipe with two fingers there paste:
+#
+# [[gesture]]
+# fingers = 2
+# swipe = "left"
+# region = "corner"
+# shortcut = "Paste"

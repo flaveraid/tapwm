@@ -1,0 +1,16 @@
+name = "Français"
+rows = [
+    "a z e r t gap y u i o p",
+    "q s d f g gap h j k l m",
+    "w x c v b gap n , . / -",
+]
+space-before = "?!:;"
+
+[hold]
+a = "à â æ"
+c = "ç"
+e = "é è ê ë"
+i = "î ï"
+o = "ô œ"
+u = "ù û ü"
+y = "ÿ"

@@ -21,6 +21,7 @@ use crate::{
     finder,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
+    pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
     protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
     sheet::{self, Sheet},
@@ -107,6 +108,10 @@ pub struct View {
     incoming: Vec<Window>,
     /// What `Labels::needs` said about the strip.
     needs: Option<Vec<f64>>,
+    /// Those with a name, and those that belong to the next list.
+    shortcuts: Vec<Shortcut>,
+    incoming_shortcuts: Vec<Shortcut>,
+    pills: Vec<Pill>,
 
     pub touch: Touch,
     drag: Drag,
@@ -132,7 +137,7 @@ pub struct View {
 
     now: Option<Now>,
     clock_width: f64,
-    /// A finger on what is in the corner.
+    /// A finger on what is in a corner.
     on_corner: Option<(i32, Corner)>,
 
     pub popup: Option<Popup>,
@@ -177,6 +182,9 @@ impl View {
             strip: Strip::default(),
             incoming: Vec::new(),
             needs: None,
+            shortcuts: Vec::new(),
+            incoming_shortcuts: Vec::new(),
+            pills: Vec::new(),
             touch: Touch::default(),
             drag: Drag::default(),
             open: false,
@@ -254,7 +262,7 @@ impl View {
                 if self.width != width {
                     self.width = width;
                     self.canvas = None;
-                    self.needs_draw = true;
+                    self.restyle();
                 }
             }
             (Part::Cover, Some(cover)) => {
@@ -291,6 +299,16 @@ impl View {
         if self.popup.as_ref().is_some_and(is_gone) {
             self.close_popup();
         }
+        self.restyle();
+    }
+
+    pub fn shortcut_listed(&mut self, shortcut: Shortcut) {
+        self.incoming_shortcuts.push(shortcut);
+    }
+
+    /// The same for shortcuts.
+    pub fn shortcuts_changed(&mut self) {
+        self.shortcuts = std::mem::take(&mut self.incoming_shortcuts);
         self.restyle();
     }
 
@@ -572,6 +590,9 @@ impl View {
                 0.0
             },
             keys: config.keyboard_button && self.strip.show_keys.is_some(),
+            pills: map::pills_width(&self.pills),
+            // They go along with the last window, as they are of no use on Home.
+            pills_shown: (self.strip.pages as f64 - self.strip.position).clamp(0.0, 1.0),
             units: self.units.now,
             need: map::widest_need(&self.strip, self.needs.as_deref().unwrap_or_default()),
         }
@@ -694,11 +715,13 @@ impl View {
                     if self.is_desktop(config) {
                         self.on_corner = Some((id, corner));
                         self.hover = None;
+                        self.needs_draw = true;
                         return;
                     }
                     // In tablet mode, a slide can begin there as well.
                     if !self.touch.is_down() {
                         self.on_corner = Some((id, corner));
+                        self.needs_draw = true;
                     }
                 }
                 self.touched(config, |touch, scene| touch.down(id, pos, at, now, scene));
@@ -757,10 +780,15 @@ impl View {
         match part {
             Part::Bar => {
                 let on_corner = self.on_corner.take_if(|(on, _)| *on == id);
-                let is_tap = self.is_desktop(config) || (self.touch.is_tap(id) && !self.open);
-                match on_corner.filter(|_| is_tap) {
+                self.needs_draw |= on_corner.is_some();
+                match on_corner.filter(|_| self.is_tap(id, config)) {
                     Some((_, Corner::Clock)) => self.asks.push(Ask::Panel),
                     Some((_, Corner::Keys)) => self.bar.run(Request::OnScreenKeyboard),
+                    Some((_, Corner::Pill(index))) => {
+                        if let Some(pill) = self.pills.get(index) {
+                            self.bar.send_shortcut(pill.shortcut.clone());
+                        }
+                    }
                     None => {}
                 }
                 self.touched(config, |touch, scene| touch.up(id, at, scene));
@@ -811,6 +839,11 @@ impl View {
         self.sheet_act(act);
     }
 
+    /// Whether a finger in a corner has not begun something else, such as a slide.
+    fn is_tap(&self, id: i32, config: &Config) -> bool {
+        self.is_desktop(config) || (self.touch.is_tap(id) && !self.open)
+    }
+
     fn corner_at(&self, pos: (f64, f64), config: &Config) -> Option<Corner> {
         if self.open {
             return None;
@@ -820,7 +853,7 @@ impl View {
             let h = self.height - place.y;
             Rect { h, ..place }.contains(pos)
         };
-        let mut corners = map::corners(&self.look(config)).into_iter();
+        let mut corners = map::corners(&self.look(config), &self.pills).into_iter();
         corners.find_map(|(corner, place)| is_on(place).then_some(corner))
     }
 
@@ -1100,6 +1133,12 @@ impl View {
             self.needs = Some(labels.needs(&self.strip, self.scale));
             let width = |now| labels.clock_width(now, self.scale);
             self.clock_width = self.now.as_ref().map_or(0.0, width);
+            let look = Look {
+                units: self.units.to,
+                ..self.look(config)
+            };
+            let width = |text: &str| labels.pill_width(text, self.scale);
+            self.pills = pills::pills(config, &self.shortcuts, &look, width);
         }
         let height = self.wanted_height();
         if self.height != height || self.canvas.is_none() {
@@ -1132,6 +1171,10 @@ impl View {
         });
         let pointed = self.mouse.and_then(|pos| map::piece_at(&pieces, pos));
         let pointed = pointed.filter(|_| look.desktop && !self.open);
+        let pressed = self.on_corner.and_then(|(id, corner)| match corner {
+            Corner::Pill(index) if self.is_tap(id, config) => Some(index),
+            _ => None,
+        });
         let scene = draw::Scene {
             strip: &self.strip,
             needs: self.needs.as_deref().unwrap_or_default(),
@@ -1140,6 +1183,8 @@ impl View {
             pointed,
             hover,
             now: self.now.as_ref(),
+            pills: &self.pills,
+            pressed,
         };
         let Some(canvas) = &mut self.canvas else {
             return Ok(());

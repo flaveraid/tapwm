@@ -114,10 +114,7 @@ impl App {
         if self.input_method.keymap == Keymap::Physical {
             return;
         }
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        // The same as in `App::new`.
-        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-        let keymap = xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags);
+        let keymap = self.physical_keymap();
         let held = self.keyboard.modifier_state().serialized;
         let modifiers = (
             held.depressed,
@@ -128,6 +125,14 @@ impl App {
         if keymap.is_some_and(|keymap| self.send_keymap(&keymap, modifiers)) {
             self.input_method.keymap = Keymap::Physical;
         }
+    }
+
+    /// What Smithay has for the physical keyboard, which it does not share.
+    pub fn physical_keymap(&self) -> Option<xkb::Keymap> {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        // The same as in `App::new`.
+        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+        xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags)
     }
 
     /// An on-screen keyboard changed its keymap or went away.
@@ -195,11 +200,20 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for App {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let zwp_input_method_manager_v2::Request::GetInputMethod { .. } = request {
-            // From here on, Smithay asks apps for their text fields.
-            app.leave_text_fields();
-            app.input_method.is_there = true;
-        }
+        let request =
+            if let zwp_input_method_manager_v2::Request::GetInputMethod { seat, input_method } =
+                request
+            {
+                let Some(input_method) = app.add_apart(client, input_method, data_init) else {
+                    return;
+                };
+                // From here on, Smithay asks apps for their text fields.
+                app.leave_text_fields();
+                app.input_method.is_there = true;
+                zwp_input_method_manager_v2::Request::GetInputMethod { seat, input_method }
+            } else {
+                request
+            };
         <InputMethodManagerState as Dispatch<ZwpInputMethodManagerV2, (), App>>::request(
             app, client, resource, request, data, display, data_init,
         );

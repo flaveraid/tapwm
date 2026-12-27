@@ -265,6 +265,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     surface.commit();
 
     let files = Files::new(base);
+    let layouts = files.dir(Which::Keyboard).join(tapboard::config::LAYOUTS);
     let changes = watch(&files)
         .inspect_err(|err| eprintln!("tap-settings: cannot follow changes of the files: {err}"))
         .ok();
@@ -306,12 +307,13 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         outputs,
         windows: Vec::new(),
         shown_on: Vec::new(),
-        files,
         about: About {
+            languages: tapboard::languages::all(Some(&layouts)),
             has_matugen: theme::is_installed("matugen"),
             profiles: Some(Profiles::unknown()),
             ..About::default()
         },
+        files,
         colors: Config::default(),
         view: View::new(page),
         texts: Texts::new(library),
@@ -540,14 +542,28 @@ impl State {
             }
             Act::Gesture(slot, doing) => files.set_gesture(&slot, &doing),
             Act::AddStartup(command) => files.add_to_list(Which::Tapwm, "startup", &command),
-            Act::RemoveStartup(index, command) => files.remove_startup(index, &command),
-            Act::AddFloating(app_id) => {
-                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)?;
-                files.add_to_list(Which::Tapwm, pages::FLOATING, &app_id)
+            Act::RemoveStartup(index, command) => {
+                files.remove_at(Which::Tapwm, "startup", index, &command)
             }
-            Act::RemoveFloating(app_id) => {
-                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)
+            Act::AddTo(list, text) => {
+                files.remove_from_list(list.which, list.key, |known| known == text)?;
+                files.add_to_list(list.which, list.key, &text)
             }
+            Act::RemoveFrom(list, text) => {
+                files.remove_from_list(list.which, list.key, |known| known == text)
+            }
+            Act::AddShortcut(text) => files.add_to_list(Which::Shell, pages::ON_BAR, &text),
+            Act::MoveShortcut(from, to) => {
+                files.move_in_list(Which::Shell, pages::ON_BAR, (from, to))
+            }
+            Act::ReplaceShortcut(index, old, new) => {
+                files.replace_at(Which::Shell, pages::ON_BAR, index, (&old, &new))
+            }
+            Act::RemoveShortcut(index, text) => {
+                files.remove_at(Which::Shell, pages::ON_BAR, index, &text)
+            }
+            Act::SetKeys(name, apps, choice) => files.set_keys(&name, &apps, choice),
+            Act::ResetShortcut(name) => files.reset_shortcut(&name),
             Act::AddRegion => files.add_region(),
             Act::MoveRegion(name, area) => files.set_region(&name, area),
             Act::RenameRegion(old, new) => files.rename_region(&old, &new),
@@ -590,6 +606,12 @@ impl State {
                 }
                 if page == Page::Gestures {
                     self.files.reset_gestures()?;
+                }
+                if page == Page::Shortcuts {
+                    self.files.reset_list(Which::Shell, pages::ON_BAR)?;
+                    for shortcut in self.files.default_shortcuts() {
+                        self.files.reset_shortcut(&shortcut.name)?;
+                    }
                 }
                 if page == Page::Power && self.about.profiles.is_some() {
                     self.use_profile(Profile::Balanced);

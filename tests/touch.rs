@@ -37,6 +37,7 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
+    shortcuts::Target,
     state::ClientState as Connected,
     App, Options,
 };
@@ -64,7 +65,7 @@ use wayland_protocols::wp::security_context::v1::client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{self, ZwpTextInputV3},
+    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
@@ -899,16 +900,25 @@ fn write_at(text: &ZwpTextInputV3, x: i32, y: i32) {
 
 impl Dispatch<ZwpTextInputV3, ()> for ClientState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         text: &ZwpTextInputV3,
         event: zwp_text_input_v3::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_text_input_v3::Event::Enter { .. } = event {
-            text.enable();
-            write_at(text, 50, 60);
+        use zwp_text_input_v3::Event;
+        match event {
+            Event::Enter { .. } => {
+                text.enable();
+                write_at(text, 50, 60);
+            }
+            Event::DeleteSurroundingText { before_length, .. } => {
+                state.note(format!("delete {before_length}"));
+            }
+            Event::CommitString { text } => state.note(format!("insert {text:?}")),
+            Event::Done { serial } => state.note(format!("done {serial}")),
+            _ => {}
         }
     }
 }
@@ -2366,10 +2376,11 @@ fn shows_tapboard(rig: &mut Rig) -> bool {
 
 /// Where a key is on the screen.
 fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
-    let key = config.layouts.letters.find(name).unwrap();
+    let key = config.layouts[0].letters.find(name).unwrap();
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
+        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };
@@ -2435,7 +2446,7 @@ fn holding_a_key_of_tapboard_offers_other_characters() {
     let red = rig.open(RED);
     rig.until("focus", |_| red.focused());
     let config = start_tapboard(&mut rig);
-    assert_eq!(config.layouts.letters.find("q").unwrap().more, ['%']);
+    assert_eq!(config.layouts[0].letters.find("q").unwrap().more, ['%']);
     let [blue, green, red_part, _] = config.colors.active;
     let lit = u32::from_be_bytes([0, red_part, green, blue]);
     let (x, y) = key(&config, "q");
@@ -2596,10 +2607,11 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
+        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };
-    let split = config.layouts.split_letters.find("split").unwrap();
+    let split = config.layouts[0].split_letters.find("split").unwrap();
     let (x, y) = split.area(size).center();
     rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
     rig.up(0);
@@ -2639,6 +2651,94 @@ fn tapboard_keys_work_as_shortcuts() {
     rig.until("the typing", |_| codes(&red).len() == 2);
     assert_eq!(codes(&red), ["0 +28", "0 -28"]);
     assert_eq!(codes(&green), Vec::<String>::new());
+}
+
+impl Rig {
+    /// An app and a terminal, which has a file that says so.
+    fn open_app_and_terminal(&mut self, dir: &Path) -> (Client, Client) {
+        let apps = dir.join("applications");
+        std::fs::create_dir(&apps).unwrap();
+        let entry = "[Desktop Entry]\nName=Term\nCategories=System;TerminalEmulator;\n";
+        std::fs::write(apps.join("org.example.Term.desktop"), entry).unwrap();
+        self.app.terminals.library = tapdraw::Library::of(vec![dir.into()]);
+        let app = self.open(RED);
+        let terminal = Client::start_as(&self.app, GREEN, Kind::Of("org.example.Term"));
+        self.until("the terminal", |_| terminal.focused());
+        self.until("what it is", |rig| {
+            matches!(
+                rig.app.shortcut_target,
+                Target::App {
+                    is_terminal: true,
+                    ..
+                }
+            )
+        });
+        (app, terminal)
+    }
+}
+
+#[test]
+fn gestures_send_shortcuts_that_suit_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let gesture = |movement: &str, keys: &str| {
+        format!("[[gesture]]\nfingers = 2\n{movement}\nregion = 'r'\nshortcut = '{keys}'\n")
+    };
+    let settings = [
+        "[[region]]\nname = 'r'\nx = 40\ny = 20\nwidth = 60\nheight = 60\n".to_string(),
+        gesture("tap = true", "Paste"),
+        gesture("swipe = 'up'", "Undo"),
+        gesture("swipe = 'down'", "F5"),
+    ];
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, settings.concat()).unwrap();
+    rig.app.watch_config(path);
+    let (app, terminal) = rig.open_app_and_terminal(dir.path());
+    let typed = |client: &Client| std::mem::take(&mut client.log.lock().unwrap().keys);
+    let send = |rig: &mut Rig, client: &Client, dy: f64| {
+        for finger in 0..2 {
+            rig.down(finger, 350.0 + 40.0 * f64::from(finger), 200.0);
+        }
+        for step in 1..=10 {
+            for finger in 0..2 {
+                let y = 200.0 + dy * f64::from(step) / 10.0;
+                rig.motion(finger, 350.0 + 40.0 * f64::from(finger), y);
+            }
+        }
+        for finger in 0..2 {
+            rig.up(finger);
+        }
+        rig.settle();
+        typed(client)
+    };
+    let paste_in_terminal = ["0 +29", "4 +42", "5 +47", "5 -47", "5 -42", "4 -29"];
+    assert_eq!(send(&mut rig, &terminal, 0.0), paste_in_terminal);
+    // Ctrl+Z would stop what runs there.
+    assert_eq!(send(&mut rig, &terminal, -100.0), Vec::<String>::new());
+    let reload = ["0 +63", "0 -63"];
+    assert_eq!(send(&mut rig, &terminal, 100.0), reload);
+
+    rig.command(Command::FocusLeft);
+    rig.until("the app", |_| app.focused());
+    rig.settle();
+    let paste = ["0 +29", "4 +47", "4 -47", "4 -29"];
+    assert_eq!(send(&mut rig, &app, 0.0), paste);
+    let undo = ["0 +29", "4 +44", "4 -44", "4 -29"];
+    assert_eq!(send(&mut rig, &app, -100.0), undo);
+    assert_eq!(send(&mut rig, &app, 100.0), reload);
+    // No finger got through.
+    assert_eq!(app.events(), Vec::<String>::new());
+    assert_eq!(terminal.events(), Vec::<String>::new());
+
+    // The keys can be one of tapwm's own.
+    rig.command(Command::Shortcut("Super+Right".into()));
+    rig.until("the terminal", |_| terminal.focused());
+
+    let _shield = lock(&mut rig);
+    typed(&terminal);
+    rig.command(Command::Shortcut("Paste".into()));
+    rig.settle();
+    assert_eq!(typed(&terminal), Vec::<String>::new());
 }
 
 #[test]
@@ -4259,6 +4359,90 @@ fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
     rig.until("the release", |_| keys(&writer) == ["0 +2", "0 -2"]);
     rig.settle();
     assert_eq!(keys(&method), Vec::<String>::new());
+}
+
+/// Say what is in the text field, with the cursor at its end.
+fn write(client: &Client, text: &'static str, purpose: ContentPurpose) {
+    client.run(move |state, _| {
+        let input = state.shell.text.as_ref().unwrap();
+        let end = text.len() as i32;
+        input.enable();
+        input.set_surrounding_text(text.into(), end, end);
+        input.set_content_type(ContentHint::None, purpose);
+        input.commit();
+    });
+}
+
+#[test]
+fn tapboard_suggests_words_where_people_write_them() {
+    let mut rig = Rig::new(1);
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    start_tapboard(&mut rig);
+    let with_suggestions = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 244;
+    let without = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 200;
+    // The app has not said what is in the text field.
+    rig.settle();
+    assert!(without(&mut rig));
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", with_suggestions);
+    // Chromium says nothing more without an answer to this.
+    assert!(writer.events().contains(&"done 2".to_string()));
+
+    let first = (f64::from(WIDTH) / 6.0, f64::from(HEIGHT) - 220.0);
+    let tap_first = |rig: &mut Rig| {
+        rig.settle();
+        rig.down(0, first.0, first.1);
+        rig.up(0);
+    };
+    tap_first(&mut rig);
+    // The writer said something twice.
+    let typed = ["insert Some(\"oard \")".to_string(), "done 2".into()];
+    rig.until("the word", |_| writer.events().ends_with(&typed));
+    // The space makes way for a comma.
+    write(&writer, "say keyboard ,", ContentPurpose::Normal);
+    let comma = ["delete 2", "insert Some(\",\")", "done 3"].map(String::from);
+    rig.until("the comma", |_| writer.events().ends_with(&comma));
+
+    write(&writer, "say becuase", ContentPurpose::Normal);
+    tap_first(&mut rig);
+    let word = ["delete 4", "insert Some(\"ause \")", "done 4"].map(String::from);
+    rig.until("the correction", |_| writer.events().ends_with(&word));
+
+    // Passwords are nobody's business.
+    write(&writer, "say keyb", ContentPurpose::Password);
+    rig.until("the suggestions to go", without);
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", with_suggestions);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the suggestions to go", without);
+    drop(green);
+    rig.until("the text field", |_| writer.focused());
+}
+
+#[test]
+fn an_input_method_goes_before_the_suggestions_of_tapboard() {
+    let mut rig = Rig::new(1);
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    start_tapboard(&mut rig);
+    let height = |rig: &Rig| HEIGHT - rig.app.usable.size.h;
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", |rig| height(rig) == 244);
+    let mut method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
+    rig.until("the suggestions to go", |rig| height(rig) == 200);
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("the input method", |rig| rig.pixels().contains(&BLUE));
+
+    // A second one does not take its place, not even when it ends.
+    let mut second = Client::start_as(&rig.app, GREEN, Kind::InputMethod);
+    rig.settle();
+    second.kill();
+    rig.settle();
+    writer.run(|state, _| write_at(state.shell.text.as_ref().unwrap(), 100, 60));
+    rig.until("the first to follow", |rig| rig.color_at(199, 90) == BLUE);
+    method.kill();
+    rig.until("it to go", |rig| !rig.pixels().contains(&BLUE));
 }
 
 /// How much of each colour there is in a pixel, from 0 to 100.
@@ -6277,6 +6461,8 @@ impl Bar {
             connectors: "/nowhere".into(),
             ddcutil: "/nowhere".into(),
             settings: "/nowhere".into(),
+            browser: "/nowhere".into(),
+            downloads: None,
             airplane: None,
             show_keys: None,
             others: Duration::ZERO,
@@ -6588,7 +6774,7 @@ fn a_bar_that_stops_leaves_everything_in_order() {
 #[test]
 fn the_mouse_gets_previews_in_desktop_mode() {
     let mut rig = Rig::new(1);
-    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nshortcuts = []");
     let red = rig.open(RED);
     let green = rig.open(GREEN);
     let on_red = (60.0, ON_BAR);
@@ -6655,7 +6841,7 @@ fn the_mouse_gets_previews_in_desktop_mode() {
 #[test]
 fn clicks_on_the_bar_count_without_leaving_it() {
     let mut rig = Rig::new(1);
-    let _bar = Bar::start(&mut rig, "mode = 'desktop'");
+    let _bar = Bar::start(&mut rig, "mode = 'desktop'\nshortcuts = []");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.wait(Duration::from_millis(600));
@@ -6704,7 +6890,7 @@ fn the_clock_can_show_in_tablet_mode() {
     let mut rig = Rig::new(1);
     // Its button would be there.
     rig.app.config.on_screen_keyboard.clear();
-    let bar = Bar::start(&mut rig, "");
+    let bar = Bar::start(&mut rig, "shortcuts = []");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
     rig.until("the bar", |rig| {
@@ -6714,7 +6900,7 @@ fn the_clock_can_show_in_tablet_mode() {
     assert!(!in_corner(&mut rig));
     drop(bar);
 
-    let _bar = Bar::start(&mut rig, "tablet-clock = true");
+    let _bar = Bar::start(&mut rig, "tablet-clock = true\nshortcuts = []");
     rig.until("the clock", in_corner);
     rig.wait(Duration::from_millis(300));
     // A slide can still begin there.
@@ -6769,11 +6955,64 @@ fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
 }
 
 #[test]
+fn shortcuts_on_the_bar_go_to_the_window_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    let settings = "clock = false\nkeyboard-button = false\nshortcut-labels = 'icons'\n\
+                    shortcuts = ['Paste', 'Undo', 'esc']";
+    let _bar = Bar::start(&mut rig, settings);
+    let is_there = |rig: &mut Rig| rig.color_at(20, HEIGHT - 22) != BACKGROUND;
+    let (app, terminal) = rig.open_app_and_terminal(dir.path());
+    // Each is 44 wide, with 8 between them.
+    let [paste, undo, escape] = [36.0, 88.0, 140.0].map(|x| (x, ON_BAR));
+    rig.until("the shortcuts", is_there);
+    rig.settle();
+    let send = |rig: &mut Rig, client: &Client, pill: (f64, f64)| {
+        rig.tap(pill);
+        rig.settle();
+        std::mem::take(&mut client.log.lock().unwrap().keys)
+    };
+    let paste_in_terminal = ["0 +29", "4 +42", "5 +47", "5 -47", "5 -42", "4 -29"];
+    assert_eq!(send(&mut rig, &terminal, paste), paste_in_terminal);
+    assert_eq!(send(&mut rig, &terminal, undo), Vec::<String>::new());
+    // It shows that a finger is on it.
+    let on_pill = |rig: &mut Rig| rig.color_at(20, HEIGHT - 22);
+    let at_rest = on_pill(&mut rig);
+    rig.down(0, paste.0, paste.1);
+    rig.until("another color", |rig| on_pill(rig) != at_rest);
+    rig.up(0);
+    rig.until("the same color again", |rig| on_pill(rig) == at_rest);
+    rig.settle();
+    terminal.log.lock().unwrap().keys.clear();
+    let escaped = ["0 +1", "0 -1"];
+    assert_eq!(send(&mut rig, &terminal, escape), escaped);
+
+    // A slide can begin there, and sends nothing.
+    rig.down(0, paste.0, paste.1);
+    rig.slide(paste, (paste.0 + 60.0, paste.1));
+    rig.slide((paste.0 + 60.0, paste.1), (paste.0 - 20.0, paste.1));
+    rig.up(0);
+    rig.until("the app", |rig| app.focused() && !rig.app.is_moving());
+    rig.wait(Duration::from_millis(1500));
+    assert_eq!(
+        send(&mut rig, &terminal, (300.0, 100.0)),
+        Vec::<String>::new()
+    );
+    let own = ["0 +29", "4 +47", "4 -47", "4 -29"];
+    assert_eq!(send(&mut rig, &app, paste), own);
+
+    // Home has nothing to send them to.
+    rig.command(Command::FocusRight);
+    rig.command(Command::FocusRight);
+    rig.until("only the bar", |rig| !is_there(rig));
+}
+
+#[test]
 fn windows_have_the_menu_of_their_tray_icon() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
     // With a clock, the bar could change at any time.
-    let settings = "mode = 'desktop'\nclock = false";
+    let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
     let _bar = Bar::with_tray(&mut rig, settings, Some(&bus));
     let app = pretend::App::start(&bus);
     let red = rig.open(RED);
@@ -7131,6 +7370,55 @@ fn the_panel_joins_a_network_with_a_password() {
     rig.tap((20.0, 200.0));
     rig.until("the window", |rig| rig.pixels() == bare);
     rig.until("the keyboard there", |_| red.focused());
+}
+
+#[test]
+fn the_panel_opens_the_page_of_a_hotel() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::radio::Radio::start(&bus);
+    *radio.wifi.lock().unwrap() = true;
+    *radio.has_portal.lock().unwrap() = true;
+    let dir = tempfile::tempdir().unwrap();
+    let (browser, opened) = (dir.path().join("browser"), dir.path().join("opened"));
+    let script = format!("#!/bin/sh\nprintf %s \"$1\" > {}\n", opened.display());
+    std::fs::write(&browser, script).unwrap();
+    std::fs::set_permissions(
+        &browser,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mut rig = Rig::new(1);
+    let mut sources = Bar::sources(Some(&bus));
+    sources.browser = browser;
+    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let _bar = Bar::with_sources(&mut rig, settings, sources);
+    rig.wait(Duration::from_millis(500));
+
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 200.0));
+    rig.up(0);
+    rig.wait(Duration::from_millis(900));
+    rig.tap((272.0, 110.0));
+    rig.until("a look around", |_| radio.events().contains(&"scan".into()));
+    rig.wait(Duration::from_millis(300));
+    rig.tap((220.0, 110.0));
+    rig.wait(Duration::from_millis(500));
+    for code in [46, 24, 19, 19, 18, 46, 20, 57, 35, 24, 19, 31, 18, 28] {
+        rig.press(code);
+    }
+    rig.until("the password", |_| {
+        let joined = format!("join with {}", pretend::radio::PASSWORD);
+        radio.events().contains(&joined)
+    });
+    rig.wait(Duration::from_millis(900));
+    // The page of the network comes up by itself. Its last button is this one.
+    rig.until("the way to sign in", |rig| {
+        rig.color_at(395, 143) != rig.color_at(395, 172)
+    });
+    rig.tap((441.0, 143.0));
+    rig.until("the page", |_| {
+        std::fs::read_to_string(&opened).is_ok_and(|page| page.starts_with("http://"))
+    });
 }
 
 #[test]
@@ -7663,8 +7951,9 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
     use tap_settings::{
         files::{Files, Val, Which},
         gestures::{self, Doing},
-        pages::{Kind, FLOATING, SETTINGS},
+        pages::{Kind, FLOATING, ON_BAR, SETTINGS},
         regions::Area,
+        shortcuts::{Button, Choice, For, KeysFor, Pad},
     };
     let dir = tempfile::tempdir().unwrap();
     let mut files = Files::new(dir.path());
@@ -7717,11 +8006,28 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
             check(&files, &format!("{slot:?}: {action}"));
         }
     }
+    // Every key of the pad, for a gesture, a pill and a shortcut with a name.
+    let corner = gestures::in_region("corner").next().unwrap();
+    let copy = For::App("emacs".into());
+    for button in Pad::new(KeysFor::New, "").buttons {
+        let Button::Key(key) = button else { continue };
+        let keys = format!("Ctrl+{key}");
+        let doing = Doing::Shortcut(keys.clone());
+        files.set_gesture(&corner, &doing).unwrap();
+        files.add_to_list(Which::Shell, ON_BAR, key).unwrap();
+        files.set_keys("Copy", &copy, Choice::Keys(keys)).unwrap();
+    }
+    for choice in [Choice::Nothing, Choice::Same] {
+        files.set_keys("Copy", &For::Terminals, choice).unwrap();
+        check(&files, "keys");
+    }
     let floating = |files: &Files| {
         let text = std::fs::read_to_string(files.dir(Which::Tapwm).join("config.toml"));
         Config::parse(&text.unwrap()).0.floating_apps
     };
-    files.add_to_list(Which::Tapwm, FLOATING, "maps").unwrap();
+    files
+        .add_to_list(FLOATING.which, FLOATING.key, "maps")
+        .unwrap();
     assert_eq!(floating(&files), ["maps"]);
     files.remove_region("corner").unwrap();
     check(&files, "no region");

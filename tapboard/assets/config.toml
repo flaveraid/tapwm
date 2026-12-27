@@ -1,8 +1,22 @@
 # tapboard settings. These are the defaults.
 #
 # Copy this file to ~/.config/tapboard/config.toml and change what you like. Anything
-# you leave out keeps its default. New layouts and characters for held keys apply the next
-# time tapboard starts, and everything else at once.
+# you leave out keeps its default. Changes apply at once.
+
+# The languages to type in. With more than one, a key with a globe goes from one to the next.
+#
+#   cs Czech      da Danish   de German    el Greek      en English     es Spanish
+#   fi Finnish    fr French   it Italian   nb Norwegian  nl Dutch       pl Polish
+#   pt Portuguese ru Russian  sv Swedish   uk Ukrainian
+#
+# For others, put a file such as layouts/xy.toml next to this one, and "xy" here.
+layouts = ["en"]
+# The one that shows. The globe changes this.
+layout-in-use = "en"
+
+# Words that go with what you type, above the keys. They show in text fields of apps that tell
+# keyboards what is in them, but not for passwords.
+suggestions = true
 
 # Height in logical pixels.
 height = 300
@@ -53,25 +67,30 @@ active = "#784f83"
 active-text = "#ffffff"
 
 # Rows of keys from top to bottom, separated by spaces. Each key is a character on a
-# US keyboard or one of these names:
+# keyboard or one of these names:
 #
+#   row1 row2 row3   the letters of the language
 #   esc tab backspace enter space left right up down home end pageup pagedown
 #   insert delete f1 to f12
 #   shift ctrl alt super
-#   symbols    switch between the two layouts
-#   split      switch between two halves and the whole keyboard, and remember that
-#   hide       close the keyboard
+#   symbols          switch between letters and symbols
+#   next-layout      go to the next language. If it is nowhere, it goes next to Space.
+#   split            switch between two halves and the whole keyboard, and remember that
+#   hide             close the keyboard
 #
 # Keys are as wide as each other. Add a colon and a number for a different width, such
 # as space:4. Every row is stretched to the same width.
 #
-# In the split layouts, each row has a "gap" between the halves.
+# In the split layouts, each row has a "gap" between the halves. The rows of a language have
+# one already.
+#
+# Letters without row1, row2 or row3 are only for English.
 [layout]
 letters = [
     "esc 1 2 3 4 5 6 7 8 9 0 backspace:1.5",
-    "tab:1.25 q w e r t y u i o p ':1.25",
-    "symbols:1.75 a s d f g h j k l enter:1.75",
-    "shift:1.5 z x c v b n m , . / -",
+    "tab:1.25 row1 ':1.25",
+    "symbols:1.75 row2 enter:1.75",
+    "shift:1.5 row3",
     "ctrl:1.25 super alt space:3.25 left up down right split hide",
 ]
 symbols = [
@@ -83,9 +102,9 @@ symbols = [
 ]
 split-letters = [
     "esc 1 2 3 4 5 gap 6 7 8 9 0 backspace",
-    "tab q w e r t gap y u i o p '",
-    "symbols a s d f g gap h j k l enter:2",
-    "shift z x c v b gap n m , . / -",
+    "tab row1 '",
+    "symbols row2 enter:2",
+    "shift row3",
     "ctrl super alt space:3 gap space:2 left right split hide",
 ]
 split-symbols = [
@@ -100,8 +119,10 @@ split-symbols = [
 # key, and is what you get without sliding. With Shift, letters are capital ones. Set a key to ""
 # to have it repeat instead.
 #
-# Any character will do. Those that are not on a US keyboard share about 140 places, and
-# letters take two of them, one for the capital.
+# Most languages have accents that come before these. What you set here counts for all of them.
+#
+# Any character will do. Those that are not on a US keyboard share about 140 places with the
+# letters of the language, and letters take two of them, one for the capital.
 [hold]
 q = "%"
 w = "\\"

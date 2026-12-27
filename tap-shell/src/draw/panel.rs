@@ -264,6 +264,10 @@ impl Canvas {
                 | Thing::Power
                 | Thing::Network(_)
                 | Thing::NetworkMore(_)
+                | Thing::Hidden
+                | Thing::Check
+                | Thing::Method
+                | Thing::Certificate(_)
                 | Thing::Device(_)
                 | Thing::DeviceMore(_)
                 | Thing::Monitor(_)
@@ -272,7 +276,7 @@ impl Canvas {
                 | Thing::Sim(_)
                 | Thing::Roaming
                 | Thing::Deed(_)
-                | Thing::Field
+                | Thing::Field(_)
                 | Thing::Eye
                 | Thing::Button(_) => {}
                 Thing::Grip => {

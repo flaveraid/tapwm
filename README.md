@@ -85,13 +85,14 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 
 In no particular order:
 
-- tap-shell, a desktop shell made for touch. The first version has a gesture bar, a control panel to
-  pull down, notifications, tray menus, a list of apps with a search and a lock screen. It still
-  needs a lot of use on real tablets
+- tap-shell, a desktop shell made for touch. The first version has a gesture bar with shortcuts such as
+  copy and paste, a control panel to pull down, notifications, tray menus, a list of apps with a
+  search and a lock screen. It still needs a lot of use on real tablets
 - Blurring what is behind see-through panels
 
 ## License
 
-[MIT](LICENSE). The font in tapboard and the wallpaper have their own terms, in
-[tapboard/assets](tapboard/assets/DejaVuSans-LICENSE.txt) and
+[MIT](LICENSE). The font and the word lists in tapboard and the wallpaper have their own terms, in
+[tapboard/assets](tapboard/assets/DejaVuSans-LICENSE.txt),
+[tapboard/assets/words](tapboard/assets/words/LICENSE.md) and
 [assets](assets/README.md).

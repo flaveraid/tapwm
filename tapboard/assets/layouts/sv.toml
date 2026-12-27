@@ -1,0 +1,9 @@
+name = "Svenska"
+rows = [
+    "q w e r t gap y u i o p å",
+    "a s d f g gap h j k l ö ä",
+    "z x c v b gap n m , . / -",
+]
+
+[hold]
+e = "é"

@@ -1,0 +1,21 @@
+name = "Čeština"
+rows = [
+    "q w e r t gap z u i o p ú",
+    "a s d f g gap h j k l ů",
+    "y x c v b gap n m , . / -",
+]
+
+[hold]
+a = "á"
+c = "č"
+d = "ď"
+e = "ě é"
+i = "í"
+n = "ň"
+o = "ó"
+r = "ř"
+s = "š"
+t = "ť"
+u = "ů ú"
+y = "ý"
+z = "ž"

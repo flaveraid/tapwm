@@ -1,6 +1,6 @@
 //! What the control panel needs from everything else, and the other way around.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, path::Path, time::Duration};
 
 use wayland_client::QueueHandle;
 
@@ -9,12 +9,30 @@ use crate::{
     airplane, launch,
     notices::Entry,
     panel::{Act, Deed, Line, Page, Panel, Plan, Status},
-    radios::{bluetooth, wifi, Radios},
+    radios::{account::certificates, bluetooth, wifi, Radios},
     show_keys,
     system::{Change, System},
     tray::{self, Item},
     view::{Part, View},
 };
+
+/// Any page would do that is not encrypted, as the network then shows its own instead. This one
+/// is made for that: browsers never ask for an encrypted one there, which cannot be replaced.
+const SIGN_IN: &str = "http://detectportal.firefox.com/canonical.html";
+
+fn start(program: &Path, arguments: &[&str]) {
+    let arguments = arguments.iter().map(|it| it.to_string());
+    let app = tapdraw::App {
+        command: [program.to_string_lossy().into_owned()]
+            .into_iter()
+            .chain(arguments)
+            .collect(),
+        ..tapdraw::App::default()
+    };
+    if let Err(err) = launch::start(&app, "") {
+        eprintln!("tap-shell: could not start {}: {err}", program.display());
+    }
+}
 
 impl State {
     pub(super) fn toggle_panel(&mut self, view: u32, now: Duration, qh: &QueueHandle<Self>) {
@@ -59,6 +77,7 @@ impl State {
             pick: self.pick,
             airplane: self.airplane,
             has_settings: launch::is_there(&self.sources.settings),
+            has_browser: launch::is_there(&self.sources.browser),
             ..Status::default()
         };
         let plan = Plan::new(status, is_corner, view.screen());
@@ -157,6 +176,7 @@ impl State {
                 pick: self.pick,
                 airplane: self.airplane,
                 has_settings: panel.plan.status.has_settings,
+                has_browser: panel.plan.status.has_browser,
             });
         }
         let acts = panel.plan.wait(now);
@@ -242,13 +262,15 @@ impl State {
                 }
                 Act::Settings => {
                     panel.close();
-                    let app = tapdraw::App {
-                        command: vec![self.sources.settings.to_string_lossy().into_owned()],
-                        ..tapdraw::App::default()
-                    };
-                    if let Err(err) = launch::start(&app, "") {
-                        eprintln!("tap-shell: could not start the settings app: {err}");
-                    }
+                    start(&self.sources.settings, &[]);
+                }
+                Act::SignIn => {
+                    panel.close();
+                    start(&self.sources.browser, &[SIGN_IN]);
+                }
+                Act::Certificates => {
+                    let folder = self.sources.downloads.as_deref();
+                    panel.plan.certificates = folder.map(certificates).unwrap_or_default();
                 }
                 Act::Deed(deed) => {
                     panel.close();

@@ -22,10 +22,12 @@ use crate::{
     wayland::{Globals, State},
 };
 
-pub use pages::{device_state, network_state, Button, Field, Page};
+pub use form::{Blank, Form};
+pub use pages::{device_state, network_state, Button, Page};
 pub use plan::{Act, Deed, Line, Pick, Places, Plan, Status, Thing, WasOn};
 
 mod choices;
+mod form;
 mod pages;
 mod plan;
 

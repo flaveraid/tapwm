@@ -37,6 +37,27 @@ swipe = "down"
 action = "close-window"
 ```
 
+A gesture can also press keys in the app in use, such as a two-finger tap in the bottom left corner that
+pastes:
+
+```toml
+[[region]]
+name = "bottom-left"
+x = 0
+y = 80
+width = 20
+height = 20
+
+[[gesture]]
+region = "bottom-left"
+fingers = 2
+tap = true
+shortcut = "Paste"
+```
+
+`shortcut` is the name of one in the settings, which can have [other keys in terminals](tap-shell.md#shortcuts), or any
+keys, such as `"F5"` or `"Ctrl+Shift+T"`.
+
 ## Two windows on the screen
 
 Swipe up with three fingers to split the screen between a window and its neighbour, and again to undo

@@ -1,7 +1,7 @@
 //! The settings file.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -10,11 +10,15 @@ use serde::Deserialize;
 
 use crate::{
     characters::{capital, Characters},
-    layout::{is_character, Action, Layout, Layouts},
+    languages::{self, Language, ENGLISH},
+    layout::{character, fill_in, have_letters_of_language, Action, Layout, Layouts},
 };
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/config.toml");
+
+/// The folder next to the settings file with layouts of one's own.
+pub const LAYOUTS: &str = "layouts";
 
 /// Blue, green, red and unused, as the screen wants it.
 pub type Color = [u8; 4];
@@ -65,7 +69,12 @@ pub struct Config {
     /// The dark ones.
     pub colors: Colors,
     pub light_colors: Colors,
-    pub layouts: Layouts,
+    /// One for each language, and at least one.
+    pub layouts: Vec<Layouts>,
+    /// Which of them to show.
+    pub layout_in_use: usize,
+    /// Show words that go with what is typed.
+    pub suggestions: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,6 +89,9 @@ struct File {
     hold_delay: Option<u32>,
     slide_on_space: Option<bool>,
     theme: Option<Theme>,
+    layouts: Option<Vec<String>>,
+    layout_in_use: Option<String>,
+    suggestions: Option<bool>,
     #[serde(default)]
     colors: RawColors,
     #[serde(default)]
@@ -134,6 +146,11 @@ impl Config {
     /// The defaults with a user's file on top, and anything wrong with the
     /// file. Bad entries keep their default, so there is always a keyboard.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
+        Self::parse_with(text, None)
+    }
+
+    /// The same with the user's folder for layouts.
+    fn parse_with(text: &str, folder: Option<&Path>) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let defaults: File = toml::from_str(DEFAULT).expect("the built-in settings are valid");
         let file: File = toml::from_str(text).unwrap_or_else(|err| {
@@ -177,42 +194,36 @@ impl Config {
         };
         let colors = all(defaults.colors, file.colors);
         let light_colors = all(defaults.light_colors, file.light_colors);
-        type Rows = Option<Vec<String>>;
-        type Parse = fn(&[String]) -> Result<Layout, String>;
-        let mut layout = |parse: Parse, default: Rows, user: Rows| {
-            user.and_then(|rows| parse(&rows).map_err(|err| problems.push(err)).ok())
-                .unwrap_or_else(|| {
-                    parse(&default.unwrap_or_default()).expect("the built-in layouts are valid")
-                })
-        };
-        let (default, user) = (defaults.layout, file.layout);
-        let mut layouts = Layouts {
-            letters: layout(Layout::parse, default.letters, user.letters),
-            symbols: layout(Layout::parse, default.symbols, user.symbols),
-            split_letters: layout(
-                Layout::parse_split,
-                default.split_letters,
-                user.split_letters,
-            ),
-            split_symbols: layout(
-                Layout::parse_split,
-                default.split_symbols,
-                user.split_symbols,
-            ),
-            characters: Characters::new([]),
-        };
-        let mut more = parse_hold(defaults.hold, &mut problems);
-        more.extend(parse_hold(file.hold, &mut problems));
-        add_more(&mut layouts, more, &mut problems);
-        let switches = |layout: &Layout| layout.keys.iter().any(|k| k.action == Action::Symbols);
-        for (letters, symbols) in [
-            (&layouts.letters, &layouts.symbols),
-            (&layouts.split_letters, &layouts.split_symbols),
-        ] {
-            if switches(letters) && !switches(symbols) {
-                problems.push("there is no \"symbols\" key to get back from the symbols".into());
+        let mut languages = Vec::new();
+        for id in file.layouts.unwrap_or(defaults.layouts.unwrap_or_default()) {
+            match languages::load(&id, folder) {
+                Ok(language) => languages.push(language),
+                Err(problem) => problems.push(problem),
             }
         }
+        if languages.is_empty() {
+            let english = languages::load(ENGLISH, None).expect("the built-in layouts are valid");
+            languages.push(english);
+        }
+        let layout_in_use = file.layout_in_use.or(defaults.layout_in_use);
+        let layout_in_use = languages
+            .iter()
+            .position(|language| Some(&language.id) == layout_in_use.as_ref())
+            .unwrap_or(0);
+        let settings = LayoutSettings {
+            defaults: defaults.layout,
+            user: file.layout,
+            default_hold: parse_hold(defaults.hold, &mut problems),
+            user_hold: parse_hold(file.hold, &mut problems),
+            has_others: languages.len() > 1,
+        };
+        let layouts: Vec<_> = languages
+            .iter()
+            .map(|language| settings.lay_out(language, &mut problems))
+            .collect();
+        // The languages share some of their mistakes.
+        let mut known = HashSet::new();
+        problems.retain(|problem| known.insert(problem.clone()));
         let config = Self {
             height: height.unwrap_or(300),
             side_margin: side_margin.unwrap_or(0),
@@ -232,6 +243,11 @@ impl Config {
             colors,
             light_colors,
             layouts,
+            layout_in_use,
+            suggestions: file
+                .suggestions
+                .or(defaults.suggestions)
+                .unwrap_or_default(),
         };
         (config, problems)
     }
@@ -269,7 +285,10 @@ impl Config {
         let mut add = |path: &Path, new: Vec<String>| {
             problems.extend(new.iter().map(|new| format!("{}: {new}", path.display())));
         };
-        let (mut config, new) = Self::parse(&settings);
+        let (mut config, new) = Self::parse_with(
+            &settings,
+            path.parent().map(|dir| dir.join(LAYOUTS)).as_deref(),
+        );
         add(path, new);
         add(&color_path, config.apply_colors(&colors));
         (config, problems)
@@ -278,20 +297,155 @@ impl Config {
 
 type More = BTreeMap<String, Vec<char>>;
 
+/// What the settings say about the keys, for every language.
+struct LayoutSettings {
+    defaults: RawLayout,
+    user: RawLayout,
+    default_hold: More,
+    user_hold: More,
+    /// There is more than one language to choose from.
+    has_others: bool,
+}
+
+impl LayoutSettings {
+    fn lay_out(&self, language: &Language, problems: &mut Vec<String>) -> Layouts {
+        let (defaults, user) = (&self.defaults, &self.user);
+        type Rows = Option<Vec<String>>;
+        let mut layout = |default: &Rows, user: &Rows, is_split: bool, has_letters: bool| {
+            let parse = |rows: &[String]| {
+                let rows = fill_in(rows, &language.rows, is_split, self.has_others);
+                if is_split {
+                    Layout::parse_split(&rows)
+                } else {
+                    Layout::parse(&rows)
+                }
+            };
+            // Rows that name every letter are those of one language.
+            let fits = |rows: &&Vec<String>| {
+                !has_letters || language.id == ENGLISH || have_letters_of_language(rows)
+            };
+            let mut layout = user
+                .as_ref()
+                .filter(fits)
+                .and_then(|rows| parse(rows).map_err(|err| problems.push(err)).ok())
+                .or_else(|| {
+                    let parsed = parse(default.as_deref().unwrap_or_default());
+                    parsed.map_err(|err| problems.push(err)).ok()
+                })
+                .unwrap_or_else(|| self.english_letters(is_split));
+            if self.has_others {
+                layout.label_space(&language.name);
+            }
+            layout
+        };
+        let mut layouts = Layouts {
+            id: language.id.clone(),
+            letters: layout(&defaults.letters, &user.letters, false, true),
+            symbols: layout(&defaults.symbols, &user.symbols, false, false),
+            split_letters: layout(&defaults.split_letters, &user.split_letters, true, true),
+            split_symbols: layout(&defaults.split_symbols, &user.split_symbols, true, false),
+            shortcut_letters: None,
+            characters: Characters::new([]),
+            space_before: language.space_before.clone(),
+            words: language.words.clone(),
+        };
+        let has_key = |c: char| layouts.letters.find(&c.to_string()).is_some();
+        if !('a'..='z').all(has_key) {
+            layouts.shortcut_letters = Some([false, true].map(|split| self.english_letters(split)));
+        }
+        self.add_characters(&mut layouts, language, problems);
+        let switches = |layout: &Layout| layout.keys.iter().any(|k| k.action == Action::Symbols);
+        for (letters, symbols) in [
+            (&layouts.letters, &layouts.symbols),
+            (&layouts.split_letters, &layouts.split_symbols),
+        ] {
+            if switches(letters) && !switches(symbols) {
+                problems.push("there is no \"symbols\" key to get back from the symbols".into());
+            }
+        }
+        layouts
+    }
+
+    fn english_letters(&self, is_split: bool) -> Layout {
+        let english = languages::load(ENGLISH, None).expect("the built-in layouts are valid");
+        let fill = |rows: &Option<Vec<String>>| {
+            let rows = rows.as_deref().unwrap_or_default();
+            fill_in(rows, &english.rows, is_split, self.has_others)
+        };
+        let layout = if is_split {
+            Layout::parse_split(&fill(&self.defaults.split_letters))
+        } else {
+            Layout::parse(&fill(&self.defaults.letters))
+        };
+        layout.expect("the built-in layouts are valid")
+    }
+
+    /// Give the keys what they offer, and all characters a place in the keymap.
+    fn add_characters(
+        &self,
+        layouts: &mut Layouts,
+        language: &Language,
+        problems: &mut Vec<String>,
+    ) {
+        let mut more = self.default_hold.clone();
+        for (key, mut first) in parse_hold(language.hold.clone(), problems) {
+            let others = more.entry(key).or_default();
+            others.retain(|c| !first.contains(c));
+            first.append(others);
+            *others = first;
+        }
+        more.extend(self.user_hold.clone());
+
+        let mut needed = Vec::new();
+        for key in layouts.all_mut().into_iter().flat_map(|l| &mut l.keys) {
+            if let Action::Character { plain, shifted } = key.action {
+                needed.extend([plain, shifted]);
+                key.more = more.get(&key.name).cloned().unwrap_or_default();
+            }
+        }
+        // The keys themselves come first, in case that there is not enough room.
+        let offered = layouts
+            .all_mut()
+            .map(|l| l.keys.iter().flat_map(|k| &k.more));
+        let both = |c: &char| [*c, capital(*c)];
+        needed.extend(
+            offered
+                .into_iter()
+                .flatten()
+                .flat_map(both)
+                .collect::<Vec<_>>(),
+        );
+        let characters = Characters::new(needed);
+        let mut left_out = Vec::new();
+        for key in layouts.all_mut().into_iter().flat_map(|l| &mut l.keys) {
+            key.more.retain(|c| {
+                let is_there = both(c).iter().all(|c| characters.stroke(*c).is_some());
+                if !is_there && !left_out.contains(c) {
+                    left_out.push(*c);
+                }
+                is_there
+            });
+        }
+        if !left_out.is_empty() {
+            let left_out: Vec<_> = left_out.iter().map(char::to_string).collect();
+            problems.push(format!(
+                "hold: that is too much for one keyboard, so these are left out: {}",
+                left_out.join(" ")
+            ));
+        }
+        layouts.characters = characters;
+    }
+}
+
 /// What holding each key offers, without the entries that are wrong.
 fn parse_hold(raw: BTreeMap<String, String>, problems: &mut Vec<String>) -> More {
     let mut more = More::new();
     for (key, text) in raw {
-        if !is_character(&key) {
+        if character(&key).is_none() {
             problems.push(format!("hold: {key:?} is not a character on a key"));
             continue;
         }
-        let single = |word: &str| {
-            let mut characters = word.chars();
-            let first = characters.next().filter(|c| !c.is_control());
-            first.filter(|_| characters.next().is_none())
-        };
-        match text.split_whitespace().map(single).collect() {
+        match text.split_whitespace().map(character).collect() {
             Some(characters) => {
                 more.insert(key, characters);
             }
@@ -301,32 +455,6 @@ fn parse_hold(raw: BTreeMap<String, String>, problems: &mut Vec<String>) -> More
         }
     }
     more
-}
-
-/// Give the keys what they offer, and those characters a place in the keymap.
-fn add_more(layouts: &mut Layouts, mut more: More, problems: &mut Vec<String>) {
-    let both = |c: &char| [*c, capital(*c)];
-    let characters = Characters::new(more.values().flatten().flat_map(both));
-    let mut left_out = Vec::new();
-    for offered in more.values_mut() {
-        offered.retain(|c| {
-            let is_there = both(c).iter().all(|c| characters.stroke(*c).is_some());
-            if !is_there {
-                left_out.push(c.to_string());
-            }
-            is_there
-        });
-    }
-    if !left_out.is_empty() {
-        let left_out = left_out.join(" ");
-        problems.push(format!(
-            "hold: that is too much for one keyboard, so these are left out: {left_out}"
-        ));
-    }
-    for key in layouts.all_mut().into_iter().flat_map(|l| &mut l.keys) {
-        key.more = more.get(&key.name).cloned().unwrap_or_default();
-    }
-    layouts.characters = characters;
 }
 
 /// `part` is how much of `b` there is, from 0 to 1.
@@ -470,7 +598,7 @@ mod tests {
         let (config, problems) = Config::parse(DEFAULT);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(config, Config::default());
-        let all = &config.layouts;
+        let all = &config.layouts[0];
         for layouts in [
             [&all.letters, &all.symbols],
             [&all.split_letters, &all.split_symbols],
@@ -549,9 +677,114 @@ mod tests {
     }
 
     #[test]
+    fn every_language_can_be_typed() {
+        for (id, name) in languages::all(None) {
+            let text = format!("layouts = ['{id}', 'en']");
+            let (config, problems) = Config::parse(&text);
+            assert_eq!(problems, Vec::<String>::new(), "{id}");
+            let mut layouts = config.layouts.into_iter().next().unwrap();
+            assert_eq!(layouts.letters.find("space").unwrap().label(false), name);
+            let is_latin = layouts.shortcut_letters.is_none();
+            assert_eq!(is_latin, !["ru", "uk", "el"].contains(&&*id), "{id}");
+            // Both forms have the same letters.
+            let letters = |layout: &Layout| {
+                let mut letters: Vec<_> = layout.keys.iter().map(|k| k.name.clone()).collect();
+                letters.retain(|name| character(name).is_some_and(char::is_alphabetic));
+                letters.sort();
+                letters
+            };
+            assert_eq!(
+                letters(&layouts.letters),
+                letters(&layouts.split_letters),
+                "{id}"
+            );
+            let mut reached = String::new();
+            for key in layouts.all_mut().into_iter().flat_map(|l| &l.keys) {
+                if let Action::Character { plain, shifted } = key.action {
+                    reached.extend([plain, shifted]);
+                    reached.extend(&key.more);
+                    reached.extend(key.more.iter().map(|c| capital(*c)));
+                }
+            }
+            for c in reached.chars() {
+                assert!(layouts.characters.stroke(c).is_some(), "{id}: {c}");
+            }
+            let words = &layouts.words.as_ref().unwrap().0;
+            let missing: Vec<_> = words
+                .chars()
+                .filter(|c| *c != '\n' && !reached.contains(*c))
+                .collect();
+            assert_eq!(missing, Vec::<char>::new(), "{id}");
+        }
+    }
+
+    #[test]
+    fn layouts_are_chosen_and_changed() {
+        let ids = |config: &Config| -> Vec<_> {
+            config
+                .layouts
+                .iter()
+                .map(|layouts| layouts.id.clone())
+                .collect()
+        };
+        let (config, problems) = Config::parse("layouts = ['de', 'ru']\nlayout-in-use = 'ru'");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(
+            (ids(&config), config.layout_in_use),
+            (vec!["de".into(), "ru".into()], 1)
+        );
+        let german = &config.layouts[0].letters;
+        assert!(german.find("ü").is_some() && german.find("next-layout").is_some());
+        assert_eq!(german.find("a").unwrap().more[..2], ['@', 'á']);
+        // One has nothing to change to.
+        let french = Config::parse("layouts = ['fr']\nlayout-in-use = 'ru'").0;
+        assert_eq!(french.layout_in_use, 0);
+        let letters = &french.layouts[0].letters;
+        assert!(letters.find("next-layout").is_none());
+        assert_eq!(letters.find("space").unwrap().label(false), "");
+        assert_eq!(letters.find("a").unwrap().more[..3], ['à', 'â', 'æ']);
+
+        // Letters of one's own from before there were others are for English.
+        let own = "layouts = ['en', 'de']\nlayout.letters = ['a b space']";
+        let (config, problems) = Config::parse(own);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.layouts[0].letters.keys.len(), 4);
+        assert!(config.layouts[1].letters.find("ü").is_some());
+        let own = "layouts = ['de']\nlayout.letters = ['row1 row2 row3 space']";
+        assert_eq!(Config::parse(own).0.layouts[0].letters.keys.len(), 34);
+
+        for wrong in ["layouts = []", "layouts = ['xx']", "layouts = ['xx', 'en']"] {
+            assert_eq!(ids(&Config::parse(wrong).0), ["en"], "{wrong}");
+        }
+        assert_eq!(Config::parse("layouts = ['xx']").1.len(), 1);
+    }
+
+    #[test]
+    fn layouts_of_ones_own_are_next_to_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        std::fs::create_dir(dir.path().join("layouts")).unwrap();
+        write("config.toml", "layouts = ['mine', 'broken']");
+        write(
+            "layouts/mine.toml",
+            "name = 'Mine'\nrows = ['a gap b', 'c gap d', 'e gap f']",
+        );
+        write(
+            "layouts/broken.toml",
+            "name = 'Broken'\nrows = ['a bb gap c', 'd gap e', 'f gap g']",
+        );
+        let (config, problems) = Config::load(Some(&dir.path().join("config.toml")));
+        assert!(config.layouts[0].letters.find("f").is_some());
+        // There is always something to type with.
+        assert!(config.layouts[1].letters.find("z").is_some());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("bb"), "{problems:?}");
+    }
+
+    #[test]
     fn keys_can_offer_other_characters() {
         let more = |config: &Config, name: &str| -> String {
-            let key = config.layouts.letters.find(name).unwrap();
+            let key = config.layouts[0].letters.find(name).unwrap();
             key.more.iter().collect()
         };
         let defaults = Config::default();
@@ -560,7 +793,7 @@ mod tests {
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(["a", "s", "1"].map(|k| more(&config, k)), ["", "ш$", "¹"]);
         assert_eq!(more(&config, "e"), more(&defaults, "e"));
-        let characters = &config.layouts.characters;
+        let characters = &config.layouts[0].characters;
         assert!(['ш', 'Ш'].iter().all(|c| characters.stroke(*c).is_some()));
 
         let many: Vec<_> = ('一'..='龥').take(200).map(String::from).collect();
@@ -573,8 +806,8 @@ mod tests {
             assert_eq!(problems.len(), 1, "{problems:?}");
             assert!(problems[0].contains(about), "{problems:?}");
             // Whatever is offered can be typed.
-            let characters = &config.layouts.characters;
-            let mut offered = config.layouts.letters.keys.iter().flat_map(|k| &k.more);
+            let characters = &config.layouts[0].characters;
+            let mut offered = config.layouts[0].letters.keys.iter().flat_map(|k| &k.more);
             assert!(offered.all(|c| characters.stroke(*c).is_some()));
         }
     }

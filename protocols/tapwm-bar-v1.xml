@@ -153,6 +153,11 @@
       <arg name="when" type="uint" enum="show_keys"/>
     </request>
 
+    <request name="send_shortcut">
+      <description summary="press keys in the app in use"/>
+      <arg name="shortcut" type="string" summary="a name from the shortcut event, or keys such as Ctrl+C"/>
+    </request>
+
     <event name="window">
       <description summary="a window on the strip, from left to right and top to bottom">
         When anything about the strip changes, there is one such event for each
@@ -224,6 +229,20 @@
 
     <event name="hold_end">
       <description summary="the fingers let go"/>
+    </event>
+
+    <event name="shortcut">
+      <description summary="a shortcut with a name">
+        When any of them changes, or what they are in the app in use, there is
+        one such event for each, followed by shortcuts.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="keys" type="string" summary="what it is now, or empty if the app has no such shortcut"/>
+      <arg name="longest" type="string" summary="the longest that keys can be"/>
+    </event>
+
+    <event name="shortcuts">
+      <description summary="that was all of them"/>
     </event>
 
     <event name="toggle_power_menu">

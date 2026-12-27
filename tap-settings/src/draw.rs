@@ -37,6 +37,7 @@ fn symbol(page: Page) -> &'static str {
     match page {
         Page::Wallpaper => "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9h.01",
         Page::Bar => "M3 5h18v14H3zM8 16h8",
+        Page::Shortcuts => "M9 9h6v6H9zM9 9V6.500A2.500 2.500 0 106.500 9zM15 9h2.500A2.500 2.500 0 1015 6.500zM15 15v2.500a2.500 2.500 0 102.500-2.500zM9 15H6.500A2.500 2.500 0 109 17.500z",
         Page::Gestures => "M9 12V5a1.5 1.5 0 013 0v6M12 10a1.5 1.5 0 013 0v1M15 11a1.5 1.5 0 013 0v4a6 6 0 01-6 6c-3 0-4-1-6-4l-2-3a1.5 1.5 0 012.500-1.500L9 15v-3",
         Page::Regions => "M4 5h16v14H4zM12 5v7h8",
         Page::Windows => "M4 5h16v14H4zM12 5v14",
@@ -485,7 +486,11 @@ impl Canvas {
     fn page(&mut self, texts: &mut Texts, scene: &Scene, behind: Color) {
         let view = scene.view;
         let colors = &scene.colors;
-        for (index, cell, place) in view.shown() {
+        // What a finger holds is above the others.
+        let is_held = |index| view.held_row() == Some(index);
+        let others = view.shown().filter(|(index, ..)| !is_held(*index));
+        let held = view.shown().filter(|(index, ..)| is_held(*index));
+        for (index, cell, place) in others.chain(held) {
             match &cell.item {
                 Item::Heading(title) => {
                     let color = mix(behind, colors.active, 0.95);
@@ -565,10 +570,22 @@ impl Canvas {
         };
         let colors = &scene.colors;
         let mut color = mix(behind(colors), colors.piece, 0.75);
-        if scene.view.lit() == Some(Thing::Item(index)) {
+        let is_held = scene.view.held_row() == Some(index);
+        let lit = scene.view.lit();
+        if is_held
+            || [Thing::Item(index), Thing::Handle(index)]
+                .map(Some)
+                .contains(&lit)
+        {
             color = mix(color, colors.text, HIGHLIGHT);
         }
-        let corner = |is_end| if is_end { CORNERS.0 } else { CORNERS.1 };
+        let corner = |is_end| {
+            if is_end || is_held {
+                CORNERS.0
+            } else {
+                CORNERS.1
+            }
+        };
         let (top, bottom) = (corner(cell.ends.0), corner(cell.ends.1));
         self.shape(place, [top, top, bottom, bottom], color);
         let at = scene.view.control(index);
@@ -579,7 +596,8 @@ impl Canvas {
         } else {
             place.y + (place.h - text) / 2.0
         };
-        let x = place.x + PAD.0;
+        let handle = scene.view.handle(index);
+        let x = place.x + handle.w + PAD.0;
         if back.is_some() {
             let mark = Rect {
                 x: place.x + 7.0,
@@ -605,6 +623,10 @@ impl Canvas {
             }
             let arrow = "M9 14L4 9l5-5M4 9h10a5.500 5.500 0 010 11h-3";
             self.symbol(arrow, 16.0, middle, dim);
+        }
+        if handle.w > 0.0 {
+            let middle = (handle.x + PAD.0 + 12.0, handle.y + handle.h / 2.0);
+            self.symbol("M5 9h14M5 15h14", 22.0, middle, dim);
         }
         self.lines(texts, &cell.lines, (x, top + view::TITLE_LINE), dim);
 
@@ -652,7 +674,7 @@ impl Canvas {
                 let middle = (at.right() - 14.0, at.y + at.h / 2.0);
                 self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, dim);
             }
-            Control::Button => {}
+            Control::Button | Control::Nothing => {}
         }
     }
 
@@ -873,11 +895,30 @@ impl Canvas {
                 }
             }
         }
-        let title = Rect {
-            h: view::SHEET_TITLE,
+        if let Body::Keys(pad) = &sheet.body {
+            for (index, (button, place)) in pad.buttons.iter().zip(view.key_places()).enumerate() {
+                if place.y + place.h <= places.list.y || place.y >= places.list.y + places.list.h {
+                    continue;
+                }
+                let (mut back, text) = if pad.is_on(button) {
+                    (colors.active, colors.active_text)
+                } else {
+                    (mix(color, colors.text, 0.1), colors.text)
+                };
+                if view.lit() == Some(Thing::Key(index)) {
+                    back = mix(back, colors.text, HIGHLIGHT);
+                }
+                self.block(place, 12.0, back);
+                let label = texts.within(button.label(), LABEL, place.w - 8.0);
+                let at = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+                self.write(texts, (&label, LABEL, text), at, Align::Middle);
+            }
+        }
+        let top = Rect {
+            h: places.list.y - card.y,
             ..card
         };
-        self.shape(title, [28.0, 28.0, 0.0, 0.0], color);
+        self.shape(top, [28.0, 28.0, 0.0, 0.0], color);
         let end = Rect {
             y: card.y + card.h - view::SHEET_END,
             h: view::SHEET_END,
@@ -885,8 +926,18 @@ impl Canvas {
         };
         self.shape(end, [0.0, 0.0, 28.0, 28.0], color);
         let name = texts.within(&sheet.title, (18, 600), card.w - 56.0);
-        let at = (card.x + 28.0, title.y + title.h / 2.0);
+        let at = (card.x + 28.0, card.y + view::SHEET_TITLE / 2.0);
         self.write(texts, (&name, (18, 600), colors.text), at, Align::Left);
+        if let Body::Keys(pad) = &sheet.body {
+            let (text, color) = match pad.text() {
+                none if none.is_empty() => ("Select a key".into(), mix(color, colors.text, DIM)),
+                text => (text, colors.active),
+            };
+            let text = texts.within(&text, (20, 600), card.w - 56.0);
+            let y = places.list.y - view::CHOSEN / 2.0 - 4.0;
+            let at = (card.x + 28.0, y);
+            self.write(texts, (&text, (20, 600), color), at, Align::Left);
+        }
         if let Body::Field { text, cursor, .. } = &sheet.body {
             self.field(texts, (text, *cursor), places.field, colors, color);
             let hint = "On-screen keyboard: swipe up from the bottom edge with 2 fingers.";

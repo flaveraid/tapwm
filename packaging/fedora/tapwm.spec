@@ -73,8 +73,8 @@ is an early prototype.
 
 %package -n tapboard
 Summary:        On-screen keyboard for Wayland compositors
-# The font that is built into it is DejaVu Sans
-License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain
+# The font that is built into it is DejaVu Sans, and the word lists are from wordfreq
+License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain AND CC-BY-SA-4.0
 Requires:       xkeyboard-config
 # What is on its keys looks better than in the built-in one
 Recommends:     default-fonts-core-sans
@@ -92,6 +92,8 @@ Requires:       pam
 Requires:       util-linux
 # The names on the bar
 Recommends:     default-fonts-core-sans
+# Opens the pages of networks to sign in on
+Recommends:     xdg-utils
 # Volume, and the brightness of external monitors, in the panel
 Recommends:     wireplumber
 Recommends:     ddcutil
@@ -154,6 +156,7 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tapboard
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %license tapboard/assets/DejaVuSans-LICENSE.txt
+%license tapboard/assets/words/LICENSE.md
 %doc tapboard/README.md
 %{_bindir}/tapboard
 

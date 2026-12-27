@@ -1,0 +1,13 @@
+name = "Nederlands"
+rows = [
+    "q w e r t gap y u i o p",
+    "a s d f g gap h j k l",
+    "z x c v b gap n m , . / -",
+]
+
+[hold]
+a = "á ä"
+e = "é ë è ê"
+i = "ï í"
+o = "ó ö"
+u = "ü ú"

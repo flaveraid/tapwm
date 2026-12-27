@@ -42,7 +42,10 @@ const LONGEST_CHAIN: usize = 16;
 const ALWAYS: [(&str, &[Feature]); 4] = [
     ("swaylock", &[Feature::Lock]),
     ("tap-lock", &[Feature::Lock]),
-    ("tapboard", &[Feature::Panels, Feature::Typing]),
+    (
+        "tapboard",
+        &[Feature::Panels, Feature::Typing, Feature::InputMethod],
+    ),
     ("tap-shell", &[Feature::Panels, Feature::Windows]),
 ];
 const ALWAYS_IN: [&str; 2] = ["/usr/local/bin", "/usr/bin"];

@@ -2,11 +2,12 @@
 //! what the page behind the power button has.
 
 use super::{
+    form::CheckBy,
     pages::Page,
     plan::{Act, Deed, Pick, Plan, Thing, WasOn},
 };
 use crate::{
-    radios::{bluetooth, mobile, wifi, SimLock},
+    radios::{account::Method, bluetooth, mobile, wifi, SimLock},
     system::{Change, Output},
 };
 
@@ -103,6 +104,12 @@ impl Plan {
                 }
                 all
             }
+            // What is saved may come from someone who knows better.
+            Page::Account(network) if !network.known => vec![Thing::Check, Thing::Method],
+            Page::Checks(_) => {
+                let all = 0..self.checks().len();
+                all.map(Thing::Certificate).collect()
+            }
             _ => return None,
         };
         Some(choices)
@@ -157,6 +164,22 @@ impl Plan {
                 state: "Use mobile data abroad".into(),
                 is_used: false,
             },
+            Thing::Check => self.check_choice(&self.form.check, false),
+            Thing::Method => {
+                let (name, state) = match self.form.method {
+                    Method::Usual => ("Usual sign-in", "PEAP or TTLS, with MSCHAPv2"),
+                    Method::Plain => ("Sign-in with PAP", "TTLS, tap for the usual one"),
+                };
+                Choice {
+                    name: name.into(),
+                    state: state.into(),
+                    is_used: false,
+                }
+            }
+            Thing::Certificate(index) => {
+                let check = self.checks().into_iter().nth(index)?;
+                self.check_choice(&check, check == self.form.check)
+            }
             _ => return None,
         };
         Some(choice)
@@ -194,6 +217,57 @@ impl Plan {
                 } else if !sim.is_used {
                     return vec![Act::Redraw, Act::Mobile(mobile::Command::Use(id))];
                 }
+            }
+            _ => {}
+        }
+        vec![Act::Redraw]
+    }
+
+    // ---- Networks that check who someone is ----
+
+    /// The ways to check the server of a network.
+    fn checks(&self) -> Vec<CheckBy> {
+        let files = self.certificates.iter().cloned().map(CheckBy::File);
+        let files = [CheckBy::System].into_iter().chain(files);
+        files.chain([CheckBy::Nothing]).collect()
+    }
+
+    fn check_choice(&self, check: &CheckBy, is_used: bool) -> Choice {
+        let (name, state) = match check {
+            CheckBy::System => (
+                "System certificates".into(),
+                "The usual way to check a network",
+            ),
+            CheckBy::File(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                (tapdraw::tidy(&name), "Certificate from your downloads")
+            }
+            CheckBy::Nothing => ("No check".into(), "A fake network could get your password"),
+        };
+        Choice {
+            name,
+            state: state.into(),
+            is_used,
+        }
+    }
+
+    pub(super) fn tap_account(&mut self, thing: Thing) -> Vec<Act> {
+        match (thing, self.page()) {
+            (Thing::Check, Page::Account(network)) => {
+                self.open(Page::Checks(network));
+                return vec![Act::Redraw, Act::Certificates];
+            }
+            (Thing::Method, _) => {
+                self.form.method = match self.form.method {
+                    Method::Usual => Method::Plain,
+                    Method::Plain => Method::Usual,
+                };
+            }
+            (Thing::Certificate(index), Page::Checks(network)) => {
+                if let Some(check) = self.checks().into_iter().nth(index) {
+                    self.form.check = check;
+                }
+                self.open(Page::Account(network));
             }
             _ => {}
         }

@@ -140,6 +140,9 @@ struct Told {
     show_keys: tapwm_bar_v1::ShowKeys,
 }
 
+/// What a bar is told about a shortcut: its name, its keys now, and its longest ones.
+type Known = (String, String, String);
+
 /// The bar of a screen, if it has one.
 #[derive(Debug, Default)]
 pub struct Bar {
@@ -150,6 +153,7 @@ pub struct Bar {
     ready: Option<Vec<Preview>>,
     previews: Vec<Preview>,
     told: Option<Told>,
+    shortcuts: Option<Vec<Known>>,
     position: Option<f64>,
     /// The time of the last frame.
     now: Duration,
@@ -303,6 +307,14 @@ impl App {
             self.let_go_of_bar();
             return;
         }
+        let shortcuts = self.shortcuts_now();
+        if self.bar.shortcuts.as_ref() != Some(&shortcuts) {
+            for (name, keys, longest) in shortcuts.clone() {
+                link.bar.shortcut(name, keys, longest);
+            }
+            link.bar.shortcuts();
+            self.bar.shortcuts = Some(shortcuts);
+        }
         let pages = self.strip.pages();
         let this = &*self;
         let windows = pages.iter().enumerate().flat_map(|(page, windows)| {
@@ -360,6 +372,16 @@ impl App {
         self.needs_redraw = true;
         let there = |preview: &Preview| self.strip.page_of(&preview.window).is_some();
         self.bar.previews.retain(there);
+    }
+
+    fn shortcuts_now(&self) -> Vec<Known> {
+        let differ = self.config.terminal_shortcuts;
+        let known = self.config.shortcuts.iter().map(|shortcut| {
+            let keys = shortcut.keys_for(&self.shortcut_target, differ);
+            let keys = keys.map_or(String::new(), |keys| keys.to_string());
+            (shortcut.name.clone(), keys, shortcut.longest(differ))
+        });
+        known.collect()
     }
 
     /// When the on-screen keyboard comes up by itself, for the bar.
@@ -484,6 +506,7 @@ impl App {
                     self.set_show_keys(when);
                 }
             }
+            Request::SendShortcut { shortcut } => self.send_shortcut(&shortcut),
             Request::Run { command } => {
                 let command = match command.into_result() {
                     Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,

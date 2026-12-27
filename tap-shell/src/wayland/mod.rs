@@ -62,6 +62,7 @@ use crate::{
     notices::{Board, Notices},
     page::Page,
     panel::{Panel, Pick, Plan, WasOn},
+    pills::Shortcut,
     popup::Anchor,
     protocol::{
         tapwm_bar_manager_v1::TapwmBarManagerV1,
@@ -970,6 +971,16 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 title,
                 ..Window::default()
             }),
+            tapwm_bar_v1::Event::Shortcut {
+                name,
+                keys,
+                longest,
+            } => view.shortcut_listed(Shortcut {
+                name,
+                keys,
+                longest,
+            }),
+            tapwm_bar_v1::Event::Shortcuts => view.shortcuts_changed(),
             tapwm_bar_v1::Event::Strip {
                 pages,
                 focus,
