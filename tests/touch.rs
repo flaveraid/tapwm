@@ -8218,26 +8218,27 @@ fn a_finger_changes_a_setting_in_the_settings_app() {
     let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
     let app = std::thread::spawn(move || {
         let connection = Connection::from_socket(stream).unwrap();
-        let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Bar));
+        let _ = tap_settings::run(&connection, &base, Some(tap_settings::pages::Page::Screen));
     });
-    // The first row is below the header and a heading, in a window that has no list beside it.
+    // The first row is below the header and a heading, in a window that has no list beside it. A
+    // setting of tapwm can always be used, whatever else is installed.
     let (x, y) = (f64::from(WIDTH) / 2.0, 72.0 + 48.0 + 30.0);
     rig.until("the window", |rig| rig.color_at(5, 5) == 0x252125);
     rig.settle();
     rig.down(0, x, y);
     rig.up(0);
-    let path = dir.path().join("tap-shell/config.toml");
+    let path = dir.path().join("tapwm/config.toml");
     rig.until("the change", |_| path.exists());
     let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text, "start-anywhere = false\n");
+    assert_eq!(text, "auto-rotate = false\n");
 
     // Something else changes it back, and the next tap knows about it.
-    std::fs::write(&path, "start-anywhere = true # mine\n").unwrap();
+    std::fs::write(&path, "auto-rotate = true # mine\n").unwrap();
     rig.settle();
     rig.down(0, x, y);
     rig.up(0);
     rig.until("the second change", |_| {
-        std::fs::read_to_string(&path).unwrap() == "start-anywhere = false # mine\n"
+        std::fs::read_to_string(&path).unwrap() == "auto-rotate = false # mine\n"
     });
 
     // The cross in the corner.
