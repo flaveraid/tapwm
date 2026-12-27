@@ -8,7 +8,7 @@ use super::{is_panel, Clicked, State};
 use crate::{
     airplane, launch,
     notices::Entry,
-    panel::{Act, Deed, Line, Page, Panel, Plan, Status},
+    panel::{Act, Deed, Line, Page, Panel, Place, Plan, Status},
     radios::{account::certificates, bluetooth, wifi, Radios},
     show_keys,
     system::{Change, System},
@@ -51,11 +51,26 @@ fn start(program: &Path, arguments: &[&str]) {
     }
 }
 
+/// What opens the panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Opener {
+    Clock,
+    Command,
+    /// It pulls the panel down at this place.
+    Finger(f64),
+}
+
 impl State {
-    pub(super) fn toggle_panel(&mut self, view: u32, now: Duration, qh: &QueueHandle<Self>) {
+    pub(super) fn toggle_panel(
+        &mut self,
+        view: u32,
+        by: Opener,
+        now: Duration,
+        qh: &QueueHandle<Self>,
+    ) {
         match &mut self.panel {
             Some(panel) if !panel.is_closing() => panel.close(),
-            _ => self.open_panel(view, None, now, qh),
+            _ => self.open_panel(view, by, now, qh),
         }
     }
 
@@ -64,17 +79,16 @@ impl State {
         if let Some(panel) = self.panel.as_mut().filter(|panel| is_there(panel)) {
             return panel.close();
         }
-        self.open_panel(view, None, now, qh);
+        self.open_panel(view, Opener::Command, now, qh);
         if let Some(panel) = &mut self.panel {
             panel.plan.open(Page::Power);
         }
     }
 
-    /// `x` is where a finger pulls it down.
     pub(super) fn open_panel(
         &mut self,
         id: u32,
-        x: Option<f64>,
+        by: Opener,
         now: Duration,
         qh: &QueueHandle<Self>,
     ) {
@@ -87,7 +101,13 @@ impl State {
         let Some(view) = self.views.iter().find(|view| view.id == id) else {
             return;
         };
-        let is_corner = x.is_none() && view.is_desktop(&self.config);
+        let is_dense = view.is_desktop(&self.config);
+        let middle = view.screen().0 / 2.0;
+        let (place, x) = match by {
+            Opener::Finger(x) => (Place::Top, x),
+            Opener::Command if !is_dense => (Place::Top, middle),
+            Opener::Clock | Opener::Command => (Place::Corner { is_dense }, middle),
+        };
         let status = Status {
             levels: self.levels.clone().unwrap_or_default(),
             around: self.around.clone(),
@@ -98,9 +118,8 @@ impl State {
             has_browser: launch::is_there(&self.sources.browser),
             ..Status::default()
         };
-        let plan = Plan::new(status, is_corner, view.screen());
+        let plan = Plan::new(status, place, view.screen());
         let screen = (id, &view.output, view.scale);
-        let x = x.unwrap_or(view.screen().0 / 2.0);
         let mut panel = Panel::new(screen, plan, x, now, &self.globals, qh);
         if self.levels.is_some() {
             panel.is_ready();
@@ -190,6 +209,8 @@ impl State {
             let mut running: Vec<Item> = items.filter(belongs).cloned().collect();
             running.sort_by_key(|item| item.title.to_lowercase());
             panel.scale = view.scale;
+            let height = view.strip.height + view.strip.below;
+            panel.height_with_keys = (!view.strip.keyboard).then_some(height);
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels.clone(),
