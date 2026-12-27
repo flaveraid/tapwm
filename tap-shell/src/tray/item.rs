@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-use super::owner::Owner;
+use super::{owner::Owner, Turn};
 
 /// Pictures larger than this are not for a tray.
 const LARGEST: i32 = 512;
@@ -57,12 +57,28 @@ pub struct Item {
     pub(super) menu: Option<OwnedObjectPath>,
     /// It has nothing but a menu.
     pub(super) only_menu: bool,
+    /// It is made with libappindicator, which adds properties of its own.
+    pub(super) is_indicator: bool,
 }
 
 impl Item {
     /// A click on it can only open its menu.
     pub fn is_only_menu(&self) -> bool {
         self.only_menu && self.has_menu
+    }
+
+    /// The number and the direction that tell the app how far the wheel turned. The protocol does
+    /// not say what they mean, and apps do not agree: those with libappindicator count steps down
+    /// and to the right, others take what Plasma sends, which is the other way around, and 120
+    /// for each step.
+    pub(super) fn scroll(&self, turn: Turn) -> (i32, &'static str) {
+        let unit = if self.is_indicator { 1 } else { -120 };
+        let way = if turn.is_sideways {
+            "horizontal"
+        } else {
+            "vertical"
+        };
+        (turn.steps * unit, way)
     }
 
     pub(super) fn new(key: &str, owner: &Owner, properties: &Properties) -> Self {
@@ -108,6 +124,7 @@ impl Item {
             },
             menu,
             only_menu: only_menu.unwrap_or_default(),
+            is_indicator: properties.contains_key("XAyatanaLabel"),
         }
     }
 }
@@ -184,6 +201,26 @@ mod tests {
 
     fn picture(size: i32, len: i32) -> (i32, i32, Vec<u8>) {
         (size, size, [0xff, 1, 2, 3].repeat((len * len) as usize))
+    }
+
+    #[test]
+    fn apps_get_the_wheel_in_the_way_that_they_expect() {
+        let owner = Owner::default();
+        let plain = Item::new("a/b", &owner, &properties(vec![]));
+        let label = vec![("XAyatanaLabel", Value::from(""))];
+        let indicator = Item::new("a/b", &owner, &properties(label));
+        let up = Turn {
+            steps: -2,
+            is_sideways: false,
+        };
+        assert_eq!(plain.scroll(up), (240, "vertical"));
+        assert_eq!(indicator.scroll(up), (-2, "vertical"));
+        let right = Turn {
+            steps: 1,
+            is_sideways: true,
+        };
+        assert_eq!(plain.scroll(right), (-120, "horizontal"));
+        assert_eq!(indicator.scroll(right), (1, "horizontal"));
     }
 
     #[test]

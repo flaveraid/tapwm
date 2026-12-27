@@ -211,8 +211,10 @@ It has the time, the date and the battery, and what your computer has of these:
 
 What is missing on your computer does not show.
 
-Apps with a tray icon but no window are below that, under "Running in the background". Tap one to
-open it, or hold it for its menu. At the end are the [notifications](#notifications).
+Apps with a tray icon but no window are below that, under "Running in the background". Tap one for what a
+click on its icon does, or hold it for its menu. With a mouse or a touchpad, scrolling on an icon and the middle
+button go to the app as well, so a volume icon can change the volume. The panel stays open, except when the app
+opens a window or you choose something in its menu. At the end are the [notifications](#notifications).
 
 Brightness, volume and turning Wi-Fi on and off have been tried on a Surface. Monitors, audio outputs,
 mobile data, airplane mode and the power menu are new, and have only been tested with simulated devices.
@@ -380,8 +382,8 @@ Only the app itself can show the menu of such an icon. So its menu in tap-shell 
 "Double-click the tray icon" and "Right-click the tray icon", and the app does the rest. Most open their menu with
 the right button. Some limits:
 
-- The app's own menu shows at the bottom of the screen if an X11 window is in use, otherwise in the middle. A few,
-  such as those of Java, then fill the whole screen instead.
+- The app's own menu shows at the bottom of the screen if an X11 window is in use, otherwise in the middle, like a
+  floating window. The same goes for other small windows of such apps, like the slider of a volume icon.
 - A tap on a Wayland window or on the bar does not always close that menu. Choose something in it, or tap an X11
   window.
 - The small messages that these apps can show next to their icon are left out.

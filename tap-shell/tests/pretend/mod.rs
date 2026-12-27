@@ -7,7 +7,10 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -67,13 +70,27 @@ type Log = Arc<Mutex<Vec<String>>>;
 /// The icon of an app.
 pub struct Icon {
     title: Arc<Mutex<String>>,
+    only_menu: Arc<AtomicBool>,
     log: Log,
 }
 
 #[interface(name = "org.kde.StatusNotifierItem")]
 impl Icon {
-    fn activate(&self, _x: i32, _y: i32) {
+    fn activate(&self, _x: i32, _y: i32) -> zbus::fdo::Result<()> {
+        if self.only_menu.load(Ordering::Relaxed) {
+            return Err(zbus::fdo::Error::UnknownMethod("only a menu".into()));
+        }
         self.log.lock().unwrap().push("activate".into());
+        Ok(())
+    }
+
+    fn secondary_activate(&self, _x: i32, _y: i32) {
+        self.log.lock().unwrap().push("activate other".into());
+    }
+
+    fn scroll(&self, delta: i32, orientation: &str) {
+        let event = format!("scroll {delta} {orientation}");
+        self.log.lock().unwrap().push(event);
     }
 
     #[zbus(property)]
@@ -133,6 +150,8 @@ pub struct App {
     pub connection: Connection,
     pub title: Arc<Mutex<String>>,
     pub label: Arc<Mutex<String>>,
+    /// It refuses clicks.
+    pub only_menu: Arc<AtomicBool>,
     log: Log,
 }
 
@@ -142,10 +161,12 @@ impl App {
             connection: bus.connect(),
             title: Arc::new(Mutex::new("Example".into())),
             label: Arc::new(Mutex::new("_Quit".into())),
+            only_menu: Arc::default(),
             log: Log::default(),
         };
         let icon = Icon {
             title: app.title.clone(),
+            only_menu: app.only_menu.clone(),
             log: app.log.clone(),
         };
         let menu = Menu {

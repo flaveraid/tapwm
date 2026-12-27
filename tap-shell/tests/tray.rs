@@ -1,9 +1,9 @@
 //! Runs the tray on a D-Bus of its own, with apps and another shell that are only pretend.
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use pretend::{until, App, Bus, Icon, Menu, ICON, MENU, WATCHER, WATCHER_PATH};
-use tap_shell::tray::{Entry, Item, Status, Tray, Update};
+use tap_shell::tray::{Entry, Item, Status, Tray, Turn, Update};
 use zbus::{block_on, interface, object_server::SignalEmitter, zvariant::Value, Connection};
 
 mod pretend;
@@ -93,6 +93,16 @@ fn icons_come_change_and_go() {
 
     tray.activate(&app.key());
     until("the click", || (app.events() == ["activate"]).then_some(()));
+    tray.activate_other(&app.key());
+    let turn = |steps, is_sideways| Turn { steps, is_sideways };
+    tray.scroll(&app.key(), turn(1, false));
+    tray.scroll(&app.key(), turn(-1, true));
+    let all = [
+        "activate other",
+        "scroll -120 vertical",
+        "scroll 120 horizontal",
+    ];
+    until("the rest", || (app.events()[1..] == all).then_some(()));
 
     let other = App::start(&bus);
     other.sign_up();
@@ -122,6 +132,12 @@ fn menus_open_change_and_take_clicks() {
     until("the click", || {
         (app.events() == ["clicked 7"]).then_some(())
     });
+
+    // Some have that for a click as well, and say so by refusing it.
+    app.only_menu.store(true, Ordering::Relaxed);
+    tray.activate(&app.key());
+    let wants = Update::WantsMenu(app.key());
+    until("the wish", || tray.updates().contains(&wants).then_some(()));
 
     // Nobody is told once it is closed.
     tray.close_menu();
