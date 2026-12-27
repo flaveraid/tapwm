@@ -24,7 +24,7 @@ use crate::{
 
 pub use form::{Blank, Form};
 pub use pages::{device_state, network_state, Button, Page};
-pub use plan::{Act, Deed, Line, Pick, Places, Plan, Status, Thing, WasOn};
+pub use plan::{Act, Deed, Line, Pick, Place, Places, Plan, Status, Thing, WasOn};
 
 mod choices;
 mod form;
@@ -70,6 +70,8 @@ pub struct Panel {
     pub looks: (bool, bool),
     /// It has the keyboard.
     types: bool,
+    /// The height of the screen, if typing takes an on-screen keyboard.
+    pub height_with_keys: Option<f64>,
 }
 
 impl Panel {
@@ -86,7 +88,7 @@ impl Panel {
         let about = (Layer::Overlay, "tap-shell-panel-cover", Part::PanelCover);
         let cover = Cover::new(about, screen, (-1, 0), globals, qh);
         // tapwm shows and hides only the one at the clock gently by itself.
-        let (name, edges) = if plan.is_corner {
+        let (name, edges) = if plan.is_corner() {
             ("tap-shell-corner", Edge::Bottom | Edge::Right)
         } else {
             ("tap-shell-panel", Edge::Top | Edge::Left)
@@ -100,7 +102,7 @@ impl Panel {
         );
         card.layer.set_exclusive_zone(-1);
         let mut out = Spring::default();
-        out.jump(if plan.is_corner { 1.0 } else { 0.0 });
+        out.jump(if plan.is_corner() { 1.0 } else { 0.0 });
         out.to = 1.0;
         Self {
             view,
@@ -117,6 +119,7 @@ impl Panel {
             ticked: now,
             looks: (false, false),
             types: false,
+            height_with_keys: None,
         }
     }
 
@@ -182,12 +185,12 @@ impl Panel {
     /// Where a menu for something at this place on the panel goes.
     pub fn anchor(&self, place: Rect, screen: (f64, f64)) -> Anchor {
         let (width, height) = self.card.size();
-        if self.plan.is_corner {
+        if self.plan.is_corner() {
             Anchor {
                 x: screen.0 - EDGE - width + place.right(),
                 is_end: true,
                 side: Side::Above(EDGE + height - place.y + MENU_GAP),
-                mouse: true,
+                mouse: self.plan.is_dense(),
             }
         } else {
             let top = EDGE + place.y;
@@ -215,7 +218,7 @@ impl Panel {
         self.pulled = None;
         self.is_opening = false;
         self.out.to = 0.0;
-        if self.plan.is_corner {
+        if self.plan.is_corner() {
             self.out.jump(0.0);
         }
     }
@@ -311,15 +314,18 @@ impl Panel {
         } else {
             self.out.tick(passed, 1.0, 0.002);
         }
-        let shade = if self.plan.is_corner {
+        let shade = if self.plan.is_corner() {
             SHADE_CORNER
         } else {
             SHADE
         };
         self.cover.set_shade(shade * self.out.now);
         self.cover.draw(globals, qh)?;
-        let margins = if self.plan.is_corner {
-            [0, EDGE as i32, (RESERVED + EDGE) as i32, 0]
+        let margins = if self.plan.is_corner() {
+            // At the top while it is typed in, as the on-screen keyboard takes the space below.
+            let screen = self.height_with_keys.filter(|_| self.types);
+            let bottom = screen.map_or(RESERVED, |screen| screen - height - 2.0 * EDGE);
+            [0, EDGE as i32, (bottom + EDGE).round() as i32, 0]
         } else {
             let hidden = (1.0 - self.out.now) * (EDGE + height);
             [(EDGE - hidden).round() as i32, 0, 0, self.left as i32]

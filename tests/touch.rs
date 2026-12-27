@@ -7521,9 +7521,54 @@ fn the_clock_can_show_in_tablet_mode() {
     });
     rig.wait(Duration::from_millis(1500));
     assert_eq!(rig.color_at(300, 100), RED);
-    // A tap opens the panel.
+    // A tap opens the panel there, and one beside it closes it.
+    let (at_clock, beside) = ((WIDTH - 100, 300), (30, 300));
     rig.tap(on_clock);
-    rig.until("the panel", |rig| rig.color_at(300, 100) != RED);
+    rig.until("the panel", |rig| {
+        rig.color_at(at_clock.0, at_clock.1) != RED
+    });
+    rig.wait(Duration::from_millis(300));
+    assert_eq!(rig.color_at(beside.0, beside.1), RED);
+    rig.tap((beside.0.into(), beside.1.into()));
+    rig.until("no panel", |rig| {
+        rig.color_at(at_clock.0, at_clock.1) == RED
+    });
+    // The shortcut has no place, so it still comes from the top.
+    rig.wait(Duration::from_millis(300));
+    rig.command(Command::ControlPanel);
+    rig.until("the panel", |rig| rig.color_at(300, 20) != RED);
+}
+
+#[test]
+fn only_the_search_on_home_brings_up_the_on_screen_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.config.on_screen_keyboard = "sleep 100".into();
+    rig.app.keyboard_folded(true);
+    rig.app.check_keyboards();
+    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
+    let settings = format!("{ONLY_SEARCH}\ntablet-clock = true\nshortcuts = []");
+    let _bar = Bar::with_sources(&mut rig, &settings, sources);
+    rig.until("Home with a field to type in", |rig| {
+        rig.app.text_fields.is_active()
+    });
+    rig.wait(Duration::from_millis(500));
+    // Below Home.
+    let corner = |rig: &mut Rig| rig.color_at(WIDTH - 100, HEIGHT - 44 - 11);
+    let bare = corner(&mut rig);
+
+    rig.tap((f64::from(WIDTH) - 40.0, ON_BAR));
+    rig.until("the panel", |rig| corner(rig) != bare);
+    rig.wait(Duration::from_millis(600));
+    assert!(!rig.app.is_on_screen_keyboard_wanted());
+    rig.tap((10.0, 300.0));
+    rig.until("no panel", |rig| corner(rig) == bare);
+    rig.wait(Duration::from_millis(600));
+    assert!(!rig.app.is_on_screen_keyboard_wanted());
+
+    rig.tap(TO_SEARCH);
+    rig.until("the keyboard", |rig| rig.app.is_on_screen_keyboard_wanted());
+    rig.app.hide_on_screen_keyboard();
 }
 
 #[test]
@@ -8926,4 +8971,42 @@ fn tapboard_takes_a_new_size_while_it_shows() {
     rig.until("the new margins", |rig| {
         rig.color_at(45, 265) == light && rig.color_at(115, 265) != light
     });
+}
+
+#[test]
+fn the_panel_at_the_clock_makes_way_for_the_on_screen_keyboard() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::radio::Radio::start(&bus);
+    *radio.wifi.lock().unwrap() = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, own_tapboard()).unwrap();
+    let mut rig = Rig::new(1);
+    rig.app.watch_config(path);
+    let settings = "tray = false\nnotifications = false\nsearch = false\ntablet-clock = true";
+    let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
+    let _red = rig.open(RED);
+    rig.until("the window", |rig| rig.colors() == [RED]);
+    rig.wait(Duration::from_millis(500));
+
+    rig.tap((f64::from(WIDTH) - 40.0, ON_BAR));
+    rig.until("the panel", |rig| rig.color_at(366, 300) != RED);
+    rig.wait(Duration::from_millis(300));
+    // The networks, and there the one that is hidden, whose name has to be typed.
+    rig.tap((339.0, 160.0));
+    // It is the second one as soon as the other one is found.
+    rig.until("both networks", |rig| {
+        let row = rig.row_at(164);
+        row[210..300].iter().any(|color| color & 0xff > 0xa0)
+    });
+    let is_at_top = |rig: &mut Rig| rig.color_at(366, 12) != RED;
+    assert!(!is_at_top(&mut rig));
+    rig.tap((300.0, 174.0));
+    // The keyboard is above the bar, and as wide as the screen.
+    let has_keys = |rig: &mut Rig| rig.color_at(60, 300) != RED;
+    rig.until("both", |rig| is_at_top(rig) && has_keys(rig));
+    rig.wait(Duration::from_millis(300));
+    // Back to the networks.
+    rig.tap((181.0, 48.0));
+    rig.until("the panel at the clock", |rig| !is_at_top(rig));
 }
