@@ -25,10 +25,11 @@ use crate::{
     blur::{Blurs, Wish},
     layers::{has_content, ABOVE},
     state::App,
+    timing::Timed,
 };
 
 /// A texture that is still good after the app is gone.
-pub trait KeepTexture: Renderer {
+pub trait KeepTexture: Timed {
     fn keep(&mut self, texture: &Self::TextureId) -> Option<Self::TextureId>;
 
     /// Draw something into a texture of this size, which can be an `old` one if that fits. It

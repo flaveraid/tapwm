@@ -16,6 +16,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
 wayland-backend = "0.3"

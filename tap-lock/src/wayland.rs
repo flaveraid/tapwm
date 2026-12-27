@@ -159,6 +159,7 @@ pub fn run(
 
     let mut last = state.now();
     loop {
+        let pass = tap_profile::pass();
         queue.dispatch_pending(&mut state)?;
         match state.is_locked {
             Lock::Refused => return Err("another program has locked the screen".into()),
@@ -190,6 +191,7 @@ pub fn run(
             tv_sec: time.as_secs() as i64,
             tv_nsec: i64::from(time.subsec_nanos()),
         });
+        drop(pass);
         match poll(&mut waiting, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),

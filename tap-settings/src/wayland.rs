@@ -389,7 +389,10 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     };
     state.load_colors();
     while !state.done {
+        let pass = tap_profile::pass();
+        let events = tap_profile::span("events");
         queue.dispatch_pending(&mut state)?;
+        drop(events);
         if changes.as_ref().is_some_and(has_changed) {
             state.files.reload();
             state.load_colors();
@@ -406,6 +409,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
             break;
         }
         state.draw()?;
+        drop(pass);
         state.wait(&mut queue, changes.as_ref())?;
     }
     toplevel.destroy();
@@ -746,6 +750,7 @@ impl State {
             self.canvas = Canvas::new(size, scale);
         }
 
+        let _span = tap_profile::span("window");
         let now = self.started.elapsed();
         let moves = self.view.tick(now - self.last_tick);
         self.last_tick = now;

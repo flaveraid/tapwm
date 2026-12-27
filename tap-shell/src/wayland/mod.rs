@@ -334,7 +334,10 @@ pub fn run(
     }
 
     loop {
+        let pass = tap_profile::pass();
+        let events = tap_profile::span("events");
         queue.dispatch_pending(&mut state)?;
+        drop(events);
         if files.as_ref().is_some_and(Files::changed) {
             state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
@@ -386,6 +389,7 @@ pub fn run(
             tv_sec: time.as_secs() as i64,
             tv_nsec: i64::from(time.subsec_nanos()),
         });
+        drop(pass);
         match poll(&mut waiting, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(err) => return Err(err.into()),

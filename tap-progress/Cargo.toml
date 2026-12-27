@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 rustix = { version = "1", features = ["event", "fs", "process", "pty", "stdio", "termios"] }
+tap-profile = { path = "../tap-profile" }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]

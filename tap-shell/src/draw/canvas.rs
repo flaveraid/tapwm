@@ -239,6 +239,7 @@ impl Canvas {
 
     /// Describe a new picture. Returns whether it differs from the last one that was painted.
     pub fn describe(&mut self, draw: impl FnOnce(&mut Self)) -> bool {
+        let _span = tap_profile::span("describe");
         self.steps.clear();
         self.glass.clear();
         draw(self);
@@ -247,6 +248,7 @@ impl Canvas {
 
     /// Paint what was described. Returns the rows that changed.
     pub fn paint(&mut self) -> Vec<Rows> {
+        let _span = tap_profile::span("paint");
         let (width, height) = self.size;
         let all = Rows {
             start: 0,

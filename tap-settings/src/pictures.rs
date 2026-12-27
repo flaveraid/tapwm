@@ -164,7 +164,9 @@ impl Pictures {
                     state.current = Some(next.clone());
                     next
                 };
+                let span = tap_profile::span("shrink wallpaper");
                 let picture = shrink(&next.0, next.1);
+                drop(span);
                 let mut state = state.lock().unwrap();
                 state.done.push((next.0, next.1, picture));
                 state.current = None;

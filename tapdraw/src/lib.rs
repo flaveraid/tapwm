@@ -107,6 +107,7 @@ impl Painter {
         if self.fonts.is_some() {
             return;
         }
+        let _span = tap_profile::span("load fonts");
         let start = Instant::now();
         let mut fonts = Database::new();
         fonts.load_system_fonts();
@@ -142,6 +143,7 @@ impl Painter {
         if let Some(icon) = self.icons.get(&key) {
             return icon.clone();
         }
+        let _span = tap_profile::span("icon");
         let entry = self.entry(app_id);
         let file = self.library.icon(app_id, &entry, theme, size);
         let icon = file.and_then(|(bytes, svg)| {
@@ -162,6 +164,7 @@ impl Painter {
     /// An icon that is not the one of an app, by its name in the theme or the path of its file.
     /// `dir` is another directory that can have it, or is empty.
     pub fn other_icon(&self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        let _span = tap_profile::span("icon");
         let (bytes, svg) = self.library.other_icon(name, dir, theme, size)?;
         if svg {
             paint_svg(&bytes, &self.options, size)
@@ -172,6 +175,7 @@ impl Painter {
 
     /// Lay out a name, with its end cut off if it is wider than `room`.
     pub fn fit(&mut self, name: &str, font: Font, room: f64) -> Option<Text> {
+        let _span = tap_profile::span("text");
         self.load_fonts();
         let whole = self.lay_out(name, font)?;
         if whole.width <= room {

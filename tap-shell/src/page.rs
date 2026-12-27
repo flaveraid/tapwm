@@ -302,6 +302,7 @@ impl Page {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
+        let _span = tap_profile::span("search");
         let finder = &self.finder;
         let places = finder.places();
         let draw = |canvas: &mut Canvas| canvas.finder(labels, finder, &places);
@@ -343,6 +344,7 @@ impl Page {
         let Some(home) = &self.home else {
             return Ok(());
         };
+        let _span = tap_profile::span("home");
         let places = home.places();
         let is_covered = home.is_covered();
         let mut is_partial = false;

@@ -15,7 +15,8 @@ use smithay::{
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventMetadata as EventMetadata,
+            DrmEventTime as EventTime, DrmNode, NodeType,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -45,6 +46,7 @@ use smithay::{
     utils::DeviceFd,
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
+use tap_profile::{Time, Track, IN_TIME, LATE};
 use tracing::{info, warn};
 
 use super::Backend;
@@ -57,6 +59,7 @@ use crate::{
     render::{self, Drawable, PointerIn},
     screen::plain_ramps,
     state::App,
+    timing::Timed,
 };
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -87,6 +90,8 @@ struct Screen {
     model: Option<String>,
     drm: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     pictures: Pictures<GlesTexture>,
+    /// When drawing the frame began that shows next, while someone records.
+    began: Option<Time>,
     /// It was told to turn off.
     off: bool,
     /// Colours that a night light has set.
@@ -200,7 +205,9 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         .map_err(|()| "could not open input devices")?;
 
     app.loop_handle
-        .insert_source(card.events, |event, _, app| app.screen_event(event))
+        .insert_source(card.events, |event, metadata, app| {
+            app.screen_event(event, metadata.as_ref());
+        })
         .map_err(|err| err.error)?;
     app.loop_handle
         .insert_source(
@@ -360,6 +367,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
                 model,
                 drm,
                 pictures: Pictures::default(),
+                began: None,
                 off: false,
                 gamma: None,
             });
@@ -509,13 +517,13 @@ fn has_letters(device: &InputDevice) -> bool {
 }
 
 impl App {
-    fn screen_event(&mut self, event: DrmEvent) {
+    fn screen_event(&mut self, event: DrmEvent, metadata: Option<&EventMetadata>) {
         let Some(Backend::Tty(tty)) = &mut self.backend else {
             return;
         };
         match event {
             DrmEvent::VBlank(crtc) => {
-                let mut screens = tty.screens.iter();
+                let mut screens = tty.screens.iter_mut();
                 let Some(screen) = screens.find(|screen| screen.drm.crtc() == crtc) else {
                     // It was unplugged in the meantime.
                     return;
@@ -523,11 +531,30 @@ impl App {
                 if let Err(err) = screen.drm.frame_submitted() {
                     warn!(%err, "could not finish a frame");
                 }
-                let id = screen.id;
+                let (id, began) = (screen.id, screen.began.take());
                 self.set_frame_pending(id, false);
+                if let Some(began) = began {
+                    self.note_frame(id, began, metadata);
+                }
             }
             DrmEvent::Error(err) => warn!(%err, "display error"),
         }
+    }
+
+    /// Tell `tap-profile` when a frame got on the screen.
+    fn note_frame(&self, id: MonitorId, began: Time, metadata: Option<&EventMetadata>) {
+        let shown = match metadata.map(|metadata| metadata.time) {
+            Some(EventTime::Monotonic(time)) => time.as_nanos() as Time,
+            _ => tap_profile::now(),
+        };
+        let mode = self.output_of(id).and_then(|output| output.current_mode());
+        // In thousandths of a hertz.
+        let refresh = mode.map_or(60_000, |mode| mode.refresh.max(1_000));
+        let period = 1_000_000_000_000 / refresh as Time;
+        // The next refresh is always less than this away.
+        let is_late = shown.saturating_sub(began) > period;
+        let name = if is_late { LATE } else { IN_TIME };
+        tap_profile::add(Track::Screen, name, began, shown.max(began));
     }
 
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
@@ -782,14 +809,12 @@ impl Tty {
             screen.turn_off()?;
             return Ok(false);
         }
-        let elements = render::elements(
-            app,
-            &mut self.renderer,
-            &mut screen.pictures,
-            PointerIn::Picture,
-            true,
-        );
-        screen.show(app, &mut self.renderer, &elements, app.colors.background)?;
+        screen.began = tap_profile::is_on().then(tap_profile::now);
+        self.renderer.timed("frame", |renderer| {
+            let pictures = &mut screen.pictures;
+            let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+            screen.show(app, renderer, &elements, app.colors.background)
+        })?;
         Ok(true)
     }
 
@@ -800,18 +825,18 @@ impl Tty {
         if app.screen.is_off() {
             return find(&mut self.screens, id)?.turn_off();
         }
-        let elements = render::elements(
-            app,
-            &mut self.renderer,
-            &mut find(&mut self.screens, app.here)?.pictures,
-            PointerIn::Picture,
-            true,
-        );
-        let output = app.output_of(id).and_then(|output| output.current_mode());
-        let size = output.ok_or("the monitor is gone")?.size;
-        let elements = render::mirror(app, elements, size);
-        let screen = find(&mut self.screens, id)?;
-        screen.show(app, &mut self.renderer, &elements, Color32F::BLACK)
+        let began = tap_profile::is_on().then(tap_profile::now);
+        let screens = &mut self.screens;
+        self.renderer.timed("frame", |renderer| {
+            let pictures = &mut find(screens, app.here)?.pictures;
+            let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+            let output = app.output_of(id).and_then(|output| output.current_mode());
+            let size = output.ok_or("the monitor is gone")?.size;
+            let elements = render::mirror(app, elements, size);
+            let screen = find(screens, id)?;
+            screen.began = began;
+            screen.show(app, renderer, &elements, Color32F::BLACK)
+        })
     }
 }
 
@@ -841,11 +866,13 @@ impl Screen {
         background: Color32F,
     ) -> Result<(), Box<dyn Error>> {
         self.off = false;
-        let frame = self
-            .drm
-            .render_frame(renderer, elements, background, FrameFlags::DEFAULT)
-            .map_err(|err| format!("{err}"))?;
+        let drm = &mut self.drm;
+        let frame = renderer.timed("compose", |renderer| {
+            drm.render_frame(renderer, elements, background, FrameFlags::DEFAULT)
+                .map_err(|err| format!("{err}"))
+        })?;
         if frame.needs_sync() {
+            let _span = tap_profile::span("wait for graphics");
             // The display cannot wait for the GPU by itself, so wait here.
             // Otherwise a half-drawn frame would be shown.
             if let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element {
@@ -858,8 +885,10 @@ impl Screen {
         drop(frame);
         if empty {
             // Nothing visible changed, so the display will not report back.
+            self.began = None;
             app.wait_one_frame(self.id);
         } else {
+            let _span = tap_profile::span("show");
             self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
             app.set_frame_pending(self.id, true);
         }

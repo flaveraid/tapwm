@@ -1233,6 +1233,7 @@ impl View {
         if self.frame_pending || !(self.needs_draw || self.is_moving()) {
             return Ok(());
         }
+        let _span = tap_profile::span("bar");
         let was_moving = self.is_moving();
         if !was_moving {
             // Time that passed while nothing moved does not count.

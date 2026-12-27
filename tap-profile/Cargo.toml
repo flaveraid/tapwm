@@ -1,0 +1,18 @@
+[package]
+name = "tap-profile"
+version = "0.7.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Shows where tapwm and its programs spend their time"
+repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
+publish = false
+
+[dependencies]
+rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

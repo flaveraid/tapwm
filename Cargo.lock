@@ -2278,6 +2278,7 @@ dependencies = [
  "libc",
  "nix",
  "rustix 1.1.7",
+ "tap-profile",
  "tap-shell",
  "tapdraw",
  "wayland-backend",
@@ -2288,11 +2289,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap-profile"
+version = "0.7.0"
+dependencies = [
+ "rustix 1.1.7",
+ "tempfile",
+]
+
+[[package]]
 name = "tap-progress"
 version = "0.7.0"
 dependencies = [
  "nix",
  "rustix 1.1.7",
+ "tap-profile",
  "tap-shell",
  "zbus",
 ]
@@ -2303,6 +2313,7 @@ version = "0.7.0"
 dependencies = [
  "image",
  "rustix 1.1.7",
+ "tap-profile",
  "tap-shell",
  "tapboard",
  "tapdraw",
@@ -2324,6 +2335,7 @@ dependencies = [
  "libc",
  "rustix 1.1.7",
  "serde",
+ "tap-profile",
  "tapdraw",
  "tempfile",
  "toml",
@@ -2343,6 +2355,7 @@ version = "0.7.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
+ "tap-profile",
  "tapdraw",
  "tempfile",
  "toml",
@@ -2359,6 +2372,7 @@ name = "tapdraw"
 version = "0.7.0"
 dependencies = [
  "resvg",
+ "tap-profile",
  "tempfile",
  "toml_edit",
  "tracing",
@@ -2374,6 +2388,7 @@ dependencies = [
  "serde",
  "smithay",
  "tap-lock",
+ "tap-profile",
  "tap-settings",
  "tap-shell",
  "tapboard",

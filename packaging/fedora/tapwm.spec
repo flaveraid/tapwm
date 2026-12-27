@@ -132,7 +132,7 @@ sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings target/rpm/tap-lock target/rpm/tap-progress assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings target/rpm/tap-lock target/rpm/tap-progress target/rpm/tap-profile assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
 install -Dpm644 assets/tap-settings.desktop -t %{buildroot}%{_datadir}/applications
 install -Dpm644 assets/tap-settings.svg -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
@@ -152,6 +152,7 @@ export CARGO_PROFILE_RPM_LTO=off
 %doc README.md docs
 %{_bindir}/tapwm
 %{_bindir}/tapwm-session
+%{_bindir}/tap-profile
 %{_datadir}/tapwm/
 %{_datadir}/wayland-sessions/tapwm.desktop
 %dir %{_datadir}/xdg-desktop-portal
