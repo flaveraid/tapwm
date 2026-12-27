@@ -14,11 +14,13 @@ use resvg::{
 use tracing::debug;
 
 mod apps;
+mod folders;
 mod fonts;
 mod icons;
 mod keys;
 pub mod settings;
 pub use apps::App;
+pub use folders::user_folder;
 pub use icons::{Entry, Library};
 pub use keys::{Keys, Modifier};
 

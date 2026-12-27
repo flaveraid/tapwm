@@ -6461,6 +6461,8 @@ impl Bar {
             connectors: "/nowhere".into(),
             ddcutil: "/nowhere".into(),
             settings: "/nowhere".into(),
+            browser: "/nowhere".into(),
+            downloads: None,
             airplane: None,
             show_keys: None,
             others: Duration::ZERO,
@@ -7368,6 +7370,55 @@ fn the_panel_joins_a_network_with_a_password() {
     rig.tap((20.0, 200.0));
     rig.until("the window", |rig| rig.pixels() == bare);
     rig.until("the keyboard there", |_| red.focused());
+}
+
+#[test]
+fn the_panel_opens_the_page_of_a_hotel() {
+    let bus = pretend::Bus::new();
+    let (radio, _services) = pretend::radio::Radio::start(&bus);
+    *radio.wifi.lock().unwrap() = true;
+    *radio.has_portal.lock().unwrap() = true;
+    let dir = tempfile::tempdir().unwrap();
+    let (browser, opened) = (dir.path().join("browser"), dir.path().join("opened"));
+    let script = format!("#!/bin/sh\nprintf %s \"$1\" > {}\n", opened.display());
+    std::fs::write(&browser, script).unwrap();
+    std::fs::set_permissions(
+        &browser,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mut rig = Rig::new(1);
+    let mut sources = Bar::sources(Some(&bus));
+    sources.browser = browser;
+    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let _bar = Bar::with_sources(&mut rig, settings, sources);
+    rig.wait(Duration::from_millis(500));
+
+    rig.down(0, 300.0, 2.0);
+    rig.slide((300.0, 2.0), (300.0, 200.0));
+    rig.up(0);
+    rig.wait(Duration::from_millis(900));
+    rig.tap((272.0, 110.0));
+    rig.until("a look around", |_| radio.events().contains(&"scan".into()));
+    rig.wait(Duration::from_millis(300));
+    rig.tap((220.0, 110.0));
+    rig.wait(Duration::from_millis(500));
+    for code in [46, 24, 19, 19, 18, 46, 20, 57, 35, 24, 19, 31, 18, 28] {
+        rig.press(code);
+    }
+    rig.until("the password", |_| {
+        let joined = format!("join with {}", pretend::radio::PASSWORD);
+        radio.events().contains(&joined)
+    });
+    rig.wait(Duration::from_millis(900));
+    // The page of the network comes up by itself. Its last button is this one.
+    rig.until("the way to sign in", |rig| {
+        rig.color_at(395, 143) != rig.color_at(395, 172)
+    });
+    rig.tap((441.0, 143.0));
+    rig.until("the page", |_| {
+        std::fs::read_to_string(&opened).is_ok_and(|page| page.starts_with("http://"))
+    });
 }
 
 #[test]

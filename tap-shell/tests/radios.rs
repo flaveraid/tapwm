@@ -1,8 +1,9 @@
 //! Joins networks and pairs devices of a pretend NetworkManager and BlueZ.
 
 use tap_shell::radios::{
+    account::{Account, Check, Method},
     bluetooth::{self, Need, Trouble},
-    mobile, wifi, Around, Link, Lock, Radios, Secret, SimLock, Update,
+    mobile, wifi, Around, Link, Lock, Login, Portal, Radios, Search, Secret, SimLock, Update,
 };
 
 mod pretend;
@@ -66,6 +67,84 @@ impl Rig {
     }
 }
 
+fn password(text: &str) -> Login {
+    Login::Password(Secret(text.into()))
+}
+
+#[test]
+fn hidden_networks_answer_to_their_name() {
+    let mut rig = Rig::new();
+    *rig.radio.hides.lock().unwrap() = true;
+    rig.until("Wi-Fi", |around| around.wifi.on == Some(true));
+    assert!(rig.around.wifi.networks.is_empty());
+    rig.radios.wifi(wifi::Command::Find("Café".into()));
+    rig.until("the network", |around| {
+        let search = around.wifi.search.as_ref();
+        search.is_some_and(|(name, state)| name == "Café" && matches!(state, Search::Found(_)))
+    });
+    let network = rig.around.wifi.networks[0].clone();
+    assert_eq!((network.name.as_str(), network.link), ("Café", Link::Off));
+    let search = Some(("Café".into(), Search::Found(network.id)));
+    assert_eq!(rig.around.wifi.search, search);
+    let join = wifi::Command::Join(network.id, Some(password(radio::PASSWORD)));
+    rig.radios.wifi(join);
+    rig.until_network(Link::On, true);
+    // Otherwise, it would not be found the next time.
+    let settings = rig.radio.settings.lock().unwrap();
+    let wireless = &settings["802-11-wireless"];
+    assert_eq!(wireless["hidden"].downcast_ref(), Ok(true));
+}
+
+#[test]
+fn some_networks_want_an_account() {
+    let mut rig = Rig::new();
+    *rig.radio.has_accounts.lock().unwrap() = true;
+    rig.until_network(Link::Off, false);
+    let id = rig.around.wifi.networks[0].id;
+    assert_eq!(rig.around.wifi.networks[0].lock, Lock::Account);
+    let account = |password: &str| Account {
+        user: "me@example.edu".into(),
+        password: Secret(password.into()),
+        check: Check::System {
+            server: "example.edu".into(),
+        },
+        method: Method::Usual,
+    };
+    let join = |password: &str| wifi::Command::Join(id, Some(Login::Account(account(password))));
+    rig.radios.wifi(join("wrong horse"));
+    rig.until_network(Link::Refused, false);
+    rig.radios.wifi(join(radio::PASSWORD));
+    rig.until_network(Link::On, true);
+    assert_eq!(rig.around.wifi.networks[0].user, "me@example.edu");
+    let settings = rig.radio.settings.lock().unwrap();
+    let has = |section: &str, name: &str| settings[section][name].downcast_ref::<String>();
+    let key = has("802-11-wireless-security", "key-mgmt");
+    assert_eq!(key.as_deref(), Ok("wpa-eap"));
+    let server = has("802-1x", "domain-suffix-match");
+    assert_eq!(server.as_deref(), Ok("example.edu"));
+    assert!(!settings.contains_key("802-11-wireless"));
+}
+
+#[test]
+fn portals_are_seen_until_someone_signs_in() {
+    let mut rig = Rig::new();
+    *rig.radio.has_portal.lock().unwrap() = true;
+    rig.until_network(Link::Off, false);
+    let id = rig.around.wifi.networks[0].id;
+    let join = wifi::Command::Join(id, Some(password(radio::PASSWORD)));
+    rig.radios.wifi(join);
+    rig.until("a portal", |around| {
+        around.wifi.networks[0].portal == Portal::Yes
+    });
+    *rig.radio.has_portal.lock().unwrap() = false;
+    // NetworkManager does not see that by itself.
+    rig.radios.wifi(wifi::Command::Look(true));
+    rig.until("the internet", |around| {
+        around.wifi.networks[0].portal == Portal::No
+    });
+    rig.until_event("check");
+}
+
 #[test]
 fn networks_are_joined_and_forgotten() {
     let mut rig = Rig::new();
@@ -77,7 +156,7 @@ fn networks_are_joined_and_forgotten() {
     rig.radios.wifi(wifi::Command::Look(true));
     rig.until_event("scan");
 
-    let join = |password: &str| wifi::Command::Join(id, Some(Secret(password.into())));
+    let join = |text: &str| wifi::Command::Join(id, Some(password(text)));
     rig.radios.wifi(join("wrong horse"));
     rig.until_network(Link::Joining, true);
     // What does not work leaves nothing behind.
@@ -110,8 +189,8 @@ fn a_wrong_password_goes_even_if_the_panel_closes() {
     let mut rig = Rig::new();
     rig.until_network(Link::Off, false);
     let id = rig.around.wifi.networks[0].id;
-    let password = Some(Secret("wrong horse".into()));
-    rig.radios.wifi(wifi::Command::Join(id, password));
+    let password = password("wrong horse");
+    rig.radios.wifi(wifi::Command::Join(id, Some(password)));
     let Rig {
         radios,
         radio,

@@ -14,6 +14,7 @@ use zbus::{
 };
 
 use super::{
+    account::{self, Account},
     read, wait_until, Link, Numbers, Objects, Properties, Secret, Service, Wifi, CALM, PATIENCE,
 };
 
@@ -33,6 +34,10 @@ const SECURITY: &str = "802-11-wireless-security";
 
 /// How often to look for networks while the list is open.
 const SCAN: Duration = Duration::from_secs(10);
+/// How often to look for a hidden network, and for how long. It only answers to its name, and
+/// may miss that.
+const SEARCH: Duration = Duration::from_secs(4);
+const SEARCH_ENDS: Duration = Duration::from_secs(20);
 /// An access point that has not let this device in after this long does not like the password.
 /// With WPA3, NetworkManager would go on trying for more than a minute.
 const LET_IN: Duration = Duration::from_secs(35);
@@ -49,6 +54,9 @@ const ACTIVATED: u32 = 100;
 const FAILED: u32 = 120;
 /// Why it failed: there was no password that works, or the access point did not go on.
 const MAYBE_PASSWORD: [u32; 3] = [7, 8, 11];
+/// How far into the internet a device gets: to a page to sign in on, or everywhere.
+const TO_PORTAL: u32 = 2;
+const EVERYWHERE: u32 = 4;
 
 /// What it takes to join a network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -61,7 +69,9 @@ pub enum Lock {
     Password,
     /// WPA3 only.
     Sae,
-    /// A name along with the password, a certificate, or something too old to be safe.
+    /// The name of a user along with the password, as companies and universities have it.
+    Account,
+    /// Only a certificate will do, or it is too old to be safe.
     Other,
 }
 
@@ -75,6 +85,8 @@ impl Lock {
             Self::Sae
         } else if has(0x800) {
             Self::Private
+        } else if has(0x200) {
+            Self::Account
         } else if (wpa | rsn) & !0x1000 != 0 || flags & 1 != 0 {
             Self::Other
         } else {
@@ -101,7 +113,19 @@ impl Lock {
             Self::Password => Some("wpa-psk"),
             Self::Sae => Some("sae"),
             Self::Private => Some("owe"),
+            Self::Account => Some("wpa-eap"),
             Self::Open | Self::Other => None,
+        }
+    }
+
+    /// Whether settings with this kind of security are for such a network.
+    fn fits(self, kind: Option<&str>) -> bool {
+        let has_account = matches!(kind, Some("wpa-eap" | "wpa-eap-suite-b-192" | "ieee8021x"));
+        match self {
+            Self::Open => kind.is_none(),
+            Self::Account => has_account,
+            Self::Password | Self::Sae | Self::Private => kind.is_some() && !has_account,
+            Self::Other => kind.is_some(),
         }
     }
 }
@@ -116,6 +140,34 @@ pub struct Network {
     /// NetworkManager has settings for it.
     pub known: bool,
     pub link: Link,
+    /// Whose account NetworkManager uses there.
+    pub user: String,
+    pub portal: Portal,
+}
+
+/// Whether a network wants something on a page in the browser first, as those of hotels do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Portal {
+    #[default]
+    No,
+    /// It is open, and NetworkManager does not look whether the internet is there.
+    Maybe,
+    Yes,
+}
+
+/// What it takes to get in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Login {
+    Password(Secret),
+    Account(Account),
+}
+
+/// How it is with the search for a hidden network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    Looking,
+    Found(u32),
+    Missing,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,8 +175,10 @@ pub enum Command {
     Turn(bool),
     /// Whether to look for networks.
     Look(bool),
-    /// With a password if it needs a new one.
-    Join(u32, Option<Secret>),
+    /// Look for a network that hides its name, which is this.
+    Find(String),
+    /// With a password or an account if it needs a new one.
+    Join(u32, Option<Login>),
     Leave(u32),
     Forget(u32),
 }
@@ -136,7 +190,9 @@ type Key = (Vec<u8>, Lock);
 #[derive(Debug, Clone, PartialEq)]
 struct Saved {
     name: Vec<u8>,
-    is_open: bool,
+    /// What NetworkManager calls the kind of its security.
+    kind: Option<String>,
+    user: String,
 }
 
 /// A network that was found, and how to get there.
@@ -171,6 +227,11 @@ struct Work<'a> {
     found: Vec<Found>,
     joining: Option<Joining>,
     failures: HashMap<u32, Link>,
+    /// Hidden networks that someone looked for. The access points only show to those who ask.
+    hidden: Vec<Vec<u8>>,
+    search: Option<(String, Search)>,
+    /// What a new connection may need in the browser.
+    portal: Portal,
 }
 
 pub async fn run(
@@ -196,6 +257,9 @@ pub async fn run(
         found: Vec::new(),
         joining: None,
         failures: HashMap::new(),
+        hidden: Vec::new(),
+        search: None,
+        portal: Portal::No,
     };
     let commands = commands.fuse();
     let heard = heard.fuse();
@@ -203,6 +267,7 @@ pub async fn run(
     let mut last = None;
     let mut read_at = Some(Instant::now());
     let mut scan_at = None;
+    let mut search_ends = None;
     let mut is_over = false;
     loop {
         // The panel can close before it is clear whether a password works. If it does not,
@@ -211,18 +276,27 @@ pub async fn run(
             return Ok(());
         }
         let give_up = work.joining.as_ref().map(|joining| joining.until);
-        let next = [read_at, scan_at, give_up].into_iter().flatten().min();
+        let next = [read_at, scan_at, give_up, search_ends]
+            .into_iter()
+            .flatten()
+            .min();
         let mut rest = wait_until(next);
         select! {
             command = commands.next() => match command {
                 Some(Command::Look(looks)) => scan_at = looks.then(Instant::now),
+                Some(Command::Find(name)) => {
+                    work.find(name);
+                    let now = Instant::now();
+                    (read_at, scan_at) = (Some(now), Some(now));
+                    search_ends = Some(now + SEARCH_ENDS);
+                }
                 Some(command) => {
                     work.perform(command).await;
                     read_at = Some(Instant::now());
                 }
                 None => {
                     is_over = true;
-                    scan_at = None;
+                    (scan_at, search_ends) = (None, None);
                 }
             },
             signal = heard.select_next_some() => {
@@ -241,7 +315,13 @@ pub async fn run(
         }
         if is_due(scan_at) {
             work.scan().await;
-            scan_at = Some(now + SCAN);
+            let pause = if work.is_searching() { SEARCH } else { SCAN };
+            scan_at = Some(now + pause);
+        }
+        if is_due(search_ends) {
+            search_ends = None;
+            work.end_search();
+            read_at = Some(now);
         }
         if is_due(read_at) {
             read_at = None;
@@ -276,6 +356,22 @@ impl Work<'_> {
             let saved = read(get(&active, ACTIVE)?, "Connection")?;
             Some((active, saved))
         });
+        let can_check = manager.is_some_and(|(_, has)| {
+            let says = |name| has.get(NAME).and_then(|has| read(has, name)) == Some(true);
+            says("ConnectivityCheckAvailable") && says("ConnectivityCheckEnabled")
+        });
+        let device_has = device.and_then(|(path, ..)| get(path, DEVICE));
+        let reach = ["Ip4Connectivity", "Ip6Connectivity"];
+        let reach = reach.map(|name| read::<u32>(device_has?, name));
+        self.portal = if reach.contains(&Some(EVERYWHERE)) {
+            Portal::No
+        } else if reach.contains(&Some(TO_PORTAL)) {
+            Portal::Yes
+        } else if can_check {
+            Portal::No
+        } else {
+            Portal::Maybe
+        };
         let points = device.and_then(|(path, ..)| {
             let points = get(path, WIRELESS)?.get("AccessPoints")?.try_clone().ok()?;
             Vec::<OwnedObjectPath>::try_from(points).ok()
@@ -291,6 +387,7 @@ impl Work<'_> {
             })
         });
         self.found = strongest(points.collect());
+        self.look_at_search();
 
         if let (Some(joining), Some((_, saved))) = (&self.joining, &self.active) {
             if self.state == ACTIVATED && joining.saved.as_ref() == Some(saved) {
@@ -314,10 +411,13 @@ impl Work<'_> {
             };
             let wireless = settings.get(SECTION);
             let name = wireless.and_then(|section| bytes(section, "ssid"));
+            let text = |section: &str, name| read::<String>(settings.get(section)?, name);
+            let is_open = !settings.contains_key(SECURITY);
             // Others get no name, so that they are not asked for again.
             let saved = Saved {
                 name: name.unwrap_or_default(),
-                is_open: !settings.contains_key(SECURITY),
+                kind: (!is_open).then(|| text(SECURITY, "key-mgmt").unwrap_or_default()),
+                user: text(account::SECTION, "identity").unwrap_or_default(),
             };
             self.saved.insert(path.clone(), saved);
         }
@@ -332,8 +432,7 @@ impl Work<'_> {
     }
 
     fn saved_for<'s>(&'s self, key: &'s Key) -> impl Iterator<Item = &'s OwnedObjectPath> {
-        let is_open = key.1 == Lock::Open;
-        let own = move |saved: &Saved| saved.name == key.0 && saved.is_open == is_open;
+        let own = |saved: &Saved| saved.name == key.0 && key.1.fits(saved.kind.as_deref());
         let saved = self.saved.iter().filter(move |(_, saved)| own(saved));
         saved.map(|(path, _)| path)
     }
@@ -353,20 +452,65 @@ impl Work<'_> {
             } else {
                 self.failures.get(&id).copied().unwrap_or_default()
             };
+            let portal = match self.portal {
+                _ if link != Link::On => Portal::No,
+                Portal::Maybe if !matches!(found.key.1, Lock::Open | Lock::Private) => Portal::No,
+                portal => portal,
+            };
+            let saved = self.saved_for(&found.key).next();
             networks.push(Network {
                 id,
                 name: tapdraw::tidy(&String::from_utf8_lossy(&found.key.0)),
                 signal: bars(found.strength),
                 lock: found.key.1,
-                known: self.saved_for(&found.key).next().is_some(),
+                known: saved.is_some(),
                 link,
+                user: saved.map_or(String::new(), |path| self.saved[path].user.clone()),
+                portal,
             });
         }
         Wifi {
             on: self.on,
             networks,
+            search: self.search.clone(),
         }
     }
+
+    // ---- Hidden networks ----
+
+    fn find(&mut self, name: String) {
+        let bytes = name.as_bytes();
+        // One that shows its name needs nothing of this.
+        let is_there = self.found.iter().any(|found| found.key.0 == bytes);
+        if !is_there && !self.hidden.iter().any(|known| known == bytes) {
+            self.hidden.push(bytes.to_vec());
+        }
+        self.search = Some((name, Search::Looking));
+    }
+
+    fn is_searching(&self) -> bool {
+        matches!(self.search, Some((_, Search::Looking)))
+    }
+
+    /// See whether the network that someone looks for has answered.
+    fn look_at_search(&mut self) {
+        // It can also be late.
+        if let Some((name, state @ (Search::Looking | Search::Missing))) = &mut self.search {
+            // The strongest is the first.
+            let mut found = self.found.iter();
+            if let Some(found) = found.find(|found| found.key.0 == name.as_bytes()) {
+                *state = Search::Found(self.numbers.of(&found.key));
+            }
+        }
+    }
+
+    fn end_search(&mut self) {
+        if let Some((_, state @ Search::Looking)) = &mut self.search {
+            *state = Search::Missing;
+        }
+    }
+
+    // ---- Getting there ----
 
     async fn perform(&mut self, command: Command) {
         let result = match command {
@@ -374,9 +518,9 @@ impl Work<'_> {
                 self.service.set(PATH, NAME, "WirelessEnabled", on).await;
                 Ok(())
             }
-            Command::Look(_) => Ok(()),
-            Command::Join(id, password) => {
-                let result = self.join(id, password).await;
+            Command::Look(_) | Command::Find(_) => Ok(()),
+            Command::Join(id, login) => {
+                let result = self.join(id, login).await;
                 if result.is_err() {
                     self.joining = None;
                     self.failures.insert(id, Link::Failed);
@@ -391,7 +535,7 @@ impl Work<'_> {
         }
     }
 
-    async fn join(&mut self, id: u32, password: Option<Secret>) -> zbus::Result<()> {
+    async fn join(&mut self, id: u32, login: Option<Login>) -> zbus::Result<()> {
         // Whatever was on the way before is not wanted any more.
         self.drop_joining().await;
         self.failures.remove(&id);
@@ -407,13 +551,13 @@ impl Work<'_> {
             id,
             saved: saved.clone(),
             is_new: false,
-            has_password: password.is_some(),
+            has_password: login.is_some(),
             is_let_in: false,
             until: Instant::now() + LET_IN,
         });
         if let Some(saved) = saved {
-            if let Some(password) = &password {
-                self.change_password(&saved, password).await?;
+            if let Some(login) = &login {
+                self.change_login(&saved, login).await?;
             }
             let what = (saved, device, point);
             let method = (NAME, "ActivateConnection");
@@ -426,9 +570,18 @@ impl Work<'_> {
         if let Some(kind) = key.1.key() {
             let security = settings.entry(SECURITY).or_default();
             security.insert("key-mgmt", kind.into());
-            if let Some(Secret(password)) = &password {
+            if let Some(Login::Password(Secret(password))) = &login {
                 security.insert("psk", password.as_str().into());
             }
+        }
+        if let Some(Login::Account(account)) = &login {
+            settings.insert(account::SECTION, account.settings()?);
+        }
+        if self.hidden.contains(&key.0) {
+            // So that it is found again later on.
+            let wireless = settings.entry(SECTION).or_default();
+            wireless.insert("ssid", key.0.as_slice().into());
+            wireless.insert("hidden", true.into());
         }
         if let Some(only) = only_for_user(&self.service).await {
             let connection = settings.entry("connection").or_default();
@@ -447,13 +600,21 @@ impl Work<'_> {
         Ok(())
     }
 
-    async fn change_password(&self, saved: &ObjectPath<'_>, password: &Secret) -> zbus::Result<()> {
+    /// The rest of the settings may come from someone who knows the network, so it stays.
+    async fn change_login(&self, saved: &ObjectPath<'_>, login: &Login) -> zbus::Result<()> {
         let mut settings = self.settings(saved).await?;
-        let security = settings.entry(SECURITY.into()).or_default();
-        let password = Value::from(password.0.as_str()).try_to_owned()?;
-        security.insert("psk".into(), password);
+        let (section, name, Secret(password)) = match login {
+            Login::Password(password) => (SECURITY, "psk", password),
+            Login::Account(account) => (account::SECTION, "password", &account.password),
+        };
+        let section = settings.entry(section.into()).or_default();
+        let owned = |text: &str| Value::from(text).try_to_owned();
+        section.insert(name.into(), owned(password)?);
         // Another desktop may have wanted to keep it itself.
-        security.remove("psk-flags");
+        section.remove(&format!("{name}-flags"));
+        if let Login::Account(account) = login {
+            section.insert("identity".into(), owned(&account.user)?);
+        }
         self.service
             .call(saved, (SAVED, "Update"), &settings)
             .await?;
@@ -508,17 +669,25 @@ impl Work<'_> {
         Some(joining.id)
     }
 
-    /// The chosen network does not work, for this reason.
-    async fn failed(&mut self, reason: u32) {
-        // With WPA3, the reason says nothing about the password.
-        let is_new = |joining: &Joining| joining.has_password && !joining.is_let_in;
-        let is_new = self.joining.as_ref().is_some_and(is_new) && self.state < GETS_ADDRESS;
+    /// The chosen network does not work, for this reason, or because it took too long.
+    async fn failed(&mut self, reason: Option<u32>) {
+        let is_outside = |joining: &Joining| {
+            let key = self.numbers.get(joining.id);
+            let is_locked =
+                key.is_some_and(|(_, lock)| lock.has_password() || lock == Lock::Account);
+            // With WPA3, the reason says nothing about the password. An old one can be wrong as
+            // well, but then there are other reasons too.
+            let is_likely = joining.has_password || reason.is_none();
+            is_locked && is_likely && !joining.is_let_in
+        };
+        let is_outside = self.joining.as_ref().is_some_and(is_outside) && self.state < GETS_ADDRESS;
         if let Some(id) = self.drop_joining().await {
-            let link = if is_new || MAYBE_PASSWORD.contains(&reason) {
-                Link::Refused
-            } else {
-                Link::Failed
-            };
+            let link =
+                if is_outside || reason.is_some_and(|reason| MAYBE_PASSWORD.contains(&reason)) {
+                    Link::Refused
+                } else {
+                    Link::Failed
+                };
             self.failures.insert(id, link);
         }
     }
@@ -528,21 +697,19 @@ impl Work<'_> {
         let Some(joining) = &mut self.joining else {
             return;
         };
-        if self.state >= GETS_ADDRESS && !joining.is_let_in {
+        let active = self.active.clone();
+        // NetworkManager can also have gone to another network by itself meanwhile.
+        let active = active.filter(|(_, saved)| Some(saved) == joining.saved.as_ref());
+        if active.is_some() && self.state >= GETS_ADDRESS && !joining.is_let_in {
             joining.is_let_in = true;
             joining.until = Instant::now() + GIVE_UP;
             return;
         }
-        let saved = joining.saved.clone();
-        if let Some((active, _)) = self
-            .active
-            .clone()
-            .filter(|(_, own)| Some(own) == saved.as_ref())
-        {
+        if let Some((active, _)) = active {
             let method = (NAME, "DeactivateConnection");
             let _ = self.service.call(PATH, method, &active).await;
         }
-        self.failed(0).await;
+        self.failed(None).await;
     }
 
     /// Only what does not show later is of interest.
@@ -561,7 +728,7 @@ impl Work<'_> {
                 let state: Option<(u32, u32, u32)> = body.deserialize().ok();
                 let is_own = self.device.as_ref().is_some_and(|own| **own == *path);
                 if let Some((FAILED, _, reason)) = state.filter(|_| is_own) {
-                    self.failed(reason).await;
+                    self.failed(Some(reason)).await;
                 }
             }
             _ => {}
@@ -570,11 +737,21 @@ impl Work<'_> {
 
     async fn scan(&self) {
         if let Some(device) = self.device.as_ref().filter(|_| self.on == Some(true)) {
-            let options: HashMap<&str, Value> = HashMap::new();
+            let mut options: HashMap<&str, Value> = HashMap::new();
+            if !self.hidden.is_empty() {
+                options.insert("ssids", self.hidden.clone().into());
+            }
             // It refuses to do this too often, which does not matter.
             let method = (WIRELESS, "RequestScan");
             let scan = self.service.call_for(PATIENCE, device, method, &options);
             let _ = scan.await;
+        }
+        // Someone may have signed in since. By itself, NetworkManager only looks every few
+        // minutes. The answer takes a while, and the news come without it.
+        if self.portal == Portal::Yes {
+            if let Err(err) = self.service.send(PATH, (NAME, "CheckConnectivity")).await {
+                eprintln!("tap-shell: could not see whether the internet is there: {err}");
+            }
         }
     }
 }
@@ -646,8 +823,9 @@ mod tests {
         assert_eq!(Lock::of(1, 0, 0x888), Lock::Private);
         // An open network that has a private twin.
         assert_eq!(Lock::of(0, 0, 0x1000), Lock::Open);
-        // For companies, and WEP.
-        assert_eq!(Lock::of(1, 0, 0x288), Lock::Other);
+        // For companies, those that take nothing but a certificate, and WEP.
+        assert_eq!(Lock::of(1, 0, 0x288), Lock::Account);
+        assert_eq!(Lock::of(1, 0, 0x2000), Lock::Other);
         assert_eq!(Lock::of(1, 0, 0), Lock::Other);
     }
 
@@ -660,6 +838,13 @@ mod tests {
         assert!(Lock::Sae.accepts("a"));
         assert!(!Lock::Sae.accepts(""));
         assert_eq!(format!("{:?}", Secret("hush".into())), "Secret");
+    }
+
+    #[test]
+    fn settings_only_fit_networks_of_their_kind() {
+        assert!(Lock::Open.fits(None) && !Lock::Password.fits(None));
+        assert!(Lock::Password.fits(Some("sae")) && !Lock::Password.fits(Some("wpa-eap")));
+        assert!(Lock::Account.fits(Some("wpa-eap")) && !Lock::Account.fits(Some("wpa-psk")));
     }
 
     #[test]

@@ -49,6 +49,10 @@ pub struct Sources {
     pub ddcutil: PathBuf,
     /// The settings app.
     pub settings: PathBuf,
+    /// Opens a page in the browser.
+    pub browser: PathBuf,
+    /// Where certificates for networks may be.
+    pub downloads: Option<PathBuf>,
     /// How long another program has to be the first that shows notifications.
     pub others: Duration,
     /// Where apps are installed.
@@ -82,6 +86,8 @@ impl Default for Sources {
             connectors: "/sys/class/drm".into(),
             ddcutil: "ddcutil".into(),
             settings: "tap-settings".into(),
+            browser: "xdg-open".into(),
+            downloads: tapdraw::user_folder("DOWNLOAD", "Downloads"),
             others: Duration::from_secs(5),
             apps: Library::system(),
             pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
