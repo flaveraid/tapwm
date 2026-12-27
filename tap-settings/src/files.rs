@@ -40,7 +40,7 @@ impl Which {
         match self {
             Self::Tapwm => include_str!("../../assets/config.toml"),
             Self::Shell => tap_shell::config::DEFAULT,
-            Self::Keyboard => include_str!("../../tapboard/assets/config.toml"),
+            Self::Keyboard => tapboard::config::DEFAULT,
         }
     }
 }
@@ -264,7 +264,9 @@ impl Files {
 
     /// Texts in a list, such as `startup`.
     pub fn list(&self, which: Which, key: &str) -> Vec<String> {
-        let list = find(&self.file(which).doc, key).and_then(Item::as_array);
+        let file = self.file(which);
+        let list = find(&file.doc, key).or_else(|| find(&file.defaults, key));
+        let list = list.and_then(Item::as_array);
         let texts = list.into_iter().flatten();
         texts
             .map(|text| text.as_str().unwrap_or_default().to_string())
@@ -277,11 +279,15 @@ impl Files {
         key: &str,
         change: impl FnOnce(&mut Array),
     ) -> Result<(), String> {
+        let defaults = &self.file(which).defaults;
+        let default = find(defaults, key).and_then(Item::as_array);
+        let mut default = default.cloned().unwrap_or_default();
+        default.decor_mut().clear();
         self.file_mut(which).edit(|doc| {
             let (table, name) = table_of(doc, key)?;
             let item = table
                 .entry(name)
-                .or_insert_with(|| Item::Value(Array::new().into()));
+                .or_insert_with(|| Item::Value(default.into()));
             change(item.as_array_mut().ok_or(format!("{key} is not a list"))?);
             Ok(())
         })
@@ -700,6 +706,15 @@ mod tests {
         files.add_to_list(TAPWM, "startup", "c").unwrap();
         let now = fs::read_to_string(&path).unwrap();
         assert_eq!(now, "startup = [\"b\", \"c\"]\n");
+    }
+
+    #[test]
+    fn a_list_starts_with_its_default() {
+        let (_dir, mut files, _) = files("");
+        let layouts = |files: &Files| files.list(Which::Keyboard, "layouts");
+        assert_eq!(layouts(&files), ["en"]);
+        files.add_to_list(Which::Keyboard, "layouts", "de").unwrap();
+        assert_eq!(layouts(&files), ["en", "de"]);
     }
 
     #[test]

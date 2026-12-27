@@ -5,10 +5,13 @@ mod board;
 mod characters;
 pub mod config;
 mod draw;
+mod field;
+pub mod languages;
 pub mod layout;
 mod menu;
 mod picture;
 mod theme;
 mod wayland;
+mod words;
 
 pub use wayland::run;

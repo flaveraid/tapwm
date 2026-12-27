@@ -7,7 +7,8 @@ use std::{
     path::Path,
 };
 
-use toml_edit::{DocumentMut, Item, Value};
+pub use toml_edit::Value;
+use toml_edit::{DocumentMut, Item};
 
 /// Set something that is in no table. A file with mistakes is left alone.
 pub fn set(path: &Path, name: &str, value: impl Into<Value>) -> Result<(), Box<dyn Error>> {

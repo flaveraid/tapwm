@@ -34,7 +34,8 @@ pub struct Stroke {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Characters {
     strokes: HashMap<char, Stroke>,
-    keymap: String,
+    /// Up to four of them on each key.
+    keys: Vec<(u32, Vec<char>)>,
 }
 
 impl Characters {
@@ -66,10 +67,7 @@ impl Characters {
                 characters.push(character);
             }
         }
-        Self {
-            strokes,
-            keymap: keymap(&keys),
-        }
+        Self { strokes, keys }
     }
 
     pub fn stroke(&self, character: char) -> Option<Stroke> {
@@ -77,8 +75,8 @@ impl Characters {
     }
 
     /// For the compositor.
-    pub fn keymap(&self) -> &str {
-        &self.keymap
+    pub fn keymap(&self) -> String {
+        keymap(&self.keys)
     }
 }
 
@@ -142,7 +140,7 @@ mod tests {
         let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
         let keymap = xkb::Keymap::new_from_string(
             &context,
-            characters.keymap().into(),
+            characters.keymap(),
             xkb::KEYMAP_FORMAT_TEXT_V1,
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         );
@@ -153,7 +151,7 @@ mod tests {
 
     #[test]
     fn everything_types_what_it_says() {
-        let characters = Config::default().layouts.characters;
+        let characters = Config::default().layouts.remove(0).characters;
         assert!(characters.strokes.len() > CHARACTERS.len() * 2 + 50);
         for (character, stroke) in &characters.strokes {
             assert_eq!(typed(&characters, *stroke), character.to_string());

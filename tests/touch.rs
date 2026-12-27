@@ -64,7 +64,7 @@ use wayland_protocols::wp::security_context::v1::client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{self, ZwpTextInputV3},
+    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
@@ -899,16 +899,25 @@ fn write_at(text: &ZwpTextInputV3, x: i32, y: i32) {
 
 impl Dispatch<ZwpTextInputV3, ()> for ClientState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         text: &ZwpTextInputV3,
         event: zwp_text_input_v3::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_text_input_v3::Event::Enter { .. } = event {
-            text.enable();
-            write_at(text, 50, 60);
+        use zwp_text_input_v3::Event;
+        match event {
+            Event::Enter { .. } => {
+                text.enable();
+                write_at(text, 50, 60);
+            }
+            Event::DeleteSurroundingText { before_length, .. } => {
+                state.note(format!("delete {before_length}"));
+            }
+            Event::CommitString { text } => state.note(format!("insert {text:?}")),
+            Event::Done { serial } => state.note(format!("done {serial}")),
+            _ => {}
         }
     }
 }
@@ -2366,10 +2375,11 @@ fn shows_tapboard(rig: &mut Rig) -> bool {
 
 /// Where a key is on the screen.
 fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
-    let key = config.layouts.letters.find(name).unwrap();
+    let key = config.layouts[0].letters.find(name).unwrap();
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
+        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };
@@ -2435,7 +2445,7 @@ fn holding_a_key_of_tapboard_offers_other_characters() {
     let red = rig.open(RED);
     rig.until("focus", |_| red.focused());
     let config = start_tapboard(&mut rig);
-    assert_eq!(config.layouts.letters.find("q").unwrap().more, ['%']);
+    assert_eq!(config.layouts[0].letters.find("q").unwrap().more, ['%']);
     let [blue, green, red_part, _] = config.colors.active;
     let lit = u32::from_be_bytes([0, red_part, green, blue]);
     let (x, y) = key(&config, "q");
@@ -2596,10 +2606,11 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
+        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };
-    let split = config.layouts.split_letters.find("split").unwrap();
+    let split = config.layouts[0].split_letters.find("split").unwrap();
     let (x, y) = split.area(size).center();
     rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
     rig.up(0);
@@ -4259,6 +4270,90 @@ fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
     rig.until("the release", |_| keys(&writer) == ["0 +2", "0 -2"]);
     rig.settle();
     assert_eq!(keys(&method), Vec::<String>::new());
+}
+
+/// Say what is in the text field, with the cursor at its end.
+fn write(client: &Client, text: &'static str, purpose: ContentPurpose) {
+    client.run(move |state, _| {
+        let input = state.shell.text.as_ref().unwrap();
+        let end = text.len() as i32;
+        input.enable();
+        input.set_surrounding_text(text.into(), end, end);
+        input.set_content_type(ContentHint::None, purpose);
+        input.commit();
+    });
+}
+
+#[test]
+fn tapboard_suggests_words_where_people_write_them() {
+    let mut rig = Rig::new(1);
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    start_tapboard(&mut rig);
+    let with_suggestions = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 244;
+    let without = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 200;
+    // The app has not said what is in the text field.
+    rig.settle();
+    assert!(without(&mut rig));
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", with_suggestions);
+    // Chromium says nothing more without an answer to this.
+    assert!(writer.events().contains(&"done 2".to_string()));
+
+    let first = (f64::from(WIDTH) / 6.0, f64::from(HEIGHT) - 220.0);
+    let tap_first = |rig: &mut Rig| {
+        rig.settle();
+        rig.down(0, first.0, first.1);
+        rig.up(0);
+    };
+    tap_first(&mut rig);
+    // The writer said something twice.
+    let typed = ["insert Some(\"oard \")".to_string(), "done 2".into()];
+    rig.until("the word", |_| writer.events().ends_with(&typed));
+    // The space makes way for a comma.
+    write(&writer, "say keyboard ,", ContentPurpose::Normal);
+    let comma = ["delete 2", "insert Some(\",\")", "done 3"].map(String::from);
+    rig.until("the comma", |_| writer.events().ends_with(&comma));
+
+    write(&writer, "say becuase", ContentPurpose::Normal);
+    tap_first(&mut rig);
+    let word = ["delete 4", "insert Some(\"ause \")", "done 4"].map(String::from);
+    rig.until("the correction", |_| writer.events().ends_with(&word));
+
+    // Passwords are nobody's business.
+    write(&writer, "say keyb", ContentPurpose::Password);
+    rig.until("the suggestions to go", without);
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", with_suggestions);
+    let green = Client::start(&rig.app, GREEN);
+    rig.until("the suggestions to go", without);
+    drop(green);
+    rig.until("the text field", |_| writer.focused());
+}
+
+#[test]
+fn an_input_method_goes_before_the_suggestions_of_tapboard() {
+    let mut rig = Rig::new(1);
+    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
+    rig.until("focus", |_| writer.focused());
+    start_tapboard(&mut rig);
+    let height = |rig: &Rig| HEIGHT - rig.app.usable.size.h;
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("room for suggestions", |rig| height(rig) == 244);
+    let mut method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
+    rig.until("the suggestions to go", |rig| height(rig) == 200);
+    write(&writer, "say keyb", ContentPurpose::Normal);
+    rig.until("the input method", |rig| rig.pixels().contains(&BLUE));
+
+    // A second one does not take its place, not even when it ends.
+    let mut second = Client::start_as(&rig.app, GREEN, Kind::InputMethod);
+    rig.settle();
+    second.kill();
+    rig.settle();
+    writer.run(|state, _| write_at(state.shell.text.as_ref().unwrap(), 100, 60));
+    rig.until("the first to follow", |rig| rig.color_at(199, 90) == BLUE);
+    method.kill();
+    rig.until("it to go", |rig| !rig.pixels().contains(&BLUE));
 }
 
 /// How much of each colour there is in a pixel, from 0 to 100.
@@ -7721,7 +7816,9 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
         let text = std::fs::read_to_string(files.dir(Which::Tapwm).join("config.toml"));
         Config::parse(&text.unwrap()).0.floating_apps
     };
-    files.add_to_list(Which::Tapwm, FLOATING, "maps").unwrap();
+    files
+        .add_to_list(FLOATING.which, FLOATING.key, "maps")
+        .unwrap();
     assert_eq!(floating(&files), ["maps"]);
     files.remove_region("corner").unwrap();
     check(&files, "no region");

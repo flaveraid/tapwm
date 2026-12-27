@@ -652,7 +652,7 @@ impl Canvas {
                 let middle = (at.right() - 14.0, at.y + at.h / 2.0);
                 self.symbol("M6 6l12 12M18 6L6 18", 20.0, middle, dim);
             }
-            Control::Button => {}
+            Control::Button | Control::Nothing => {}
         }
     }
 

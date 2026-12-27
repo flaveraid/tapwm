@@ -24,6 +24,11 @@ Hold a letter for accents and symbols, and slide on Space to move the text curso
 page](../tapboard/README.md#keys) has more on that, and on how to choose the characters.
 The key with two boxes [splits it](../tapboard/README.md#keys) into two halves for your thumbs.
 
+It has letters for [16 languages](../tapboard/README.md#languages), which you choose in the settings app. In
+apps that tell keyboards what is in their text fields, it
+[suggests words](../tapboard/README.md#word-suggestions) above the keys. Only the on-screen keyboard uses these
+languages, not the physical one.
+
 ### Which apps report their text fields
 
 The keyboard can only come for text fields that the app tells tapwm about. This was tried with simulated
@@ -70,7 +75,8 @@ comes up although the cover is open, type a letter to close it.
 `fcitx5` works with apps that support Wayland text fields, and shows its suggestions next
 to the text cursor, where you can also tap them. Add it to the startup list. It gets what
 you type on a physical keyboard and on the on-screen one, but nothing while the screen is
-locked. In apps without such text fields, the keys go straight to the app.
+locked. In apps without such text fields, the keys go straight to the app. While it runs, tapboard does
+not suggest words of its own.
 
 So far this has only been tried with pinyin, on a Surface and in tests with a terminal and
 simple GTK text fields. If you [limit what programs may do](limits.md), `fcitx5` has to be in

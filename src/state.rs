@@ -91,6 +91,7 @@ use crate::{
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
+    typing_help::TypingHelp,
     workspaces::Workspaces,
 };
 use smithay::{
@@ -215,6 +216,7 @@ pub struct App {
     pub modifiers_from: Option<ClientId>,
     pub input_method: InputMethod,
     pub text_fields: TextFields,
+    pub typing_help: TypingHelp,
     /// Fingers that landed on an on-screen keyboard, and where they are now.
     pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
     /// The dots that show where fingers are.
@@ -349,6 +351,7 @@ impl App {
             modifiers_from: None,
             input_method: InputMethod::default(),
             text_fields: TextFields::default(),
+            typing_help: TypingHelp::default(),
             typing_fingers: Vec::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),

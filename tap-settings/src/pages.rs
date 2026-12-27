@@ -322,6 +322,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(KEYS, (Keyboard, "hold-keys"), ("Hold keys for more characters", "Accents and symbols. Off: letters repeat while they are held."), Switch),
     setting(KEYS, (Keyboard, "hold-delay"), ("Hold time", ""), slider(200.0, 1000.0, 50.0, Milliseconds)),
     setting(KEYS, (Keyboard, "slide-on-space"), ("Slide on Space to move the cursor", "Off: Space repeats while it is held."), Switch),
+    setting(KEYS, (Keyboard, "suggestions"), ("Word suggestions", "Above the keys, in apps that support it."), Switch),
     setting(KEYS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])),
     setting(PROGRAMS, (Tapwm, "terminal"), ("Terminal", ""), Kind::Program(TERMINALS)),
     setting(PROGRAMS, (Tapwm, "launcher"), ("Launcher", ""), Kind::Program(LAUNCHERS)),
@@ -395,6 +396,8 @@ pub enum Control {
     },
     Remove,
     Button,
+    /// There is nothing to touch.
+    Nothing,
 }
 
 /// What a row or picture is about.
@@ -405,10 +408,10 @@ pub enum Target {
     /// A program that starts along with tapwm, and where in the list it is.
     Startup(usize),
     AddStartup,
-    /// An app whose windows always float, by its app ID.
-    Floating(String),
+    /// One of the texts in a list.
+    Listed(&'static List, String),
     /// Those that can be added, with what to call them.
-    AddFloating(Vec<(String, String)>),
+    AddTo(&'static List, Vec<(String, String)>),
     /// The place of a region, by the name of that.
     Region(String),
     RegionName(String),
@@ -457,6 +460,8 @@ pub struct About {
     pub apps: Vec<App>,
     /// The app IDs of open windows.
     pub open: Vec<String>,
+    /// Those of the on-screen keyboard, with their titles.
+    pub languages: Vec<(String, String)>,
     /// How high the screen is for its width.
     pub shape: f64,
 }
@@ -470,6 +475,7 @@ impl Default for About {
             profiles: None,
             apps: Vec::new(),
             open: Vec::new(),
+            languages: tapboard::languages::all(None),
             shape: 2.0 / 3.0,
         }
     }
@@ -542,6 +548,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         Page::Gestures => add_gestures(&mut items, files),
         Page::Regions => add_regions(&mut items, files, about.shape),
         Page::Windows => add_floating(&mut items, files, about),
+        Page::Keyboard => add_languages(&mut items, files, about),
         Page::Programs => add_startup(&mut items, files),
         _ => {}
     }
@@ -555,6 +562,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         note.push_str(match page {
             Page::Programs => " Startup programs are not reset.",
             Page::Windows => " Always-floating apps are not reset.",
+            Page::Keyboard => " Languages are not reset.",
             _ => "",
         });
         items.push(Item::Heading(String::new()));
@@ -707,15 +715,69 @@ fn add_regions(items: &mut Vec<Item>, files: &Files, shape: f64) {
     items.push(button("Add region", Target::AddRegion));
 }
 
-/// The setting with the app IDs of apps that always float.
-pub const FLOATING: &str = "floating-apps";
+/// A setting with a list of texts, each of them once.
+#[derive(Debug, PartialEq)]
+pub struct List {
+    pub which: Which,
+    pub key: &'static str,
+    /// The title of the sheet to add one.
+    pub add: &'static str,
+    /// What one that is not on that sheet is called, if there can be others.
+    pub other: Option<&'static str>,
+}
+
+/// The app IDs of apps that always float.
+pub static FLOATING: List = List {
+    which: Tapwm,
+    key: "floating-apps",
+    add: "Add always-floating app",
+    other: Some("app ID"),
+};
+
+/// What the on-screen keyboard has letters and words for.
+pub static LANGUAGES: List = List {
+    which: Keyboard,
+    key: "layouts",
+    add: "Add language",
+    other: None,
+};
+
+fn add_languages(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Heading("Languages".into()));
+    items.push(Item::Text(
+        "With more than one, a key with a globe switches between them.".into(),
+    ));
+    let listed = files.list(LANGUAGES.which, LANGUAGES.key);
+    for id in &listed {
+        let known = about.languages.iter().find(|(known, _)| known == id);
+        items.push(Item::Row {
+            title: known.map_or(id, |(_, title)| title).clone(),
+            note: String::new(),
+            // The keyboard needs one.
+            control: if listed.len() > 1 {
+                Control::Remove
+            } else {
+                Control::Nothing
+            },
+            target: Target::Listed(&LANGUAGES, id.clone()),
+            back: None,
+        });
+    }
+    let others = about
+        .languages
+        .iter()
+        .filter(|(id, _)| !listed.contains(id));
+    let choices = others.map(|(id, title)| (title.clone(), id.clone()));
+    let choices = Target::AddTo(&LANGUAGES, choices.collect());
+    items.push(button("Add language", choices));
+}
 
 fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
     items.push(Item::Heading("Always-floating apps".into()));
     items.push(Item::Text(
         "Applies to windows that open after the change.".into(),
     ));
-    let listed = files.list(Which::Tapwm, FLOATING);
+    let listed = files.list(FLOATING.which, FLOATING.key);
     for app_id in &listed {
         let name = about.app_name(app_id);
         let is_named = name != *app_id;
@@ -723,7 +785,7 @@ fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
             title: name,
             note: if is_named { app_id } else { "" }.into(),
             control: Control::Remove,
-            target: Target::Floating(app_id.clone()),
+            target: Target::Listed(&FLOATING, app_id.clone()),
             back: None,
         });
     }
@@ -739,7 +801,7 @@ fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
     let others = about.apps.iter().filter(|app| !is_known(app));
     let others = others.map(|app| (app.name.clone(), app.id.clone()));
     let choices = open.chain(others).collect();
-    items.push(button("Add app", Target::AddFloating(choices)));
+    items.push(button("Add app", Target::AddTo(&FLOATING, choices)));
 }
 
 fn profile_row(profiles: Option<&Profiles>) -> Item {
@@ -906,7 +968,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut files = Files::new(dir.path());
         for app_id in ["org.Mail", "other"] {
-            files.add_to_list(Which::Tapwm, FLOATING, app_id).unwrap();
+            files
+                .add_to_list(FLOATING.which, FLOATING.key, app_id)
+                .unwrap();
         }
         let app = |id: &str, name: &str, class: Option<&str>| App {
             id: id.into(),
@@ -936,8 +1000,8 @@ mod tests {
             } = item
             {
                 match target {
-                    Target::Floating(_) => rows.push((title, note)),
-                    Target::AddFloating(apps) => offered = apps,
+                    Target::Listed(..) => rows.push((title, note)),
+                    Target::AddTo(_, apps) => offered = apps,
                     _ => {}
                 }
             }

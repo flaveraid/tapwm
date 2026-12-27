@@ -265,6 +265,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     surface.commit();
 
     let files = Files::new(base);
+    let layouts = files.dir(Which::Keyboard).join(tapboard::config::LAYOUTS);
     let changes = watch(&files)
         .inspect_err(|err| eprintln!("tap-settings: cannot follow changes of the files: {err}"))
         .ok();
@@ -306,12 +307,13 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         outputs,
         windows: Vec::new(),
         shown_on: Vec::new(),
-        files,
         about: About {
+            languages: tapboard::languages::all(Some(&layouts)),
             has_matugen: theme::is_installed("matugen"),
             profiles: Some(Profiles::unknown()),
             ..About::default()
         },
+        files,
         colors: Config::default(),
         view: View::new(page),
         texts: Texts::new(library),
@@ -541,12 +543,12 @@ impl State {
             Act::Gesture(slot, doing) => files.set_gesture(&slot, &doing),
             Act::AddStartup(command) => files.add_to_list(Which::Tapwm, "startup", &command),
             Act::RemoveStartup(index, command) => files.remove_startup(index, &command),
-            Act::AddFloating(app_id) => {
-                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)?;
-                files.add_to_list(Which::Tapwm, pages::FLOATING, &app_id)
+            Act::AddTo(list, text) => {
+                files.remove_from_list(list.which, list.key, |known| known == text)?;
+                files.add_to_list(list.which, list.key, &text)
             }
-            Act::RemoveFloating(app_id) => {
-                files.remove_from_list(Which::Tapwm, pages::FLOATING, |known| known == app_id)
+            Act::RemoveFrom(list, text) => {
+                files.remove_from_list(list.which, list.key, |known| known == text)
             }
             Act::AddRegion => files.add_region(),
             Act::MoveRegion(name, area) => files.set_region(&name, area),

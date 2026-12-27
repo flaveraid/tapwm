@@ -9,7 +9,7 @@ use tap_shell::{finder::Key, map::Rect, profiles::Profile};
 use crate::{
     files::{Files, Val, Which},
     gestures::{Doing, Slot},
-    pages::{self, About, Control, Item, Kind, Page, Setting, Target},
+    pages::{self, About, Control, Item, Kind, List, Page, Setting, Target},
     regions::{Area, Part},
     theme::is_installed,
 };
@@ -120,8 +120,8 @@ pub enum Pick {
     Gesture(Slot, Doing),
     /// Go on to what this new one does.
     NewGesture(Slot),
-    /// Add an app that always floats.
-    Float(String),
+    /// Add this to a list.
+    Add(&'static List, String),
     RemoveRegion(String),
     Reset(Page),
     /// Write something instead.
@@ -134,8 +134,8 @@ pub enum Purpose {
     Program(&'static Setting),
     Gesture(Slot),
     Startup,
-    /// An app that always floats.
-    Float,
+    /// Something else for a list, and what that is.
+    Add(&'static List, &'static str),
     /// Another name for the region that has this one.
     RegionName(String),
 }
@@ -203,8 +203,8 @@ pub enum Act {
     Gesture(Slot, Doing),
     AddStartup(String),
     RemoveStartup(usize, String),
-    AddFloating(String),
-    RemoveFloating(String),
+    AddTo(&'static List, String),
+    RemoveFrom(&'static List, String),
     AddRegion,
     MoveRegion(String, Area),
     /// The old name and the new one.
@@ -594,6 +594,7 @@ impl View {
                     part.map(|_| Thing::Area(index))
                 }
                 Control::Remove => control.contains(at).then_some(Thing::Item(index)),
+                Control::Nothing => None,
                 _ => Some(Thing::Item(index)),
             },
             _ => None,
@@ -869,12 +870,16 @@ impl View {
             Target::Gesture(slot) => self.choose_action(slot, files),
             Target::Startup(at) => return Some(Act::RemoveStartup(at, title)),
             Target::AddStartup => self.write(Purpose::Startup, ""),
-            Target::Floating(app_id) => return Some(Act::RemoveFloating(app_id)),
-            Target::AddFloating(apps) => {
-                let apps = apps.into_iter();
-                let mut options: Vec<_> = apps.map(|(name, id)| (name, Pick::Float(id))).collect();
-                options.push(("Custom app ID…".into(), Pick::Write(Purpose::Float)));
-                self.open_list("Add always-floating app".into(), options, None);
+            Target::Listed(list, text) => return Some(Act::RemoveFrom(list, text)),
+            Target::AddTo(list, others) => {
+                let others = others.into_iter();
+                let pick = |(name, text)| (name, Pick::Add(list, text));
+                let mut options: Vec<_> = others.map(pick).collect();
+                if let Some(what) = list.other {
+                    let write = Pick::Write(Purpose::Add(list, what));
+                    options.push((format!("Custom {what}…"), write));
+                }
+                self.open_list(list.add.into(), options, None);
             }
             Target::AddGesture(slots) => {
                 let slots = slots.into_iter();
@@ -980,7 +985,7 @@ impl View {
             Purpose::Program(setting) => setting.title.into(),
             Purpose::Gesture(slot) => slot.whole_label(),
             Purpose::Startup => "Add startup program".into(),
-            Purpose::Float => "App ID".into(),
+            Purpose::Add(_, what) => format!("Custom {what}"),
             Purpose::RegionName(_) => "Region name".into(),
         };
         let text: Vec<char> = text.chars().collect();
@@ -1006,7 +1011,7 @@ impl View {
             Pick::Reset(page) => Act::Reset(page),
             Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
             Pick::Set(setting, command) => setting.set_program(command),
-            Pick::Float(app_id) => Act::AddFloating(app_id),
+            Pick::Add(list, text) => Act::AddTo(list, text),
             Pick::RemoveRegion(name) => Act::RemoveRegion(name),
             Pick::NewGesture(slot) => {
                 self.choose_action(slot, files);
@@ -1036,7 +1041,7 @@ impl View {
             _ if text.is_empty() => None,
             Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
             Purpose::Startup => Some(Act::AddStartup(text)),
-            Purpose::Float => Some(Act::AddFloating(text)),
+            Purpose::Add(list, _) => Some(Act::AddTo(list, text)),
             Purpose::RegionName(old) => Some(Act::RenameRegion(old, text)),
         }
     }
@@ -1171,7 +1176,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                 let (size, below) = match kind {
                     Control::Switch(_) => (SWITCH, false),
                     Control::Remove => ((BUTTON, BUTTON), false),
-                    Control::Button => ((0.0, 0.0), false),
+                    Control::Button | Control::Nothing => ((0.0, 0.0), false),
                     Control::Slider { .. } => ((inside, SLIDER), true),
                     // It has no more than half of the row, and may be cut.
                     Control::Open(_) => ((inside * 0.55, TITLE_LINE), false),

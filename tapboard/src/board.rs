@@ -2,7 +2,7 @@
 //! tested on its own.
 
 use crate::{
-    characters::capital,
+    characters::{capital, Stroke},
     layout::{Action, Key, Layout, Layouts, Modifier, Page, Size},
     menu::Menu,
 };
@@ -19,7 +19,12 @@ const RIGHT: u32 = 106;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     Modifiers(u32),
-    Key { code: u32, pressed: bool },
+    Key {
+        code: u32,
+        pressed: bool,
+    },
+    /// Use the keymap of this language from here on. No key or modifier is pressed.
+    Keymap(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,7 +81,9 @@ struct Waiting {
 /// The keyboard. `P` identifies a finger.
 #[derive(Debug)]
 pub struct Board<P> {
-    layouts: Layouts,
+    /// By language.
+    layouts: Vec<Layouts>,
+    /// Apart from whether it is for a shortcut.
     page: Page,
     modifiers: [ModifierKey; 4],
     presses: Vec<Press<P>>,
@@ -92,12 +99,14 @@ pub struct Board<P> {
 }
 
 impl<P: Copy + PartialEq> Board<P> {
-    pub fn new(layouts: Layouts, split: bool) -> Self {
+    /// There has to be at least one language.
+    pub fn new(layouts: Vec<Layouts>, language: usize, split: bool) -> Self {
         Self {
             layouts,
             page: Page {
+                language,
                 split,
-                symbols: false,
+                ..Page::default()
             },
             modifiers: Default::default(),
             presses: Vec::new(),
@@ -110,7 +119,20 @@ impl<P: Copy + PartialEq> Board<P> {
     }
 
     pub fn page(&self) -> Page {
-        self.page
+        let others = [Modifier::Ctrl, Modifier::Alt, Modifier::Super];
+        Page {
+            shortcut: others.into_iter().any(|modifier| self.is_on(modifier)),
+            ..self.page
+        }
+    }
+
+    /// The language on show.
+    pub fn language(&self) -> &Layouts {
+        &self.layouts[self.page.language]
+    }
+
+    fn layout_of(&self, page: Page) -> &Layout {
+        self.layouts[page.language].get(page)
     }
 
     pub fn set_split(&mut self, split: bool) {
@@ -137,13 +159,13 @@ impl<P: Copy + PartialEq> Board<P> {
 
     /// Letters and symbols, of the halves if it is split.
     pub fn layouts(&self) -> [&Layout; 2] {
-        let split = self.page.split;
-        [false, true].map(|symbols| self.layouts.get(Page { split, symbols }))
+        let page = self.page();
+        [false, true].map(|symbols| self.layout_of(Page { symbols, ..page }))
     }
 
     /// The keys on show.
     pub fn layout(&self) -> &Layout {
-        self.layouts.get(self.page)
+        self.layout_of(self.page())
     }
 
     pub fn is_on(&self, modifier: Modifier) -> bool {
@@ -157,13 +179,13 @@ impl<P: Copy + PartialEq> Board<P> {
     pub fn is_pressed(&self, key: usize) -> bool {
         self.presses
             .iter()
-            .any(|p| p.key == key && p.page == self.page)
+            .any(|p| p.key == key && p.page == self.page())
     }
 
     /// A finger on the key moves the cursor.
     pub fn is_sliding(&self, key: usize) -> bool {
         self.presses.iter().any(|p| {
-            p.key == key && p.page == self.page && matches!(p.doing, Doing::Sliding { .. })
+            p.key == key && p.page == self.page() && matches!(p.doing, Doing::Sliding { .. })
         })
     }
 
@@ -175,7 +197,7 @@ impl<P: Copy + PartialEq> Board<P> {
     }
 
     fn key(&self, press: &Press<P>) -> &Key {
-        &self.layouts.get(press.page).keys[press.key]
+        &self.layout_of(press.page).keys[press.key]
     }
 
     /// The hide key was pressed and let go.
@@ -253,15 +275,21 @@ impl<P: Copy + PartialEq> Board<P> {
         self.type_waiting(&mut out);
         let mut press = Press {
             by,
-            page: self.page,
+            page: self.page(),
             key,
             doing: Doing::Nothing,
         };
         match action {
-            Action::Type { code, shifted } => {
+            Action::Character { .. } | Action::Key(_) => {
                 let shift = Modifier::Shift.mask();
                 let held = self.use_modifiers();
-                let modifiers = if shifted { held | shift } else { held };
+                let (code, modifiers) = match action {
+                    Action::Key(code) => (code, held),
+                    _ => match self.stroke(action, held & shift != 0) {
+                        Some(stroke) => (stroke.code, held & !shift | stroke.modifiers),
+                        None => return out,
+                    },
+                };
                 // Shortcuts have no use for other characters.
                 press.doing = if slides || (has_more && held & !shift == 0) {
                     Doing::Waiting(Waiting { code, modifiers, x })
@@ -282,11 +310,49 @@ impl<P: Copy + PartialEq> Board<P> {
             }
             Action::Symbols => self.page.symbols = !self.page.symbols,
             Action::Split => self.page.split = !self.page.split,
+            Action::NextLayout => self.next_layout(&mut out),
             Action::Hide => {}
         }
         self.presses.push(press);
         self.update_idle_modifiers(&mut out);
         out
+    }
+
+    /// How to type the character of a key.
+    fn stroke(&self, action: Action, shift: bool) -> Option<Stroke> {
+        let Action::Character { plain, shifted } = action else {
+            return None;
+        };
+        let characters = &self.language().characters;
+        characters.stroke(if shift { shifted } else { plain })
+    }
+
+    fn next_layout(&mut self, out: &mut Vec<Output>) {
+        self.use_layout((self.page.language + 1) % self.layouts.len(), out);
+    }
+
+    /// Have other layouts, of which there has to be at least one, and show this one.
+    pub fn set_layouts(&mut self, layouts: Vec<Layouts>, language: usize) -> Vec<Output> {
+        // Fingers are on keys that may not be there anymore.
+        let mut out = self.cancel();
+        self.layouts = layouts;
+        self.use_layout(language, &mut out);
+        out
+    }
+
+    fn use_layout(&mut self, language: usize, out: &mut Vec<Output>) {
+        // Keys mean something else afterwards, so none can stay pressed.
+        self.menu = None;
+        for press in &mut self.presses {
+            if let Doing::Typing(code) = press.doing {
+                let pressed = false;
+                out.push(Output::Key { code, pressed });
+            }
+            press.doing = Doing::Nothing;
+        }
+        self.send_modifiers(0, out);
+        self.page.language = language;
+        out.push(Output::Keymap(language));
     }
 
     /// A finger lifted.
@@ -309,7 +375,7 @@ impl<P: Copy + PartialEq> Board<P> {
             Doing::Choosing => {
                 let menu = self.menu.take().filter(|_| on_purpose);
                 let chosen = menu.and_then(|(_, menu)| Some(menu.characters[menu.chosen?]));
-                let stroke = chosen.and_then(|c| self.layouts.characters.stroke(c));
+                let stroke = chosen.and_then(|c| self.language().characters.stroke(c));
                 if let Some(stroke) = stroke {
                     self.tap(stroke.code, stroke.modifiers, &mut out);
                 }
@@ -421,13 +487,17 @@ mod tests {
         let e = letters.keys.iter_mut().find(|key| key.name == "e");
         e.unwrap().more = vec!['é', '%', 'è'];
         let layouts = Layouts {
+            id: "en".into(),
             letters,
             symbols: parse("{ [ symbols"),
             split_letters: parse("b split a"),
             split_symbols: parse("symbols"),
+            shortcut_letters: None,
             characters: Characters::new(['é', 'è', 'É', 'È']),
+            space_before: String::new(),
+            words: None,
         };
-        Board::new(layouts, false)
+        Board::new(vec![layouts], 0, false)
     }
 
     fn press(b: &mut Board<u32>, by: u32, name: &str) -> Vec<Output> {
@@ -545,17 +615,67 @@ mod tests {
         assert!(b.wants_to_hide());
     }
 
+    #[test]
+    fn languages_take_turns() {
+        let text = "layouts = ['en', 'ru', 'de']\nhold-keys = false";
+        let config = crate::config::Config::parse(text).0;
+        let mut b: Board<u32> = Board::new(config.layouts, 0, false);
+        b.set_extras(false, false);
+        tap(&mut b, "shift");
+        press(&mut b, 0, "a");
+        // The next one starts with nothing pressed, and has a keymap of its own.
+        let out = press(&mut b, 1, "next-layout");
+        assert_eq!(out, [up(30), Mods(0), Output::Keymap(1)]);
+        assert_eq!((b.release(0), b.release(1)), (vec![], vec![]));
+
+        let typed = |b: &Board<u32>, c| b.language().characters.stroke(c).unwrap();
+        let (small, large) = (typed(&b, 'ж'), typed(&b, 'Ж'));
+        let all = |stroke: Stroke| {
+            let Stroke { code, modifiers } = stroke;
+            [Mods(modifiers), down(code), up(code), Mods(0)]
+        };
+        assert_eq!(tap(&mut b, "ж"), all(small));
+        tap(&mut b, "shift");
+        let out = tap(&mut b, "ж");
+        assert!(out.contains(&down(large.code)));
+        assert!(out.contains(&Mods(large.modifiers)));
+
+        // Ctrl+C is on the letter c.
+        tap(&mut b, "ctrl");
+        assert!(b.layout().find("ж").is_none());
+        assert_eq!(tap(&mut b, "c"), [down(46), up(46), Mods(0)]);
+        assert!(b.layout().find("ж").is_some());
+
+        tap(&mut b, "next-layout");
+        assert_eq!(tap(&mut b, "next-layout").last(), Some(&Output::Keymap(0)));
+    }
+
+    #[test]
+    fn languages_can_change_while_typing() {
+        let layouts = |text| crate::config::Config::parse(text).0.layouts;
+        let mut b: Board<u32> = Board::new(layouts(""), 0, false);
+        b.set_extras(false, false);
+        press(&mut b, 0, "shift");
+        press(&mut b, 1, "a");
+        let out = b.set_layouts(layouts("layouts = ['en', 'ru']"), 1);
+        assert!(out.contains(&up(30)));
+        assert_eq!(out[out.len() - 2..], [Mods(0), Output::Keymap(1)]);
+        assert_eq!((b.release(0), b.release(1)), (vec![], vec![]));
+        assert_eq!(b.language().id, "ru");
+    }
+
     const E: u32 = 18;
     const SPACE: u32 = 57;
     const SIZE: Size = Size {
         width: 1000.0,
         height: 48.0,
+        strip: 0.0,
         side_margin: 0.0,
         half: 0.0,
     };
 
     fn stroke(b: &Board<u32>, character: char) -> (u32, u32) {
-        let stroke = b.layouts.characters.stroke(character).unwrap();
+        let stroke = b.language().characters.stroke(character).unwrap();
         (stroke.code, stroke.modifiers)
     }
 

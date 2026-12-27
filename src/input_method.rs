@@ -195,11 +195,20 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for App {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let zwp_input_method_manager_v2::Request::GetInputMethod { .. } = request {
-            // From here on, Smithay asks apps for their text fields.
-            app.leave_text_fields();
-            app.input_method.is_there = true;
-        }
+        let request =
+            if let zwp_input_method_manager_v2::Request::GetInputMethod { seat, input_method } =
+                request
+            {
+                let Some(input_method) = app.add_apart(client, input_method, data_init) else {
+                    return;
+                };
+                // From here on, Smithay asks apps for their text fields.
+                app.leave_text_fields();
+                app.input_method.is_there = true;
+                zwp_input_method_manager_v2::Request::GetInputMethod { seat, input_method }
+            } else {
+                request
+            };
         <InputMethodManagerState as Dispatch<ZwpInputMethodManagerV2, (), App>>::request(
             app, client, resource, request, data, display, data_init,
         );
