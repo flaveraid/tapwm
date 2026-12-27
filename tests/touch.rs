@@ -37,7 +37,7 @@ use tapwm::{
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,
-    overview_buttons::Button,
+    overview_buttons::{Button, Shown},
     shortcuts::Target,
     state::ClientState as Connected,
     App, Options,
@@ -4228,16 +4228,22 @@ fn names_show_below_windows_in_the_overview() {
     assert!(place_of(&mut rig, RED)[3] > place[3]);
 }
 
-/// Wait for a button in the overview, and tap it.
+/// Wait for a button in the overview, and tap it. With a wide font, some of one beside the screen
+/// can show as well, so this takes one whose middle does.
 fn tap_button(rig: &mut Rig, wanted: Button) {
+    let middle = |shown: &Shown| shown.place.loc + shown.place.size.downscale(2.0).to_point();
+    let middle_of =
+        |place: Rectangle<f64, Logical>| place.loc + place.size.downscale(2.0).to_point();
     let mut place = None;
     rig.until("the button", |rig| {
-        let mut buttons = rig.app.overview_buttons().into_iter();
-        place = buttons.find(|shown| shown.button == wanted && shown.clip.overlaps(shown.place));
+        let shown = rig.app.overview_buttons().into_iter();
+        let mut places = shown
+            .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
+            .map(|shown| (shown.place, middle(&shown)));
+        place = places.next();
         place.is_some() && !rig.app.overview.is_moving()
     });
-    let place = place.unwrap().place;
-    let middle = place.loc + place.size.downscale(2.0).to_point();
+    let (place, middle) = place.unwrap();
     // It is there to see, in the color of the frame.
     let edge = (middle.x as i32, place.loc.y as i32 + 3);
     rig.until("its picture", |rig| {
