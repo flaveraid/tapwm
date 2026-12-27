@@ -9,8 +9,9 @@ use tap_shell::{finder::Key, map::Rect, profiles::Profile};
 use crate::{
     files::{Files, Val, Which},
     gestures::{Doing, Slot},
-    pages::{self, About, Control, Item, Kind, Page, Setting, Target},
+    pages::{self, About, Choices, Control, Item, Kind, OnBar, Page, Setting, Target},
     regions::{Area, Part},
+    shortcuts::{self, Button, Choice, For, KeysFor, Pad},
     theme::is_installed,
 };
 
@@ -54,9 +55,14 @@ pub const SHEET_TITLE: f64 = 68.0;
 const SHEET_ROW: f64 = 54.0;
 pub const SHEET_END: f64 = 72.0;
 const FIELD: f64 = 54.0;
+/// The line with the keys that are chosen, and what is beside the pad.
+pub const CHOSEN: f64 = 44.0;
+const PAD_SIDE: f64 = 8.0;
 /// Around the arrow that sets something back, and the cross that closes the window.
 const REVERT: f64 = 40.0;
 pub const CLOSE: f64 = 44.0;
+/// What moves a row in its list, at its left.
+const HANDLE: f64 = 44.0;
 
 /// Before a finger does something else than a tap.
 const SLOP: f64 = 10.0;
@@ -107,11 +113,15 @@ pub struct Cell {
     pub title_room: f64,
     /// What sets it back, behind the title. Empty if there is nothing to set back.
     pub revert: Rect,
+    /// What moves it in its list. Empty if it has no other place.
+    pub handle: Rect,
     /// The note in lines, or those of a text.
     pub lines: Vec<String>,
     /// Whether it begins and ends a group of rows.
     pub ends: (bool, bool),
 }
+
+const CUSTOM_KEYS: &str = "Custom keys…";
 
 /// What is chosen in a sheet.
 #[derive(Debug, Clone)]
@@ -124,6 +134,18 @@ pub enum Pick {
     Float(String),
     RemoveRegion(String),
     Reset(Page),
+    /// Put a shortcut on the bar.
+    AddShortcut(String),
+    /// Take this one from the bar.
+    RemoveShortcut(usize, String),
+    /// Have its default keys.
+    ResetShortcut(String),
+    /// Go on to the keys for this, which has this title.
+    Keys(KeysFor, String),
+    /// Go on to the app that gets its own keys for a shortcut.
+    KeysInApp(String, Choices),
+    /// Go on to the shortcut that a gesture sends.
+    Send(Slot),
     /// Write something instead.
     Write(Purpose),
 }
@@ -138,6 +160,8 @@ pub enum Purpose {
     Float,
     /// Another name for the region that has this one.
     RegionName(String),
+    /// A key for this pad, with the title of that.
+    Key(Pad, String),
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +175,7 @@ pub enum Body {
         cursor: usize,
         purpose: Purpose,
     },
+    Keys(Pad),
 }
 
 /// Something to choose or write, over the page.
@@ -180,6 +205,8 @@ pub enum Thing {
     Close,
     /// What sets an item back.
     Revert(usize),
+    /// What moves an item in its list.
+    Handle(usize),
     /// A whole item.
     Item(usize),
     /// One of the choices in it.
@@ -188,6 +215,8 @@ pub enum Thing {
     /// A region on its picture of the screen, or a side of that.
     Area(usize),
     Option(usize),
+    /// A button of the pad.
+    Key(usize),
     Field,
     Cancel,
     Save,
@@ -205,6 +234,14 @@ pub enum Act {
     RemoveStartup(usize, String),
     AddFloating(String),
     RemoveFloating(String),
+    AddShortcut(String),
+    /// From one place in the list to another.
+    MoveShortcut(usize, usize),
+    /// Where it is, what it is, and what to have there.
+    ReplaceShortcut(usize, String, String),
+    RemoveShortcut(usize, String),
+    SetKeys(String, For, Choice),
+    ResetShortcut(String),
     AddRegion,
     MoveRegion(String, Area),
     /// The old name and the new one.
@@ -234,6 +271,8 @@ enum Grab {
     Slide(usize),
     /// What it holds of a region, and from where on.
     Area(usize, Part, (f64, f64)),
+    /// A row, to move it in its list.
+    Move(usize),
     /// It moved in a way that means nothing.
     Nothing,
 }
@@ -264,6 +303,8 @@ pub struct View {
     slide: Option<(usize, f64)>,
     /// A region that is held, and where it is now.
     held_area: Option<(usize, Area)>,
+    /// A row that is held, and how far it is from its place.
+    held_row: Option<(usize, f64)>,
 }
 
 fn moved(place: Rect, down: f64) -> Rect {
@@ -306,6 +347,7 @@ impl View {
             finger: None,
             slide: None,
             held_area: None,
+            held_row: None,
         }
     }
 
@@ -373,20 +415,57 @@ impl View {
 
     /// The items that show, and how far they are from their places.
     pub fn shown(&self) -> impl Iterator<Item = (usize, &Cell, Rect)> {
-        let down = HEADER - self.scroll.at;
         let bottom = self.size.1;
         let cells = self.cells.iter().enumerate();
         cells
-            .map(move |(index, cell)| (index, cell, moved(cell.place, down)))
+            .map(|(index, cell)| (index, cell, moved(cell.place, self.down_by(index))))
             .filter(move |(_, _, place)| place.y < bottom && place.y + place.h > 0.0)
     }
 
     pub fn control(&self, index: usize) -> Rect {
-        moved(self.cells[index].control, HEADER - self.scroll.at)
+        moved(self.cells[index].control, self.down_by(index))
     }
 
     pub fn revert(&self, index: usize) -> Rect {
-        moved(self.cells[index].revert, HEADER - self.scroll.at)
+        moved(self.cells[index].revert, self.down_by(index))
+    }
+
+    pub fn handle(&self, index: usize) -> Rect {
+        moved(self.cells[index].handle, self.down_by(index))
+    }
+
+    /// How far an item is from the place in its cell.
+    fn down_by(&self, index: usize) -> f64 {
+        HEADER - self.scroll.at + self.makes_room(index).unwrap_or(0.0)
+    }
+
+    /// How far a row is from its place because a finger moves one of its list.
+    fn makes_room(&self, index: usize) -> Option<f64> {
+        let (held, by) = self.held_row?;
+        if index == held {
+            return Some(by);
+        }
+        // Only the rows of a list have these.
+        let is_listed = |index: usize| self.cells.get(index).is_some_and(|c| c.handle.w > 0.0);
+        if !is_listed(index) || !is_listed(held) {
+            return None;
+        }
+        let middle = |index: usize| {
+            let place = self.cells[index].place;
+            place.y + place.h / 2.0
+        };
+        let is_above = middle(index) < middle(held) + by;
+        let step = self.cells[held].place.h + GAP;
+        match (index < held, is_above) {
+            (true, false) => Some(step),
+            (false, true) => Some(-step),
+            _ => None,
+        }
+    }
+
+    /// The row that a finger moves.
+    pub fn held_row(&self) -> Option<usize> {
+        self.held_row.map(|(index, _)| index)
     }
 
     /// The value that a slider shows.
@@ -456,6 +535,8 @@ impl View {
         self.slide = self.slide.filter(|(index, _)| *index < self.cells.len());
         let mut held = self.held_area;
         self.held_area = held.take_if(|(index, _)| *index < self.cells.len());
+        let mut held = self.held_row;
+        self.held_row = held.take_if(|(index, _)| *index < self.cells.len());
         self.scroll.set_most(height + HEADER + SIDE - size.1);
         let rows = Page::ALL.len() as f64 * LIST_ROW;
         self.list.set_most(rows + HEADER + 12.0 - size.1);
@@ -464,6 +545,7 @@ impl View {
             let rows = match &sheet.body {
                 Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
                 Body::Field { .. } => 0.0,
+                Body::Keys(pad) => pad.places(places.list.w - 2.0 * PAD_SIDE).1,
             };
             sheet.scroll.set_most(rows - places.list.h);
         }
@@ -474,13 +556,18 @@ impl View {
             return SheetPlaces::default();
         };
         let w = SHEET.min(self.size.0 - 2.0 * 16.0);
-        let most = self.size.1 - 2.0 * 16.0 - SHEET_TITLE - SHEET_END;
+        let top = match &sheet.body {
+            Body::Keys(_) => SHEET_TITLE + CHOSEN,
+            _ => SHEET_TITLE,
+        };
+        let most = self.size.1 - 2.0 * 16.0 - top - SHEET_END;
         let inside = match &sheet.body {
             Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
             Body::Field { .. } => FIELD + NOTE_LINE + 12.0,
+            Body::Keys(pad) => pad.places(w - 2.0 * (12.0 + PAD_SIDE)).1,
         };
         let inside = inside.min(most.max(SHEET_ROW));
-        let h = SHEET_TITLE + inside + SHEET_END;
+        let h = top + inside + SHEET_END;
         let card = Rect {
             x: (self.size.0 - w) / 2.0,
             y: ((self.size.1 - h) / 2.0).max(0.0),
@@ -489,7 +576,7 @@ impl View {
         };
         let list = Rect {
             x: card.x + 12.0,
-            y: card.y + SHEET_TITLE,
+            y: card.y + top,
             w: card.w - 24.0,
             h: inside,
         };
@@ -502,6 +589,7 @@ impl View {
         let right = card.right() - 16.0;
         let (cancel, save, field) = match &sheet.body {
             Body::List { .. } => (button(right), Rect::default(), Rect::default()),
+            Body::Keys(_) => (button(right - 118.0), button(right), Rect::default()),
             Body::Field { .. } => {
                 let field = Rect {
                     x: card.x + 20.0,
@@ -531,6 +619,25 @@ impl View {
         }
     }
 
+    /// The buttons of a pad.
+    pub fn key_places(&self) -> Vec<Rect> {
+        let Some(Sheet {
+            body: Body::Keys(pad),
+            scroll,
+            ..
+        }) = &self.sheet
+        else {
+            return Vec::new();
+        };
+        let list = self.sheet_places().list;
+        let (mut places, _) = pad.places(list.w - 2.0 * PAD_SIDE);
+        for place in &mut places {
+            place.x += list.x + PAD_SIDE;
+            place.y += list.y - scroll.at;
+        }
+        places
+    }
+
     fn thing_at(&self, at: (f64, f64)) -> Option<Thing> {
         if let Some(sheet) = &self.sheet {
             let places = self.sheet_places();
@@ -547,6 +654,10 @@ impl View {
                 let mut all = 0..options.len();
                 let found = all.find(|index| self.option_place(*index).contains(at));
                 return found.map(Thing::Option);
+            }
+            if places.list.contains(at) {
+                let keys = self.key_places();
+                return keys.iter().position(|key| key.contains(at)).map(Thing::Key);
             }
             return (!places.card.contains(at)).then_some(Thing::Outside);
         }
@@ -570,6 +681,9 @@ impl View {
             .find(|(_, _, place)| place.contains(at))?;
         if self.revert(index).contains(at) {
             return Some(Thing::Revert(index));
+        }
+        if self.handle(index).contains(at) {
+            return Some(Thing::Handle(index));
         }
         let control = self.control(index);
         match &cell.item {
@@ -659,6 +773,7 @@ impl View {
                     Some(part) => Grab::Area(index, part, at),
                     None => Grab::Nothing,
                 },
+                Some(Thing::Handle(index)) => Grab::Move(index),
                 _ if dy.abs() > dx.abs() => {
                     let from = self.pane(pane).map_or(0.0, |scroll| scroll.at);
                     // It starts where the finger is now, and does not jump there.
@@ -677,6 +792,7 @@ impl View {
             Grab::Area(index, part, from) => {
                 self.drag_area(index, part, (at.0 - from.0, at.1 - from.1));
             }
+            Grab::Move(index) => self.held_row = Some((index, dy)),
             _ => {}
         }
         self.finger = Some(finger);
@@ -736,6 +852,27 @@ impl View {
                     _ => None,
                 }
             }
+            Grab::Move(index) => {
+                // It goes past those that made room for it.
+                let rows = 0..self.cells.len();
+                let passed = rows.filter(|row| *row != index && self.makes_room(*row).is_some());
+                let passed = passed.count();
+                let (_, by) = self.held_row.take()?;
+                let target = match &self.cells.get(index)?.item {
+                    Item::Row { target, .. } => target,
+                    _ => return None,
+                };
+                let from = match target {
+                    Target::Shortcut(on_bar) if passed > 0 => on_bar.index,
+                    _ => return None,
+                };
+                let to = if by > 0.0 {
+                    from + passed
+                } else {
+                    from - passed
+                };
+                Some(Act::MoveShortcut(from, to))
+            }
             Grab::Scroll(pane, _) => {
                 let now = millis(now);
                 let trail: Vec<_> = finger.trail.iter().filter(|p| now - p.0 <= TRAIL).collect();
@@ -755,6 +892,7 @@ impl View {
         self.finger = None;
         self.slide = None;
         self.held_area = None;
+        self.held_row = None;
     }
 
     /// Set what the slider shows.
@@ -822,6 +960,7 @@ impl View {
             Thing::Outside | Thing::Cancel => self.sheet = None,
             Thing::Save => return self.save(),
             Thing::Option(index) => return self.pick(index, files),
+            Thing::Key(index) => self.press_key(index),
             Thing::Item(index) => return self.touch_item(index, files),
             Thing::Choice(index, choice) => {
                 let Item::Row { target, .. } = &self.cells.get(index)?.item else {
@@ -840,7 +979,7 @@ impl View {
                     _ => None,
                 };
             }
-            Thing::Slider(_) | Thing::Area(_) | Thing::Field => {}
+            Thing::Slider(_) | Thing::Area(_) | Thing::Handle(_) | Thing::Field => {}
         }
         None
     }
@@ -875,6 +1014,15 @@ impl View {
                 let mut options: Vec<_> = apps.map(|(name, id)| (name, Pick::Float(id))).collect();
                 options.push(("Custom app ID…".into(), Pick::Write(Purpose::Float)));
                 self.open_list("Add always-floating app".into(), options, None);
+            }
+            Target::Shortcut(on_bar) => self.open_shortcut(on_bar, files),
+            Target::AddShortcut(names) => {
+                let names = names.into_iter();
+                let options = names.map(|name| (name.clone(), Pick::AddShortcut(name)));
+                let mut options: Vec<_> = options.collect();
+                let keys = Pick::Keys(KeysFor::New, "Custom keys".into());
+                options.push((CUSTOM_KEYS.into(), keys));
+                self.open_list("Add shortcut".into(), options, None);
             }
             Target::AddGesture(slots) => {
                 let slots = slots.into_iter();
@@ -952,13 +1100,12 @@ impl View {
         // In a region, there are only those that were added.
         let is_new = slot.region.is_some() && now.is_none();
         let now = now.unwrap_or_else(Doing::nothing);
-        let mut options: Vec<(String, Pick)> = slot
-            .actions()
-            .map(|(name, label)| {
-                let doing = Doing::Action((*name).into());
-                (label.to_string(), Pick::Gesture(slot.clone(), doing))
-            })
-            .collect();
+        let send = ("Send shortcut…".to_string(), Pick::Send(slot.clone()));
+        let actions = slot.actions().map(|(name, label)| {
+            let doing = Doing::Action((*name).into());
+            (label.to_string(), Pick::Gesture(slot.clone(), doing))
+        });
+        let mut options: Vec<(String, Pick)> = std::iter::once(send).chain(actions).collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Gesture(_, d) if *d == now);
         let mut chosen = options.iter().position(is_now);
         if chosen.is_none() && !is_new {
@@ -975,6 +1122,110 @@ impl View {
         self.open_list(title, options, chosen);
     }
 
+    /// What can be done with a shortcut on the bar.
+    fn open_shortcut(&mut self, on_bar: OnBar, files: &Files) {
+        let OnBar {
+            index,
+            text,
+            own,
+            apps,
+        } = on_bar;
+        let mut options = Vec::new();
+        if let Some(shortcut) = files.shortcut(&text) {
+            let mut add = |label: String, apps: For| {
+                let keys = shortcut.get(&apps);
+                let keys = keys.map_or("Same as all apps".into(), shortcuts::label);
+                let title = format!("{text}: {label}");
+                let pick = Pick::Keys(KeysFor::Named(text.clone(), apps), title);
+                options.push((format!("{label}: {keys}"), pick));
+            };
+            add("All apps".into(), For::All);
+            add("Terminals".into(), For::Terminals);
+            for (name, app_id) in own {
+                add(name, For::App(app_id));
+            }
+            let add_app = Pick::KeysInApp(text.clone(), apps);
+            options.push(("Add app…".into(), add_app));
+            let default = files.default_shortcuts().into_iter();
+            let mut default = default.filter(|default| default.name == text);
+            if default.next().is_some_and(|default| default != shortcut) {
+                let reset = Pick::ResetShortcut(text.clone());
+                options.push(("Reset keys to defaults".into(), reset));
+            }
+        } else {
+            let keys = KeysFor::Instead(index, text.clone());
+            let change = Pick::Keys(keys, "Custom keys".into());
+            options.push(("Change keys…".into(), change));
+        }
+        let title = shortcuts::tidy(&text);
+        let remove = Pick::RemoveShortcut(index, text);
+        options.push(("Remove from bar".into(), remove));
+        self.open_list(title, options, None);
+    }
+
+    /// What a gesture can send.
+    fn choose_shortcut(&mut self, slot: Slot, files: &Files) {
+        let known = files.shortcuts().into_iter();
+        let mut options: Vec<_> = known
+            .map(|shortcut| {
+                let label = format!("{} ({})", shortcut.name, shortcuts::label(&shortcut.keys));
+                let doing = Doing::Shortcut(shortcut.name);
+                (label, Pick::Gesture(slot.clone(), doing))
+            })
+            .collect();
+        let title = slot.whole_label();
+        let keys = Pick::Keys(KeysFor::Gesture(slot), title.clone());
+        options.push((CUSTOM_KEYS.into(), keys));
+        self.open_list(title, options, None);
+    }
+
+    fn choose_keys(&mut self, what: KeysFor, title: String, files: &Files) {
+        let pad = match &what {
+            KeysFor::Instead(_, now) => Pad::new(what.clone(), now),
+            KeysFor::Named(name, apps) => {
+                let Some(shortcut) = files.shortcut(name) else {
+                    return;
+                };
+                let instead = match shortcut.get(apps) {
+                    None => Some(Choice::Same),
+                    Some("") => Some(Choice::Nothing),
+                    Some(_) => None,
+                };
+                let now = shortcut.get(apps).filter(|keys| !keys.is_empty());
+                let mut pad = Pad::new(what.clone(), now.unwrap_or(&shortcut.keys));
+                if let Some(instead) = instead {
+                    pad.press(&Button::Choice(instead));
+                }
+                pad
+            }
+            KeysFor::New | KeysFor::Gesture(_) => Pad::new(what.clone(), ""),
+        };
+        self.open_pad(pad, title);
+    }
+
+    fn open_pad(&mut self, pad: Pad, title: String) {
+        self.sheet = Some(Sheet {
+            title,
+            body: Body::Keys(pad),
+            scroll: Scroll::default(),
+        });
+    }
+
+    fn press_key(&mut self, index: usize) {
+        let Some(sheet) = &mut self.sheet else { return };
+        let Body::Keys(pad) = &mut sheet.body else {
+            return;
+        };
+        match pad.buttons.get(index).cloned() {
+            Some(Button::Other) => {
+                let purpose = Purpose::Key(pad.clone(), sheet.title.clone());
+                self.write(purpose, "");
+            }
+            Some(button) => pad.press(&button),
+            None => {}
+        }
+    }
+
     fn write(&mut self, purpose: Purpose, text: &str) {
         let title = match &purpose {
             Purpose::Program(setting) => setting.title.into(),
@@ -982,6 +1233,7 @@ impl View {
             Purpose::Startup => "Add startup program".into(),
             Purpose::Float => "App ID".into(),
             Purpose::RegionName(_) => "Region name".into(),
+            Purpose::Key(..) => "Key name".into(),
         };
         let text: Vec<char> = text.chars().collect();
         self.sheet = Some(Sheet {
@@ -1008,6 +1260,26 @@ impl View {
             Pick::Set(setting, command) => setting.set_program(command),
             Pick::Float(app_id) => Act::AddFloating(app_id),
             Pick::RemoveRegion(name) => Act::RemoveRegion(name),
+            Pick::AddShortcut(name) => Act::AddShortcut(name),
+            Pick::RemoveShortcut(index, text) => Act::RemoveShortcut(index, text),
+            Pick::ResetShortcut(name) => Act::ResetShortcut(name),
+            Pick::Keys(what, title) => {
+                self.choose_keys(what, title, files);
+                return None;
+            }
+            Pick::KeysInApp(shortcut, apps) => {
+                let options = apps.iter().map(|(name, app_id)| {
+                    let what = KeysFor::Named(shortcut.clone(), For::App(app_id.clone()));
+                    let title = format!("{shortcut}: {name}");
+                    (name.clone(), Pick::Keys(what, title))
+                });
+                self.open_list(format!("{shortcut}: Add app"), options.collect(), None);
+                return None;
+            }
+            Pick::Send(slot) => {
+                self.choose_shortcut(slot, files);
+                return None;
+            }
             Pick::NewGesture(slot) => {
                 self.choose_action(slot, files);
                 return None;
@@ -1026,13 +1298,22 @@ impl View {
     }
 
     fn save(&mut self) -> Option<Act> {
-        let Body::Field { text, purpose, .. } = self.sheet.take()?.body else {
-            return None;
+        let (text, purpose) = match self.sheet.take()?.body {
+            Body::List { .. } => return None,
+            Body::Keys(pad) => return save_keys(pad),
+            Body::Field { text, purpose, .. } => (text, purpose),
         };
         let text: String = text.into_iter().collect();
         let text = text.trim().to_string();
         match purpose {
             Purpose::Program(setting) => Some(setting.set_program(text)),
+            Purpose::Key(mut pad, title) => {
+                if !text.is_empty() && !pad.use_key(&text) {
+                    self.problem = Some(format!("Unknown key: {text}"));
+                }
+                self.open_pad(pad, title);
+                None
+            }
             _ if text.is_empty() => None,
             Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
             Purpose::Startup => Some(Act::AddStartup(text)),
@@ -1046,7 +1327,11 @@ impl View {
         if let Some(sheet) = &mut self.sheet {
             match (&mut sheet.body, key) {
                 (_, Key::Escape) => self.sheet = None,
-                (Body::Field { .. }, Key::Enter) => return self.save(),
+                (Body::Field { .. } | Body::Keys(_), Key::Enter) => return self.save(),
+                (Body::Keys(pad), Key::Text(text)) => {
+                    let name = if text == " " { "Space" } else { text };
+                    pad.use_key(name);
+                }
                 (Body::Field { text, cursor, .. }, key) => edit(text, cursor, key),
                 (Body::List { .. }, Key::Up) => sheet.scroll.go(sheet.scroll.at - SHEET_ROW),
                 (Body::List { .. }, Key::Down) => sheet.scroll.go(sheet.scroll.at + SHEET_ROW),
@@ -1072,6 +1357,19 @@ impl View {
         }
         None
     }
+}
+
+fn save_keys(pad: Pad) -> Option<Act> {
+    let choice = pad.choice()?;
+    Some(match (pad.what, choice) {
+        (KeysFor::Named(name, apps), choice) => Act::SetKeys(name, apps, choice),
+        (KeysFor::New, Choice::Keys(keys)) => Act::AddShortcut(keys),
+        (KeysFor::Instead(index, old), Choice::Keys(keys)) => {
+            Act::ReplaceShortcut(index, old, keys)
+        }
+        (KeysFor::Gesture(slot), Choice::Keys(keys)) => Act::Gesture(slot, Doing::Shortcut(keys)),
+        _ => return None,
+    })
 }
 
 fn edit(text: &mut Vec<char>, cursor: &mut usize, key: &Key) {
@@ -1135,6 +1433,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
         };
         let mut control = Rect::default();
         let mut revert = Rect::default();
+        let mut handle = Rect::default();
         let mut title_room = width;
         let mut lines = Vec::new();
         let ends = (!was_row, !is_next);
@@ -1164,10 +1463,13 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                 note,
                 control: kind,
                 back,
-                ..
+                target,
             } => {
                 was_row = true;
-                let inside = width - 2.0 * PAD.0;
+                if matches!(target, Target::Shortcut(_)) {
+                    handle.w = HANDLE;
+                }
+                let inside = width - 2.0 * PAD.0 - handle.w;
                 let (size, below) = match kind {
                     Control::Switch(_) => (SWITCH, false),
                     Control::Remove => ((BUTTON, BUTTON), false),
@@ -1229,11 +1531,14 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
                     let end = measure(title, TITLE).min(title_room);
                     let top = if below { PAD.1 } else { (h - text) / 2.0 };
                     revert = Rect {
-                        x: x + PAD.0 + end,
+                        x: x + handle.w + PAD.0 + end,
                         y: y + top + (TITLE_LINE - REVERT) / 2.0,
                         w: REVERT,
                         h: REVERT,
                     };
+                }
+                if handle.w > 0.0 {
+                    handle = Rect { x, y, h, ..handle };
                 }
                 place.h = h;
                 y += h + GAP;
@@ -1245,6 +1550,7 @@ fn lay_out(items: Vec<Item>, (x, width): (f64, f64), measure: Measure) -> (Vec<C
             control,
             title_room,
             revert,
+            handle,
             lines,
             ends,
         });
@@ -1456,6 +1762,128 @@ mod tests {
         assert!(view.sheet.is_none());
     }
 
+    /// Choose what has this label in the sheet.
+    fn choose(view: &mut View, files: &Files, wanted: &str) -> Option<Act> {
+        let Some(Sheet {
+            body: Body::List { options, .. },
+            ..
+        }) = &view.sheet
+        else {
+            panic!("no list");
+        };
+        let is_it = |(label, _): &(String, Pick)| label == wanted;
+        let index = options.iter().position(is_it).expect(wanted);
+        view.pick(index, files)
+    }
+
+    /// Tap a button of the pad with a finger.
+    fn press(view: &mut View, wanted: &str) {
+        update(view, WIDE);
+        let Some(Sheet {
+            body: Body::Keys(pad),
+            ..
+        }) = &view.sheet
+        else {
+            panic!("no pad");
+        };
+        let index = pad.buttons.iter().position(|b| b.label() == wanted);
+        let index = index.expect(wanted);
+        let list = view.sheet_places().list;
+        let at = view.key_places()[index];
+        view.wheel((0.0, 0.0), at.y + at.h - list.y - list.h);
+        let at = middle(view.key_places()[index]);
+        assert_eq!(tap(view, at), None);
+    }
+
+    #[test]
+    fn a_shortcut_gets_other_keys() {
+        let mut view = view(Page::Shortcuts, WIDE);
+        let files = files();
+        let index = row(&view, "Undo");
+        view.touch_item(index, &files);
+        assert_eq!(choose(&mut view, &files, "Terminals: Not available"), None);
+        press(&mut view, "Shift");
+        let Some(Body::Keys(pad)) = view.sheet.as_ref().map(|sheet| &sheet.body) else {
+            panic!("no pad");
+        };
+        assert_eq!(pad.text(), "Ctrl+Shift+Z");
+        let keys = |keys: &str| Choice::Keys(keys.into());
+        let act = |choice| Some(Act::SetKeys("Undo".into(), For::Terminals, choice));
+        let save = middle(view.sheet_places().save);
+        assert_eq!(tap(&mut view, save), act(keys("Ctrl+Shift+Z")));
+        assert!(view.sheet.is_none());
+
+        view.touch_item(index, &files);
+        choose(&mut view, &files, "Terminals: Not available");
+        press(&mut view, "Same as all apps");
+        assert_eq!(view.key(&Key::Enter), act(Choice::Same));
+
+        view.touch_item(index, &files);
+        let act = choose(&mut view, &files, "Remove from bar");
+        assert_eq!(act, Some(Act::RemoveShortcut(2, "Undo".into())));
+    }
+
+    #[test]
+    fn single_keys_can_be_added_and_sent_by_gestures() {
+        let mut view = view(Page::Shortcuts, WIDE);
+        let files = files();
+        let add = row(&view, "Add shortcut");
+        view.touch_item(add, &files);
+        let act = choose(&mut view, &files, "Find");
+        assert_eq!(act, Some(Act::AddShortcut("Find".into())));
+        view.touch_item(add, &files);
+        choose(&mut view, &files, CUSTOM_KEYS);
+        // Nothing is chosen yet, and then a key that does not exist.
+        press(&mut view, "Other key…");
+        view.key(&Key::Text("nonsense".into()));
+        assert_eq!(view.key(&Key::Enter), None);
+        assert!(view.problem.take().is_some());
+        press(&mut view, "F5");
+        assert_eq!(view.key(&Key::Enter), Some(Act::AddShortcut("F5".into())));
+
+        let slot = Slot::anywhere(4, "tap", "");
+        view.choose_action(slot.clone(), &files);
+        choose(&mut view, &files, "Send shortcut…");
+        let act = choose(&mut view, &files, "Paste (Ctrl+V)");
+        let doing = Doing::Shortcut("Paste".into());
+        assert_eq!(act, Some(Act::Gesture(slot.clone(), doing)));
+        view.choose_action(slot.clone(), &files);
+        choose(&mut view, &files, "Send shortcut…");
+        choose(&mut view, &files, CUSTOM_KEYS);
+        // A physical keyboard works as well.
+        view.key(&Key::Text("x".into()));
+        let doing = Doing::Shortcut("X".into());
+        assert_eq!(view.key(&Key::Enter), Some(Act::Gesture(slot, doing)));
+    }
+
+    #[test]
+    fn a_shortcut_moves_past_others() {
+        for size in [WIDE, (360.0, 640.0)] {
+            let mut view = view(Page::Shortcuts, size);
+            let [copy, paste, undo] = ["Copy", "Paste", "Undo"].map(|name| row(&view, name));
+            let place =
+                |view: &View, index: usize| moved(view.cells[index].place, view.down_by(index));
+            let (before, from) = (place(&view, copy), middle(view.handle(copy)));
+            let step = place(&view, paste).y - before.y;
+            let mut drag = |down: f64| {
+                view.down(0, from, ms(0));
+                view.motion(0, (from.0, from.1 + down), ms(10));
+                let places = [copy, paste, undo].map(|index| place(&view, index).y);
+                (places, view.up(0, ms(20), &files()))
+            };
+            let y = before.y;
+            let (places, act) = drag(step + 5.0);
+            assert_eq!(places, [y + step + 5.0, y, y + 2.0 * step]);
+            assert_eq!(act, Some(Act::MoveShortcut(0, 1)));
+            assert_eq!(drag(500.0).1, Some(Act::MoveShortcut(0, 2)));
+            assert_eq!(drag(20.0).1, None);
+            assert_eq!(drag(-500.0).1, None);
+            // A tap on it does nothing.
+            assert_eq!(tap(&mut view, from), None);
+            assert!(view.sheet.is_none() && view.held_row().is_none());
+        }
+    }
+
     #[test]
     fn a_region_follows_a_finger() {
         let dir = tempfile::tempdir().unwrap();
@@ -1501,19 +1929,6 @@ mod tests {
         let mut files = Files::new(dir.path());
         files.add_region().unwrap();
         let mut view = View::new(Some(Page::Regions));
-        let choose = |view: &mut View, files: &Files, wanted: &str| {
-            update_with(view, WIDE, files);
-            let Some(Sheet {
-                body: Body::List { options, .. },
-                ..
-            }) = &view.sheet
-            else {
-                panic!("no list");
-            };
-            let is_it = |(label, _): &(String, Pick)| label == wanted;
-            let index = options.iter().position(is_it).expect(wanted);
-            view.pick(index, files)
-        };
         update_with(&mut view, WIDE, &files);
         let add = row(&view, "Add gesture");
         view.touch_item(add, &files);

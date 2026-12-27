@@ -1,6 +1,9 @@
 //! What is on each page, and what it says right now.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use tap_shell::profiles::{Profile, Profiles};
 use tapdraw::App;
@@ -10,6 +13,7 @@ use crate::{
     gestures::{self, Doing, Slot},
     pictures::Folder,
     regions::Area,
+    shortcuts::{self, For},
     view::Act,
 };
 
@@ -17,6 +21,7 @@ use crate::{
 pub enum Page {
     Wallpaper,
     Bar,
+    Shortcuts,
     Gestures,
     Regions,
     Windows,
@@ -29,9 +34,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Wallpaper,
         Self::Bar,
+        Self::Shortcuts,
         Self::Gestures,
         Self::Regions,
         Self::Windows,
@@ -47,6 +53,7 @@ impl Page {
         match self {
             Self::Wallpaper => "Wallpaper and colors",
             Self::Bar => "Bar and notifications",
+            Self::Shortcuts => "Shortcuts",
             Self::Gestures => "Gestures",
             Self::Regions => "Gesture regions",
             Self::Windows => "Windows",
@@ -64,6 +71,7 @@ impl Page {
         match self {
             Self::Wallpaper => "wallpaper",
             Self::Bar => "bar",
+            Self::Shortcuts => "shortcuts",
             Self::Gestures => "gestures",
             Self::Regions => "regions",
             Self::Windows => "windows",
@@ -243,6 +251,8 @@ use Which::{Keyboard, Shell, Tapwm};
 const TOUCH: (Page, &str) = (Page::Bar, "Touch");
 const APPEARANCE: (Page, &str) = (Page::Bar, "Appearance");
 const FEATURES: (Page, &str) = (Page::Bar, "Features");
+const PILLS: (Page, &str) = (Page::Shortcuts, "Appearance");
+const IN_TERMINALS: (Page, &str) = (Page::Shortcuts, "Terminals");
 const EDGES: (Page, &str) = (Page::Gestures, "Edge swipes");
 const SPLIT: (Page, &str) = (Page::Windows, "Split view");
 const OVERVIEW: (Page, &str) = (Page::Windows, "Overview");
@@ -275,6 +285,9 @@ pub static SETTINGS: &[Setting] = &[
     setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch),
     setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
     setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
+    setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])),
+    setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch),
+    setting(IN_TERMINALS, (Tapwm, "terminal-shortcuts"), ("Use terminal keys in terminals", "Copy sends Ctrl+Shift+C instead of Ctrl+C. Off: the same keys in all apps."), Switch),
     setting(EDGES, (Tapwm, "edge-size"), ("Edge width", "An edge swipe has to start within this distance of the screen edge."), slider(5.0, 60.0, 5.0, Pixels)),
     setting(SPLIT, (Tapwm, "vertical-split-in-portrait"), ("Vertical split in portrait mode", "On: one window above the other. Off: side by side."), Switch),
     setting(SPLIT, (Tapwm, "separator-width"), ("Divider width", "0 px hides the line. The handle remains."), slider(0.0, 20.0, 1.0, Pixels)),
@@ -409,6 +422,9 @@ pub enum Target {
     Floating(String),
     /// Those that can be added, with what to call them.
     AddFloating(Vec<(String, String)>),
+    Shortcut(OnBar),
+    /// Names of those that are not on the bar.
+    AddShortcut(Vec<String>),
     /// The place of a region, by the name of that.
     Region(String),
     RegionName(String),
@@ -424,6 +440,22 @@ pub enum Target {
     Profile(Vec<Profile>),
     Picture(Option<PathBuf>),
     Reset(Page),
+}
+
+/// Apps to choose from: what to call them, and their app IDs.
+pub type Choices = Rc<[(String, String)]>;
+
+/// A shortcut on the bar.
+#[derive(Debug, Clone)]
+pub struct OnBar {
+    /// Where in the list it is.
+    pub index: usize,
+    /// Its name or keys.
+    pub text: String,
+    /// The apps with their own keys for it.
+    pub own: Vec<(String, String)>,
+    /// All apps.
+    pub apps: Choices,
 }
 
 #[derive(Debug, Clone)]
@@ -480,6 +512,22 @@ impl About {
         let app = self.apps.iter().find(|app| app.is_called(app_id));
         app.map_or(app_id, |app| &app.name).into()
     }
+
+    /// Apps to choose from, but not those that are listed already.
+    fn choices(&self, listed: &[String]) -> Vec<(String, String)> {
+        // An open window says for certain what its app calls itself, so those come first.
+        let is_same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let open = self.open.iter();
+        let open = open.filter(|open| !listed.iter().any(|app_id| is_same(app_id, open)));
+        let open = open.map(|open| (format!("{} (open)", self.app_name(open)), open.clone()));
+        let is_known = |app: &&App| {
+            let mut known = listed.iter().chain(&self.open);
+            known.any(|app_id| app.is_called(app_id))
+        };
+        let others = self.apps.iter().filter(|app| !is_known(app));
+        let others = others.map(|app| (app.name.clone(), app.id.clone()));
+        open.chain(others).collect()
+    }
 }
 
 /// The one that is showing, as far as the settings say.
@@ -530,6 +578,9 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         items.push(Item::Heading(group.into()));
         items.push(profile_row(about.profiles.as_ref()));
     }
+    if page == Page::Shortcuts {
+        add_shortcuts(&mut items, files, about);
+    }
     for setting in SETTINGS.iter().filter(|setting| setting.page == page) {
         if setting.group != group {
             group = setting.group;
@@ -547,7 +598,10 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
     }
     if ![Page::Wallpaper, Page::Regions].contains(&page) {
         let is_changed = |item: &&Item| matches!(item, Item::Row { back: Some(_), .. });
-        let mut note: String = match items.iter().filter(is_changed).count() {
+        let is_list_changed = page == Page::Shortcuts
+            && files.list(Which::Shell, ON_BAR) != files.default_list(Which::Shell, ON_BAR);
+        let changed = items.iter().filter(is_changed).count() + usize::from(is_list_changed);
+        let mut note: String = match changed {
             0 => "All settings on this page have their default values.".into(),
             1 => "1 setting on this page is changed.".into(),
             count => format!("{count} settings on this page are changed."),
@@ -727,19 +781,53 @@ fn add_floating(items: &mut Vec<Item>, files: &Files, about: &About) {
             back: None,
         });
     }
-    // An open window says for certain what its app calls itself, so those come first.
-    let is_same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    let open = about.open.iter();
-    let open = open.filter(|open| !listed.iter().any(|app_id| is_same(app_id, open)));
-    let open = open.map(|open| (format!("{} (open)", about.app_name(open)), open.clone()));
-    let is_known = |app: &&App| {
-        let mut known = listed.iter().chain(&about.open);
-        known.any(|app_id| app.is_called(app_id))
-    };
-    let others = about.apps.iter().filter(|app| !is_known(app));
-    let others = others.map(|app| (app.name.clone(), app.id.clone()));
-    let choices = open.chain(others).collect();
+    let choices = about.choices(&listed);
     items.push(button("Add app", Target::AddFloating(choices)));
+}
+
+/// The setting with what is on the bar.
+pub const ON_BAR: &str = "shortcuts";
+
+fn add_shortcuts(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Heading("Shortcuts on the bar".into()));
+    let known = files.shortcuts();
+    let defaults = files.default_shortcuts();
+    let on_bar = files.list(Which::Shell, ON_BAR);
+    let apps: Choices = about.choices(&[]).into();
+    for (index, text) in on_bar.iter().enumerate() {
+        let shortcut = known.iter().find(|shortcut| shortcut.name == *text);
+        let (title, note, value) = match shortcut {
+            Some(shortcut) => {
+                let terminal = shortcut.get(&For::Terminals);
+                let note = terminal.map(|keys| format!("Terminals: {}", shortcuts::label(keys)));
+                let keys = shortcuts::label(&shortcut.keys);
+                (text.clone(), note.unwrap_or_default(), keys)
+            }
+            None if shortcuts::is_valid(text) => {
+                (shortcuts::tidy(text), String::new(), "Custom keys".into())
+            }
+            None => (text.clone(), String::new(), "Unknown".into()),
+        };
+        let default = defaults.iter().find(|default| default.name == *text);
+        let is_changed = default.is_some() && default != shortcut;
+        let own = shortcut.map_or(&[][..], |shortcut| &shortcut.apps);
+        let own = own.iter().map(|(id, _)| (about.app_name(id), id.clone()));
+        items.push(Item::Row {
+            title,
+            note,
+            control: Control::Open(value),
+            target: Target::Shortcut(OnBar {
+                index,
+                text: text.clone(),
+                own: own.collect(),
+                apps: apps.clone(),
+            }),
+            back: is_changed.then(|| Act::ResetShortcut(text.clone()).into()),
+        });
+    }
+    let others = known.into_iter().map(|shortcut| shortcut.name);
+    let others = others.filter(|name| !on_bar.contains(name)).collect();
+    items.push(button("Add shortcut", Target::AddShortcut(others)));
 }
 
 fn profile_row(profiles: Option<&Profiles>) -> Item {
@@ -899,6 +987,46 @@ mod tests {
         files.set(Which::Tapwm, "terminal", Some(&kitty)).unwrap();
         let back = Act::Terminal("foot".into(), "foot");
         assert_eq!(changed(Page::Programs, &files), (1, Some(back)));
+    }
+
+    #[test]
+    fn a_changed_shortcut_is_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        let keys = shortcuts::Choice::Keys("Alt+W".into());
+        let app = For::App("emacs".into());
+        files.set_keys("Copy", &app, keys).unwrap();
+        let back = Act::ResetShortcut("Copy".into());
+        assert_eq!(changed(Page::Shortcuts, &files), (1, Some(back)));
+        for text in ["f5", "nothing"] {
+            files.add_to_list(Which::Shell, ON_BAR, text).unwrap();
+        }
+        // The list itself counts, too.
+        let mut rows = Vec::new();
+        for item in items(Page::Shortcuts, &files, &About::default()) {
+            match item {
+                Item::Row {
+                    title,
+                    note,
+                    control: Control::Open(value),
+                    ..
+                } => rows.push([title, note, value]),
+                Item::Row {
+                    note,
+                    target: Target::Reset(_),
+                    ..
+                } => assert_eq!(note, "2 settings on this page are changed."),
+                _ => {}
+            }
+        }
+        let wanted = [
+            ["Copy", "Terminals: Ctrl+Shift+C", "Ctrl+C"],
+            ["Paste", "Terminals: Ctrl+Shift+V", "Ctrl+V"],
+            ["Undo", "Terminals: Not available", "Ctrl+Z"],
+            ["F5", "", "Custom keys"],
+            ["nothing", "", "Unknown"],
+        ];
+        assert_eq!(rows, wanted);
     }
 
     #[test]

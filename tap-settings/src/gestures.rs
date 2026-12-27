@@ -18,6 +18,8 @@ pub struct Slot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doing {
     Action(String),
+    /// The name of a shortcut to send, or its keys.
+    Shortcut(String),
     Run(String),
 }
 
@@ -49,7 +51,25 @@ pub const ACTIONS: [(&str, &str); 21] = [
     ("quit", "Quit tapwm"),
 ];
 
+type MakeDoing = fn(String) -> Doing;
+
 impl Doing {
+    /// What the settings file calls each kind.
+    pub const KINDS: [(&'static str, MakeDoing); 3] = [
+        ("action", Self::Action),
+        ("shortcut", Self::Shortcut),
+        ("run", Self::Run),
+    ];
+
+    /// The name of its kind, and what is written there.
+    pub fn written(&self) -> (&'static str, &str) {
+        match self {
+            Self::Action(name) => ("action", name),
+            Self::Shortcut(shortcut) => ("shortcut", shortcut),
+            Self::Run(command) => ("run", command),
+        }
+    }
+
     pub fn nothing() -> Self {
         Self::Action("none".into())
     }
@@ -60,6 +80,7 @@ impl Doing {
                 let known = ACTIONS.iter().find(|(known, _)| known == name);
                 known.map_or(name.as_str(), |(_, label)| label).into()
             }
+            Self::Shortcut(shortcut) => format!("Shortcut: {shortcut}"),
             Self::Run(command) => format!("Run: {command}"),
         }
     }
@@ -88,8 +109,8 @@ impl Slot {
             let is_on = |kind: &&str| table.get(kind).and_then(|on| on.as_bool()) == Some(true);
             (["tap", "hold"].into_iter().find(is_on)?, String::new())
         };
-        let doing = text("run").map(Doing::Run);
-        let doing = doing.or_else(|| text("action").map(Doing::Action))?;
+        let mut known = Doing::KINDS.into_iter();
+        let doing = known.find_map(|(name, of)| text(name).map(of))?;
         let slot = Self {
             fingers: table.get("fingers")?.as_integer()?,
             kind: kind.into(),
@@ -253,12 +274,13 @@ mod tests {
         assert_eq!(all.last().unwrap().slots.len(), 1);
         let slots = all.iter().flat_map(|group| &group.slots);
         for (_, slot) in slots {
-            let mut table = slot.table();
-            table["run"] = value("x");
-            assert_eq!(
-                Slot::read(&table),
-                Some((slot.clone(), Doing::Run("x".into())))
-            );
+            for (name, of) in Doing::KINDS {
+                let mut table = slot.table();
+                table[name] = value("x");
+                let doing = of("x".into());
+                assert_eq!(doing.written(), (name, "x"));
+                assert_eq!(Slot::read(&table), Some((slot.clone(), doing)));
+            }
         }
         let label = "2-finger tap in region corner";
         assert_eq!(corner.whole_label(), label);

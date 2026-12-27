@@ -7805,8 +7805,9 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
     use tap_settings::{
         files::{Files, Val, Which},
         gestures::{self, Doing},
-        pages::{Kind, FLOATING, SETTINGS},
+        pages::{Kind, FLOATING, ON_BAR, SETTINGS},
         regions::Area,
+        shortcuts::{Button, Choice, For, KeysFor, Pad},
     };
     let dir = tempfile::tempdir().unwrap();
     let mut files = Files::new(dir.path());
@@ -7858,6 +7859,21 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
                 .unwrap();
             check(&files, &format!("{slot:?}: {action}"));
         }
+    }
+    // Every key of the pad, for a gesture, a pill and a shortcut with a name.
+    let corner = gestures::in_region("corner").next().unwrap();
+    let copy = For::App("emacs".into());
+    for button in Pad::new(KeysFor::New, "").buttons {
+        let Button::Key(key) = button else { continue };
+        let keys = format!("Ctrl+{key}");
+        let doing = Doing::Shortcut(keys.clone());
+        files.set_gesture(&corner, &doing).unwrap();
+        files.add_to_list(Which::Shell, ON_BAR, key).unwrap();
+        files.set_keys("Copy", &copy, Choice::Keys(keys)).unwrap();
+    }
+    for choice in [Choice::Nothing, Choice::Same] {
+        files.set_keys("Copy", &For::Terminals, choice).unwrap();
+        check(&files, "keys");
     }
     let floating = |files: &Files| {
         let text = std::fs::read_to_string(files.dir(Which::Tapwm).join("config.toml"));

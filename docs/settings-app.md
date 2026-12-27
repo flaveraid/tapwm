@@ -25,6 +25,7 @@ You can name a page to begin with, such as `tap-settings gestures`. `tap-setting
 |---|---|
 | Wallpaper and colors | The picture, whether the colors follow it, dark or light |
 | Bar and notifications | Where slides start and how long they are, layout, icons, the clock, and which parts of tap-shell to use |
+| Shortcuts | Shortcuts on the bar, their keys, also for terminals and single apps, and their labels |
 | Gestures | What each swipe, pinch and tap does |
 | Gesture regions | Parts of the screen with gestures of their own |
 | Windows | Vertical split in portrait mode, the lines between and above windows, icons and names in the overview, apps that always float |
@@ -39,7 +40,7 @@ Most changes show at once. Those that wait for the next login say "Requires a ne
 
 A setting that differs from its default has a line on its left side and an arrow behind its name. Tap the
 arrow to set just this one back. "Reset page to defaults" at the end of a page does it for all of them,
-except for programs that start along with tapwm, apps that always float and gestures in regions.
+except for shortcuts that you named yourself in the file, programs that start along with tapwm, apps that always float and gestures in regions.
 
 The X in the top right corner closes the app.
 
@@ -56,6 +57,19 @@ screen turns. Then add gestures to it. "Remove region" removes its gestures as w
 In a region with gestures for one or two fingers, tapwm has to wait for a moment to see whether a touch
 is one of them. Apps get other touches there a little later. The bar of tap-shell has its own gestures,
 so regions do not work on it.
+
+## Shortcuts
+
+The page "Shortcuts" is about the [shortcuts on the bar](tap-shell.md#shortcuts). Drag one by the two lines
+at its left to move it. Tap it to change its keys or to remove it. A shortcut with a name, such as Copy,
+can have other keys in terminals and in single apps, or none there.
+
+"Custom keys…" under "Add shortcut" is for any other keys. Tap them on the pad: a single key such as F5 or X is
+fine, and so are Ctrl, Alt, Shift and Super along with it. A key that is not on the pad can be named with
+"Other key…". With a physical keyboard, you can also press a letter instead of tapping it.
+
+Gestures can send the same shortcuts, on the pages "Gestures" and "Gesture regions": choose
+"Send shortcut…".
 
 ## Apps that always float
 

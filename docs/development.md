@@ -53,6 +53,7 @@
 | `src/state.rs` | Compositor state and the main loop's bookkeeping |
 | `src/handlers.rs` | Wayland protocols |
 | `src/input.rs` | Touch, pointer and keyboard routing |
+| `src/shortcuts.rs` | Shortcuts that the bar and gestures send, and which keys the app in use gets |
 | `src/render.rs` | What to draw |
 | `src/backend/` | Real screen, desktop window, and in-memory for tests |
 
@@ -75,6 +76,7 @@ nothing has to say what has changed.
 | File in `tap-shell/src/` | What it does |
 |---|---|
 | `map.rs` | Where each piece of the bar goes |
+| `pills.rs` | The shortcuts at the left of the bar |
 | `touch.rs` | What fingers do |
 | `motion.rs` | Springs |
 | `draw/` | Says how the bar, menus, Home and the panel look, and `canvas.rs` paints what is new of that |
@@ -110,6 +112,7 @@ nothing has to say what has changed.
 | `files.rs` | Changes the settings files and leaves the rest of them alone |
 | `gestures.rs` | The gestures and what they can do |
 | `regions.rs` | Regions, and what a finger that drags one does to it |
+| `shortcuts.rs` | Shortcuts and their keys, and the pad to choose keys on |
 | `pictures.rs` | Finds pictures, and makes small ones on a thread of its own |
 | `theme.rs` | Has matugen make the colors |
 | `view.rs` | Where things are, and what fingers and keys do there |
