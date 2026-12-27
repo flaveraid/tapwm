@@ -4,7 +4,7 @@ default-members = [".", "tap-lock", "tap-progress", "tapboard", "tapdraw", "tap-
 
 [package]
 name = "tapwm"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.87"
 description = "A touch-first scrolling Wayland compositor for Linux tablets"
