@@ -20,6 +20,7 @@ No dates. See also [Known issues](known-issues.md).
 |---|---|
 | On-screen keyboard | Swipe typing |
 | Security | Password prompt for administrator tasks (polkit) |
+| Platform | Phones running Linux: whether to support them |
 
 ## Background blur
 
