@@ -86,8 +86,8 @@ There are [more gestures and shortcuts](docs/controls.md), and you can
 In no particular order:
 
 - tap-shell, a desktop shell made for touch. The first version has a gesture bar with shortcuts such as
-  copy and paste, a control panel to pull down, notifications, tray icons, a list of apps with a
-  search and a lock screen. It still needs a lot of use on real tablets
+  copy and paste and the progress of builds, a control panel to pull down, notifications, tray icons,
+  a list of apps with a search and a lock screen. It still needs a lot of use on real tablets
 - Blurring what is behind see-through panels
 
 ## License

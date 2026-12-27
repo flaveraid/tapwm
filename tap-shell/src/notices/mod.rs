@@ -24,7 +24,7 @@ use zbus::{
 };
 
 use crate::{
-    bus::{self, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH},
+    bus::{self, new_owner, owner_changes, process_of, Inbox, Outbox, Which},
     tray::Owner,
 };
 pub use board::{is_from, Board, Entry};
@@ -170,12 +170,6 @@ impl Server {
         }
         self.last
     }
-}
-
-async fn process_of(connection: &Connection, sender: &str) -> Option<u32> {
-    let method = "GetConnectionUnixProcessID";
-    let call = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), method, &sender);
-    call.await.ok()?.body().deserialize().ok()
 }
 
 #[interface(name = "org.freedesktop.Notifications")]

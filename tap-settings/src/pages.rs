@@ -285,6 +285,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch),
     setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch),
     setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch),
+    setting(FEATURES, (Shell, "progress"), ("Progress on bar items", "Fills the bar item of a window during downloads and builds. Terminals need tap-progress."), Switch),
     setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])),
     setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch),
     setting(IN_TERMINALS, (Tapwm, "terminal-shortcuts"), ("Use terminal keys in terminals", "Copy sends Ctrl+Shift+C instead of Ctrl+C. Off: the same keys in all apps."), Switch),

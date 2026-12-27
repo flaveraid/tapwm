@@ -2,6 +2,7 @@
 //! fingers, then checks what is on screen and what the clients were told.
 
 use std::{
+    collections::HashMap,
     net::Shutdown,
     os::{
         fd::AsFd,
@@ -7070,6 +7071,63 @@ fn windows_have_the_menu_of_their_tray_icon() {
     rig.until("it to close", |_| {
         red.events().contains(&"close".to_string())
     });
+}
+
+#[test]
+fn a_piece_fills_with_the_progress_of_its_app() {
+    let bus = pretend::Bus::new();
+    let mut rig = Rig::new(1);
+    let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
+    let bar = Bar::with_tray(&mut rig, settings, Some(&bus));
+    let _red = rig.open(RED);
+    rig.wait(Duration::from_millis(800));
+    // Close to the top of the piece, where there is no name.
+    let row = |rig: &mut Rig| rig.row_at(HEIGHT - 5 - 34 + 3);
+    let plain = row(&mut rig);
+    // How many pixels differ, and the last of them.
+    let filled = |rig: &mut Rig| {
+        let now = row(rig);
+        let mut differ = (0..now.len()).filter(|x| now[*x] != plain[*x]);
+        (differ.clone().count(), differ.next_back().unwrap_or(0))
+    };
+    let app = bus.connect();
+    let tell = |progress: f64, is_visible: bool| {
+        let properties = HashMap::from([
+            ("progress", zbus::zvariant::Value::from(progress)),
+            ("progress-visible", is_visible.into()),
+        ]);
+        let body = ("application://example.desktop", properties);
+        let interface = "com.canonical.Unity.LauncherEntry";
+        let sent = app.emit_signal(None::<&str>, "/example", interface, "Update", &body);
+        zbus::block_on(sent).unwrap();
+    };
+    // It may not listen yet.
+    rig.until("some of it", |rig| {
+        tell(0.3, true);
+        filled(rig).0 > 20
+    });
+    let (some, end) = filled(&mut rig);
+    tell(0.6, true);
+    rig.until("more of it", |rig| filled(rig).0 > some * 3 / 2);
+    assert!(filled(&mut rig).1 > end);
+    tell(0.6, false);
+    rig.until("nothing", |rig| filled(rig).0 == 0);
+
+    // The settings can turn it off at once, and on again.
+    tell(0.6, true);
+    rig.until("it again", |rig| filled(rig).0 > some);
+    let path = bar._dir.path().join("config.toml");
+    let off = format!("tray = false\nnotifications = false\nsearch = false\n{settings}");
+    std::fs::write(&path, format!("{off}\nprogress = false")).unwrap();
+    rig.until("nothing", |rig| filled(rig).0 == 0);
+    std::fs::write(&path, off).unwrap();
+    rig.until("it again", |rig| {
+        tell(0.6, true);
+        filled(rig).0 > some
+    });
+    // An app that ends does not say that it is done.
+    drop(app);
+    rig.until("nothing", |rig| filled(rig).0 == 0);
 }
 
 #[test]

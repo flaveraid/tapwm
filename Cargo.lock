@@ -2288,6 +2288,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap-progress"
+version = "0.6.0"
+dependencies = [
+ "nix",
+ "rustix 1.1.7",
+ "tap-shell",
+ "zbus",
+]
+
+[[package]]
 name = "tap-settings"
 version = "0.6.0"
 dependencies = [

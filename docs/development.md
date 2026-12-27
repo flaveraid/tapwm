@@ -48,6 +48,7 @@
 | `src/capture.rs` | Screenshots and screen recording |
 | `tapboard/` | The on-screen keyboard, a program of its own |
 | `tap-shell/` | The gesture bar, a program of its own |
+| `tap-progress/` | Runs programs in a terminal and tells tap-shell how far they are, a program of its own. `terminal.rs` passes everything on between the program and the real terminal, `scan.rs` finds the reports in that, and `report.rs` sends them |
 | `tap-lock/` | The lock screen of tap-shell, a program of its own |
 | `tap-settings/` | The settings app, a program of its own |
 | `tapdraw/` | Finds apps, and paints their names and icons, for tapwm and tap-shell. Paints text and icons for the settings app. Paints what is on the keys of tapboard, too. Changes single settings in their files. Reads the file of a font once and shares it between names, until the program rests |
@@ -91,6 +92,7 @@ nothing has to say what has changed.
 | `clock.rs` | The time and the battery |
 | `notices/` | Takes the notifications of apps, on a thread of its own, and keeps them |
 | `bubble.rs` | Shows a new notification |
+| `progress.rs` | Takes what apps say about their progress, on a thread of its own, and finds the windows that it is about |
 | `home/` | Home: `mod.rs` has what fingers do there, `places.rs` where everything goes, `pins.rs` what is pinned, `fan.rs` the fan, `category.rs` what kind of app something is |
 | `finder.rs` | The list of apps and windows: what is in it, and what fingers and keys do there |
 | `page.rs` | Shows Home, and the search there or over the windows |

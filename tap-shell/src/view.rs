@@ -23,6 +23,7 @@ use crate::{
     motion::Spring,
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
+    progress::Progress,
     protocol::tapwm_bar_v1::{Command as Request, ShowKeys, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
@@ -347,12 +348,12 @@ impl View {
         }
     }
 
-    /// Say which windows have an icon in the tray, and which want to be looked at.
-    pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool)) {
+    /// Say which windows have an icon in the tray, which want to be looked at, and how far they are.
+    pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool, Option<Progress>)) {
         for window in &mut self.strip.windows {
             let marks = marks(window);
-            if (window.in_tray, window.attention) != marks {
-                (window.in_tray, window.attention) = marks;
+            if (window.in_tray, window.attention, window.progress) != marks {
+                (window.in_tray, window.attention, window.progress) = marks;
                 self.needs_draw = true;
             }
         }
