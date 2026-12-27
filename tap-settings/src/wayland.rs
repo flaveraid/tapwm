@@ -10,6 +10,7 @@ use std::{
         unix::fs::FileExt,
     },
     path::Path,
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -75,7 +76,6 @@ use wayland_protocols::{
 use crate::{
     draw::{is_light, Canvas, Scene, Texts},
     files::{Files, Val, Which},
-    install,
     pages::{self, About, Control, Item, Page, Part},
     pictures::{self, Pictures},
     theme,
@@ -86,6 +86,8 @@ use crate::{
 const BUFFERS: usize = 3;
 /// For compositors that leave it to the window.
 const USUAL_SIZE: (u32, u32) = (1000, 700);
+/// How to install the programs that settings are for.
+const GUIDE: &str = "https://github.com/flaveraid/tapwm/blob/main/docs/install.md";
 /// The mouse is not one of the fingers.
 const MOUSE: i32 = -1;
 /// How long a switch takes to move.
@@ -360,7 +362,6 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         about: About {
             languages: tapboard::languages::all(Some(&layouts)),
             missing: Part::missing(&files),
-            can_install: install::is_possible(),
             profiles: Some(Profiles::unknown()),
             ..About::default()
         },
@@ -682,12 +683,14 @@ impl State {
                 }
                 Ok(())
             }
-            Act::Install(part) => {
-                let terminal = match files.get(Which::Shell, "terminal") {
-                    Some(Val::Text(command)) => command,
-                    _ => String::new(),
-                };
-                install::in_terminal(&terminal, part)
+            Act::OpenGuide => {
+                let mut browser = Command::new("xdg-open")
+                    .arg(GUIDE)
+                    .stdin(Stdio::null())
+                    .spawn()
+                    .map_err(|err| format!("Could not open {GUIDE} with xdg-open: {err}"))?;
+                thread::spawn(move || browser.wait());
+                Ok(())
             }
             Act::Close => {
                 self.done = true;

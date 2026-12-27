@@ -109,6 +109,8 @@ Summary:        Settings app for tapwm
 # It knows the settings of this version
 Requires:       tapwm%{?_isa} = %{version}-%{release}
 Recommends:     default-fonts-core-sans
+# Opens the installation guide
+Recommends:     xdg-utils
 # Shows the wallpaper that is chosen in it
 Recommends:     swaybg
 

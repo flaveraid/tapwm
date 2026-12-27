@@ -3,7 +3,6 @@
 mod draw;
 pub mod files;
 pub mod gestures;
-pub mod install;
 pub mod pages;
 pub mod pictures;
 pub mod regions;
