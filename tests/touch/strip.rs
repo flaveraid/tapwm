@@ -178,7 +178,8 @@ fn the_wallpaper_moves_a_little_with_the_windows() {
     rig.until("the lock screen", |rig| {
         rig.app.lock.is_covered() && rig.color_at(5, 200) != BLUE
     });
-    let row = rig.row_at(100);
+    // Above the clock of the lock screen, whose digits change.
+    let row = rig.row_at(5);
     let is_blue = |color: &u32| (color & 0xff) > (color >> 8 & 0xff);
     assert!(is_blue(&row[moved as usize - 5]) && !is_blue(&row[moved as usize + 5]));
     drop(thread);
