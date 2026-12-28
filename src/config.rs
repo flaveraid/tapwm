@@ -384,6 +384,8 @@ pub struct Config {
     pub startup: Vec<String>,
     /// The picture behind the windows. May be empty.
     pub wallpaper: String,
+    /// What shows it: "tap-shell", or a command that takes the file.
+    pub wallpaper_program: String,
     /// Move it a little along with the windows.
     pub moving_wallpaper: bool,
     /// Program that shows a keyboard for as long as it runs. May be empty.
@@ -443,6 +445,7 @@ struct File {
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
     wallpaper: Option<String>,
+    wallpaper_program: Option<String>,
     moving_wallpaper: Option<bool>,
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
@@ -520,6 +523,7 @@ impl Default for Config {
             auto_rotate: false,
             startup: Vec::new(),
             wallpaper: String::new(),
+            wallpaper_program: String::new(),
             moving_wallpaper: false,
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: ShowKeys::Never,
@@ -571,6 +575,7 @@ impl Config {
             (&mut self.launcher, file.launcher),
             (&mut self.lock_command, file.lock_command),
             (&mut self.wallpaper, file.wallpaper),
+            (&mut self.wallpaper_program, file.wallpaper_program),
             (&mut self.on_screen_keyboard, file.on_screen_keyboard),
             (&mut self.event_command, file.event_command),
             (&mut self.x11_command, file.x11_command),

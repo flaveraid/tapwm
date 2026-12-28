@@ -9,15 +9,17 @@ license = "MIT"
 publish = false
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rustix = { version = "1", features = ["event", "fs", "process"] }
 tap-profile = { path = "../tap-profile" }
-tapdraw = { path = "../tapdraw" }
+tapdraw = { path = "../tapdraw", features = ["picture"] }
 tapui = { path = "../tapui" }
 tempfile = "3"
 toml_edit = "0.25"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [lints.rust]
 unsafe_code = "deny"

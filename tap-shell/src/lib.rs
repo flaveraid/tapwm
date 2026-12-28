@@ -25,6 +25,7 @@ pub mod system;
 pub mod touch;
 pub mod tray;
 mod view;
+mod wallpaper;
 mod wayland;
 
 pub use system::Sources;

@@ -37,7 +37,7 @@
 | `activation.rs` | Which programs may bring a window to the front |
 | `monitors.rs`, `output_settings.rs` | Several screens, display settings |
 | `rotation.rs`, `screen.rs` | Rotation; screen off and night light |
-| `wallpaper.rs`, `drift.rs` | Starts swaybg; moves the wallpaper |
+| `wallpaper.rs`, `drift.rs` | Has the `wallpaper-program` show the wallpaper; moves it |
 | `blur.rs`, `blur_shell.rs` | Background blur, and its protocol |
 | `animation.rs`, `panels.rs`, `closing.rs` | Animation settings; panels; closed windows |
 | `layers.rs`, `toplevels.rs`, `workspaces.rs` | Panels, window list and workspaces for shells |
@@ -89,6 +89,7 @@ into bands on surfaces of their own, which tapwm moves when the list scrolls.
 | `notices/`, `bubble.rs` | Notifications |
 | `tray/`, `bus.rs` | Tray icons, menus and pins (`old.rs`: X11); shared D-Bus code |
 | `progress.rs` | Progress of apps |
+| `wallpaper.rs` | Wallpaper |
 
 ### tap-settings
 
@@ -152,6 +153,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `settings.rs` | Changing single lines in settings files |
 | `watch.rs` | Notices changed files (inotify) |
 | `folders.rs` | User directories |
+| `picture.rs` | Reading and cropping pictures |
 
 ## Tests
 

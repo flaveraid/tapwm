@@ -517,6 +517,11 @@ const LOCKERS: &[Program] = &[
     program("swaylock", "swaylock --indicator-idle-visible -c 1e1e1e"),
 ];
 
+const WALLPAPER_PROGRAMS: &[Program] = &[
+    piece("tap-shell", "tap-shell", Part::Shell),
+    program("swaybg", "swaybg -m fill -i"),
+];
+
 const STYLES: &[(&str, Fixed)] = &[
     ("None", Fixed::Text("none")),
     ("Fade", Fixed::Text("fade")),
@@ -590,6 +595,7 @@ const PROGRAMS: (Page, &str) = (Page::Programs, "Default programs");
 /// A title names the thing that is set, as literally as possible: a noun, or what a switch does while
 /// it is on. A note is for what the title cannot say: limits, units and what happens when it is off.
 pub static SETTINGS: &[Setting] = &[
+    setting(PICTURE, (Tapwm, "wallpaper-program"), ("Wallpaper program", "Shows the picture that is chosen here."), Kind::Program(WALLPAPER_PROGRAMS)).words("swaybg tap-shell provider background"),
     setting(PICTURE, (Tapwm, "moving-wallpaper"), ("Moving wallpaper", "Moves the wallpaper a little with the windows. The picture is enlarged by a quarter."), Switch).words("parallax background motion"),
     setting(TOUCH, (Shell, "start-anywhere"), ("Slide from anywhere on the bottom edge", "Off: a slide has to start on the bar."), Switch),
     setting(TOUCH, (Shell, "short-slides"), ("Short slide distance", "On: about 9 mm per window. Off: the width of one bar item per window."), Switch),

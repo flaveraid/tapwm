@@ -113,7 +113,7 @@ Recommends:     default-fonts-core-sans
 # Opens the installation guide
 Recommends:     xdg-utils
 # Shows the wallpaper that is chosen in it
-Recommends:     swaybg
+Recommends:     tap-shell
 
 %description -n tap-settings
 tap-settings changes the settings of tapwm, tap-shell and tapboard, and the

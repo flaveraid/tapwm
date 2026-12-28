@@ -2373,6 +2373,7 @@ dependencies = [
 name = "tapdraw"
 version = "0.7.0"
 dependencies = [
+ "image",
  "resvg",
  "rustix 1.1.7",
  "tap-profile",

@@ -8,7 +8,12 @@ repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
 publish = false
 
+[features]
+# Reading pictures, for those that show the wallpaper
+picture = ["dep:image"]
+
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rustix = { version = "1", features = ["event", "fs"] }
 tap-profile = { path = "../tap-profile" }
