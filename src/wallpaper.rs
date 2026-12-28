@@ -43,19 +43,23 @@ fn expand(path: &str) -> PathBuf {
     }
 }
 
+fn problem(config: &Config, has_program: impl FnOnce() -> bool) -> Option<String> {
+    let path = &config.wallpaper;
+    if path.is_empty() {
+        None
+    } else if !expand(path).is_file() {
+        Some(format!("wallpaper: there is no file {path}"))
+    } else if !has_program() {
+        Some(format!("wallpaper needs {PROGRAM}, which is not installed"))
+    } else {
+        None
+    }
+}
+
 impl App {
     /// Why there will be no wallpaper, although the settings ask for one.
     pub fn wallpaper_problem(&self, config: &Config) -> Option<String> {
-        let path = &config.wallpaper;
-        if path.is_empty() {
-            None
-        } else if !expand(path).is_file() {
-            Some(format!("wallpaper: there is no file {path}"))
-        } else if !self.is_installed(PROGRAM) {
-            Some(format!("wallpaper needs {PROGRAM}, which is not installed"))
-        } else {
-            None
-        }
+        problem(config, || self.is_installed(PROGRAM))
     }
 
     /// Show the wallpaper from now on.
@@ -92,5 +96,19 @@ impl App {
                 old.wait()
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wallpaper_that_is_not_there_is_reported() {
+        let (config, problems) = Config::parse("wallpaper = '/nowhere/a.jpg'");
+        assert_eq!(problems, Vec::<String>::new());
+        let message = problem(&config, || true).unwrap();
+        assert!(message.contains("/nowhere/a.jpg"), "{message}");
+        assert_eq!(problem(&Config::default(), || true), None);
     }
 }
