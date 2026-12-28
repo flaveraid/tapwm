@@ -116,6 +116,28 @@ accept everything the app writes.
 | `terminal.rs` | Connects the program and the terminal |
 | `scan.rs`, `report.rs` | Finds progress reports and sends them |
 
+### tapboard
+
+| File in `tapboard/src/` | Purpose |
+|---|---|
+| `wayland.rs` | Connection to the compositor, touches and virtual keyboard |
+| `board.rs`, `field.rs` | Key presses and releases; text field state |
+| `layout.rs`, `characters.rs`, `menu.rs` | Key layouts, characters and held-key menus |
+| `draw.rs`, `picture.rs` | Painting the keyboard, pixels and shapes |
+| `languages.rs`, `words.rs` | Languages and word suggestions |
+| `config.rs`, `theme.rs` | Settings; dark or light from the settings portal |
+
+### tapdraw
+
+| File in `tapdraw/src/` | Purpose |
+|---|---|
+| `lib.rs` | Painting icons and text (`Painter`) |
+| `icons.rs`, `apps.rs` | App icons and names; installed apps |
+| `fonts.rs` | Finding and sharing fonts |
+| `keys.rs` | Keyboard shortcuts as text |
+| `settings.rs` | Changing single lines in settings files |
+| `folders.rs` | User directories |
+
 ## Tests
 
 ```sh
@@ -152,11 +174,11 @@ Functions instead of steps: `perf record -g -p $(pidof -s tapwm)`.
 
 ## Unsafe code
 
-Denied by default. Each of the eight exceptions states why it is sound:
+Denied by default. Each of the nine exceptions states why it is sound:
 
 - `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
 - `src/capture.rs`: copies screenshots into shared memory
-- `src/timing.rs`: asks the graphics driver for times
+- `src/timing.rs` (two): asks the graphics driver for times
 - `src/memory.rs`, `tap-shell/src/memory.rs`: return memory to the system
 - `tap-lock/src/pam.rs` (two): calls into PAM, only in the process that checks passwords
 

@@ -83,8 +83,10 @@ impl Idle {
 impl App {
     /// Someone touched, moved or typed something.
     pub fn notify_activity(&mut self) {
-        let seat = self.seat.clone();
-        self.idle.notifier.notify_activity(&seat);
+        if !self.lock.is_locked() {
+            let seat = self.seat.clone();
+            self.idle.notifier.notify_activity(&seat);
+        }
         self.idle.start_over();
     }
 

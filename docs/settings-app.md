@@ -37,6 +37,6 @@ Only in the files:
 
 | File | Settings |
 |---|---|
-| `tapwm/config.toml` | On-screen keyboard program, keyboard attach and detach commands, ignored keyboards, X11 program, event command, single colors, overview icon theme, duration and curve of animations |
-| `tap-shell/config.toml` | Icon theme, single colors |
-| `tapboard/config.toml` | Key positions, held characters, single colors |
+| `tapwm/config.toml` | On-screen keyboard program, keyboard attach and detach commands, ignored keyboards, X11 program, event command, single colors, overview icon theme, `animations.*.enabled`, duration and curve of animations |
+| `tap-shell/config.toml` | Custom `terminal` command, icon theme, single colors |
+| `tapboard/config.toml` | Active layout (`layout-in-use`), key positions, held characters, single colors |

@@ -66,6 +66,12 @@ impl fmt::Debug for Secret {
     }
 }
 
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 /// Everything there is to show. `on` is `None` for what this tablet does not have.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Around {

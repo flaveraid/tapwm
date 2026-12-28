@@ -91,6 +91,10 @@ impl Power {
     /// Notice that the tablet slept without logind saying so. Call this for all input.
     pub fn check_clocks(&mut self) {
         let Some(slept) = time_asleep() else { return };
+        self.check_slept(slept);
+    }
+
+    fn check_slept(&mut self, slept: Duration) {
         let before = self.slept.replace(slept);
         if before.is_some_and(|before| slept > before + SHORTEST_SLEEP) {
             self.woke = Some(Instant::now());
@@ -168,13 +172,14 @@ mod tests {
         power.check_clocks();
         power.check_clocks();
         assert!(!power.is_waking());
+
+        let mut power = Power::default();
+        power.check_slept(Duration::ZERO);
+        power.check_slept(Duration::from_millis(10));
+        assert!(!power.is_waking());
         // As if it had slept for a second since.
-        let before = power.slept.unwrap().checked_sub(Duration::from_secs(1));
-        power.slept = Some(before.unwrap_or_default());
-        if before.is_some() {
-            power.check_clocks();
-            assert!(power.is_waking());
-        }
+        power.check_slept(Duration::from_secs(1));
+        assert!(power.is_waking());
 
         let mut power = Power::default();
         power.set_asleep(true);

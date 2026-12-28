@@ -159,7 +159,7 @@ impl Server {
     /// The number for a notification that is to take the place of another, or 0.
     fn number(&mut self, replaced: u32, sender: &str, app: &str) -> u32 {
         // Only its own. Scripts have a new connection each time.
-        let is_own = |own: &(String, String)| own.0 == sender || own.1 == app;
+        let is_own = |own: &(String, String)| own.0 == sender || (!app.is_empty() && own.1 == app);
         if self.senders.get(&replaced).is_some_and(is_own) {
             return replaced;
         }
