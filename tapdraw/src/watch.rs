@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+use rustix::{
+    fs::inotify::{self, CreateFlags, WatchFlags},
+    io::Errno,
+};
 
 /// Watches files, which may not exist yet and may be links.
 ///
@@ -41,7 +44,7 @@ impl Watch {
         loop {
             match events.next() {
                 Ok(_) => {}
-                Err(rustix::io::Errno::WOULDBLOCK) => break,
+                Err(Errno::WOULDBLOCK) => break,
                 Err(err) => return Err(err.into()),
             }
         }
@@ -64,8 +67,8 @@ impl Watch {
             for folder in &wanted {
                 match inotify::add_watch(&self.inotify, folder, flags) {
                     Ok(number) => drop(watched.insert(number)),
-                    // It has just gone, or is not for us.
-                    Err(rustix::io::Errno::NOENT | rustix::io::Errno::ACCESS) => {}
+                    // It has just gone or changed, or is not for us.
+                    Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => {}
                     Err(err) => return Err(err.into()),
                 }
             }
