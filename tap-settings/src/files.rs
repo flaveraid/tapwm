@@ -13,6 +13,7 @@ use toml_edit::{
 };
 
 use crate::{
+    bindings::{self, KeyBinding},
     gestures::{Doing, Slot},
     regions::{self, Area, Region},
     shortcuts::{Choice, For, Shortcut},
@@ -538,6 +539,109 @@ impl Files {
         })
     }
 
+    /// All compositor `[[key]]` bindings, defaults first.
+    pub fn key_bindings(&self) -> Vec<KeyBinding> {
+        let file = self.file(Which::Tapwm);
+        key_bindings_in(&[&file.defaults, &file.doc])
+    }
+
+    /// Default compositor `[[key]]` bindings from the built-in config.
+    pub fn default_key_bindings(&self) -> Vec<KeyBinding> {
+        key_bindings_in(&[&self.file(Which::Tapwm).defaults])
+    }
+
+    /// Set or override a compositor `[[key]]` binding.
+    pub fn set_key_binding(&mut self, binding: &KeyBinding) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).load();
+        let defaults = self.default_key_bindings();
+        let default = defaults
+            .iter()
+            .find(|known| bindings::same_keys(&known.keys, &binding.keys));
+        let is_it = |table: &dyn TableLike| {
+            KeyBinding::read(table).is_some_and(|it| bindings::same_keys(&it.keys, &binding.keys))
+        };
+        if let Some(default) = default {
+            if binding.matches(default) {
+                return self.reset_key_binding(&binding.keys);
+            }
+        } else if binding.doing == Doing::nothing() && binding.when_locked.is_none() {
+            return self.reset_key_binding(&binding.keys);
+        }
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            let tables = tables_mut(doc, "key")?;
+            // The last one counts.
+            let found = tables.iter().enumerate().filter(|(_, table)| is_it(*table));
+            let index = found.map(|(index, _)| index).last();
+            let table = match index {
+                Some(index) => tables.get_mut(index).expect("it was found there"),
+                None => {
+                    tables.push(binding.table());
+                    return Ok(());
+                }
+            };
+            let (name, value) = binding.doing.written();
+            for (other, _) in Doing::KINDS.iter().filter(|(kind, _)| *kind != name) {
+                table.remove(other);
+            }
+            put(table, name, value.into());
+            match binding.when_locked {
+                Some(on) => put(table, "when-locked", on.into()),
+                None => {
+                    table.remove("when-locked");
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Move a binding to different keys. Defaults left behind are disabled with `action = "none"`.
+    pub fn rebind_key(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if bindings::same_keys(old, new) {
+            return Ok(());
+        }
+        self.file_mut(Which::Tapwm).load();
+        let Some(binding) = self
+            .key_bindings()
+            .into_iter()
+            .find(|known| bindings::same_keys(&known.keys, old))
+        else {
+            return Ok(());
+        };
+        let is_default = self
+            .default_key_bindings()
+            .iter()
+            .any(|known| bindings::same_keys(&known.keys, old));
+        if is_default {
+            self.set_key_binding(&KeyBinding {
+                keys: old.into(),
+                doing: Doing::nothing(),
+                when_locked: None,
+            })?;
+        } else {
+            self.reset_key_binding(old)?;
+        }
+        self.set_key_binding(&KeyBinding {
+            keys: new.into(),
+            doing: binding.doing,
+            when_locked: binding.when_locked,
+        })
+    }
+
+    /// Remove user `[[key]]` overrides for the given keys.
+    pub fn reset_key_binding(&mut self, keys: &str) -> Result<(), String> {
+        self.file_mut(Which::Tapwm).edit(|doc| {
+            remove_tables(doc, "key", |table| {
+                KeyBinding::read(table).is_some_and(|it| bindings::same_keys(&it.keys, keys))
+            })
+        })
+    }
+
+    /// Remove all user `[[key]]` overrides so every key uses its built-in default.
+    pub fn reset_key_bindings(&mut self) -> Result<(), String> {
+        self.file_mut(Which::Tapwm)
+            .edit(|doc| remove_tables(doc, "key", |_| true))
+    }
+
     pub fn regions(&self) -> Vec<Region> {
         let found = tables(self.file(Which::Tapwm).doc.get("region"));
         found.into_iter().filter_map(Region::read).collect()
@@ -702,6 +806,27 @@ fn gestures_in(docs: &[&DocumentMut]) -> Vec<(Slot, Doing)> {
             match all.iter_mut().find(|(known, _)| *known == slot) {
                 Some((_, known)) => *known = doing,
                 None => all.push((slot, doing)),
+            }
+        }
+    }
+    all
+}
+
+/// The `[[key]]` bindings in some files. Later ones override earlier ones with the same keys.
+fn key_bindings_in(docs: &[&DocumentMut]) -> Vec<KeyBinding> {
+    let mut all: Vec<KeyBinding> = Vec::new();
+    for doc in docs {
+        let found = tables(doc.get("key"));
+        for binding in found.into_iter().filter_map(KeyBinding::read) {
+            match all
+                .iter_mut()
+                .find(|known| bindings::same_keys(&known.keys, &binding.keys))
+            {
+                Some(known) => {
+                    known.doing = binding.doing;
+                    known.when_locked = binding.when_locked;
+                }
+                None => all.push(binding),
             }
         }
     }
@@ -1044,5 +1169,73 @@ mod tests {
         files.remove_region("a").unwrap();
         assert_eq!(files.regions().len(), 1);
         assert_eq!(files.get(TAPWM, "scale"), Some(Val::Number(1.0)));
+    }
+
+    #[test]
+    fn key_bindings_can_be_changed_rebound_and_reset() {
+        let header = "# Mine\nterminal = 'foot'\n";
+        let (_dir, mut files, path) = files(header);
+        let default_count = files.default_key_bindings().len();
+        assert!(default_count > 10);
+
+        // Disable a default binding with action = "none".
+        let disabled = KeyBinding {
+            keys: "Super+Q".into(),
+            doing: Doing::nothing(),
+            when_locked: None,
+        };
+        files.set_key_binding(&disabled).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# Mine\n") && text.contains("action = \"none\""));
+
+        // Override an existing binding using alternate casing / spelling.
+        let custom_enter = KeyBinding {
+            keys: "super + return".into(),
+            doing: Doing::Run("kitty".into()),
+            when_locked: Some(true),
+        };
+        files.set_key_binding(&custom_enter).unwrap();
+        let enter = files
+            .key_bindings()
+            .into_iter()
+            .find(|b| bindings::same_keys(&b.keys, "Super+Enter"))
+            .unwrap();
+        assert_eq!(enter.doing, Doing::Run("kitty".into()));
+        assert_eq!(enter.when_locked, Some(true));
+
+        // Add and rebind a custom binding.
+        let power = KeyBinding {
+            keys: "Power".into(),
+            doing: Doing::Action("lock".into()),
+            when_locked: None,
+        };
+        files.set_key_binding(&power).unwrap();
+        files.rebind_key("Power", "Super+X").unwrap();
+        assert!(files
+            .key_bindings()
+            .iter()
+            .all(|b| !bindings::same_keys(&b.keys, "Power")));
+        assert!(files
+            .key_bindings()
+            .iter()
+            .any(|b| bindings::same_keys(&b.keys, "Super+X")
+                && b.doing == Doing::Action("lock".into())));
+
+        // Rebinding a default disables the old key and creates the new one.
+        files.rebind_key("Super+F", "Super+G").unwrap();
+        assert!(files
+            .key_bindings()
+            .iter()
+            .any(|b| bindings::same_keys(&b.keys, "Super+F") && b.doing == Doing::nothing()));
+        assert!(files
+            .key_bindings()
+            .iter()
+            .any(|b| bindings::same_keys(&b.keys, "Super+G")
+                && b.doing == Doing::Action("float".into())));
+
+        // Resetting restores defaults and preserves unrelated lines.
+        files.reset_key_bindings().unwrap();
+        assert_eq!(files.key_bindings().len(), default_count);
+        assert_eq!(fs::read_to_string(&path).unwrap(), header);
     }
 }

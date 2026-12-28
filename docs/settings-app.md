@@ -8,6 +8,7 @@ tap-settings changes the settings of tapwm, tap-shell and tapboard. Open **tapwm
 | | Wallpaper and colors | Wallpaper, its folder and program, [colors from it](themes.md), dark or light |
 | Compositor | Gestures | [Gestures](controls.md) and their actions |
 | | Gesture regions | [Regions](controls.md#gesture-regions) and their gestures |
+| | Keyboard shortcuts | [Keys](controls.md#custom-keys), actions, commands, lock-screen toggle |
 | | Windows | [Split view](windows.md#split-view), [overview](overview.md), always-floating apps |
 | | Animations | Speed and styles |
 | | Display | [Rotation, scale, monitors, show touches](displays.md) |

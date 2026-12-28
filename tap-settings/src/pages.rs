@@ -9,6 +9,7 @@ use tapdraw::App;
 use tapui::profiles::{Profile, Profiles};
 
 use crate::{
+    bindings::{self, KeyBinding},
     files::{Files, Val, Which},
     gestures::{self, Doing, Slot},
     pictures::Folder,
@@ -23,6 +24,7 @@ pub enum Page {
     Wallpaper,
     Gestures,
     Regions,
+    Keys,
     Windows,
     Animations,
     Screen,
@@ -75,6 +77,7 @@ pub static SECTIONS: [Section; 5] = [
         pages: &[
             Page::Gestures,
             Page::Regions,
+            Page::Keys,
             Page::Windows,
             Page::Animations,
             Page::Screen,
@@ -107,10 +110,11 @@ pub static SECTIONS: [Section; 5] = [
 ];
 
 impl Page {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Wallpaper,
         Self::Gestures,
         Self::Regions,
+        Self::Keys,
         Self::Windows,
         Self::Animations,
         Self::Screen,
@@ -130,6 +134,7 @@ impl Page {
             Self::Wallpaper => "Wallpaper and colors",
             Self::Gestures => "Gestures",
             Self::Regions => "Gesture regions",
+            Self::Keys => "Keyboard shortcuts",
             Self::Windows => "Windows",
             Self::Animations => "Animations",
             Self::Screen => "Display",
@@ -151,6 +156,7 @@ impl Page {
             Self::Wallpaper => "wallpaper",
             Self::Gestures => "gestures",
             Self::Regions => "regions",
+            Self::Keys => "keys",
             Self::Windows => "windows",
             Self::Animations => "animations",
             Self::Screen => "screen",
@@ -172,6 +178,7 @@ impl Page {
             Self::Wallpaper => "background image picture theme dark light",
             Self::Gestures => "swipe pinch tap fingers touch",
             Self::Regions => "area hot corners",
+            Self::Keys => "keybindings hotkeys keybinds bindings volume media",
             Self::Windows => "split tile float",
             Self::Animations => "motion effects",
             Self::Screen => "screen monitor",
@@ -745,6 +752,8 @@ pub enum Control {
 pub enum Target {
     Setting(&'static Setting),
     Gesture(Slot),
+    KeyBinding(KeyBinding),
+    AddKeyBinding,
     /// A program that starts along with tapwm, and where in the list it is.
     Startup(usize),
     AddStartup,
@@ -986,6 +995,7 @@ pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
         Page::Wallpaper => add_pictures(&mut items, files, about),
         Page::Gestures => add_gestures(&mut items, files, about),
         Page::Regions => add_regions(&mut items, files, about),
+        Page::Keys => add_keys(&mut items, files, about),
         Page::Windows => add_floating(&mut items, files, about),
         Page::Languages => add_languages(&mut items, files, about),
         Page::Programs => add_startup(&mut items, files),
@@ -1120,6 +1130,48 @@ fn gesture(
         target: Target::Gesture(slot),
         back,
     }
+}
+
+fn add_keys(items: &mut Vec<Item>, files: &Files, about: &About) {
+    items.push(Item::Text(
+        "In a nested window, Super shortcuts (without Alt) use Alt instead. Ctrl+Alt+F1 to F12 \
+         always switch virtual terminals."
+            .into(),
+    ));
+    let used = files.key_bindings();
+    let defaults = files.default_key_bindings();
+    for group in bindings::groups(&used, &defaults) {
+        items.push(Item::Heading(group.title.into()));
+        for binding in group.bindings {
+            let default = defaults
+                .iter()
+                .find(|known| bindings::same_keys(&known.keys, &binding.keys));
+            let is_changed = default.is_none_or(|default| !binding.matches(default));
+            let back = is_changed.then(|| Act::ResetKeyBinding(binding.keys.clone()).into());
+            let part = match &binding.doing {
+                Doing::Action(name) => Part::for_action(name, files),
+                _ => None,
+            };
+            let note = about.without(part, files).unwrap_or_else(|| {
+                if binding.doing != Doing::nothing() && binding.works_when_locked() {
+                    "Works on lock screen".into()
+                } else {
+                    String::new()
+                }
+            });
+            let title = bindings::label(&binding.keys);
+            let value = bindings::action_label(&binding.doing);
+            items.push(Item::Row {
+                title,
+                note,
+                control: Control::Open(value),
+                target: Target::KeyBinding(binding),
+                back,
+            });
+        }
+    }
+    items.push(Item::Heading(String::new()));
+    items.push(button("Add shortcut", Target::AddKeyBinding));
 }
 
 /// Something to touch without a value of its own.
@@ -1719,5 +1771,31 @@ mod tests {
             std::fs::write(files.dir(which).join("colors.toml"), "").unwrap();
             assert!(colors_follow(&files), "{which:?}");
         }
+    }
+
+    #[test]
+    fn changed_and_custom_key_bindings_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        assert_eq!(changed(Page::Keys, &files), (0, None));
+        files
+            .set_key_binding(&KeyBinding {
+                keys: "Super+Q".into(),
+                doing: Doing::nothing(),
+                when_locked: None,
+            })
+            .unwrap();
+        assert_eq!(
+            changed(Page::Keys, &files),
+            (1, Some(Act::ResetKeyBinding("Super+Q".into())))
+        );
+        files
+            .set_key_binding(&KeyBinding {
+                keys: "Power".into(),
+                doing: Doing::Action("sleep".into()),
+                when_locked: None,
+            })
+            .unwrap();
+        assert_eq!(changed(Page::Keys, &files).0, 2);
     }
 }

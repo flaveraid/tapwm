@@ -4,7 +4,7 @@ use tapdraw::{Keys, Modifier};
 use tapui::rect::Rect;
 use toml_edit::{value, InlineTable, Item, Table, TableLike};
 
-use crate::gestures::Slot;
+use crate::{bindings::HARDWARE_KEYS, gestures::Slot};
 
 /// One with a name.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +129,10 @@ pub enum KeysFor {
     /// The one at this place on the bar, which is this now.
     Instead(usize, String),
     Gesture(Slot),
+    /// A new compositor `[[key]]` binding.
+    NewBinding,
+    /// Changing the keys of an existing compositor `[[key]]` binding.
+    Rebind(String),
 }
 
 /// What a button of the pad stands for.
@@ -263,6 +267,10 @@ impl Pad {
         add(Line::of(4, 60.0), Modifier::ALL.map(Button::Hold).into());
         for (line, names) in LINES {
             add(line, names.iter().map(|name| Button::Key(name)).collect());
+        }
+        if matches!(what, KeysFor::NewBinding | KeysFor::Rebind(_)) {
+            let hardware = HARDWARE_KEYS.into_iter().map(Button::Key).collect();
+            add(Line::of(3, 110.0), hardware);
         }
         add(Line::of(2, 94.0), vec![Button::Other]);
         let mut pad = Self {
@@ -431,5 +439,21 @@ mod tests {
                 assert_eq!(hit.next(), None);
             }
         }
+    }
+
+    #[test]
+    fn hardware_keys_parse_and_fit() {
+        let mut pad = Pad::new(KeysFor::NewBinding, "");
+        for name in HARDWARE_KEYS {
+            let button = Button::Key(name);
+            assert!(pad.buttons.contains(&button), "{name}");
+            pad.press(&button);
+            assert_eq!(pad.keys().parse::<Keys>().unwrap().to_string(), name);
+        }
+        let (places, height) = pad.places(480.0);
+        assert_eq!(places.len(), pad.buttons.len());
+        assert!(places
+            .iter()
+            .all(|place| place.y + place.h <= height + 0.01));
     }
 }

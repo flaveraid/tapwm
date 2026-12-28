@@ -3,6 +3,7 @@
 use tapui::text::plain;
 
 use crate::{
+    bindings,
     files::Files,
     pages::{self, About, Control, Item, Kind, Off, Page, Part, Section, Target, SECTIONS},
 };
@@ -213,6 +214,14 @@ fn names(row: &str, control: &Control, target: &Target) -> Option<(String, &'sta
             Control::Open(doing) => (format!("{doing}: {}", slot.whole_label()), ""),
             _ => return None,
         },
+        Target::KeyBinding(binding) => match control {
+            Control::Open(doing) => (format!("{}: {doing}", bindings::label(&binding.keys)), ""),
+            _ => return None,
+        },
+        Target::AddKeyBinding => (
+            "Add keyboard shortcut".into(),
+            "keybinding hotkey volume media",
+        ),
         Target::AddTo(list, _) => (list.add.into(), list.words),
         Target::AddStartup => ("Add startup program".into(), "autostart login boot"),
         Target::AddShortcut(_) => (row.into(), "custom keys hotkey"),

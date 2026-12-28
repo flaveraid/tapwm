@@ -46,6 +46,7 @@ fn symbol(page: Page) -> &'static str {
         Page::Shortcuts => "M9 9h6v6H9zM9 9V6.500A2.500 2.500 0 106.500 9zM15 9h2.500A2.500 2.500 0 1015 6.500zM15 15v2.500a2.500 2.500 0 102.500-2.500zM9 15H6.500A2.500 2.500 0 109 17.500z",
         Page::Gestures => "M9 12V5a1.5 1.5 0 013 0v6M12 10a1.5 1.5 0 013 0v1M15 11a1.5 1.5 0 013 0v4a6 6 0 01-6 6c-3 0-4-1-6-4l-2-3a1.5 1.5 0 012.500-1.500L9 15v-3",
         Page::Regions => "M4 5h16v14H4zM12 5v7h8",
+        Page::Keys => "M7 15a4 4 0 100-8 4 4 0 000 8zM11 11h9M17 11v3M20 11v2",
         Page::Windows => "M4 5h16v14H4zM12 5v14",
         Page::Animations => "M4 12h9M4 7h5M4 17h5M12 6l6 6-6 6",
         Page::Screen => "M4 4h16v12H4zM9 20h6M12 16v4",

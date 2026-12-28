@@ -1,5 +1,6 @@
 //! tap-settings changes the settings files of tapwm, tap-shell and tapboard, with fingers.
 
+pub mod bindings;
 mod draw;
 pub mod files;
 pub mod gestures;

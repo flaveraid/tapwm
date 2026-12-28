@@ -406,7 +406,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         state.hear();
         let now = state.started.elapsed();
         while let Some(key) = state.keys.again(now) {
-            let act = state.view.key(&key);
+            let act = state.view.key(&key, &state.files);
             state.act(act);
         }
         if state.done {
@@ -634,6 +634,9 @@ impl State {
                 files.set(Which::Shell, "terminal", Some(&before))
             }
             Act::Gesture(slot, doing) => files.set_gesture(&slot, &doing),
+            Act::SetKeyBinding(binding) => files.set_key_binding(&binding),
+            Act::RebindKey(old, new) => files.rebind_key(&old, &new),
+            Act::ResetKeyBinding(keys) => files.reset_key_binding(&keys),
             Act::AddStartup(command) => files.add_to_list(Which::Tapwm, "startup", &command),
             Act::RemoveStartup(index, command) => {
                 files.remove_at(Which::Tapwm, "startup", index, &command)
@@ -721,6 +724,9 @@ impl State {
                 }
                 if page == Page::Gestures {
                     self.files.reset_gestures()?;
+                }
+                if page == Page::Keys {
+                    self.files.reset_key_bindings()?;
                 }
                 if page == Page::Shortcuts {
                     self.files.reset_list(Which::Shell, pages::ON_BAR)?;
@@ -1059,7 +1065,7 @@ impl Dispatch<WlKeyboard, ()> for State {
                 ..
             } => {
                 if let Some(key) = state.keys.press(key, state.started.elapsed()) {
-                    let act = state.view.key(&key);
+                    let act = state.view.key(&key, &state.files);
                     state.act(act);
                 }
             }
@@ -1104,7 +1110,7 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
             zwp_text_input_v3::Event::Done { .. } => {
                 let ready = std::mem::take(&mut state.writing.ready);
                 if !ready.is_empty() {
-                    let act = state.view.key(&Key::Text(ready));
+                    let act = state.view.key(&Key::Text(ready), &state.files);
                     state.act(act);
                 }
             }

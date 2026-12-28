@@ -7,6 +7,7 @@ use std::{path::PathBuf, time::Duration};
 use tapui::{keys::Key, profiles::Profile, rect::Rect};
 
 use crate::{
+    bindings::{self, KeyBinding},
     files::{Files, Val, Which},
     gestures::{Doing, Slot},
     pages::{
@@ -196,6 +197,10 @@ pub enum Pick {
     Gesture(Slot, Doing),
     /// Go on to what this new one does.
     NewGesture(Slot),
+    KeyBinding(KeyBinding),
+    ResetKeyBinding(String),
+    /// Go on to the shortcut that a `[[key]]` binding sends.
+    SendKey(String),
     /// Add this to a list.
     Add(&'static List, String),
     RemoveRegion(String),
@@ -223,6 +228,7 @@ pub enum Pick {
 pub enum Purpose {
     Program(&'static Setting),
     Gesture(Slot),
+    KeyCommand(KeyBinding),
     Startup,
     /// Something else for a list, and what that is.
     Add(&'static List, &'static str),
@@ -302,6 +308,10 @@ pub enum Act {
     /// A program, with what comes before the apps that need a terminal.
     Terminal(String, &'static str),
     Gesture(Slot, Doing),
+    SetKeyBinding(KeyBinding),
+    /// Move a `[[key]]` binding from the first keys to the second.
+    RebindKey(String, String),
+    ResetKeyBinding(String),
     AddStartup(String),
     RemoveStartup(usize, String),
     AddTo(&'static List, String),
@@ -1262,7 +1272,7 @@ impl View {
                 _ => return None,
             },
             Thing::Outside | Thing::Cancel => self.sheet = None,
-            Thing::Save => return self.save(),
+            Thing::Save => return self.save(files),
             Thing::Option(index) => return self.pick(index, files),
             Thing::Key(index) => self.press_key(index),
             Thing::Item(index) => return self.touch_item(index, files),
@@ -1311,6 +1321,10 @@ impl View {
         match target {
             Target::Setting(setting) => self.choose_program(setting, files),
             Target::Gesture(slot) => self.choose_action(slot, files),
+            Target::KeyBinding(binding) => self.open_key_binding(binding, files),
+            Target::AddKeyBinding => {
+                self.choose_keys(KeysFor::NewBinding, "Add keyboard shortcut".into(), files);
+            }
             Target::Startup(at) => return Some(Act::RemoveStartup(at, title)),
             Target::AddStartup => self.write(Purpose::Startup, ""),
             Target::Listed(list, text) => return Some(Act::RemoveFrom(list, text)),
@@ -1509,9 +1523,126 @@ impl View {
         self.open_list(title, options, None);
     }
 
+    fn open_key_binding(&mut self, binding: KeyBinding, files: &Files) {
+        let title = bindings::label(&binding.keys);
+        let rebind = Pick::Keys(KeysFor::Rebind(binding.keys.clone()), title.clone());
+        let mut options = vec![("Change keys…".to_string(), rebind)];
+        if binding.doing != Doing::nothing() {
+            let locked = binding.works_when_locked();
+            let next = !locked;
+            let when_locked = (next
+                != bindings::default_when_locked(&binding.keys, &binding.doing))
+            .then_some(next);
+            let toggled = KeyBinding {
+                when_locked,
+                ..binding.clone()
+            };
+            let label = format!(
+                "Works on lock screen: {}",
+                if locked { "On" } else { "Off" }
+            );
+            options.push((label, Pick::KeyBinding(toggled)));
+        }
+        options.push(("Send shortcut…".into(), Pick::SendKey(binding.keys.clone())));
+        let actions = bindings::actions().map(|(name, label)| {
+            let next = KeyBinding {
+                keys: binding.keys.clone(),
+                doing: Doing::Action((*name).into()),
+                when_locked: None,
+            };
+            let pick = Pick::KeyBinding(next);
+            self.option(label, pick, Part::for_action(name, files), files)
+        });
+        options.extend(actions);
+        let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::KeyBinding(candidate) if candidate.doing == binding.doing);
+        let mut chosen = options.iter().position(is_now);
+        if chosen.is_none() {
+            chosen = Some(options.len());
+            options.push((
+                bindings::action_label(&binding.doing),
+                Pick::KeyBinding(binding.clone()),
+            ));
+        }
+        let custom = Pick::Write(Purpose::KeyCommand(binding.clone()));
+        options.push(("Custom command…".into(), custom));
+        let defaults = files.default_key_bindings();
+        let default = defaults
+            .iter()
+            .find(|known| bindings::same_keys(&known.keys, &binding.keys));
+        match default {
+            None => {
+                options.push((
+                    "Remove shortcut".into(),
+                    Pick::ResetKeyBinding(binding.keys),
+                ));
+            }
+            Some(default) if !binding.matches(default) => {
+                options.push((
+                    "Reset to default".into(),
+                    Pick::ResetKeyBinding(binding.keys),
+                ));
+            }
+            Some(_) => {}
+        }
+        self.open_list(title, options, chosen);
+    }
+
+    fn choose_key_action(&mut self, keys: String, files: &Files) {
+        if let Some(existing) = files
+            .key_bindings()
+            .into_iter()
+            .find(|known| bindings::same_keys(&known.keys, &keys))
+        {
+            self.open_key_binding(existing, files);
+            return;
+        }
+        let title = bindings::label(&keys);
+        let mut options = vec![("Send shortcut…".to_string(), Pick::SendKey(keys.clone()))];
+        let actions =
+            bindings::actions()
+                .filter(|(name, _)| *name != "none")
+                .map(|(name, label)| {
+                    let next = KeyBinding {
+                        keys: keys.clone(),
+                        doing: Doing::Action((*name).into()),
+                        when_locked: None,
+                    };
+                    let pick = Pick::KeyBinding(next);
+                    self.option(label, pick, Part::for_action(name, files), files)
+                });
+        options.extend(actions);
+        let empty = KeyBinding {
+            keys,
+            doing: Doing::nothing(),
+            when_locked: None,
+        };
+        options.push((
+            "Custom command…".into(),
+            Pick::Write(Purpose::KeyCommand(empty)),
+        ));
+        self.open_list(title, options, None);
+    }
+
+    fn choose_key_shortcut(&mut self, keys: String, files: &Files) {
+        let known = files.shortcuts().into_iter();
+        let options: Vec<_> = known
+            .map(|shortcut| {
+                let label = format!("{} ({})", shortcut.name, shortcuts::label(&shortcut.keys));
+                let next = KeyBinding {
+                    keys: keys.clone(),
+                    doing: Doing::Shortcut(shortcut.name),
+                    when_locked: None,
+                };
+                (label, Pick::KeyBinding(next))
+            })
+            .collect();
+        self.open_list(bindings::label(&keys), options, None);
+    }
+
     fn choose_keys(&mut self, what: KeysFor, title: String, files: &Files) {
         let pad = match &what {
             KeysFor::Instead(_, now) => Pad::new(what.clone(), now),
+            KeysFor::Rebind(now) => Pad::new(what.clone(), now),
             KeysFor::Named(name, apps) => {
                 let Some(shortcut) = files.shortcut(name) else {
                     return;
@@ -1528,7 +1659,7 @@ impl View {
                 }
                 pad
             }
-            KeysFor::New | KeysFor::Gesture(_) => Pad::new(what.clone(), ""),
+            KeysFor::New | KeysFor::Gesture(_) | KeysFor::NewBinding => Pad::new(what.clone(), ""),
         };
         self.open_pad(pad, title);
     }
@@ -1560,6 +1691,7 @@ impl View {
         let title = match &purpose {
             Purpose::Program(setting) => setting.title.into(),
             Purpose::Gesture(slot) => slot.whole_label(),
+            Purpose::KeyCommand(binding) => bindings::label(&binding.keys),
             Purpose::Startup => "Add startup program".into(),
             Purpose::Add(_, what) => format!("Custom {what}"),
             Purpose::RegionName(_) => "Region name".into(),
@@ -1588,6 +1720,12 @@ impl View {
             Pick::Missing(_) => return None,
             Pick::Reset(page) => Act::Reset(page),
             Pick::Gesture(slot, doing) => Act::Gesture(slot, doing),
+            Pick::KeyBinding(binding) => Act::SetKeyBinding(binding),
+            Pick::ResetKeyBinding(keys) => Act::ResetKeyBinding(keys),
+            Pick::SendKey(keys) => {
+                self.choose_key_shortcut(keys, files);
+                return None;
+            }
             Pick::Set(setting, command) => setting.set_program(command),
             Pick::Add(list, text) => Act::AddTo(list, text),
             Pick::RemoveRegion(name) => Act::RemoveRegion(name),
@@ -1620,6 +1758,13 @@ impl View {
                 let old = match now {
                     Some((_, Pick::Set(_, command))) if command != "bar" => command,
                     Some((_, Pick::Gesture(_, Doing::Run(command)))) => command,
+                    Some((
+                        _,
+                        Pick::KeyBinding(KeyBinding {
+                            doing: Doing::Run(command),
+                            ..
+                        }),
+                    )) => command,
                     _ => String::new(),
                 };
                 self.write(purpose, &old);
@@ -1628,10 +1773,18 @@ impl View {
         })
     }
 
-    fn save(&mut self) -> Option<Act> {
+    fn save(&mut self, files: &Files) -> Option<Act> {
         let (text, purpose) = match self.sheet.take()?.body {
             Body::List { .. } => return None,
-            Body::Keys(pad) => return save_keys(pad),
+            Body::Keys(pad) => {
+                if pad.what == KeysFor::NewBinding {
+                    if let Some(Choice::Keys(keys)) = pad.choice() {
+                        self.choose_key_action(keys, files);
+                    }
+                    return None;
+                }
+                return save_keys(pad);
+            }
             Body::Field { text, purpose, .. } => (text, purpose),
         };
         let text: String = text.into_iter().collect();
@@ -1647,6 +1800,11 @@ impl View {
             }
             _ if text.is_empty() => None,
             Purpose::Gesture(slot) => Some(Act::Gesture(slot, Doing::Run(text))),
+            Purpose::KeyCommand(binding) => Some(Act::SetKeyBinding(KeyBinding {
+                keys: binding.keys,
+                doing: Doing::Run(text),
+                when_locked: binding.when_locked,
+            })),
             Purpose::Startup => Some(Act::AddStartup(text)),
             Purpose::Add(list, _) => Some(Act::AddTo(list, text)),
             Purpose::RegionName(old) => Some(Act::RenameRegion(old, text)),
@@ -1654,11 +1812,11 @@ impl View {
     }
 
     /// Returns `None` if this means nothing here.
-    pub fn key(&mut self, key: &Key) -> Option<Act> {
+    pub fn key(&mut self, key: &Key, files: &Files) -> Option<Act> {
         if let Some(sheet) = &mut self.sheet {
             match (&mut sheet.body, key) {
                 (_, Key::Escape) => self.sheet = None,
-                (Body::Field { .. } | Body::Keys(_), Key::Enter) => return self.save(),
+                (Body::Field { .. } | Body::Keys(_), Key::Enter) => return self.save(files),
                 (Body::Keys(pad), Key::Text(text)) => {
                     let name = if text == " " { "Space" } else { text };
                     pad.use_key(name);
@@ -1733,6 +1891,7 @@ fn save_keys(pad: Pad) -> Option<Act> {
             Act::ReplaceShortcut(index, old, keys)
         }
         (KeysFor::Gesture(slot), Choice::Keys(keys)) => Act::Gesture(slot, Doing::Shortcut(keys)),
+        (KeysFor::Rebind(old), Choice::Keys(keys)) => Act::RebindKey(old, keys),
         _ => return None,
     })
 }
@@ -2153,13 +2312,13 @@ mod tests {
         let at = middle(view.option_place(last));
         assert_eq!(tap(&mut view, at), None);
         for key in ["gram", " x"] {
-            view.key(&Key::Text(key.into()));
+            view.key(&Key::Text(key.into()), &files());
         }
-        view.key(&Key::Back);
-        (0..4).for_each(|_| drop(view.key(&Key::Left)));
-        view.key(&Key::Back);
-        view.key(&Key::Text("ri".into()));
-        let act = view.key(&Key::Enter);
+        view.key(&Key::Back, &files());
+        (0..4).for_each(|_| drop(view.key(&Key::Left, &files())));
+        view.key(&Key::Back, &files());
+        view.key(&Key::Text("ri".into()), &files());
+        let act = view.key(&Key::Enter, &files());
         assert_eq!(act, Some(Act::Gesture(slot, Doing::Run("riram".into()))));
         assert!(view.sheet.is_none());
     }
@@ -2218,7 +2377,7 @@ mod tests {
         view.touch_item(index, &files);
         choose(&mut view, &files, "Terminals: Not available");
         press(&mut view, "Same as all apps");
-        assert_eq!(view.key(&Key::Enter), act(Choice::Same));
+        assert_eq!(view.key(&Key::Enter, &files), act(Choice::Same));
 
         view.touch_item(index, &files);
         let act = choose(&mut view, &files, "Remove from bar");
@@ -2237,11 +2396,14 @@ mod tests {
         choose(&mut view, &files, CUSTOM_KEYS);
         // Nothing is chosen yet, and then a key that does not exist.
         press(&mut view, "Other key…");
-        view.key(&Key::Text("nonsense".into()));
-        assert_eq!(view.key(&Key::Enter), None);
+        view.key(&Key::Text("nonsense".into()), &files);
+        assert_eq!(view.key(&Key::Enter, &files), None);
         assert!(view.problem.take().is_some());
         press(&mut view, "F5");
-        assert_eq!(view.key(&Key::Enter), Some(Act::AddShortcut("F5".into())));
+        assert_eq!(
+            view.key(&Key::Enter, &files),
+            Some(Act::AddShortcut("F5".into()))
+        );
 
         let slot = Slot::anywhere(4, "tap", "");
         view.choose_action(slot.clone(), &files);
@@ -2253,9 +2415,12 @@ mod tests {
         choose(&mut view, &files, "Send shortcut…");
         choose(&mut view, &files, CUSTOM_KEYS);
         // A physical keyboard works as well.
-        view.key(&Key::Text("x".into()));
+        view.key(&Key::Text("x".into()), &files);
         let doing = Doing::Shortcut("X".into());
-        assert_eq!(view.key(&Key::Enter), Some(Act::Gesture(slot, doing)));
+        assert_eq!(
+            view.key(&Key::Enter, &files),
+            Some(Act::Gesture(slot, doing))
+        );
     }
 
     #[test]
@@ -2375,7 +2540,7 @@ mod tests {
     /// Type something, one letter after the other.
     fn enter(view: &mut View, text: &str) {
         for letter in text.chars() {
-            view.key(&Key::Text(letter.into()));
+            view.key(&Key::Text(letter.into()), &files());
         }
     }
 
@@ -2421,7 +2586,7 @@ mod tests {
             }
             assert_eq!(found(&view)[0].0, "Pointer speed");
             tap(&mut view, (size.0 - 5.0, size.1 - 5.0));
-            view.key(&Key::Escape);
+            view.key(&Key::Escape, &files());
             update(&mut view, size);
             assert!(found(&view).is_empty());
             assert!(view.query.text.is_empty());
@@ -2433,18 +2598,18 @@ mod tests {
         let mut view = view(Page::Bar, WIDE);
         enter(&mut view, " langx");
         assert_eq!(view.query.text(), "langx");
-        view.key(&Key::Back);
+        view.key(&Key::Back, &files());
         update(&mut view, WIDE);
-        view.key(&Key::Enter);
+        view.key(&Key::Enter, &files());
         assert_eq!(view.page, Page::Languages);
         let clear = middle(view.clear().unwrap());
         tap(&mut view, clear);
         assert!(view.query.text.is_empty() && view.writes().is_some());
         // The arrows belong to the field while it is open.
-        view.key(&Key::Right);
+        view.key(&Key::Right, &files());
         assert_eq!(view.page, Page::Languages);
-        view.key(&Key::Escape);
-        view.key(&Key::Right);
+        view.key(&Key::Escape, &files());
+        view.key(&Key::Right, &files());
         assert_eq!(view.page, Page::Locking);
     }
 
@@ -2509,6 +2674,50 @@ mod tests {
         let at = middle(view.cells[row(&view, "Pictures folder")].place).down();
         assert_eq!(tap(&mut view, at), Some(Act::OpenFolder(None)));
         assert!(view.sheet.is_none());
+    }
+
+    #[test]
+    fn key_bindings_can_be_edited_and_added() {
+        let files = files();
+        let mut view = view(Page::Keys, WIDE);
+
+        // Toggle when-locked on a default binding.
+        let index = row(&view, "Super+Q");
+        view.touch_item(index, &files);
+        let act = choose(&mut view, &files, "Works on lock screen: Off");
+        assert_eq!(
+            act,
+            Some(Act::SetKeyBinding(KeyBinding {
+                keys: "Super+Q".into(),
+                doing: Doing::Action("close-window".into()),
+                when_locked: Some(true),
+            }))
+        );
+
+        // Rebind an existing key using a hardware key button on the pad.
+        view.touch_item(index, &files);
+        assert_eq!(choose(&mut view, &files, "Change keys…"), None);
+        press(&mut view, "Power");
+        assert_eq!(
+            view.key(&Key::Enter, &files),
+            Some(Act::RebindKey("Super+Q".into(), "Super+Power".into()))
+        );
+
+        // Add a brand-new binding: pick keys first, then action.
+        let add = row(&view, "Add shortcut");
+        view.touch_item(add, &files);
+        press(&mut view, "Super");
+        press(&mut view, "X");
+        assert_eq!(view.key(&Key::Enter, &files), None);
+        let act = choose(&mut view, &files, "Sleep");
+        assert_eq!(
+            act,
+            Some(Act::SetKeyBinding(KeyBinding {
+                keys: "Super+X".into(),
+                doing: Doing::Action("sleep".into()),
+                when_locked: None,
+            }))
+        );
     }
 
     trait Down {
