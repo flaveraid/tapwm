@@ -2373,6 +2373,7 @@ name = "tapdraw"
 version = "0.7.0"
 dependencies = [
  "resvg",
+ "rustix 1.1.7",
  "tap-profile",
  "tempfile",
  "toml_edit",

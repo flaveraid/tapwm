@@ -19,10 +19,12 @@ mod fonts;
 mod icons;
 mod keys;
 pub mod settings;
+mod watch;
 pub use apps::App;
 pub use folders::user_folder;
 pub use icons::{Entry, Library};
 pub use keys::{Keys, Modifier};
+pub use watch::Watch;
 
 /// Longer names are cut before looking at how wide they are.
 const LONGEST: usize = 200;
