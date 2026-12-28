@@ -213,12 +213,28 @@ impl Part {
         }
     }
 
-    /// Those that are not there.
-    pub fn missing(files: &Files) -> Vec<Self> {
-        let keyboard = match files.get(Which::Tapwm, "on-screen-keyboard") {
+    fn keyboard(files: &Files) -> String {
+        match files.get(Which::Tapwm, "on-screen-keyboard") {
             Some(Val::Text(command)) => command,
             _ => String::new(),
-        };
+        }
+    }
+
+    /// What is configured for this part, if it can be another program or empty.
+    pub(crate) fn configured(self, files: &Files) -> Option<String> {
+        match self {
+            Self::Keyboard => {
+                let command = Self::keyboard(files);
+                let program = command.split_whitespace().next()?;
+                Some(program.rsplit('/').next().unwrap_or(program).into())
+            }
+            _ => Some(self.program().into()),
+        }
+    }
+
+    /// Those that are not there.
+    pub fn missing(files: &Files) -> Vec<Self> {
+        let keyboard = Self::keyboard(files);
         let mut commands = files.list(Which::Tapwm, "startup");
         commands.push(keyboard.clone());
         let is_there = |part: Self| {
@@ -241,6 +257,13 @@ impl Part {
 
     fn reason(self) -> String {
         format!("Requires {}, which is not installed.", self.program())
+    }
+
+    fn reason_in(self, files: &Files) -> String {
+        match self.configured(files) {
+            Some(program) => format!("Requires {program}, which is not installed."),
+            None => "No on-screen keyboard program is set.".into(),
+        }
     }
 
     /// The one that a file is for, if that can be missing.
@@ -286,7 +309,10 @@ impl Off {
 pub fn off(target: &Target, files: &Files, about: &About) -> Option<Off> {
     let mut parts = target.parts().into_iter().flatten();
     if let Some(part) = parts.find(|part| about.missing.contains(part)) {
-        return Some(Off::Missing(part));
+        if part.configured(files).as_deref() == Some(part.program()) {
+            return Some(Off::Missing(part));
+        }
+        return Some(Off::Because(part.reason_in(files)));
     }
     let reason = match target {
         Target::Setting(setting) => setting.ruled_out(files)?,
@@ -575,8 +601,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(APPEARANCE, (Shell, "keyboard-button"), ("On-screen keyboard button", "Shown on the bar, left of the time. Shows or hides the keyboard."), Switch).words("osk").needs(Part::Keyboard),
     setting(APPEARANCE, (Shell, "hours"), ("Time format", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("12-hour", Text("12")), ("24-hour", Text("24"))])).words("clock 24h am pm"),
     setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch).words("launcher home drawer"),
-    setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a new login."), Switch).words("systray status icons"),
-    setting(FEATURES, (Shell, "notifications"), ("Notifications", LATER), Switch).words("alerts popups"),
+    setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a restart of tap-shell."), Switch).words("systray status icons"),
+    setting(FEATURES, (Shell, "notifications"), ("Notifications", "Requires a restart of tap-shell."), Switch).words("alerts popups"),
     setting(FEATURES, (Shell, "progress"), ("Progress on bar items", "Fills the bar item of a window during downloads and builds. Terminals need tap-progress."), Switch).words("percent download build"),
     setting(PILLS, (Shell, "shortcut-labels"), ("Label", "Shorter labels are used if there is not enough room."), Choice(&[("Keys", Text("keys")), ("Names", Text("names")), ("Icons", Text("icons"))])).words("pills"),
     setting(PILLS, (Shell, "desktop-shortcuts"), ("Show with physical keyboard", "Off: hidden in the desktop layout."), Switch).words("pills"),
@@ -828,9 +854,9 @@ impl Default for About {
 
 impl About {
     /// What to say about something that can be changed, but needs this.
-    fn without(&self, part: Option<Part>) -> Option<String> {
+    fn without(&self, part: Option<Part>, files: &Files) -> Option<String> {
         let part = part.filter(|part| self.missing.contains(part))?;
-        Some(part.reason())
+        Some(part.reason_in(files))
     }
 
     fn app_name(&self, app_id: &str) -> String {
@@ -885,7 +911,9 @@ pub fn is_wallpaper(command: &str) -> bool {
 }
 
 pub fn colors_follow(files: &Files) -> bool {
-    files.dir(Which::Shell).join("colors.toml").exists()
+    Which::ALL
+        .into_iter()
+        .any(|which| files.dir(which).join("colors.toml").exists())
 }
 
 pub fn items(page: Page, files: &Files, about: &About) -> Vec<Item> {
@@ -992,7 +1020,7 @@ fn row(setting: &'static Setting, files: &Files, about: &About) -> Item {
         }
     };
     let part = setting.program(files).and_then(|program| program.part);
-    let note = about.without(part);
+    let note = about.without(part, files);
     Item::Row {
         title: setting.title.into(),
         note: note.unwrap_or_else(|| setting.note.into()),
@@ -1051,7 +1079,7 @@ fn gesture(
     };
     Item::Row {
         title,
-        note: about.without(part).unwrap_or_default(),
+        note: about.without(part, files).unwrap_or_default(),
         control: Control::Open(doing.label()),
         target: Target::Gesture(slot),
         back,
@@ -1598,5 +1626,51 @@ mod tests {
         assert_eq!(wallpaper(&files), Some("/c.png".into()));
         assert!(!is_wallpaper("sleep 2; swaybg -i x"));
         assert!(!is_wallpaper("mako"));
+    }
+
+    #[test]
+    fn keyboard_reason_matches_configured_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(dir.path());
+        let about = About {
+            missing: vec![Part::Keyboard],
+            ..About::default()
+        };
+
+        files
+            .set(
+                Which::Tapwm,
+                "on-screen-keyboard",
+                Some(&Val::Text(String::new())),
+            )
+            .unwrap();
+        assert!(Part::missing(&files).contains(&Part::Keyboard));
+        let expected = (
+            "On-screen keyboard button".to_string(),
+            "No on-screen keyboard program is set.".to_string(),
+        );
+        assert!(reasons(Page::Bar, &files, &about).contains(&expected));
+
+        let other = Val::Text("/usr/bin/wvkbd-mobintl -L 300".into());
+        files
+            .set(Which::Tapwm, "on-screen-keyboard", Some(&other))
+            .unwrap();
+        let expected = (
+            "On-screen keyboard button".to_string(),
+            "Requires wvkbd-mobintl, which is not installed.".to_string(),
+        );
+        assert!(reasons(Page::Bar, &files, &about).contains(&expected));
+    }
+
+    #[test]
+    fn colors_follow_checks_all_programs() {
+        for which in Which::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let files = Files::new(dir.path());
+            assert!(!colors_follow(&files));
+            std::fs::create_dir_all(files.dir(which)).unwrap();
+            std::fs::write(files.dir(which).join("colors.toml"), "").unwrap();
+            assert!(colors_follow(&files), "{which:?}");
+        }
     }
 }

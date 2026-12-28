@@ -1377,10 +1377,13 @@ impl View {
     }
 
     /// One of a list, which can need something that is not installed.
-    fn option(&self, title: &str, pick: Pick, part: Option<Part>) -> (String, Pick) {
+    fn option(&self, title: &str, pick: Pick, part: Option<Part>, files: &Files) -> (String, Pick) {
         match part.filter(|part| self.missing.contains(part)) {
             Some(part) => {
-                let title = format!("{title} (requires {})", part.program());
+                let title = match part.configured(files) {
+                    Some(program) => format!("{title} (requires {program})"),
+                    None => format!("{title} (no on-screen keyboard set)"),
+                };
                 (title, Pick::Missing(part))
             }
             None => (title.into(), pick),
@@ -1398,7 +1401,7 @@ impl View {
         let mut options: Vec<(String, Pick)> = there
             .map(|p| {
                 let set = Pick::Set(setting, p.command.into());
-                self.option(p.title, set, p.part)
+                self.option(p.title, set, p.part, files)
             })
             .collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Set(_, c) if *c == now);
@@ -1423,7 +1426,7 @@ impl View {
         let actions = slot.actions().map(|(name, label)| {
             let doing = Doing::Action((*name).into());
             let gesture = Pick::Gesture(slot.clone(), doing);
-            self.option(label, gesture, Part::for_action(name, files))
+            self.option(label, gesture, Part::for_action(name, files), files)
         });
         let mut options: Vec<(String, Pick)> = std::iter::once(send).chain(actions).collect();
         let is_now = |(_, pick): &(String, Pick)| matches!(pick, Pick::Gesture(_, d) if *d == now);

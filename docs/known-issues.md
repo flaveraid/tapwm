@@ -90,7 +90,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Text fields | Pasting | Not supported |
 | Accessibility | Screen readers | Not supported |
 | Wallpaper | Choosing a file in another folder. Workaround: [config file](themes.md#wallpaper) | Not supported |
-| Availability | An installed tap-shell that is not running is not detected | Open |
+| Availability | Settings for tap-shell stay active when tap-shell is installed but not running | Open |
 
 ## Configuration
 
