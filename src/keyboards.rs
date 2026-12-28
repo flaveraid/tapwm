@@ -7,7 +7,6 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command},
     time::Duration,
@@ -18,17 +17,12 @@ use smithay::reexports::{
         timer::{TimeoutAction, Timer},
         RegistrationToken,
     },
-    rustix::process::{getpgid, kill_process_group, Pid, Signal},
-    wayland_server::Client,
+    rustix::process::{kill_process_group, Pid, Signal},
+    wayland_server::{backend::ClientId, Client},
 };
 use tracing::{debug, warn};
 
-use crate::{
-    config::ShowKeys,
-    session,
-    state::{App, ClientState},
-    watcher,
-};
+use crate::{config::ShowKeys, session, start::Purpose, state::App, watcher};
 
 /// Wait this long after a change. A keyboard that is being clipped on can
 /// connect several times, and appears as several devices.
@@ -56,6 +50,8 @@ pub struct Keyboards {
     attached: Option<bool>,
     timer: Option<RegistrationToken>,
     on_screen: Option<Child>,
+    /// The connection that tapwm made for it.
+    on_screen_client: Option<ClientId>,
     /// It came up because of a text field, and hides along with that.
     for_text: bool,
     /// The on-screen keyboard is on its way out and no longer reserves space.
@@ -80,7 +76,7 @@ impl Keyboards {
 
 /// Where to look for programs. This adds tapwm's own directory, so that it finds
 /// tapboard without either of them being installed.
-fn search_path() -> OsString {
+pub(crate) fn search_path() -> OsString {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     let own = std::env::current_exe().ok();
     let own = own.as_deref().and_then(Path::parent).map(PathBuf::from);
@@ -328,12 +324,8 @@ impl App {
     /// Whether this is the on-screen keyboard that tapwm started. Only that one
     /// works while the screen is locked.
     pub fn is_own_on_screen_keyboard(&self, client: &Client) -> bool {
-        let Some(child) = &self.keyboards.on_screen else {
-            return false;
-        };
-        let process = ClientState::process_of(client).and_then(Pid::from_raw);
-        // The shell that started it is in the same process group.
-        process.is_some_and(|pid| getpgid(Some(pid)) == Ok(Pid::from_child(child)))
+        let own = self.keyboards.on_screen_client.as_ref();
+        self.keyboards.on_screen.is_some() && own == Some(&client.id())
     }
 
     pub fn show_on_screen_keyboard(&mut self) {
@@ -346,10 +338,9 @@ impl App {
         if command.is_empty() || self.on_screen_keyboard_running() {
             return;
         }
-        // A group of its own, so that stopping it also reaches programs that
-        // the shell started.
-        match self.shell(&command).process_group(0).spawn() {
-            Ok(child) => {
+        match self.start(&command, Purpose::Keyboard) {
+            Ok((child, client)) => {
+                self.keyboards.on_screen_client = client;
                 self.keyboards.on_screen = Some(child);
                 self.report("On-screen keyboard started");
                 self.check_on_screen_keyboard_soon();
@@ -410,15 +401,21 @@ impl App {
     /// A shell command set up to run as a client of this compositor.
     pub fn shell(&self, command: &str) -> Command {
         let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", command]);
+        self.set_up(&mut shell);
         shell
-            .args(["-c", command])
+    }
+
+    /// Set up the environment of a client of this compositor.
+    pub fn set_up(&self, process: &mut Command) {
+        process
             .env("PATH", search_path())
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", session::DESKTOP)
+            .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY")
             .envs(self.x11.display().map(|display| ("DISPLAY", display)));
-        watcher::hide_from(&mut shell);
-        shell
+        watcher::hide_from(process);
     }
 }

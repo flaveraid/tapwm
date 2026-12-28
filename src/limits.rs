@@ -50,6 +50,15 @@ const ALWAYS: [(&str, &[Feature]); 4] = [
 ];
 const ALWAYS_IN: [&str; 2] = ["/usr/local/bin", "/usr/bin"];
 
+/// The programs of tapwm. They get their features only over a connection that tapwm made for
+/// them, so that no app gets these by starting one itself.
+const OWN: [&str; 3] = ["tap-lock", "tapboard", "tap-shell"];
+
+fn is_own(program: &Program) -> bool {
+    let name = program.path.file_name().and_then(|name| name.to_str());
+    !program.started_by_anyone && name.is_some_and(|name| OWN.contains(&name))
+}
+
 /// What not every program may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -192,6 +201,20 @@ impl Limits {
         })
     }
 
+    /// What a program may do over a connection that tapwm makes for it: those of tapwm, and
+    /// any in the list that is the on-screen keyboard. `None` for the others, and without limits.
+    pub fn handed(&self, path: &Path, is_keyboard: bool) -> Option<Access> {
+        let programs = self.programs.as_ref()?;
+        let path = fs::canonicalize(path).ok()?;
+        let about = fs::metadata(&path).ok()?;
+        let program = programs
+            .iter()
+            .find(|program| fs::canonicalize(&program.path).is_ok_and(|real| real == path))?;
+        let is_handed = is_keyboard || is_own(program);
+        (is_handed && only_root_can_change(about.uid(), about.mode()))
+            .then(|| Access::Only(program.may.clone()))
+    }
+
     /// What the program at the other end of a new connection may do.
     pub fn access(&mut self, stream: &UnixStream) -> Access {
         let Some(programs) = &self.programs else {
@@ -207,6 +230,10 @@ impl Limits {
         let (features, note) = match verdict {
             Verdict::Listed(features) => (features, "it is in the list"),
             Verdict::StartedByOther => (Vec::new(), "in the list, but started by another program"),
+            Verdict::OnlyHanded => (
+                Vec::new(),
+                "in the list, but only tapwm can start it with these",
+            ),
             Verdict::Unknown => (Vec::new(), "it is not in the list"),
         };
         if self.logged.insert((path.clone(), note)) {
@@ -220,6 +247,7 @@ impl Limits {
 enum Verdict {
     Listed(Vec<Feature>),
     StartedByOther,
+    OnlyHanded,
     Unknown,
 }
 
@@ -254,7 +282,9 @@ fn judge(pid: u32, tapwm: u32, programs: &[Program]) -> io::Result<(PathBuf, Ver
     let Some(program) = listed(pid, &path, programs) else {
         return Ok((path, Verdict::Unknown));
     };
-    let verdict = if program.started_by_anyone || started_by(pid, tapwm, programs) {
+    let verdict = if is_own(program) {
+        Verdict::OnlyHanded
+    } else if program.started_by_anyone || started_by(pid, tapwm, programs) {
         Verdict::Listed(program.may.clone())
     } else {
         Verdict::StartedByOther
@@ -445,6 +475,27 @@ mod tests {
         }
         let (_, verdict) = judge(pid, std::process::id(), &[program("sleep")]).unwrap();
         assert_eq!(verdict, Verdict::StartedByOther);
+    }
+
+    #[test]
+    fn the_programs_of_tapwm_get_features_only_from_tapwm() {
+        let sleep = program("sleep");
+        let (limits, _) = Limits::parse("");
+        assert_eq!(limits.handed(&sleep.path, true), None);
+        let limits = Limits {
+            programs: Some(vec![sleep.clone()]),
+            logged: HashSet::new(),
+        };
+        let given = Some(Access::Only(sleep.may.clone()));
+        assert_eq!(limits.handed(&sleep.path, true), given);
+        assert_eq!(limits.handed(&sleep.path, false), None);
+
+        let own = |started_by_anyone| Program {
+            path: "/usr/bin/tap-shell".into(),
+            may: Vec::new(),
+            started_by_anyone,
+        };
+        assert!(is_own(&own(false)) && !is_own(&own(true)) && !is_own(&sleep));
     }
 
     #[test]

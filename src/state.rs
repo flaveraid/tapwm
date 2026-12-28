@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use crate::start::Purpose;
 use smithay::{
     backend::{input::TouchSlot, renderer::element::Id},
     desktop::{
@@ -1288,13 +1289,15 @@ impl App {
 
     /// Start a program as a client of this compositor.
     pub fn spawn(&self, command: &str) {
-        self.run_in_background(&mut self.shell(command));
+        match self.start(command, Purpose::Other) {
+            Ok((child, _)) => wait_for(child),
+            Err(err) => warn!(command, %err, "could not start program"),
+        }
     }
 
     fn run_in_background(&self, command: &mut Command) {
         match command.spawn() {
-            // Wait on a thread so finished programs do not linger as zombies.
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Ok(child) => wait_for(child),
             Err(err) => warn!(?command, %err, "could not start program"),
         }
     }
@@ -1437,6 +1440,14 @@ impl ClientState {
         }
     }
 
+    /// Say which program this is, for one that tapwm made the connection for. The system would
+    /// answer that tapwm is at the other end.
+    pub fn started(&self, command: &str, process: u32) {
+        let name = command.split_whitespace().next().unwrap_or(command);
+        let _ = self.program.set(name.into());
+        let _ = self.process.set(process as i32);
+    }
+
     /// The process id of a program.
     pub fn process_of(client: &Client) -> Option<i32> {
         client.get_data::<Self>()?.process.get().copied()
@@ -1458,6 +1469,11 @@ impl ClientData for ClientState {
             ),
         }
     }
+}
+
+/// Wait on a thread so finished programs do not linger as zombies.
+fn wait_for(mut child: std::process::Child) {
+    std::thread::spawn(move || child.wait());
 }
 
 /// The text of a settings file, if it changed since the last call.

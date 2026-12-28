@@ -123,12 +123,12 @@ fn start_check(before: &mut Option<Child>) -> io::Result<UnixStream> {
 
 fn lock(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     find_rules()?;
-    let mut child = None;
-    let checker = Checker::new(Box::new(move || start_check(&mut child)))
-        .map_err(|err| format!("passwords cannot be checked: {err}"))?;
     let connection = Connection::connect_to_env()?;
     // The limits of tapwm look at which program this is when it connects, which has to be over.
     connection.roundtrip()?;
+    let mut child = None;
+    let checker = Checker::new(Box::new(move || start_check(&mut child)))
+        .map_err(|err| format!("passwords cannot be checked: {err}"))?;
     hide_memory();
     let path = path.or_else(config::default_path);
     tap_lock::run(&connection, path.as_deref(), checker)

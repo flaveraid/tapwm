@@ -25,6 +25,10 @@ A listed program gets access only if tapwm or another listed program started it,
 
 This means:
 
+- `tap-shell`, `tapboard` and `tap-lock` get access only from a connection tapwm makes for them. The setting that starts
+  them must be one program with its options: no `;`, `|`, `&`, quotes or `$`. Starting them any other way gives nothing,
+  unless listed with `started-by-anyone = true`.
+- The same applies to another listed on-screen keyboard on the lock screen.
 - `grim`, `wl-paste` and similar do not work in a terminal. They work from a gesture.
 - Programs that a shell starts and detaches have no access, even if listed.
 - A shell started by systemd has no access.
@@ -43,4 +47,6 @@ Programs written to get around the limits can still:
 
 - change the settings of tapwm or of a listed shell
 - ask a listed program, such as Dux, for the clipboard history, or a portal for a screenshot
+- replace themselves with a listed program such as `grim` or `swaylock` and load their own code into it
+  (`LD_PRELOAD`), if tapwm started them
 - take over a running program with a debugger, unless `sysctl kernel.yama.ptrace_scope` is 1 or more
