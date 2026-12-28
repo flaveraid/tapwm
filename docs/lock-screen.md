@@ -59,5 +59,5 @@ To lock when idle, see [Power](power.md#idle).
 
 - **Lock program:** the screen stays locked. tapwm restarts it, alternating with `swaylock`. The screen unlocks only
   if neither is installed.
-- **tapwm:** the login session ends, so nobody gets to your apps or a shell. Does not apply when tapwm runs in a
-  window.
+- **tapwm:** the login session ends, so nobody gets to your apps or a shell. Outside a window, `tapwm` starts the
+  compositor in a second process and watches it, which is why two `tapwm` processes appear in `ps`.

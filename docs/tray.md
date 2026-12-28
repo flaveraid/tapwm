@@ -23,7 +23,7 @@ GTK 3 apps without an icon, or that crash, may need `GDK_BACKEND=x11`.
 
 ## Turn off
 
-In `~/.config/tap-shell/config.toml`. Requires a new login.
+In `~/.config/tap-shell/config.toml`. Requires a restart of tap-shell.
 
 ```toml
 tray = false

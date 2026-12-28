@@ -19,7 +19,10 @@ Packs the last commit, without uncommitted changes. The build runs the tests.
 
 | File | Path |
 |---|---|
+| Session wrapper | `/usr/bin/tapwm-session` |
 | Login screen entry | `/usr/share/wayland-sessions/tapwm.desktop` |
+| Settings app launcher | `/usr/share/applications/tap-settings.desktop` |
+| Settings app icon | `/usr/share/icons/hicolor/scalable/apps/tap-settings.svg` |
 | Portal settings | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
 | Wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
 | matugen templates | `/usr/share/tapwm/matugen/` |
