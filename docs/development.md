@@ -11,7 +11,7 @@
 | `tap-settings/` | Settings app |
 | `tap-progress/` | Reports the progress of terminal programs to tap-shell |
 | `tap-profile/` | [Profiler](#profiling), and the code for it in all programs |
-| `tapdraw/` | Shared code: fonts, icons, installed apps, editing settings files |
+| `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
 | `packaging/` | [Fedora package](packaging.md) |
@@ -136,6 +136,7 @@ accept everything the app writes.
 | `fonts.rs` | Finding and sharing fonts |
 | `keys.rs` | Keyboard shortcuts as text |
 | `settings.rs` | Changing single lines in settings files |
+| `watch.rs` | Notices changed files (inotify) |
 | `folders.rs` | User directories |
 
 ## Tests

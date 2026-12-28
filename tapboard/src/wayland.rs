@@ -75,8 +75,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(150);
 const THEME_WAIT: Duration = Duration::from_millis(100);
 /// Between two text fields there can be a moment without any, in which the keys should not move.
 const FIELD_DELAY: Duration = Duration::from_millis(300);
-/// How often to look for changes to the settings. The keyboard only runs while it shows.
-const FILE_INTERVAL: Duration = Duration::from_millis(500);
+/// Programs often write a file in several steps.
+const SETTLE: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Touch {
@@ -443,11 +443,22 @@ struct NewSettings {
 
 /// Have changes to the settings arrive as events.
 fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<State>) {
+    let files = match tapdraw::Watch::new(watch.paths().to_vec()) {
+        Ok(files) => files,
+        Err(err) => {
+            eprintln!("tapboard: cannot follow changes to the settings: {err}");
+            return;
+        }
+    };
     let (connection, qh) = (connection.clone(), qh.clone());
     let mut last = watch.now();
     thread::spawn(move || loop {
-        thread::sleep(FILE_INTERVAL);
+        // Before waiting, for what changed since the start.
         let Some((config, problems)) = watch.poll() else {
+            if let Err(err) = wait_for(&files) {
+                eprintln!("tapboard: cannot follow changes to the settings: {err}");
+                break;
+            }
             continue;
         };
         for problem in problems {
@@ -474,6 +485,18 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
             break;
         }
     });
+}
+
+/// Wait until something happens to the files.
+fn wait_for(files: &tapdraw::Watch) -> io::Result<()> {
+    let mut waiting = [PollFd::new(files, PollFlags::IN)];
+    match poll(&mut waiting, None) {
+        Ok(_) => {}
+        Err(Errno::INTR) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    }
+    thread::sleep(SETTLE);
+    files.read()
 }
 
 impl State {
@@ -790,7 +813,7 @@ impl State {
             self.menu = Some(MenuSurface {
                 surface,
                 subsurface,
-                painter: MenuPainter::new(menu, scale),
+                painter: self.canvas.menu_painter(menu, scale),
                 shown: menu.clone(),
                 buffers: Vec::new(),
             });
