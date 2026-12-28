@@ -1149,50 +1149,6 @@ impl Canvas {
                 self.write(texts, (&label, LABEL, text), at, Align::Middle);
             }
         }
-        if let Body::Folder(picker) = &sheet.body {
-            const FOLDER: &str =
-                "M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z";
-            const UP: &str = "M12 19V5M5 12l7-7 7 7";
-            let rows = picker.rows();
-            if rows == 0 {
-                let dim = mix(color, colors.text, DIM);
-                let at = (
-                    places.list.x + places.list.w / 2.0,
-                    places.list.y + places.list.h / 2.0,
-                );
-                self.write(texts, ("No subfolders", TITLE, dim), at, Align::Middle);
-            } else {
-                let has_parent = usize::from(picker.parent.is_some());
-                for index in 0..rows {
-                    let row = view.option_place(index);
-                    if row.y + row.h <= places.list.y || row.y >= places.list.y + places.list.h {
-                        continue;
-                    }
-                    let back = if view.lit() == Some(Thing::Option(index)) {
-                        mix(color, colors.text, HIGHLIGHT)
-                    } else {
-                        color
-                    };
-                    if back != color {
-                        self.block(row, 16.0, back);
-                    }
-                    let y = row.y + row.h / 2.0;
-                    let (icon, label) = if has_parent == 1 && index == 0 {
-                        (UP, "Parent folder")
-                    } else {
-                        (FOLDER, picker.children[index - has_parent].0.as_str())
-                    };
-                    self.symbol(texts, icon, 20.0, (row.x + 24.0, y), colors.text);
-                    let label = texts.within(label, TITLE, row.w - 64.0);
-                    self.write(
-                        texts,
-                        (&label, TITLE, colors.text),
-                        (row.x + 48.0, y),
-                        Align::Left,
-                    );
-                }
-            }
-        }
         let top = Rect {
             h: places.list.y - card.y,
             ..card
@@ -1217,13 +1173,6 @@ impl Canvas {
             let at = (card.x + 28.0, y);
             self.write(texts, (&text, (20, 600), color), at, Align::Left);
         }
-        if let Body::Folder(picker) = &sheet.body {
-            let text = crate::pages::shorten_home(&picker.dir);
-            let text = texts.within(&text, NOTE, card.w - 56.0);
-            let y = places.list.y - view::CHOSEN / 2.0 - 4.0;
-            let at = (card.x + 28.0, y);
-            self.write(texts, (&text, NOTE, colors.active), at, Align::Left);
-        }
         if let Body::Field { text, cursor, .. } = &sheet.body {
             self.field(texts, (text, *cursor), places.field, colors, color);
             let hint = "On-screen keyboard: swipe up from the bottom edge with 2 fingers.";
@@ -1232,13 +1181,9 @@ impl Canvas {
             let dim = mix(color, colors.text, DIM);
             self.write(texts, (&hint, NOTE, dim), at, Align::Left);
         }
-        let save_label = match &sheet.body {
-            Body::Folder(_) => "Select",
-            _ => "Save",
-        };
         for (place, label, thing) in [
             (places.cancel, "Cancel", Thing::Cancel),
-            (places.save, save_label, Thing::Save),
+            (places.save, "Save", Thing::Save),
         ] {
             if place.w == 0.0 {
                 continue;

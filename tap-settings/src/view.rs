@@ -232,28 +232,6 @@ pub enum Purpose {
     Key(Pad, String),
 }
 
-/// A folder being browsed inside a sheet.
-#[derive(Debug, Clone)]
-pub struct FolderPicker {
-    pub dir: PathBuf,
-    pub parent: Option<PathBuf>,
-    pub children: Vec<(String, PathBuf)>,
-}
-
-impl FolderPicker {
-    pub fn rows(&self) -> usize {
-        usize::from(self.parent.is_some()) + self.children.len()
-    }
-
-    pub fn path_at(&self, index: usize) -> Option<&PathBuf> {
-        match &self.parent {
-            Some(parent) if index == 0 => Some(parent),
-            Some(_) => self.children.get(index - 1).map(|(_, path)| path),
-            None => self.children.get(index).map(|(_, path)| path),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Body {
     List {
@@ -266,7 +244,6 @@ pub enum Body {
         purpose: Purpose,
     },
     Keys(Pad),
-    Folder(FolderPicker),
 }
 
 /// Something to choose or write, over the page.
@@ -752,7 +729,6 @@ impl View {
                 Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
                 Body::Field { .. } => 0.0,
                 Body::Keys(pad) => pad.places(places.list.w - 2.0 * PAD_SIDE).1,
-                Body::Folder(picker) => picker.rows() as f64 * SHEET_ROW,
             };
             sheet.scroll.set_most(rows - places.list.h);
         }
@@ -839,7 +815,7 @@ impl View {
         };
         let w = SHEET.min(self.size.0 - 2.0 * 16.0);
         let top = match &sheet.body {
-            Body::Keys(_) | Body::Folder(_) => SHEET_TITLE + CHOSEN,
+            Body::Keys(_) => SHEET_TITLE + CHOSEN,
             _ => SHEET_TITLE,
         };
         let most = self.size.1 - 2.0 * 16.0 - top - SHEET_END;
@@ -847,7 +823,6 @@ impl View {
             Body::List { options, .. } => options.len() as f64 * SHEET_ROW,
             Body::Field { .. } => FIELD + NOTE_LINE + 12.0,
             Body::Keys(pad) => pad.places(w - 2.0 * (12.0 + PAD_SIDE)).1,
-            Body::Folder(picker) => picker.rows() as f64 * SHEET_ROW,
         };
         let inside = inside.min(most.max(SHEET_ROW));
         let h = top + inside + SHEET_END;
@@ -872,9 +847,7 @@ impl View {
         let right = card.right() - 16.0;
         let (cancel, save, field) = match &sheet.body {
             Body::List { .. } => (button(right), Rect::default(), Rect::default()),
-            Body::Keys(_) | Body::Folder(_) => {
-                (button(right - 118.0), button(right), Rect::default())
-            }
+            Body::Keys(_) => (button(right - 118.0), button(right), Rect::default()),
             Body::Field { .. } => {
                 let field = Rect {
                     x: card.x + 20.0,
@@ -940,11 +913,6 @@ impl View {
                 let index = all.find(|index| self.option_place(*index).contains(at))?;
                 let is_there = !matches!(options[index].1, Pick::Missing(_));
                 return is_there.then_some(Thing::Option(index));
-            }
-            if let (Body::Folder(picker), true) = (&sheet.body, places.list.contains(at)) {
-                let mut all = 0..picker.rows();
-                let index = all.find(|index| self.option_place(*index).contains(at))?;
-                return Some(Thing::Option(index));
             }
             if places.list.contains(at) {
                 let keys = self.key_places();
@@ -1609,36 +1577,7 @@ impl View {
         });
     }
 
-    pub fn open_folder(&mut self, dir: PathBuf, children: Vec<(String, PathBuf)>) {
-        let parent = dir.parent().map(std::path::Path::to_path_buf);
-        let picker = FolderPicker {
-            dir,
-            parent,
-            children,
-        };
-        let rows = picker.rows() as f64 * SHEET_ROW;
-        self.sheet = Some(Sheet {
-            title: "Pictures folder".into(),
-            body: Body::Folder(picker),
-            scroll: Scroll::default(),
-        });
-        let list = self.sheet_places().list;
-        if let Some(sheet) = &mut self.sheet {
-            sheet.scroll.set_most(rows - list.h);
-        }
-    }
-
     fn pick(&mut self, index: usize, files: &Files) -> Option<Act> {
-        if let Some(Sheet {
-            body: Body::Folder(picker),
-            ..
-        }) = &self.sheet
-        {
-            return picker
-                .path_at(index)
-                .cloned()
-                .map(|path| Act::OpenFolder(Some(path)));
-        }
         let sheet = self.sheet.take()?;
         let Body::List { options, chosen } = sheet.body else {
             return None;
@@ -1693,7 +1632,6 @@ impl View {
         let (text, purpose) = match self.sheet.take()?.body {
             Body::List { .. } => return None,
             Body::Keys(pad) => return save_keys(pad),
-            Body::Folder(picker) => return Some(Act::WallpaperFolder(Some(picker.dir))),
             Body::Field { text, purpose, .. } => (text, purpose),
         };
         let text: String = text.into_iter().collect();
@@ -1720,20 +1658,14 @@ impl View {
         if let Some(sheet) = &mut self.sheet {
             match (&mut sheet.body, key) {
                 (_, Key::Escape) => self.sheet = None,
-                (Body::Field { .. } | Body::Keys(_) | Body::Folder(_), Key::Enter) => {
-                    return self.save();
-                }
+                (Body::Field { .. } | Body::Keys(_), Key::Enter) => return self.save(),
                 (Body::Keys(pad), Key::Text(text)) => {
                     let name = if text == " " { "Space" } else { text };
                     pad.use_key(name);
                 }
                 (Body::Field { text, cursor, .. }, key) => edit(text, cursor, key),
-                (Body::List { .. } | Body::Folder(_), Key::Up) => {
-                    sheet.scroll.go(sheet.scroll.at - SHEET_ROW);
-                }
-                (Body::List { .. } | Body::Folder(_), Key::Down) => {
-                    sheet.scroll.go(sheet.scroll.at + SHEET_ROW);
-                }
+                (Body::List { .. }, Key::Up) => sheet.scroll.go(sheet.scroll.at - SHEET_ROW),
+                (Body::List { .. }, Key::Down) => sheet.scroll.go(sheet.scroll.at + SHEET_ROW),
                 _ => {}
             }
             return None;
@@ -2572,25 +2504,10 @@ mod tests {
     }
 
     #[test]
-    fn folder_picker_navigates_and_selects() {
+    fn pictures_folder_row_opens_picker() {
         let mut view = view(Page::Wallpaper, WIDE);
         let at = middle(view.cells[row(&view, "Pictures folder")].place).down();
         assert_eq!(tap(&mut view, at), Some(Act::OpenFolder(None)));
-
-        let dir = PathBuf::from("/tmp/pics");
-        let sub = dir.join("nature");
-        view.open_folder(dir.clone(), vec![("nature".into(), sub.clone())]);
-        let parent_row = middle(view.option_place(0));
-        assert_eq!(
-            tap(&mut view, parent_row),
-            Some(Act::OpenFolder(Some(PathBuf::from("/tmp"))))
-        );
-        // Sheet stays open while navigating.
-        assert!(view.sheet.is_some());
-        let child_row = middle(view.option_place(1));
-        assert_eq!(tap(&mut view, child_row), Some(Act::OpenFolder(Some(sub))));
-        let save = middle(view.sheet_places().save);
-        assert_eq!(tap(&mut view, save), Some(Act::WallpaperFolder(Some(dir))));
         assert!(view.sheet.is_none());
     }
 

@@ -54,33 +54,6 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<(SystemTime, PathBuf)>) {
     }
 }
 
-/// Subfolders of `dir`, sorted by name. Hidden ones are skipped.
-pub fn subfolders(dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            if name.as_encoded_bytes().starts_with(b".") {
-                return None;
-            }
-            let path = entry.path();
-            if !fs::metadata(&path).ok()?.is_dir() {
-                return None;
-            }
-            Some((name.to_string_lossy().into_owned(), path))
-        })
-        .collect();
-    found.sort_by(|a, b| {
-        a.0.to_lowercase()
-            .cmp(&b.0.to_lowercase())
-            .then(a.0.cmp(&b.0))
-    });
-    found
-}
-
 /// The pictures of the user, the newest first, and then those that came with the system.
 pub fn folders(custom: Option<&Path>) -> Vec<Folder> {
     let mut own = Vec::new();
@@ -249,20 +222,12 @@ mod tests {
     }
 
     #[test]
-    fn subfolders_are_sorted_and_hidden_ones_skipped() {
+    fn custom_folder_overrides_default_pictures_folder() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["zeta", "Alpha", ".hidden", "beta"] {
-            fs::create_dir(dir.path().join(name)).unwrap();
-        }
-        fs::write(dir.path().join("file.png"), "x").unwrap();
-        let names: Vec<String> = subfolders(dir.path())
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, ["Alpha", "beta", "zeta"]);
-
+        let file = dir.path().join("file.png");
+        fs::write(&file, "x").unwrap();
         let own = folders(Some(dir.path())).into_iter().next().unwrap();
         assert_eq!(own.path, dir.path());
-        assert_eq!(own.pictures, [dir.path().join("file.png")]);
+        assert_eq!(own.pictures, [file]);
     }
 }

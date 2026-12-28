@@ -11,6 +11,7 @@ pub mod keys;
 pub mod labels;
 pub mod memory;
 pub mod motion;
+pub mod portal;
 pub mod profiles;
 pub mod rect;
 pub mod text;

@@ -108,6 +108,7 @@ enum News {
     Picture,
     Colors(Result<(), String>),
     Folders(Vec<pictures::Folder>),
+    FolderPicked(Result<Option<PathBuf>, String>),
     Apps(Vec<App>),
     Profiles(Option<Profiles>),
     Problem(String),
@@ -520,6 +521,14 @@ impl State {
                     self.about.folders = folders;
                     self.needs_update = true;
                 }
+                News::FolderPicked(result) => match result {
+                    Ok(Some(folder)) => self.act(Some(Act::WallpaperFolder(Some(folder)))),
+                    Ok(None) => {}
+                    Err(problem) => {
+                        self.view.problem = Some(problem);
+                        self.needs_update = true;
+                    }
+                },
                 News::Apps(apps) => {
                     self.about.apps = apps;
                     self.needs_update = true;
@@ -669,19 +678,14 @@ impl State {
                 Ok(())
             }
             Act::OpenFolder(wanted) => {
-                let dir = wanted
-                    .filter(|dir| dir.is_dir())
-                    .or_else(|| {
-                        tapdraw::user_folder("PICTURES", "Pictures").filter(|dir| dir.is_dir())
-                    })
-                    .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(PathBuf::from)
-                            .filter(|dir| dir.is_dir())
-                    })
-                    .unwrap_or_else(|| PathBuf::from("/"));
-                let children = pictures::subfolders(&dir);
-                self.view.open_folder(dir, children);
+                let start = wanted.filter(|dir| dir.is_dir()).or_else(|| {
+                    tapdraw::user_folder("PICTURES", "Pictures").filter(|dir| dir.is_dir())
+                });
+                let teller = self.teller.clone();
+                thread::spawn(move || {
+                    let result = tapui::portal::pick_folder("Pictures folder", start.as_deref());
+                    teller.tell(News::FolderPicked(result));
+                });
                 Ok(())
             }
             Act::WallpaperFolder(folder) => {
