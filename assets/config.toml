@@ -51,9 +51,13 @@ auto-rotate = true
 # startup = ["tap-shell"]
 startup = []
 
-# A picture to show behind the windows, such as "~/Pictures/beach.jpg". This needs swaybg. Leave it
-# empty if a desktop shell or a program in the startup list shows one.
+# A picture to show behind the windows, such as "~/Pictures/beach.jpg". Leave it empty if a desktop
+# shell or a program in the startup list shows one.
 wallpaper = ""
+
+# What shows that picture: "tap-shell", which has to be running, or a command that takes the file
+# at its end, such as "swaybg -m fill -i".
+wallpaper-program = "tap-shell"
 
 # Move the wallpaper a little when you move along the windows. The picture is made a quarter wider
 # than the screen for this.

@@ -9,7 +9,13 @@ files:
 wallpaper = "~/Downloads/beach.jpg"
 ```
 
-Requires `swaybg`. If a desktop shell shows the wallpaper, choose it there.
+tap-shell shows it. For another program:
+
+```toml
+wallpaper-program = "swaybg -m fill -i"   # the file is added at the end
+```
+
+If a desktop shell shows the wallpaper, choose it there and leave `wallpaper` empty.
 
 The wallpaper moves with the windows and is enlarged by a quarter for this. To turn it off:
 

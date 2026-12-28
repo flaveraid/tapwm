@@ -352,6 +352,7 @@ pub fn run(
         for view in &mut state.views {
             view.wait(now, &state.config);
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
+            view.update_wallpaper(&state.globals, &qh)?;
         }
         let timeout = state.rest(now);
         let is_sent = is_done(queue.flush())?;
@@ -385,6 +386,9 @@ pub fn run(
         if let Some(radios) = &state.radios {
             waiting.push(PollFd::new(radios, PollFlags::IN));
         }
+        let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
+        let pictures = state.views.iter().filter_map(View::wallpaper_fd);
+        waiting.extend(pictures.map(news));
         let timeout = timeout.map(|time| Timespec {
             tv_sec: time.as_secs() as i64,
             tv_nsec: i64::from(time.subsec_nanos()),
@@ -1138,6 +1142,11 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     }
                 }
             }
+            tapwm_bar_v1::Event::Wallpaper { path } => {
+                if let Some(view) = state.views.iter_mut().find(|view| view.id == *id) {
+                    view.set_wallpaper(&path, &state.globals, qh);
+                }
+            }
             tapwm_bar_v1::Event::Overview { open } => {
                 view.in_overview = open != 0;
                 state.tell_pair_pins();
@@ -1217,6 +1226,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
             }
             zwlr_layer_surface_v1::Event::Closed => match (part, state.view(*id)) {
                 (Part::Bar, _) => state.remove_view(*id),
+                (Part::Wallpaper, Some(view)) => view.drop_wallpaper(),
                 (Part::Panel | Part::PanelCover, _) => state.drop_panel(),
                 (Part::Bubble, _) => state.drop_bubble(),
                 (Part::Finder, _) => state.drop_search(),

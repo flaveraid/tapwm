@@ -18,6 +18,8 @@ mod folders;
 mod fonts;
 mod icons;
 mod keys;
+#[cfg(feature = "picture")]
+pub mod picture;
 pub mod settings;
 mod watch;
 pub use apps::App;

@@ -1,4 +1,4 @@
-//! Runs the program that shows the picture behind the windows.
+//! Has the picture behind the windows shown, by the program that the settings name.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,9 +11,8 @@ use tracing::warn;
 
 use crate::{config::Config, state::App};
 
-/// The name of a file comes as a word of its own, so that any will do.
-const COMMAND: &str = "exec swaybg -m fill -i \"$1\"";
-const PROGRAM: &str = "swaybg";
+/// As `wallpaper-program`, this leaves the picture to the bar.
+const ON_BAR: &str = "tap-shell";
 /// The old picture stays this long, until the new one shows.
 const OVERLAP: Duration = Duration::from_secs(3);
 
@@ -21,9 +20,18 @@ const OVERLAP: Duration = Duration::from_secs(3);
 pub struct Wallpaper {
     /// There is a screen to show it on.
     is_ready: bool,
-    /// What the setting was when the program started.
-    path: String,
+    /// The file and the program that the settings named last.
+    shown: (String, String),
     child: Option<Child>,
+    /// The file for tap-shell to show, or empty.
+    for_bar: String,
+}
+
+impl Wallpaper {
+    /// The file that the bar has to show, or empty for none.
+    pub fn for_bar(&self) -> &str {
+        &self.for_bar
+    }
 }
 
 impl Drop for Wallpaper {
@@ -43,23 +51,24 @@ fn expand(path: &str) -> PathBuf {
     }
 }
 
-fn problem(config: &Config, has_program: impl FnOnce() -> bool) -> Option<String> {
+fn problem(config: &Config, has_program: impl FnOnce(&str) -> bool) -> Option<String> {
     let path = &config.wallpaper;
+    let program = config.wallpaper_program.split_whitespace().next();
     if path.is_empty() {
         None
     } else if !expand(path).is_file() {
         Some(format!("wallpaper: there is no file {path}"))
-    } else if !has_program() {
-        Some(format!("wallpaper needs {PROGRAM}, which is not installed"))
     } else {
-        None
+        program
+            .filter(|program| !has_program(program))
+            .map(|program| format!("wallpaper needs {program}, which is not installed"))
     }
 }
 
 impl App {
     /// Why there will be no wallpaper, although the settings ask for one.
     pub fn wallpaper_problem(&self, config: &Config) -> Option<String> {
-        problem(config, || self.is_installed(PROGRAM))
+        problem(config, |program| self.is_installed(program))
     }
 
     /// Show the wallpaper from now on.
@@ -68,27 +77,37 @@ impl App {
         self.update_wallpaper();
     }
 
-    /// Start or stop the program if the setting has changed.
+    /// Start or stop the program if the settings have changed.
     pub fn update_wallpaper(&mut self) {
-        let path = &self.config.wallpaper;
-        if !self.wallpaper.is_ready || self.wallpaper.path == *path {
+        let (path, program) = (&self.config.wallpaper, &self.config.wallpaper_program);
+        let (old_path, old_program) = &self.wallpaper.shown;
+        if !self.wallpaper.is_ready || (old_path, old_program) == (path, program) {
             return;
         }
-        let new = if path.is_empty() || self.wallpaper_problem(&self.config).is_some() {
-            None
-        } else {
-            let mut command = self.shell(COMMAND);
-            let child = command.arg("sh").arg(expand(path)).spawn();
-            child
-                .inspect_err(|err| warn!(%err, "could not start {PROGRAM}"))
-                .ok()
-        };
+        let file = Some(expand(path)).filter(|file| file.is_file());
+        let mut new = None;
+        let mut for_bar = String::new();
+        match file {
+            Some(file) if program == ON_BAR => for_bar = file.to_string_lossy().into_owned(),
+            Some(file) if !program.is_empty() => {
+                // The name of the file comes as a word of its own, so that any will do.
+                let mut command = self.shell(&format!("exec {program} \"$1\""));
+                new = command
+                    .arg("sh")
+                    .arg(file)
+                    .spawn()
+                    .inspect_err(|err| warn!(%err, "could not start {program}"))
+                    .ok();
+            }
+            _ => {}
+        }
         let delay = if new.is_some() {
             OVERLAP
         } else {
             Duration::ZERO
         };
-        self.wallpaper.path.clone_from(path);
+        self.wallpaper.shown = (path.clone(), program.clone());
+        self.wallpaper.for_bar = for_bar;
         if let Some(mut old) = std::mem::replace(&mut self.wallpaper.child, new) {
             thread::spawn(move || {
                 thread::sleep(delay);
@@ -107,8 +126,19 @@ mod tests {
     fn a_wallpaper_that_is_not_there_is_reported() {
         let (config, problems) = Config::parse("wallpaper = '/nowhere/a.jpg'");
         assert_eq!(problems, Vec::<String>::new());
-        let message = problem(&config, || true).unwrap();
+        let message = problem(&config, |_| true).unwrap();
         assert!(message.contains("/nowhere/a.jpg"), "{message}");
-        assert_eq!(problem(&Config::default(), || true), None);
+        assert_eq!(problem(&Config::default(), |_| true), None);
+    }
+
+    #[test]
+    fn the_program_is_the_one_in_the_settings() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/wallpaper.jpg");
+        let text = format!("wallpaper = '{file}'\nwallpaper-program = 'other -i'");
+        let (config, _) = Config::parse(&text);
+        let message = problem(&config, |program| program != "other").unwrap();
+        assert!(message.contains("other"), "{message}");
+        assert_eq!(problem(&config, |program| program == "other"), None);
+        assert_eq!(Config::default().wallpaper_program, ON_BAR);
     }
 }

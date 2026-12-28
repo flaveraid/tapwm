@@ -270,6 +270,14 @@
       <arg name="display" type="string" summary="what these apps find in DISPLAY, or empty while the X server does not run"/>
     </event>
 
+    <event name="wallpaper">
+      <description summary="a picture for the bar to show behind the windows">
+        Sent when the settings ask for a wallpaper and tapwm has no other
+        program to show it.
+      </description>
+      <arg name="path" type="string" summary="of the file, or empty for none"/>
+    </event>
+
     <event name="overview">
       <description summary="the overview of this screen opened or closed"/>
       <arg name="open" type="uint" summary="1 if it is open, or else 0"/>

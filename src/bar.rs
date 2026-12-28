@@ -155,6 +155,8 @@ pub struct Bar {
     told: Option<Told>,
     shortcuts: Option<Vec<Known>>,
     x11: Option<String>,
+    /// The picture that it was asked to show.
+    wallpaper: String,
     /// Whether it knows that the overview is open.
     knows_overview: bool,
     /// What it said meanwhile about pinning two windows.
@@ -348,6 +350,11 @@ impl App {
         if self.bar.x11 != x11 {
             link.bar.x11(x11.clone().unwrap_or_default());
             self.bar.x11 = x11;
+        }
+        let wallpaper = self.wallpaper.for_bar();
+        if self.bar.wallpaper != wallpaper {
+            link.bar.wallpaper(wallpaper.to_string());
+            self.bar.wallpaper = wallpaper.to_string();
         }
         let is_open = self.overview.is_open();
         if self.bar.knows_overview != is_open {

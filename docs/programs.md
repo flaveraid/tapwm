@@ -37,7 +37,7 @@ In the shell, each workspace is one screen of the strip.
 
 | Purpose | Program |
 |---|---|
-| [Wallpaper](themes.md#wallpaper) | `swaybg` |
+| [Wallpaper](themes.md#wallpaper) | `tap-shell`, `swaybg` |
 | Notifications | `mako` |
 | [Lock screen](lock-screen.md) | `swaylock`, `tap-lock` |
 | [Idle](power.md#idle) | Built in, or `swayidle` with `wlopm` |

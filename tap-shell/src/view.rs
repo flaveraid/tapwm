@@ -1,6 +1,6 @@
 //! The bar of one screen: puts together the map, the fingers and the drawing.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, os::fd::BorrowedFd, path::Path, time::Duration};
 
 use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
@@ -29,6 +29,7 @@ use crate::{
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::{Entry, Item},
+    wallpaper::Wallpaper,
     wayland::{Globals, State},
 };
 
@@ -74,6 +75,8 @@ pub enum Part {
     /// The apps on the empty screen, and those that show over the windows.
     New,
     Finder,
+    /// The picture behind the windows.
+    Wallpaper,
 }
 
 /// What the bar needs from the tray and the rest.
@@ -110,6 +113,7 @@ pub struct View {
     layer: ZwlrLayerSurfaceV1,
     bar: TapwmBarV1,
     cover: Option<Cover>,
+    wallpaper: Option<Wallpaper>,
 
     /// Not known until the compositor says so.
     width: Option<f64>,
@@ -193,6 +197,7 @@ impl View {
             layer,
             bar,
             cover: None,
+            wallpaper: None,
             width: None,
             height: RESERVED,
             strip: Strip::default(),
@@ -237,6 +242,7 @@ impl View {
 
     pub fn destroy(mut self) {
         self.uncover();
+        self.drop_wallpaper();
         self.bar.destroy();
         self.layer.destroy();
         self.background.destroy();
@@ -260,6 +266,41 @@ impl View {
         (cover.surface == *surface).then_some(Part::Cover)
     }
 
+    /// Show the picture in this file behind the windows, or none with "".
+    pub fn set_wallpaper(&mut self, path: &str, globals: &Globals, qh: &QueueHandle<State>) {
+        let path = Path::new(path);
+        match &mut self.wallpaper {
+            _ if path.as_os_str().is_empty() => self.drop_wallpaper(),
+            Some(wallpaper) => wallpaper.set_path(path),
+            None => {
+                let screen = (&self.output, self.id);
+                self.wallpaper = Some(Wallpaper::new(path, screen, globals, qh));
+            }
+        }
+    }
+
+    pub fn drop_wallpaper(&mut self) {
+        if let Some(wallpaper) = self.wallpaper.take() {
+            wallpaper.destroy();
+        }
+    }
+
+    pub fn update_wallpaper(
+        &mut self,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+    ) -> Result<(), Box<dyn Error>> {
+        match &mut self.wallpaper {
+            Some(wallpaper) => wallpaper.update(self.scale, self.id, globals, qh),
+            None => Ok(()),
+        }
+    }
+
+    /// Readable once the wallpaper has been read.
+    pub fn wallpaper_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.wallpaper.as_ref().and_then(Wallpaper::fd)
+    }
+
     /// Names or icons may be different now.
     pub fn restyle(&mut self) {
         self.needs = None;
@@ -275,6 +316,12 @@ impl View {
     // ---- What tapwm says ----
 
     pub fn configured(&mut self, part: Part, serial: u32, width: u32, height: u32) {
+        if part == Part::Wallpaper {
+            if let Some(wallpaper) = &mut self.wallpaper {
+                wallpaper.configured(serial, width, height);
+            }
+            return;
+        }
         match (part, &mut self.cover) {
             (Part::Bar, _) => {
                 self.layer.ack_configure(serial);
