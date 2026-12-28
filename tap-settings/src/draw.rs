@@ -81,6 +81,8 @@ pub struct Texts {
     widths: HashMap<(String, Style), f64>,
     /// Cut to a room.
     cut: HashMap<(String, Style, i32), String>,
+    /// By path, size in pixels and color.
+    symbols: HashMap<(&'static str, u32, Color), Option<Arc<Pixmap>>>,
 }
 
 impl Texts {
@@ -91,13 +93,21 @@ impl Texts {
             labels: HashMap::new(),
             widths: HashMap::new(),
             cut: HashMap::new(),
+            symbols: HashMap::new(),
         }
     }
 
     /// Give the memory for fonts and texts back until there is something new to paint.
     pub fn rest(&mut self) {
-        self.painter = None;
+        self.painter.iter_mut().for_each(Painter::rest);
         self.labels.clear();
+        self.symbols.clear();
+    }
+
+    fn symbol(&mut self, path: &'static str, size: u32, color: Color) -> Option<Arc<Pixmap>> {
+        let new = || tapdraw::symbol(path, size, color).map(Arc::new);
+        let known = self.symbols.entry((path, size, color));
+        known.or_insert_with(new).clone()
     }
 
     fn painter(&mut self) -> &mut Painter {
@@ -438,9 +448,16 @@ impl Canvas {
         self.put(&label.picture, (x - 1.0, y - height / 2.0));
     }
 
-    fn symbol(&mut self, path: &str, size: f64, (x, y): (f64, f64), [r, g, b]: Color) {
+    fn symbol(
+        &mut self,
+        texts: &mut Texts,
+        path: &'static str,
+        size: f64,
+        (x, y): (f64, f64),
+        [r, g, b]: Color,
+    ) {
         let pixels = (size * f64::from(self.scale)).round() as u32;
-        if let Some(symbol) = tapdraw::symbol(path, pixels, [b, g, r]) {
+        if let Some(symbol) = texts.symbol(path, pixels, [b, g, r]) {
             self.put(&symbol, (x - size / 2.0, y - size / 2.0));
         }
     }
@@ -456,7 +473,7 @@ impl Canvas {
         if view.shows_list() {
             self.list(texts, view, &colors, behind);
         }
-        self.close(view, &colors, behind);
+        self.close(texts, view, &colors, behind);
         if view.sheet.is_some() {
             self.sheet(texts, view, &colors, behind);
         }
@@ -521,7 +538,7 @@ impl Canvas {
                 }
                 Entry::Page(page) => {
                     let (symbol, color) = sign(*page, page.section().is_missing(&view.missing));
-                    self.symbol(symbol, 22.0, (row.x + 28.0, y), color);
+                    self.symbol(texts, symbol, 22.0, (row.x + 28.0, y), color);
                     let title = texts.within(page.title(), LABEL, row.w - 66.0);
                     let at = (row.x + view::FOUND_PAD.0, y);
                     self.write(texts, (&title, LABEL, color), at, Align::Left);
@@ -534,7 +551,7 @@ impl Canvas {
             let mut ink = colors.text;
             if let Some(page) = page {
                 let (symbol, color) = sign(page, is_off);
-                self.symbol(symbol, 22.0, (row.x + 28.0, y), color);
+                self.symbol(texts, symbol, 22.0, (row.x + 28.0, y), color);
                 x = row.x + view::FOUND_PAD.0;
                 ink = color;
             }
@@ -604,7 +621,7 @@ impl Canvas {
         let y = place.y + place.h / 2.0;
         let dim = mix(back, colors.text, DIM);
         let glass = "M11 5a6 6 0 100 12 6 6 0 000-12zM15.500 15.500L20 20";
-        self.symbol(glass, 22.0, (place.x + 28.0, y), dim);
+        self.symbol(texts, glass, 22.0, (place.x + 28.0, y), dim);
         let query = &view.query;
         let inside = Rect {
             // What is written has a margin of its own.
@@ -634,7 +651,7 @@ impl Canvas {
                 };
                 self.block(place, 20.0, mix(back, colors.text, HIGHLIGHT));
             }
-            self.symbol(CROSS, 18.0, middle, dim);
+            self.symbol(texts, CROSS, 18.0, middle, dim);
         }
     }
 
@@ -708,7 +725,13 @@ impl Canvas {
                 };
                 self.block(round, 22.0, mix(behind, colors.text, HIGHLIGHT));
             }
-            self.symbol("M15 5l-7 7 7 7", 26.0, (back.x + 28.0, y), colors.text);
+            self.symbol(
+                texts,
+                "M15 5l-7 7 7 7",
+                26.0,
+                (back.x + 28.0, y),
+                colors.text,
+            );
             x = back.right();
         }
         let title = view.page.title();
@@ -724,7 +747,7 @@ impl Canvas {
     }
 
     /// The cross in the corner.
-    fn close(&mut self, view: &View, colors: &Colors, behind: Color) {
+    fn close(&mut self, texts: &mut Texts, view: &View, colors: &Colors, behind: Color) {
         let place = view.close();
         let share = match view.lit() {
             Some(Thing::Close) => 0.2,
@@ -732,7 +755,7 @@ impl Canvas {
         };
         self.block(place, place.h / 2.0, mix(behind, colors.text, share));
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-        self.symbol(CROSS, 20.0, middle, colors.text);
+        self.symbol(texts, CROSS, 20.0, middle, colors.text);
     }
 
     fn lines(&mut self, texts: &mut Texts, lines: &[String], (x, y): (f64, f64), color: Color) {
@@ -821,18 +844,18 @@ impl Canvas {
                 self.block(revert, revert.h / 2.0, mix(color, colors.text, HIGHLIGHT));
             }
             let arrow = "M9 14L4 9l5-5M4 9h10a5.500 5.500 0 010 11h-3";
-            self.symbol(arrow, 16.0, middle, dim);
+            self.symbol(texts, arrow, 16.0, middle, dim);
         }
         if handle.w > 0.0 {
             let middle = (handle.x + PAD.0 + 12.0, handle.y + handle.h / 2.0);
-            self.symbol("M5 9h14M5 15h14", 22.0, middle, dim);
+            self.symbol(texts, "M5 9h14M5 15h14", 22.0, middle, dim);
         }
         let mut at_lines = (x, top + view::TITLE_LINE);
         let mut ink = dim;
         if cell.says_why() {
             ink = mix(color, plain.text, 0.85);
             let middle = (x + 7.0, at_lines.1 + view::NOTE_LINE / 2.0);
-            self.symbol(OFF, 14.0, middle, ink);
+            self.symbol(texts, OFF, 14.0, middle, ink);
             at_lines.0 += view::OFF_SIGN;
         }
         self.lines(texts, &cell.lines, at_lines, ink);
@@ -867,7 +890,7 @@ impl Canvas {
                 let y = at.y + at.h / 2.0;
                 let end = (at.right() - 22.0, y);
                 self.write(texts, (&value, LABEL, dim), end, Align::Right);
-                self.symbol("M9 6l6 6-6 6", 18.0, (at.right() - 6.0, y), dim);
+                self.symbol(texts, "M9 6l6 6-6 6", 18.0, (at.right() - 6.0, y), dim);
             }
             Control::Area { area, .. } => {
                 let held = scene.view.held_area(index);
@@ -879,7 +902,7 @@ impl Canvas {
             }
             Control::Remove => {
                 let middle = (at.right() - 14.0, at.y + at.h / 2.0);
-                self.symbol(CROSS, 20.0, middle, dim);
+                self.symbol(texts, CROSS, 20.0, middle, dim);
             }
             Control::Button | Control::Nothing => {}
         }
@@ -1056,7 +1079,7 @@ impl Canvas {
             let mut round = PathBuilder::new();
             round.push_circle(at.0 as f32, at.1 as f32, 12.0);
             self.fill(round.finish(), ink(colors.active, 1.0));
-            self.symbol("M6 12.500l4 4 8-9", 16.0, at, colors.active_text);
+            self.symbol(texts, "M6 12.500l4 4 8-9", 16.0, at, colors.active_text);
         }
     }
 
@@ -1103,7 +1126,7 @@ impl Canvas {
                 self.write(texts, (&label, TITLE, ink), at, Align::Left);
                 if is_on {
                     let at = (row.right() - 24.0, y);
-                    self.symbol("M5 12.500l5 5 9-11", 20.0, at, colors.active);
+                    self.symbol(texts, "M5 12.500l5 5 9-11", 20.0, at, colors.active);
                 }
             }
         }

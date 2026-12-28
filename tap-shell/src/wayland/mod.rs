@@ -715,7 +715,7 @@ impl State {
             let rest = self.busy + LABELS_REST;
             if now >= rest {
                 self.is_untidy = false;
-                self.labels.rest();
+                self.labels.rest(&self.tray_pins.shown(&self.items));
                 self.pages.iter_mut().for_each(|page| page.rest());
                 memory::give_back();
             } else {

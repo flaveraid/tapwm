@@ -292,14 +292,16 @@ impl Labels {
             .get_or_insert_with(|| Painter::new(self.library.clone()))
     }
 
-    /// Give memory back until there is something new to paint.
-    pub fn rest(&mut self) {
+    /// Give memory back until there is something new to paint. What the bar shows stays, so that
+    /// a new minute does not read any files. `pinned` are the tray icons on it.
+    pub fn rest(&mut self, pinned: &[Item]) {
         self.painter.iter_mut().for_each(Painter::rest);
         self.is_awake = false;
         self.texts.clear();
         self.fitting.clear();
-        self.symbols.clear();
-        self.others.clear();
+        // Symbols stay: there are only so many, and each is small.
+        self.others
+            .retain(|(icon, _), _| pinned.iter().any(|item| item.icon == *icon));
         self.scaled.clear();
     }
 
@@ -512,7 +514,7 @@ impl Labels {
     }
 
     fn normal_width(&mut self, text: &str, scale: u32) -> f64 {
-        let label = self.text(text, NORMAL, self.colors.text, scale);
+        let label = self.mark(text, NORMAL, scale);
         label.map_or(0.0, |label| label.width)
     }
 
@@ -1652,7 +1654,19 @@ mod tests {
         }
         labels.keep(std::iter::empty());
         labels.keep_listed(&[app("a"), app("b")], &[34.0], 2);
-        labels.rest();
+        let tray = |name: &str| {
+            let mut item = Item::default();
+            item.icon.name = name.into();
+            item
+        };
+        for name in ["pinned", "loose"] {
+            labels.loose_icon(&tray(name).icon, 16.0, 2);
+        }
+        labels.symbol("M0 0h9", 16.0, [0; 3], 2);
+        labels.rest(&[tray("pinned")]);
+        assert_eq!(labels.symbols.len(), 1);
+        let kept: Vec<_> = labels.others.keys().map(|(icon, _)| &*icon.name).collect();
+        assert_eq!(kept, ["pinned"]);
         assert!(labels.has_listed_icon("a", 34.0, 2));
         assert!(!labels.has_listed_icon("a", 28.0, 2));
         assert!(!labels.has_listed_icon("gone", 34.0, 2));

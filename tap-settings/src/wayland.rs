@@ -472,6 +472,13 @@ impl State {
             self.busy = None;
             self.canvas = None;
             self.texts.rest();
+            // Only those that the compositor has are still needed.
+            self.buffers.retain(|buffer| {
+                if !buffer.busy {
+                    buffer.buffer.destroy();
+                }
+                buffer.busy
+            });
             tap_shell::give_back_memory();
         }
         Ok(())

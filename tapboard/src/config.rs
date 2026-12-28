@@ -552,6 +552,11 @@ impl Watch {
         Config::load(Some(&self.paths[0])).0
     }
 
+    /// The files to watch.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
     pub fn settings_file(&self) -> &Path {
         &self.paths[0]
     }

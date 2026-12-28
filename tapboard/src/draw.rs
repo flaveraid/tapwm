@@ -141,7 +141,8 @@ pub struct Canvas {
     /// `None` if there is no room for one.
     strip: Option<Strip>,
     drawn_strip: Option<Strip>,
-    /// Stays as long as there are suggestions, because each of them has to be painted.
+    /// Keeps the list of fonts, which takes long to make. The files of fonts stay only as long
+    /// as there are suggestions, because each of them has to be painted.
     painter: Option<Painter>,
 }
 
@@ -172,6 +173,29 @@ impl Canvas {
             self.forget_keys();
         }
         self.strip = strip;
+        if self.strip.is_none() {
+            self.painter.iter_mut().for_each(Painter::rest);
+        }
+    }
+
+    fn take_painter(&mut self) -> Painter {
+        self.painter.take().unwrap_or_else(new_painter)
+    }
+
+    /// Done with it for now.
+    fn keep_painter(&mut self, mut painter: Painter) {
+        if self.strip.is_none() {
+            painter.rest();
+        }
+        self.painter = Some(painter);
+    }
+
+    /// Paint the characters of a menu.
+    pub fn menu_painter(&mut self, menu: &Menu, scale: u32) -> MenuPainter {
+        let mut painter = self.take_painter();
+        let painted = MenuPainter::new(&mut painter, menu, scale);
+        self.keep_painter(painter);
+        painted
     }
 
     /// The keys are not the ones that were there at the last drawing.
@@ -368,11 +392,11 @@ impl Canvas {
         }
     }
 
-    /// Paint all that can be on the keys. The fonts are only needed for this, and their memory is
-    /// free afterwards.
+    /// Paint all that can be on the keys. The files of fonts are only needed for this, and their
+    /// memory is free afterwards.
     fn paint_shapes<P: Copy + PartialEq>(&mut self, board: &Board<P>) {
         self.shapes.clear();
-        let mut painter = self.painter.take().unwrap_or_else(new_painter);
+        let mut painter = self.take_painter();
         for key in board.layouts().into_iter().flat_map(|layout| &layout.keys) {
             let area = key.area(self.key_space(self.size));
             let normal = [false, true].map(|shift| Face::of(key, shift, shift));
@@ -401,7 +425,7 @@ impl Canvas {
                 }
             }
         }
-        self.painter = self.strip.is_some().then_some(painter);
+        self.keep_painter(painter);
     }
 
     fn face_size(&self, face: &Face, area: Area) -> Fit {
@@ -456,7 +480,7 @@ impl Canvas {
         let places = self.key_space(self.size).suggestions(parts);
         let scale = f64::from(self.scale);
         let background = self.colors.background();
-        let mut painter = self.painter.take().unwrap_or_else(new_painter);
+        let mut painter = self.take_painter();
         let mut damage = Vec::new();
         for (index, area) in places.iter().enumerate() {
             let place = self.pixels_of(inside(*area));
@@ -496,7 +520,7 @@ impl Canvas {
                 damage.push(line);
             }
         }
-        self.painter = Some(painter);
+        self.keep_painter(painter);
         damage
     }
 
@@ -553,14 +577,13 @@ pub struct MenuPainter {
 }
 
 impl MenuPainter {
-    pub fn new(menu: &Menu, scale: u32) -> Self {
+    fn new(painter: &mut Painter, menu: &Menu, scale: u32) -> Self {
         let pixels = |length: f64| (length * f64::from(scale)).round().max(1.0) as u32;
         let area = inside(menu.area);
         let room = menu.area.width / menu.characters.len() as f64 * ROOM * f64::from(scale);
-        let mut painter = new_painter();
         let paint = |c: &char| {
             let text = c.to_string();
-            paint_text(&mut painter, &text, pixels(area.height * CHARACTER), room)
+            paint_text(painter, &text, pixels(area.height * CHARACTER), room)
         };
         Self {
             shapes: menu.characters.iter().map(paint).collect(),
@@ -855,7 +878,7 @@ mod tests {
         board.press(0, e, 0.0);
         board.hold(0, canvas.key_space(size));
         let menu = board.menu().unwrap();
-        let picture = MenuPainter::new(menu, 2).draw(menu, &colors);
+        let picture = canvas.menu_painter(menu, 2).draw(menu, &colors);
         let (width, height) = picture.size();
         assert_eq!(f64::from(height), (menu.area.height * 2.0).round());
         let across = width as usize / menu.characters.len();

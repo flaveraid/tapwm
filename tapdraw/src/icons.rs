@@ -102,6 +102,9 @@ impl Shelf {
     }
 }
 
+/// The themes to look in, in order, with their names.
+pub(crate) struct Themes(Vec<(String, Theme)>);
+
 /// The file `index.theme`.
 #[derive(Debug, Default)]
 struct Theme {
@@ -319,22 +322,20 @@ impl Library {
         by_class.or(by_program).unwrap_or_default()
     }
 
-    /// The contents of the icon file for an app, and whether it is an SVG. `theme` may be
-    /// empty for the one that GTK apps use.
-    pub fn icon(
+    /// The contents of the icon file for an app, and whether it is an SVG.
+    pub(crate) fn icon(
         &self,
         app_id: &str,
         entry: &Entry,
-        theme: &str,
+        themes: &Themes,
         size: u32,
     ) -> Option<(Vec<u8>, bool)> {
-        let themes = self.themes(theme);
         let names = [entry.icon.as_deref(), Some(app_id), Some(FALLBACK_ICON)];
         names.into_iter().flatten().find_map(|name| {
             let path = if name.starts_with('/') && entry.icon.as_deref() == Some(name) {
                 PathBuf::from(name)
             } else {
-                self.find(name, &themes, size)?
+                self.find(name, themes, size)?
             };
             let svg = path.extension().is_some_and(|e| e == "svg");
             Some((read(&path)?, svg))
@@ -342,11 +343,11 @@ impl Library {
     }
 
     /// The same for an icon that does not belong to an app. `dir` can have it as well.
-    pub fn other_icon(
+    pub(crate) fn other_icon(
         &self,
         name: &str,
         dir: &str,
-        theme: &str,
+        themes: &Themes,
         size: u32,
     ) -> Option<(Vec<u8>, bool)> {
         let is_svg = |path: &Path| path.extension().is_some_and(|e| e == "svg");
@@ -362,7 +363,7 @@ impl Library {
             let files = ["svg", "png"].map(|kind| dir.join(format!("{name}.{kind}")));
             files.into_iter().find(|path| path.is_file())
         });
-        let path = own.or_else(|| self.find(name, &self.themes(theme), size))?;
+        let path = own.or_else(|| self.find(name, themes, size))?;
         Some((read(&path)?, is_svg(&path)))
     }
 
@@ -379,8 +380,8 @@ impl Library {
         })
     }
 
-    /// The themes to look in, in order, with their names.
-    fn themes(&self, first: &str) -> Vec<(String, Theme)> {
+    /// Where to look for icons. `first` may be empty for the theme that GTK apps use.
+    pub(crate) fn themes(&self, first: &str) -> Themes {
         let first = Some(first.to_string()).filter(|name| !name.is_empty());
         let mut names: Vec<String> = first.or_else(|| self.gtk_theme()).into_iter().collect();
         let mut themes: Vec<(String, Theme)> = Vec::new();
@@ -393,7 +394,7 @@ impl Library {
                 Some(names.remove(0))
             };
             let Some(name) = next else {
-                return themes;
+                return Themes(themes);
             };
             if !is_plain(&name) || themes.iter().any(|(known, _)| *known == name) {
                 continue;
@@ -414,7 +415,7 @@ impl Library {
         self.data.iter().map(|dir| dir.join("icons"))
     }
 
-    fn find(&self, name: &str, themes: &[(String, Theme)], size: u32) -> Option<PathBuf> {
+    fn find(&self, name: &str, themes: &Themes, size: u32) -> Option<PathBuf> {
         if !is_plain(name) {
             return None;
         }
@@ -436,7 +437,7 @@ impl Library {
             dirs.flat_map(|dir| files.iter().map(move |file| dir.join(file)))
                 .find(|path| path.is_file())
         };
-        themes.iter().find_map(in_theme).or_else(loose)
+        themes.0.iter().find_map(in_theme).or_else(loose)
     }
 }
 
@@ -499,7 +500,7 @@ mod tests {
         let library = library(dir.path());
         let entry = Entry::parse(MAPS, &[]);
         let icon = |theme: &str, size| {
-            let icon = library.icon("maps", &entry, theme, size);
+            let icon = library.icon("maps", &entry, &library.themes(theme), size);
             icon.map(|(bytes, svg)| (String::from_utf8(bytes).unwrap(), svg))
         };
         let is = |text: &str, svg| Some((text.to_string(), svg));
@@ -535,11 +536,11 @@ mod tests {
         assert_eq!(icon("", 48), is("24", false));
 
         // Something else has none, but there is a general one.
-        let other = library.icon("other", &Entry::default(), "", 48);
+        let other = library.icon("other", &Entry::default(), &library.themes(""), 48);
         assert_eq!(other, None);
         let general = "shared/icons/base/any/application-x-executable.svg";
         write(dir.path(), general, "general");
-        let other = library.icon("other", &Entry::default(), "", 48);
+        let other = library.icon("other", &Entry::default(), &library.themes(""), 48);
         assert_eq!(other, Some((b"general".to_vec(), true)));
     }
 

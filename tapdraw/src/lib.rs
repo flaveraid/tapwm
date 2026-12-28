@@ -22,6 +22,7 @@ pub mod settings;
 mod watch;
 pub use apps::App;
 pub use folders::user_folder;
+use icons::Themes;
 pub use icons::{Entry, Library};
 pub use keys::{Keys, Modifier};
 pub use watch::Watch;
@@ -47,6 +48,8 @@ pub struct Painter {
     library: Library,
     options: Options<'static>,
     entries: HashMap<String, Entry>,
+    /// What to look in for icons, by the theme that was asked for.
+    themes: HashMap<String, Themes>,
     /// By app, theme and size.
     icons: HashMap<(String, String, u32), Option<Pixmap>>,
     /// The fonts there are, without their files.
@@ -70,6 +73,7 @@ impl Painter {
             library,
             options,
             entries: HashMap::new(),
+            themes: HashMap::new(),
             icons: HashMap::new(),
             fonts: None,
             spare_font: None,
@@ -97,10 +101,11 @@ impl Painter {
             .clone()
     }
 
-    /// Forget the icons and the files of fonts. The list of fonts stays, because it takes long to
+    /// Forget the icons, their themes and the files of fonts. The list of fonts stays, because it takes long to
     /// make and is small.
     pub fn rest(&mut self) {
         self.entries = HashMap::new();
+        self.themes = HashMap::new();
         self.icons = HashMap::new();
         self.options.fontdb = self.fonts.clone().unwrap_or_default();
     }
@@ -114,7 +119,8 @@ impl Painter {
         let mut fonts = Database::new();
         fonts.load_system_fonts();
         if let Some(file) = self.spare_font {
-            fonts.load_font_data(file.to_vec());
+            // It is part of the program, so it does not have to be copied.
+            fonts.load_font_source(fontdb::Source::Binary(Arc::new(file)));
         }
         let found = |fonts: &Database, family| {
             let query = fontdb::Query {
@@ -147,7 +153,10 @@ impl Painter {
         }
         let _span = tap_profile::span("icon");
         let entry = self.entry(app_id);
-        let file = self.library.icon(app_id, &entry, theme, size);
+        let library = &self.library;
+        let themes = self.themes.entry(theme.into());
+        let themes = themes.or_insert_with(|| library.themes(theme));
+        let file = library.icon(app_id, &entry, themes, size);
         let icon = file.and_then(|(bytes, svg)| {
             let icon = if svg {
                 paint_svg(&bytes, &self.options, size)
@@ -165,9 +174,12 @@ impl Painter {
 
     /// An icon that is not the one of an app, by its name in the theme or the path of its file.
     /// `dir` is another directory that can have it, or is empty.
-    pub fn other_icon(&self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
+    pub fn other_icon(&mut self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
         let _span = tap_profile::span("icon");
-        let (bytes, svg) = self.library.other_icon(name, dir, theme, size)?;
+        let library = &self.library;
+        let themes = self.themes.entry(theme.into());
+        let themes = themes.or_insert_with(|| library.themes(theme));
+        let (bytes, svg) = library.other_icon(name, dir, themes, size)?;
         if svg {
             paint_svg(&bytes, &self.options, size)
         } else {

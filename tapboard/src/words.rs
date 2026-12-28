@@ -67,14 +67,21 @@ impl Words {
         // The best ones so far, and how far back they are.
         let mut best: Vec<(f64, bool, &str)> = Vec::new();
         let mut letters = Vec::new();
+        let mistakes = mistakes && wanted.len() >= LONG_ENOUGH;
         for (place, word) in self.0.lines().enumerate() {
+            // The first two letters rule out most words, before the others are looked at.
+            let mut rest = plain_letters(word, has_apostrophe);
             letters.clear();
-            letters.extend(plain_letters(word, has_apostrophe));
+            letters.extend(rest.by_ref().take(2));
+            if !can_match(&wanted, &letters, mistakes) {
+                continue;
+            }
+            letters.extend(rest);
             let Some((mistake, left)) = compare(&wanted, &letters) else {
                 continue;
             };
             let is_mistake = mistake > 0.0;
-            if is_mistake && (!mistakes || wanted.len() < LONG_ENOUGH) {
+            if is_mistake && !mistakes {
                 continue;
             }
             let mut score = (place as f64 + 10.0).ln() + mistake;
@@ -103,6 +110,18 @@ impl Words {
         }
         words.truncate(count);
         (is_word, words)
+    }
+}
+
+/// Whether `compare` can find anything for a word with these letters at its start. Without a
+/// mistake, the first ones are the same. With one, the first or second letter of the word is still
+/// one of the first two that were typed.
+fn can_match(typed: &[char], start: &[char], mistakes: bool) -> bool {
+    if mistakes {
+        let typed = &typed[..typed.len().min(2)];
+        start.iter().any(|letter| typed.contains(letter))
+    } else {
+        start.first() == typed.first()
     }
 }
 
@@ -285,6 +304,31 @@ mod tests {
         // What is a word already has none, and short ones could be anything.
         assert_eq!(found(&some, "beck"), Vec::<String>::new());
         assert_eq!(found(&some, "bc"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_word_is_ruled_out_too_early() {
+        let letters = ['a', 'b', 'c'];
+        let mut all: Vec<Vec<char>> = vec![Vec::new()];
+        for start in 0.. {
+            let Some(word) = all.get(start).filter(|word| word.len() < 4).cloned() else {
+                break;
+            };
+            all.extend(letters.map(|c| [&word[..], &[c]].concat()));
+        }
+        for typed in &all[1..] {
+            for word in &all[1..] {
+                let start = &word[..word.len().min(2)];
+                if let Some((mistake, _)) = compare(typed, word) {
+                    let mistakes = mistake > 0.0;
+                    // Short words are only taken as they are.
+                    if mistakes && typed.len() < LONG_ENOUGH {
+                        continue;
+                    }
+                    assert!(can_match(typed, start, mistakes), "{typed:?} {word:?}");
+                }
+            }
+        }
     }
 
     #[test]

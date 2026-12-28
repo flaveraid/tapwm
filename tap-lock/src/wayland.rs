@@ -287,7 +287,7 @@ impl State {
             let rest = busy + LABELS_REST;
             if now >= rest {
                 self.busy = None;
-                self.labels.rest();
+                self.labels.rest(&[]);
                 memory::give_back();
             } else {
                 deadlines.push(rest);
