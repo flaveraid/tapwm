@@ -7,6 +7,8 @@ use std::{
 };
 
 use serde::Deserialize;
+use smithay::input::keyboard::Keysym;
+use tapdraw::Keys;
 
 use crate::{
     animation::{Animations, RawAnimations},
@@ -81,6 +83,10 @@ impl Command {
             Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
             Self::Lock => "lock",
+            Self::Sleep => "sleep",
+            Self::PowerMenu => "power-menu",
+            Self::ScreenOff => "screen-off",
+            Self::PowerOff => "power-off",
             Self::Quit => "quit",
             Self::Shortcut(what) | Self::Run(what) => what,
         }
@@ -129,6 +135,10 @@ pub enum Command {
     RotationLock,
     OnScreenKeyboard,
     Lock,
+    Sleep,
+    PowerMenu,
+    ScreenOff,
+    PowerOff,
     Quit,
     /// The name of a shortcut from the settings, or its keys.
     Shortcut(String),
@@ -292,6 +302,57 @@ pub enum PowerButton {
     Nothing,
 }
 
+impl PowerButton {
+    pub fn command(self) -> Option<Command> {
+        match self {
+            Self::Sleep => Some(Command::Sleep),
+            Self::PowerMenu => Some(Command::PowerMenu),
+            Self::Lock => Some(Command::Lock),
+            Self::ScreenOff => Some(Command::ScreenOff),
+            Self::PowerOff => Some(Command::PowerOff),
+            Self::Nothing => None,
+        }
+    }
+}
+
+/// A keyboard shortcut handled by the compositor itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub keys: Keys,
+    pub command: Command,
+    /// Works while the screen is locked.
+    pub when_locked: bool,
+}
+
+/// All compositor keyboard bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeyBindings {
+    bindings: Vec<KeyBinding>,
+}
+
+impl KeyBindings {
+    pub fn iter(&self) -> impl Iterator<Item = &KeyBinding> {
+        self.bindings.iter()
+    }
+
+    pub fn get(&self, keys: Keys) -> Option<&KeyBinding> {
+        self.bindings.iter().find(|binding| binding.keys == keys)
+    }
+
+    pub fn power(&self) -> Option<&KeyBinding> {
+        self.get(Keys::new(Keysym::XF86_PowerOff))
+    }
+
+    fn set(&mut self, binding: KeyBinding) {
+        self.bindings.retain(|known| known.keys != binding.keys);
+        self.bindings.push(binding);
+    }
+
+    fn remove(&mut self, keys: Keys) {
+        self.bindings.retain(|known| known.keys != keys);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Touchpad {
@@ -413,6 +474,7 @@ pub struct Config {
     pub animations: Animations,
     pub colors: Colors,
     pub gestures: Gestures,
+    pub keys: KeyBindings,
     /// Shortcuts to send, each with a name of its own.
     pub shortcuts: Vec<Shortcut>,
     /// Terminals have keys of their own for them.
@@ -464,9 +526,21 @@ struct File {
     #[serde(default)]
     shortcut: Vec<RawShortcut>,
     #[serde(default)]
+    key: Vec<RawKey>,
+    #[serde(default)]
     gesture: Vec<RawGesture>,
     #[serde(default)]
     region: Vec<Region>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawKey {
+    keys: String,
+    action: Option<ActionName>,
+    shortcut: Option<String>,
+    run: Option<String>,
+    when_locked: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -508,6 +582,10 @@ enum ActionName {
     RotationLock,
     OnScreenKeyboard,
     Lock,
+    Sleep,
+    PowerMenu,
+    ScreenOff,
+    PowerOff,
     Quit,
     None,
 }
@@ -542,6 +620,7 @@ impl Default for Config {
             animations: Animations::default(),
             colors: Colors::default(),
             gestures: Gestures::default(),
+            keys: KeyBindings::default(),
             shortcuts: Vec::new(),
             terminal_shortcuts: false,
             floating_apps: Vec::new(),
@@ -731,6 +810,25 @@ impl Config {
             }
         }
 
+        for (index, raw) in file.key.into_iter().enumerate() {
+            match raw.check(&self.shortcuts) {
+                Ok((keys, Some(command), when_locked)) => {
+                    self.keys.set(KeyBinding {
+                        keys,
+                        command,
+                        when_locked,
+                    });
+                }
+                Ok((keys, None, _)) => {
+                    self.keys.remove(keys);
+                    if keys == Keys::new(Keysym::XF86_PowerOff) {
+                        self.power_button = PowerButton::Nothing;
+                    }
+                }
+                Err(problem) => problems.push(format!("key {}: {problem}", index + 1)),
+            }
+        }
+
         for (index, raw) in file.gesture.into_iter().enumerate() {
             match raw.check(&self.gestures.regions, &self.shortcuts) {
                 Ok((fingers, trigger, place, command)) => {
@@ -755,6 +853,103 @@ impl Config {
     /// One that has a name.
     pub fn shortcut(&self, name: &str) -> Option<&Shortcut> {
         self.shortcuts.iter().find(|shortcut| shortcut.name == name)
+    }
+}
+
+fn check_command(
+    action: Option<ActionName>,
+    shortcut: Option<String>,
+    run: Option<String>,
+    shortcuts: &[Shortcut],
+    trigger: Option<Trigger>,
+) -> Result<Option<Command>, String> {
+    match (action, shortcut, run) {
+        (None, None, Some(run)) => Ok(Some(Command::Run(run))),
+        (None, Some(shortcut), None) => {
+            if !shortcuts.iter().any(|known| known.name == shortcut) {
+                shortcut.parse::<Keys>()?;
+            }
+            Ok(Some(Command::Shortcut(shortcut)))
+        }
+        (Some(action), None, None) => Ok(match action {
+            ActionName::Scroll => {
+                let Some(trigger) = trigger else {
+                    return Err("scroll only works with a gesture".into());
+                };
+                let sideways = [Direction::Left, Direction::Right].map(Trigger::Swipe);
+                if !sideways.contains(&trigger) {
+                    return Err("scroll only works with a left or right swipe".into());
+                }
+                Some(Command::Scroll)
+            }
+            ActionName::FocusLeft => Some(Command::FocusLeft),
+            ActionName::FocusRight => Some(Command::FocusRight),
+            ActionName::CloseWindow => Some(Command::CloseWindow),
+            ActionName::Terminal => Some(Command::Terminal),
+            ActionName::Launcher => Some(Command::Launcher),
+            ActionName::Split => Some(Command::Split),
+            ActionName::Float => Some(Command::Float),
+            ActionName::PictureInPicture => Some(Command::PictureInPicture),
+            ActionName::Overview => Some(Command::Overview),
+            ActionName::ControlPanel => Some(Command::ControlPanel),
+            ActionName::Previews => {
+                if trigger != Some(Trigger::Hold) {
+                    return Err("previews only works with hold = true".into());
+                }
+                Some(Command::Previews)
+            }
+            ActionName::NextMonitor => Some(Command::NextMonitor),
+            ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
+            ActionName::Mirror => Some(Command::Mirror),
+            ActionName::Rotate => Some(Command::Rotate),
+            ActionName::RotationLock => Some(Command::RotationLock),
+            ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
+            ActionName::Lock => Some(Command::Lock),
+            ActionName::Sleep => Some(Command::Sleep),
+            ActionName::PowerMenu => Some(Command::PowerMenu),
+            ActionName::ScreenOff => Some(Command::ScreenOff),
+            ActionName::PowerOff => Some(Command::PowerOff),
+            ActionName::Quit => Some(Command::Quit),
+            ActionName::None => None,
+        }),
+        _ => Err("needs one of an action, a shortcut or a command to run".into()),
+    }
+}
+
+fn default_when_locked(keys: Keys, command: &Command) -> bool {
+    if matches!(
+        command,
+        Command::OnScreenKeyboard
+            | Command::Sleep
+            | Command::PowerMenu
+            | Command::Lock
+            | Command::ScreenOff
+            | Command::PowerOff
+    ) {
+        return true;
+    }
+    matches!(command, Command::Run(_))
+        && matches!(
+            keys.key,
+            Keysym::XF86_AudioRaiseVolume
+                | Keysym::XF86_AudioLowerVolume
+                | Keysym::XF86_AudioMute
+                | Keysym::XF86_AudioPlay
+                | Keysym::XF86_AudioNext
+                | Keysym::XF86_AudioPrev
+                | Keysym::XF86_PowerOff
+        )
+}
+
+impl RawKey {
+    fn check(self, shortcuts: &[Shortcut]) -> Result<(Keys, Option<Command>, bool), String> {
+        let keys: Keys = self.keys.parse()?;
+        let command = check_command(self.action, self.shortcut, self.run, shortcuts, None)?;
+        let when_locked = self
+            .when_locked
+            .or_else(|| command.as_ref().map(|c| default_when_locked(keys, c)))
+            .unwrap_or(false);
+        Ok((keys, command, when_locked))
     }
 }
 
@@ -795,48 +990,13 @@ impl RawGesture {
             }
             (None, None) => Place::Anywhere,
         };
-        let command = match (self.action, self.shortcut, self.run) {
-            (None, None, Some(run)) => Some(Command::Run(run)),
-            (None, Some(shortcut), None) => {
-                if !shortcuts.iter().any(|known| known.name == shortcut) {
-                    shortcut.parse::<tapdraw::Keys>()?;
-                }
-                Some(Command::Shortcut(shortcut))
-            }
-            (Some(action), None, None) => match action {
-                ActionName::Scroll => {
-                    let sideways = [Direction::Left, Direction::Right].map(Trigger::Swipe);
-                    if !sideways.contains(&trigger) {
-                        return Err("scroll only works with a left or right swipe".into());
-                    }
-                    Some(Command::Scroll)
-                }
-                ActionName::FocusLeft => Some(Command::FocusLeft),
-                ActionName::FocusRight => Some(Command::FocusRight),
-                ActionName::CloseWindow => Some(Command::CloseWindow),
-                ActionName::Terminal => Some(Command::Terminal),
-                ActionName::Launcher => Some(Command::Launcher),
-                ActionName::Split => Some(Command::Split),
-                ActionName::Float => Some(Command::Float),
-                ActionName::PictureInPicture => Some(Command::PictureInPicture),
-                ActionName::Overview => Some(Command::Overview),
-                ActionName::ControlPanel => Some(Command::ControlPanel),
-                ActionName::Previews if trigger != Trigger::Hold => {
-                    return Err("previews only works with hold = true".into());
-                }
-                ActionName::Previews => Some(Command::Previews),
-                ActionName::NextMonitor => Some(Command::NextMonitor),
-                ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
-                ActionName::Mirror => Some(Command::Mirror),
-                ActionName::Rotate => Some(Command::Rotate),
-                ActionName::RotationLock => Some(Command::RotationLock),
-                ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
-                ActionName::Lock => Some(Command::Lock),
-                ActionName::Quit => Some(Command::Quit),
-                ActionName::None => None,
-            },
-            _ => return Err("needs one of an action, a shortcut or a command to run".into()),
-        };
+        let command = check_command(
+            self.action,
+            self.shortcut,
+            self.run,
+            shortcuts,
+            Some(trigger),
+        )?;
         Ok((self.fingers, trigger, place, command))
     }
 }
@@ -1122,5 +1282,75 @@ mod tests {
         assert!(file.poll().is_none());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(file.poll().unwrap().unwrap(), "");
+    }
+
+    #[test]
+    fn keys_can_be_changed_or_disabled() {
+        let defaults = Config::default();
+        let vol_up = "Volume up".parse().unwrap();
+        let power = "Power".parse().unwrap();
+        let super_q = "Super+Q".parse().unwrap();
+        assert!(defaults.keys.get(vol_up).is_some_and(|b| b.when_locked));
+        assert!(defaults.keys.get(super_q).is_some_and(|b| !b.when_locked));
+
+        let text = "
+            [[key]]
+            keys = 'Super+Q'
+            action = 'none'
+            [[key]]
+            keys = 'Power'
+            run = 'notify-send power'
+            [[key]]
+            keys = 'Super+X'
+            action = 'sleep'
+        ";
+        let (config, problems) = Config::parse(text);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.keys.get(super_q), None);
+        assert_eq!(
+            config.keys.get(power),
+            Some(&KeyBinding {
+                keys: power,
+                command: Command::Run("notify-send power".into()),
+                when_locked: true,
+            })
+        );
+        assert!(config
+            .keys
+            .get("Super+X".parse().unwrap())
+            .is_some_and(|b| b.command == Command::Sleep && b.when_locked));
+
+        let (off, problems) = Config::parse("[[key]]\nkeys = 'Power'\naction = 'none'");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(off.keys.power(), None);
+        assert_eq!(off.power_button, PowerButton::Nothing);
+    }
+
+    #[test]
+    fn bad_keys_are_reported() {
+        let cases = [
+            (
+                "[[key]]\nkeys = 'NopeKey'\naction = 'quit'",
+                "no key called",
+            ),
+            (
+                "[[key]]\nkeys = 'Super+Z'\naction = 'scroll'",
+                "only works with a gesture",
+            ),
+            (
+                "[[key]]\nkeys = 'Super+Z'\naction = 'previews'",
+                "hold = true",
+            ),
+            (
+                "[[key]]\nkeys = 'Super+Z'",
+                "an action, a shortcut or a command",
+            ),
+        ];
+        for (text, expected) in cases {
+            let (config, problems) = Config::parse(text);
+            assert_eq!(problems.len(), 1, "{text}");
+            assert!(problems[0].contains(expected), "{text}: {}", problems[0]);
+            assert_eq!(config, Config::default(), "{text}");
+        }
     }
 }

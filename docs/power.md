@@ -22,6 +22,7 @@ power-button = "sleep"
 - Presses of 2 seconds or more are ignored.
 - While tapwm runs, this overrides `HandlePowerKey` in `logind.conf`.
 - With seatd only, other programs such as acpid may also react to the button.
+- For a custom command or shortcut, override it with `[[key]]` and `keys = "Power"` (see [controls](controls.md#custom-keys)).
 
 ## Idle
 

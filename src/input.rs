@@ -24,12 +24,13 @@ use smithay::{
     utils::{Logical, Point, Size, SERIAL_COUNTER},
     wayland::compositor::get_parent,
 };
+use tapdraw::Modifier;
 use tracing::{debug, warn};
 
 use crate::{
     backend::Backend,
     bar::LAUNCHER_ON_BAR,
-    config::Command,
+    config::{Command, KeyBinding, KeyBindings},
     gesture::{Action, HOLD_TIME, LONG_HOLD},
     layers::ABOVE,
     overview::{self, Outcome},
@@ -57,6 +58,8 @@ pub enum Holder {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shortcut {
     Command(Command),
+    /// A binding from the settings, and whether it works while locked.
+    Bound(Command, bool),
     SwitchVt(i32),
     /// In the overview: go to the window that has focus.
     Pick,
@@ -68,6 +71,7 @@ impl Shortcut {
     pub fn works_when_locked(&self) -> bool {
         match self {
             Self::Command(command) => works_when_locked(command),
+            Self::Bound(_, when_locked) => *when_locked,
             // Logging in on another terminal is the way out if the lock program
             // does not work.
             Self::SwitchVt(_) | Self::Nothing => true,
@@ -91,7 +95,14 @@ fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
 }
 
 fn works_when_locked(command: &Command) -> bool {
-    *command == Command::OnScreenKeyboard
+    matches!(
+        command,
+        Command::OnScreenKeyboard
+            | Command::Sleep
+            | Command::PowerMenu
+            | Command::ScreenOff
+            | Command::PowerOff
+    )
 }
 
 /// Whether a gesture on the tablet's screen leaves another one in use. The on-screen keyboard is
@@ -1050,9 +1061,15 @@ impl App {
                 }
                 let plain = key.raw_latin_sym_or_raw_current_sym();
                 let locked = app.lock.is_locked();
-                match shortcut(modifiers, key.modified_sym(), plain, nested)
-                    .or_else(|| app.overview_key(plain?))
-                    .filter(|shortcut| !locked || shortcut.works_when_locked())
+                match shortcut(
+                    &app.config.keys,
+                    modifiers,
+                    key.modified_sym(),
+                    plain,
+                    nested,
+                )
+                .or_else(|| app.overview_key(plain?))
+                .filter(|shortcut| !locked || shortcut.works_when_locked())
                 {
                     Some(shortcut) => {
                         app.suppressed_keys.push(code);
@@ -1071,6 +1088,12 @@ impl App {
         if self.lock.is_locked() && !works_when_locked(command) {
             return;
         }
+        self.execute_command(command);
+    }
+
+    /// Runs a command without checking `works_when_locked`. Callers must enforce
+    /// the binding's own lock-screen policy first.
+    pub(crate) fn execute_command(&mut self, command: &Command) {
         match command {
             // Handled while the fingers move.
             Command::Scroll | Command::Previews => {}
@@ -1114,6 +1137,14 @@ impl App {
             Command::RotationLock => self.toggle_rotation_lock(),
             Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
             Command::Lock => self.start_lock_program(),
+            Command::Sleep => self.ask_logind("Suspend"),
+            // It would not show on the lock screen, and only tap-shell has one.
+            Command::PowerMenu if self.lock.is_locked() || !self.toggle_power_menu() => {
+                self.ask_logind("Suspend");
+            }
+            Command::PowerMenu => {}
+            Command::ScreenOff => self.switch_screen(false),
+            Command::PowerOff => self.ask_logind("PowerOff"),
             Command::Quit => self.quit(),
             Command::Shortcut(shortcut) => {
                 self.send_shortcut(shortcut);
@@ -1125,6 +1156,8 @@ impl App {
     pub fn run_shortcut(&mut self, shortcut: Shortcut) {
         match shortcut {
             Shortcut::Command(command) => self.run_command(&command),
+            Shortcut::Bound(command, true) => self.execute_command(&command),
+            Shortcut::Bound(command, false) => self.run_command(&command),
             Shortcut::SwitchVt(vt) => {
                 if let Some(Backend::Tty(tty)) = &mut self.backend {
                     if let Err(err) = tty.session.change_vt(vt) {
@@ -1138,9 +1171,11 @@ impl App {
     }
 }
 
-/// Look up a key press. The main modifier is Super, or Alt when running in a
-/// window, because the host desktop usually keeps Super for itself.
+/// Look up a key press in `bindings`. Shortcuts that use Super (without Alt)
+/// use Alt when running in a window, because the host desktop usually keeps
+/// Super for itself.
 pub fn shortcut(
+    bindings: &KeyBindings,
     modifiers: &ModifiersState,
     modified: Keysym,
     plain: Option<Keysym>,
@@ -1151,36 +1186,36 @@ pub fn shortcut(
     if vt < 12 {
         return Some(Shortcut::SwitchVt(vt as i32 + 1));
     }
-    let main = if nested {
-        modifiers.alt
-    } else {
-        modifiers.logo
-    };
-    if !main {
-        return None;
+    let binding = bindings
+        .iter()
+        .find(|binding| matches_binding(binding, modifiers, modified, plain, nested))?;
+    Some(Shortcut::Bound(
+        binding.command.clone(),
+        binding.when_locked,
+    ))
+}
+
+fn matches_binding(
+    binding: &KeyBinding,
+    modifiers: &ModifiersState,
+    modified: Keysym,
+    plain: Option<Keysym>,
+    nested: bool,
+) -> bool {
+    let keys = binding.keys;
+    let swap_super = nested && keys.holds(Modifier::Super) && !keys.holds(Modifier::Alt);
+    let want_ctrl = keys.holds(Modifier::Ctrl);
+    let want_shift = keys.holds(Modifier::Shift);
+    let want_alt = keys.holds(Modifier::Alt) || swap_super;
+    let want_logo = keys.holds(Modifier::Super) && !swap_super;
+    if modifiers.ctrl != want_ctrl
+        || modifiers.shift != want_shift
+        || modifiers.alt != want_alt
+        || modifiers.logo != want_logo
+    {
+        return false;
     }
-    let command = match plain? {
-        Keysym::Left => Command::FocusLeft,
-        Keysym::Right => Command::FocusRight,
-        Keysym::Return => Command::Terminal,
-        Keysym::d => Command::Launcher,
-        Keysym::c => Command::ControlPanel,
-        Keysym::q => Command::CloseWindow,
-        Keysym::s => Command::Split,
-        Keysym::f => Command::Float,
-        Keysym::v => Command::PictureInPicture,
-        Keysym::Tab => Command::Overview,
-        Keysym::m if modifiers.shift => Command::MoveToMonitor,
-        Keysym::m => Command::NextMonitor,
-        Keysym::p => Command::Mirror,
-        Keysym::r if modifiers.shift => Command::RotationLock,
-        Keysym::r => Command::Rotate,
-        Keysym::k => Command::OnScreenKeyboard,
-        Keysym::l => Command::Lock,
-        Keysym::e if modifiers.shift => Command::Quit,
-        _ => return None,
-    };
-    Some(Shortcut::Command(command))
+    plain == Some(keys.key) || modified == keys.key
 }
 
 fn micros(time: u64) -> Duration {
@@ -1195,6 +1230,7 @@ fn millis(time: Duration) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
 
     const NONE: ModifiersState = ModifiersState {
         ctrl: false,
@@ -1215,29 +1251,88 @@ mod tests {
 
     #[test]
     fn super_drives_shortcuts_on_the_tablet_and_alt_when_nested() {
+        let bindings = Config::default().keys;
         let logo = ModifiersState { logo: true, ..NONE };
         let alt = ModifiersState { alt: true, ..NONE };
-        let left =
-            |m: &ModifiersState, nested| shortcut(m, Keysym::Left, Some(Keysym::Left), nested);
+        let left = |m: &ModifiersState, nested| {
+            shortcut(&bindings, m, Keysym::Left, Some(Keysym::Left), nested)
+        };
         assert_eq!(
             left(&logo, false),
-            Some(Shortcut::Command(Command::FocusLeft))
+            Some(Shortcut::Bound(Command::FocusLeft, false))
         );
         assert_eq!(left(&alt, false), None);
         assert_eq!(
             left(&alt, true),
-            Some(Shortcut::Command(Command::FocusLeft))
+            Some(Shortcut::Bound(Command::FocusLeft, false))
         );
         assert_eq!(left(&NONE, false), None);
     }
 
     #[test]
     fn vt_switch_keys_are_recognised() {
+        let bindings = Config::default().keys;
         let key = Keysym::new(keysyms::KEY_XF86Switch_VT_3);
         assert_eq!(
-            shortcut(&NONE, key, None, false),
+            shortcut(&bindings, &NONE, key, None, false),
             Some(Shortcut::SwitchVt(3))
         );
-        assert_eq!(shortcut(&NONE, Keysym::a, Some(Keysym::a), false), None);
+        assert_eq!(
+            shortcut(&bindings, &NONE, Keysym::a, Some(Keysym::a), false),
+            None
+        );
+    }
+
+    #[test]
+    fn volume_keys_match_and_work_while_locked() {
+        let bindings = Config::default().keys;
+        let up = shortcut(
+            &bindings,
+            &NONE,
+            Keysym::XF86_AudioRaiseVolume,
+            Some(Keysym::XF86_AudioRaiseVolume),
+            false,
+        );
+        assert!(matches!(up, Some(Shortcut::Bound(Command::Run(_), true))));
+    }
+
+    #[test]
+    fn custom_bindings_override_defaults() {
+        let (config, problems) = Config::parse(
+            "[[key]]\nkeys = 'Super+Left'\naction = 'none'\n\
+             [[key]]\nkeys = 'Super+Shift+Left'\naction = 'focus-left'\n\
+             [[key]]\nkeys = 'Volume up'\nrun = 'echo up'\nwhen-locked = false",
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        let logo = ModifiersState { logo: true, ..NONE };
+        let logo_shift = ModifiersState {
+            logo: true,
+            shift: true,
+            ..NONE
+        };
+        assert_eq!(
+            shortcut(&config.keys, &logo, Keysym::Left, Some(Keysym::Left), false),
+            None
+        );
+        assert_eq!(
+            shortcut(
+                &config.keys,
+                &logo_shift,
+                Keysym::Left,
+                Some(Keysym::Left),
+                false
+            ),
+            Some(Shortcut::Bound(Command::FocusLeft, false))
+        );
+        assert_eq!(
+            shortcut(
+                &config.keys,
+                &NONE,
+                Keysym::XF86_AudioRaiseVolume,
+                None,
+                false
+            ),
+            Some(Shortcut::Bound(Command::Run("echo up".into()), false))
+        );
     }
 }

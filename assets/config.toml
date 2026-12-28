@@ -464,3 +464,97 @@ action = "lock"
 # swipe = "left"
 # region = "corner"
 # shortcut = "Paste"
+
+# Keyboard shortcuts
+#
+# Keys that tapwm handles itself, such as "Super+Return", "Volume up" or "Power".
+# Set action = "none" to turn a default shortcut off. Use `when-locked = true` for
+# a shortcut that should also work on the lock screen.
+#
+# In a nested window, shortcuts with Super (and without Alt) use Alt instead.
+# Ctrl+Alt+F1 to F12 always switch virtual terminals.
+
+[[key]]
+keys = "Super+Left"
+action = "focus-left"
+
+[[key]]
+keys = "Super+Right"
+action = "focus-right"
+
+[[key]]
+keys = "Super+Return"
+action = "terminal"
+
+[[key]]
+keys = "Super+D"
+action = "launcher"
+
+[[key]]
+keys = "Super+C"
+action = "control-panel"
+
+[[key]]
+keys = "Super+Q"
+action = "close-window"
+
+[[key]]
+keys = "Super+S"
+action = "split"
+
+[[key]]
+keys = "Super+F"
+action = "float"
+
+[[key]]
+keys = "Super+V"
+action = "picture-in-picture"
+
+[[key]]
+keys = "Super+Tab"
+action = "overview"
+
+[[key]]
+keys = "Super+M"
+action = "next-monitor"
+
+[[key]]
+keys = "Super+Shift+M"
+action = "move-to-monitor"
+
+[[key]]
+keys = "Super+P"
+action = "mirror"
+
+[[key]]
+keys = "Super+R"
+action = "rotate"
+
+[[key]]
+keys = "Super+Shift+R"
+action = "rotation-lock"
+
+[[key]]
+keys = "Super+K"
+action = "on-screen-keyboard"
+
+[[key]]
+keys = "Super+L"
+action = "lock"
+
+[[key]]
+keys = "Super+Shift+E"
+action = "quit"
+
+# Hardware volume buttons. These use WirePlumber (wpctl) and also work while locked.
+[[key]]
+keys = "Volume up"
+run = "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
+
+[[key]]
+keys = "Volume down"
+run = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+
+[[key]]
+keys = "Mute"
+run = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"

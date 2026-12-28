@@ -13,7 +13,7 @@ use nix::time::{clock_gettime, ClockId};
 use tracing::{debug, warn};
 use zbus::blocking::Proxy;
 
-use crate::{config::PowerButton, state::App};
+use crate::state::App;
 
 /// How Linux counts this key.
 pub const KEY: u32 = 116;
@@ -139,17 +139,14 @@ impl App {
 
     fn power_button_pressed(&mut self) {
         self.report("Power button");
-        match self.config.power_button {
-            PowerButton::Sleep => self.ask_logind("Suspend"),
-            // It would not show on the lock screen, and only tap-shell has one.
-            PowerButton::PowerMenu if self.lock.is_locked() || !self.toggle_power_menu() => {
-                self.ask_logind("Suspend");
+        let (command, when_locked) = match self.config.keys.power() {
+            Some(binding) => (Some(binding.command.clone()), binding.when_locked),
+            None => (self.config.power_button.command(), true),
+        };
+        if let Some(command) = command {
+            if !self.lock.is_locked() || when_locked {
+                self.execute_command(&command);
             }
-            PowerButton::PowerMenu => {}
-            PowerButton::Lock => self.start_lock_program(),
-            PowerButton::ScreenOff => self.switch_screen(false),
-            PowerButton::PowerOff => self.ask_logind("PowerOff"),
-            PowerButton::Nothing => {}
         }
     }
 

@@ -45,7 +45,7 @@ Gestures, which the settings file can change:
 
 Three and four finger swipes, pinches, holds, and four-finger tap also work on a touchpad.
 
-Shortcuts use Super on the tablet, or Alt when running in a window:
+Shortcuts, which the settings file can change, use Super on the tablet or Alt when nested:
   Super+Left, Super+Right   Move between windows
   Super+Tab                 Show all windows at once, or go back
   Super+Return              Open a terminal
@@ -63,6 +63,7 @@ Shortcuts use Super on the tablet, or Alt when running in a window:
   Super+Shift+R             Let it turn with the tablet, or keep it as it is
   Super+L                   Lock the screen
   Super+Shift+E             Quit
+  Volume up / down / Mute   Change or mute volume (wpctl)
   Ctrl+Alt+F1 to F12        Switch virtual terminal
 ";
 

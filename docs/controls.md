@@ -51,9 +51,29 @@ the overview can turn sideways without lifting.
 | Super+P | Mirror or extend |
 | Super+L | Lock |
 | Super+Shift+E | Quit |
+| Volume up, Volume down, Mute | Change or mute volume (`wpctl`) |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
 These also work from the on-screen keyboard: tap Super, then the key.
+
+## Custom keys
+
+Override or add shortcuts in `~/.config/tapwm/config.toml` with `[[key]]`:
+
+```toml
+[[key]]
+keys = "Volume up"
+run = "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
+
+[[key]]
+keys = "Super+Q"
+action = "none" # turn off a default
+```
+
+- `action` accepts the same actions as gestures, plus `sleep`, `power-menu`, `screen-off` and `power-off`.
+- `when-locked = true` lets a binding run on the lock screen. Volume, media and power keys default to `true`.
+- `Ctrl+Alt+F1` to `F12` always switch virtual terminals.
+- `tapwm --print-config` lists all default keybindings.
 
 ## Custom gestures
 

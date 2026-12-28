@@ -5,7 +5,7 @@ use std::{fmt, str::FromStr};
 use xkbcommon::xkb::{self, Keysym};
 
 /// Keys that are called something else than in the names of X11, as people know them.
-const NAMES: [(&str, Keysym); 17] = [
+const NAMES: [(&str, Keysym); 18] = [
     ("Esc", Keysym::Escape),
     ("Enter", Keysym::Return),
     ("Space", Keysym::space),
@@ -22,6 +22,7 @@ const NAMES: [(&str, Keysym); 17] = [
     ("Mute", Keysym::XF86_AudioMute),
     ("Volume up", Keysym::XF86_AudioRaiseVolume),
     ("Volume down", Keysym::XF86_AudioLowerVolume),
+    ("Power", Keysym::XF86_PowerOff),
     ("AltGr", Keysym::ISO_Level3_Shift),
 ];
 
