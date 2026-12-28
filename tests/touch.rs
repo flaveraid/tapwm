@@ -3711,8 +3711,13 @@ fn screenshots_show_what_is_on_the_screen() {
     };
     rig.settle();
     assert_eq!(take(&mut rig), "picture ff0000");
-    let _locker = lock(&mut rig);
-    assert_eq!(take(&mut rig), "picture 0000ff");
+    let locker = lock(&mut rig);
+    assert_eq!(take(&mut rig), "no picture");
+    unlock(&locker);
+    rig.until("the window", |rig| {
+        !rig.app.lock.is_locked() && rig.all(RED)
+    });
+    assert_eq!(take(&mut rig), "picture ff0000");
 }
 
 /// Give a client another color.

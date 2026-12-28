@@ -201,12 +201,20 @@ fn is_plain(name: &str) -> bool {
 }
 
 fn read(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+
     // Reading from something else, such as a pipe, may never end.
     let about = fs::metadata(path).ok()?;
     if !about.is_file() || about.len() > LARGEST {
         return None;
     }
-    fs::read(path).ok()
+    let file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(about.len() as usize);
+    file.take(LARGEST + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LARGEST).then_some(bytes)
 }
 
 pub(crate) fn read_text(path: &Path) -> Option<String> {
@@ -533,5 +541,19 @@ mod tests {
         write(dir.path(), general, "general");
         let other = library.icon("other", &Entry::default(), "", 48);
         assert_eq!(other, Some((b"general".to_vec(), true)));
+    }
+
+    #[test]
+    fn read_ignores_directories_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read(dir.path()), None);
+
+        let ok = dir.path().join("ok");
+        fs::write(&ok, vec![1; LARGEST as usize]).unwrap();
+        assert_eq!(read(&ok).map(|bytes| bytes.len()), Some(LARGEST as usize));
+
+        let too_large = dir.path().join("too_large");
+        fs::write(&too_large, vec![1; LARGEST as usize + 1]).unwrap();
+        assert_eq!(read(&too_large), None);
     }
 }

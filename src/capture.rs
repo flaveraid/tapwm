@@ -1,8 +1,8 @@
 //! Screenshots and recordings (the wlr-screencopy and ext-image-copy-capture
 //! protocols).
 //!
-//! These show what is on screen, so a locked screen gives a picture of the lock
-//! screen. Windows cannot be captured one by one while it is locked.
+//! These are refused while the screen is locked, so neither the lock screen nor
+//! anything behind it can be captured then.
 //!
 //! Recording should cost little, so a program that asks again and again gets nothing until
 //! something changed, only what changed is drawn again, and programs can hand in buffers on
@@ -553,9 +553,12 @@ fn few(areas: Vec<Area>) -> Vec<Area> {
 }
 
 fn fits(data: &BufferData, size: Size<i32, Physical>) -> bool {
+    let Some(width_bytes) = size.w.checked_mul(BYTES) else {
+        return false;
+    };
     (data.width, data.height) == (size.w, size.h)
         && data.format == FORMAT
-        && data.stride >= size.w * BYTES
+        && data.stride >= width_bytes
 }
 
 /// Whether a program's buffer is right for a picture of this size.
@@ -571,19 +574,51 @@ fn is_suitable(buffer: &WlBuffer, size: Size<i32, Physical>) -> bool {
 /// Copy a part of a picture into a program's buffer. Returns false if it does not fit.
 #[allow(unsafe_code)]
 fn write(buffer: &WlBuffer, size: Size<i32, Physical>, area: Area, pixels: &[u8]) -> bool {
-    let row = (area.size.w * BYTES) as usize;
+    let Some(row) = area
+        .size
+        .w
+        .checked_mul(BYTES)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+    else {
+        return false;
+    };
+    let Ok(height) = usize::try_from(area.size.h) else {
+        return false;
+    };
+    let Some(expected_len) = row.checked_mul(height) else {
+        return false;
+    };
     let inside = Rectangle::from_size(size).contains_rect(area) && !area.is_empty();
     with_buffer_contents_mut(buffer, |start, length, data| {
-        if !inside || !fits(&data, size) || pixels.len() != row * area.size.h as usize {
+        if !inside || !fits(&data, size) || pixels.len() != expected_len {
             return false;
         }
-        let (Ok(offset), stride) = (usize::try_from(data.offset), data.stride as usize) else {
+        let (Ok(offset), Ok(stride)) = (usize::try_from(data.offset), usize::try_from(data.stride))
+        else {
             return false;
         };
-        let offset = offset + area.loc.y as usize * stride + (area.loc.x * BYTES) as usize;
+        let (Ok(area_y), Ok(area_x)) = (usize::try_from(area.loc.y), usize::try_from(area.loc.x))
+        else {
+            return false;
+        };
+        let Some(x_bytes) = area_x.checked_mul(BYTES as usize) else {
+            return false;
+        };
+        let Some(offset) = area_y
+            .checked_mul(stride)
+            .and_then(|y_off| offset.checked_add(y_off))
+            .and_then(|off| off.checked_add(x_bytes))
+        else {
+            return false;
+        };
         for (y, line) in pixels.chunks_exact(row).enumerate() {
-            let at = offset + y * stride;
-            if at + row > length {
+            let Some(at) = y
+                .checked_mul(stride)
+                .and_then(|y_off| offset.checked_add(y_off))
+            else {
+                return false;
+            };
+            if at.checked_add(row).is_none_or(|end| end > length) {
                 return false;
             }
             // SAFETY: `at + row` is within the `length` bytes that `start` points to,
@@ -709,8 +744,7 @@ impl App {
 
     /// Returns nothing if the program should wait until something changes.
     fn take_picture(&mut self, request: &Request) -> Result<Option<Taken>, FailureReason> {
-        let window = matches!(request.source, Source::Window(_));
-        if window && self.lock.is_locked() {
+        if self.lock.is_locked() {
             return Err(FailureReason::Unknown);
         }
         let size = request.source.size(self).ok_or(FailureReason::Stopped)?;

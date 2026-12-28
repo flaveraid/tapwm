@@ -12,8 +12,10 @@ fi
 
 # The log, and that of the time before.
 logs="${XDG_STATE_HOME:-$HOME/.local/state}/tapwm"
-if mkdir -p "$logs"; then
+if (umask 077 && mkdir -p "$logs"); then
+    chmod 700 "$logs"
     [ -f "$logs/tapwm.log" ] && mv -f "$logs/tapwm.log" "$logs/tapwm.log.old"
+    (umask 077 && : > "$logs/tapwm.log")
     exec 2>"$logs/tapwm.log" >&2
 fi
 
