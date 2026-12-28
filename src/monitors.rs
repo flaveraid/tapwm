@@ -342,6 +342,11 @@ impl App {
 
     /// The screen that shows a surface, which may be a part or a menu of a window or panel.
     pub fn monitor_showing(&self, surface: &WlSurface) -> Option<MonitorId> {
+        self.showing(surface).map(|(monitor, _)| monitor)
+    }
+
+    /// The same, with the window if it is one of those on the strip or that float.
+    pub fn showing(&self, surface: &WlSurface) -> Option<(MonitorId, Option<Window>)> {
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;
@@ -351,10 +356,10 @@ impl App {
             .windows()
             .find(|w| w.wl_surface().as_deref() == Some(&root));
         if let Some(window) = window {
-            return self.monitor_of(window);
+            return Some((self.monitor_of(window)?, Some(window.clone())));
         }
         if let Some(monitor) = self.monitor_of_pip(&root) {
-            return Some(monitor);
+            return Some((monitor, None));
         }
         let on_layer = |output: &Output| {
             let map = layer_map_for_output(output);
@@ -363,7 +368,7 @@ impl App {
         };
         self.outputs()
             .find(|(_, output)| on_layer(output))
-            .map(|(id, _)| id)
+            .map(|(id, _)| (id, None))
     }
 
     // ---- Where the screens are ----

@@ -1366,7 +1366,18 @@ delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
-delegate_noop!(ClientState: ignore wl_callback::WlCallback);
+impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.note("frame".into());
+    }
+}
 delegate_noop!(ClientState: ignore xdg_wm_base::XdgWmBase);
 
 // ---- Driving the compositor ----
