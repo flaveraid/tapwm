@@ -1,9 +1,7 @@
 //! Draws the control panel.
 
-use tapdraw::tiny_skia::PathBuilder;
-
 use super::{
-    add_rounded, ink, mix,
+    behind, mix,
     radios::{speaker_symbol, BARS, KEYBOARD, MISSING, MONITOR, MONITORS, POWER, TABLET},
     Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
 };
@@ -317,12 +315,6 @@ impl Canvas {
         }
     }
 
-    pub(super) fn block(&mut self, place: Rect, corners: [f64; 4], color: Color) {
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, corners);
-        self.fill(path.finish(), ink(color, 1.0));
-    }
-
     fn header(&mut self, labels: &mut Labels, plan: &Plan, place: Rect) {
         let Some(now) = &plan.status.now else { return };
         let left = place.x + 4.0;
@@ -425,16 +417,4 @@ fn switch_symbol(place: Rect) -> (f64, f64) {
         place.x + place.h * 0.32 + SYMBOL / 2.0,
         place.y + place.h / 2.0,
     )
-}
-
-/// The color of the panel itself, which is further away from the text than that of the pieces.
-pub(super) fn behind(labels: &Labels) -> Color {
-    let colors = labels.colors;
-    let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
-    let away = if sum(colors.text) > sum(colors.piece) {
-        [0; 3]
-    } else {
-        [255; 3]
-    };
-    mix(colors.piece, away, 0.35)
 }

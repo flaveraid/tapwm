@@ -15,10 +15,7 @@ use crate::{
 };
 
 /// The built-in settings, which double as the documentation for the file.
-pub const DEFAULT: &str = include_str!("../assets/config.toml");
-
-/// The folder next to the settings file with layouts of one's own.
-pub const LAYOUTS: &str = "layouts";
+pub use tapui::keyboard::{DEFAULT, LAYOUTS};
 
 /// Blue, green, red and unused, as the screen wants it.
 pub type Color = [u8; 4];

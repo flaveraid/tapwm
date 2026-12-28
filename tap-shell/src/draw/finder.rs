@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tapdraw::tiny_skia::PathBuilder;
 
-use super::{add_rounded, ink, mix, panel::behind, Canvas, Labels, Style, BETWEEN, HIGHLIGHT};
+use super::{add_rounded, behind, ink, mix, Canvas, Labels, Style, BETWEEN, HIGHLIGHT};
 use crate::{
     bands::Row,
     config::Color,
@@ -119,13 +119,15 @@ impl Canvas {
         if let Found::Window(_) = found {
             // It is there already, so that is not about starting the app.
             room -= 22.0;
-            let symbol = labels.symbol(FRAME, 16.0, labels.colors.text, self.scale);
+            let color = labels.colors.text;
+            let symbol = labels.symbol(FRAME, 16.0, color, self.scale);
             if let Some(symbol) = symbol {
                 self.put(&symbol, (place.right() - 20.0, middle), None, 0.7);
             }
         }
         let name = tapdraw::tidy(name);
-        let text = labels.text_within(&name, NAME, labels.colors.text, (room, self.scale));
+        let color = labels.colors.text;
+        let text = labels.text_within(&name, NAME, color, (room, self.scale));
         if let Some((_, label)) = text {
             let at = (left + label.width / 2.0, middle);
             self.put(&label.picture, at, None, 1.0);

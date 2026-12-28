@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use tapdraw::tiny_skia::{Color as Ink, PathBuilder};
 
-use super::{
-    add_rounded, finder::PATIENCE, ink, mix, panel::behind, Canvas, Labels, Style, HIGHLIGHT,
-};
+use super::{add_rounded, behind, finder::PATIENCE, ink, mix, Canvas, Labels, Style, HIGHLIGHT};
 use crate::{
     bands::Row,
     config::Color,

@@ -1,7 +1,7 @@
 //! Shortcuts that the bar and gestures send, and choosing keys for them.
 
-use tap_shell::map::Rect;
 use tapdraw::{Keys, Modifier};
+use tapui::rect::Rect;
 use toml_edit::{value, InlineTable, Item, Table, TableLike};
 
 use crate::gestures::Slot;

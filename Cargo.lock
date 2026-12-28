@@ -2279,8 +2279,8 @@ dependencies = [
  "nix",
  "rustix 1.1.7",
  "tap-profile",
- "tap-shell",
  "tapdraw",
+ "tapui",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -2314,9 +2314,8 @@ dependencies = [
  "image",
  "rustix 1.1.7",
  "tap-profile",
- "tap-shell",
- "tapboard",
  "tapdraw",
+ "tapui",
  "tempfile",
  "toml_edit",
  "wayland-client",
@@ -2337,6 +2336,7 @@ dependencies = [
  "serde",
  "tap-profile",
  "tapdraw",
+ "tapui",
  "tempfile",
  "toml",
  "wayland-backend",
@@ -2358,6 +2358,7 @@ dependencies = [
  "serde",
  "tap-profile",
  "tapdraw",
+ "tapui",
  "tempfile",
  "toml",
  "wayland-client",
@@ -2379,6 +2380,24 @@ dependencies = [
  "toml_edit",
  "tracing",
  "xkbcommon",
+]
+
+[[package]]
+name = "tapui"
+version = "0.7.0"
+dependencies = [
+ "futures-util",
+ "jiff",
+ "libc",
+ "rustix 1.1.7",
+ "serde",
+ "tap-profile",
+ "tapdraw",
+ "tempfile",
+ "toml",
+ "wayland-client",
+ "xkbcommon",
+ "zbus",
 ]
 
 [[package]]

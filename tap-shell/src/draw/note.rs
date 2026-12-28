@@ -37,7 +37,8 @@ impl Labels {
         } else {
             &note.title
         };
-        let fits = self.text_within(title, HEAD, self.colors.text, (room, scale));
+        let color = self.colors.text;
+        let fits = self.text_within(title, HEAD, color, (room, scale));
         BubbleText {
             title: fits.map_or(String::new(), |(text, _)| text),
             lines: self.wrap(&note.body, BODY, room, MOST_LINES),

@@ -12,6 +12,7 @@
 | `tap-progress/` | Reports the progress of terminal programs to tap-shell |
 | `tap-profile/` | [Profiler](#profiling), and the code for it in all programs |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
+| `tapui/` | Shared code: settings of tap-shell, painting, keys, clock, keyboard languages |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
 | `packaging/` | [Fedora package](packaging.md) |
@@ -76,19 +77,18 @@ into bands on surfaces of their own, which tapwm moves when the list scrolls.
 | `view.rs` | Combines everything for one screen |
 | `wayland/`, `protocol.rs` | Connection to tapwm |
 | `map.rs`, `pills.rs` | Positions of bar items and shortcuts |
-| `touch.rs`, `motion.rs`, `keys.rs` | Touch, springs, keyboard |
-| `draw/`, `buffers.rs`, `glass.rs`, `bands.rs` | Painting, picture memory, see-through areas, scrolling lists |
+| `touch.rs` | Touch |
+| `draw/`, `glass.rs`, `bands.rs` | Painting, see-through areas, scrolling lists |
 | `card.rs`, `popup.rs`, `sheet.rs` | Temporary surfaces, and window menus |
 | `home/` | Home: pins, categories, fan |
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
 | `panel/` | Control panel and its pages |
 | `system.rs`, `system/` | Brightness, volume, monitors, power off |
 | `radios/`, `airplane.rs` | Wi-Fi, Bluetooth, mobile data, airplane mode |
-| `profiles.rs`, `show_keys.rs` | Power profiles, Auto keyboard |
+| `show_keys.rs` | Auto keyboard |
 | `notices/`, `bubble.rs` | Notifications |
 | `tray/`, `bus.rs` | Tray icons, menus and pins (`old.rs`: X11); shared D-Bus code |
-| `progress.rs`, `clock.rs` | Progress of apps; time and battery |
-| `config.rs`, `memory.rs` | Settings; returns memory to the system |
+| `progress.rs` | Progress of apps |
 
 ### tap-settings
 
@@ -107,7 +107,7 @@ accept everything the app writes.
 
 | File in `tap-lock/src/` | Purpose |
 |---|---|
-| `gate.rs`, `view.rs` | Input; layout of one screen |
+| `gate.rs`, `view.rs`, `draw.rs` | Input; layout and painting of one screen |
 | `wayland.rs`, `protocol.rs` | Connection to the compositor |
 | `secret.rs` | Keeps the typed password |
 | `checker.rs`, `pam.rs` | Process that checks passwords with PAM |
@@ -127,8 +127,19 @@ accept everything the app writes.
 | `board.rs`, `field.rs` | Key presses and releases; text field state |
 | `layout.rs`, `characters.rs`, `menu.rs` | Key layouts, characters and held-key menus |
 | `draw.rs`, `picture.rs` | Painting the keyboard, pixels and shapes |
-| `languages.rs`, `words.rs` | Languages and word suggestions |
 | `config.rs`, `theme.rs` | Settings; dark or light from the settings portal |
+
+### tapui
+
+Programs use this instead of each other. tapdraw is below it.
+
+| File in `tapui/src/` | Purpose |
+|---|---|
+| `config.rs` | Settings of tap-shell |
+| `canvas.rs`, `labels.rs`, `glass.rs`, `buffers.rs` | Painting, text, picture memory |
+| `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
+| `clock.rs`, `profiles.rs`, `memory.rs` | Time and battery, power profiles, returning memory |
+| `keyboard/` | Languages and word suggestions of tapboard; its default settings |
 
 ### tapdraw
 
@@ -183,7 +194,7 @@ Denied by default. Each of the nine exceptions states why it is sound:
 - `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
 - `src/capture.rs`: copies screenshots into shared memory
 - `src/timing.rs` (two): asks the graphics driver for times
-- `src/memory.rs`, `tap-shell/src/memory.rs`: return memory to the system
+- `src/memory.rs`, `tapui/src/memory.rs`: return memory to the system
 - `tap-lock/src/pam.rs` (two): calls into PAM, only in the process that checks passwords
 
 ## Protocols

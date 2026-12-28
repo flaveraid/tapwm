@@ -24,14 +24,13 @@ use rustix::{
     },
     io::Errno,
 };
-use tap_shell::{
-    config::Config,
-    finder::Key,
-    keys::Keys,
-    map::Rect,
-    profiles::{self, Profile, Profiles},
-};
 use tapdraw::{App, Library};
+use tapui::{
+    config::Config,
+    keys::{Key, Keys},
+    profiles::{self, Profile, Profiles},
+    rect::Rect,
+};
 use wayland_client::{
     backend::WaylandError,
     delegate_noop, event_created_child,
@@ -310,7 +309,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     surface.commit();
 
     let files = Files::new(base);
-    let layouts = files.dir(Which::Keyboard).join(tapboard::config::LAYOUTS);
+    let layouts = files.dir(Which::Keyboard).join(tapui::keyboard::LAYOUTS);
     let changes = watch(&files)
         .inspect_err(|err| eprintln!("tap-settings: cannot follow changes of the files: {err}"))
         .ok();
@@ -360,7 +359,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         windows: Vec::new(),
         shown_on: Vec::new(),
         about: About {
-            languages: tapboard::languages::all(Some(&layouts)),
+            languages: tapui::keyboard::languages::all(Some(&layouts)),
             missing: Part::missing(&files),
             profiles: Some(Profiles::unknown()),
             ..About::default()
@@ -479,7 +478,7 @@ impl State {
                 }
                 buffer.busy
             });
-            tap_shell::give_back_memory();
+            tapui::memory::give_back();
         }
         Ok(())
     }

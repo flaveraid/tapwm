@@ -1,6 +1,6 @@
 //! Finds pages and settings by what is typed.
 
-use tap_shell::finder::plain;
+use tapui::text::plain;
 
 use crate::{
     files::Files,

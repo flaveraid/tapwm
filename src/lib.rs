@@ -43,6 +43,7 @@ pub mod session;
 pub mod shortcut_label;
 pub mod shortcuts;
 pub mod sleep;
+mod start;
 pub mod state;
 pub mod strip;
 mod text_input;

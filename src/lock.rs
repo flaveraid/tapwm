@@ -5,7 +5,6 @@
 //! starts it again if it dies before that.
 
 use std::{
-    os::unix::process::CommandExt,
     process::{Child, ExitStatus},
     time::{Duration, Instant},
 };
@@ -53,6 +52,7 @@ use crate::{
     limits::{may, Feature},
     lock_keys::LockKeys,
     lock_surface::LockSurfaces,
+    start::Purpose,
     state::App,
     watcher,
 };
@@ -211,9 +211,8 @@ impl App {
         }
         self.lock.attempts += 1;
         self.lock.started = Instant::now();
-        // A group of its own, so that stopping it also reaches what the shell started.
-        match self.shell(&command).process_group(0).spawn() {
-            Ok(child) => self.lock.program = Some(child),
+        match self.start(&command, Purpose::Other) {
+            Ok((child, _)) => self.lock.program = Some(child),
             Err(err) => warn!(command, %err, "could not start the lock program"),
         }
         self.check_lock_program_soon();

@@ -13,6 +13,7 @@ layouts and architecture details, see [docs/development.md](docs/development.md)
 | `tapboard` | `tapboard/` | On-screen keyboard |
 | `tap-lock` | `tap-lock/` | Lock screen for tap-shell |
 | `tapdraw` | `tapdraw/` | Shared fonts, icons, shortcuts, config file editing |
+| `tapui` | `tapui/` | Shared settings, painting, keys, clock, keyboard languages |
 | `tap-progress` | `tap-progress/` | Reports terminal progress (OSC 9;4) to tap-shell |
 | `tap-profile` | `tap-profile/` | Span and GPU timing profiler |
 

@@ -1,0 +1,28 @@
+[package]
+name = "tapui"
+version = "0.7.0"
+edition = "2021"
+rust-version = "1.87"
+description = "What the programs of tapwm share to look and work alike"
+repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
+publish = false
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system"] }
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tap-profile = { path = "../tap-profile" }
+tapdraw = { path = "../tapdraw" }
+toml = "1.2.3"
+wayland-client = "0.31"
+xkbcommon = { version = "0.8", default-features = false }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"

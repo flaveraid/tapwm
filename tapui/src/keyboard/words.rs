@@ -2,8 +2,6 @@
 
 use std::borrow::Cow;
 
-use crate::characters::capital;
-
 /// Typed words that are shorter than this are taken as they are, because nearly every short word is
 /// one mistake away.
 const LONG_ENOUGH: usize = 3;
@@ -228,10 +226,19 @@ fn without_accent(letter: char) -> (char, Option<char>) {
     (plain, None)
 }
 
+/// The capital letter, if there is one.
+pub fn capital(character: char) -> char {
+    let mut capital = character.to_uppercase();
+    match (capital.next(), capital.next()) {
+        (Some(capital), None) => capital,
+        _ => character,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages;
+    use crate::keyboard::languages;
 
     fn words(language: &str) -> Words {
         languages::load(language, None).unwrap().words.unwrap()
