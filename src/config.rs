@@ -445,6 +445,7 @@ struct File {
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
     wallpaper: Option<String>,
+    wallpaper_folder: Option<String>,
     wallpaper_program: Option<String>,
     moving_wallpaper: Option<bool>,
     scale: Option<i32>,
@@ -596,6 +597,8 @@ impl Config {
         if let Some(moving) = file.moving_wallpaper {
             self.moving_wallpaper = moving;
         }
+        // Only tap-settings reads this setting.
+        let _ = file.wallpaper_folder;
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
         }

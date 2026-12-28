@@ -218,6 +218,7 @@ fn names(row: &str, control: &Control, target: &Target) -> Option<(String, &'sta
         Target::AddShortcut(_) => (row.into(), "custom keys hotkey"),
         Target::Colors => (row.into(), "matugen dynamic accent"),
         Target::Style => (row.into(), "mode night"),
+        Target::WallpaperFolder => (row.into(), "directory path wallpapers browse"),
         Target::Profile(_) => (row.into(), "battery energy speed"),
         _ => (row.into(), ""),
     })

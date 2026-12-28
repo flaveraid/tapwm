@@ -9,7 +9,7 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::fs::FileExt,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -166,6 +166,7 @@ struct State {
 
     files: Files,
     about: About,
+    wallpaper_folder: Option<PathBuf>,
     colors: Config,
     view: View,
     texts: Texts,
@@ -320,8 +321,6 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         qh: qh.clone(),
     };
     let for_pictures = teller.clone();
-    let for_folders = teller.clone();
-    thread::spawn(move || for_folders.tell(News::Folders(pictures::folders())));
 
     let library = Library::system();
     let (for_apps, all) = (teller.clone(), library.clone());
@@ -364,6 +363,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
             profiles: Some(Profiles::unknown()),
             ..About::default()
         },
+        wallpaper_folder: None,
         files,
         colors: Config::default(),
         view: View::new(page),
@@ -387,6 +387,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         done: false,
     };
     state.load_colors();
+    state.load_folders();
     while !state.done {
         let pass = tap_profile::pass();
         let events = tap_profile::span("events");
@@ -396,6 +397,9 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
             state.files.reload();
             state.load_colors();
             state.look_for_parts();
+            if pages::wallpaper_folder(&state.files) != state.wallpaper_folder {
+                state.load_folders();
+            }
             state.needs_update = true;
         }
         state.hear();
@@ -489,6 +493,14 @@ impl State {
         // tap-shell itself tells what is wrong with them.
         self.colors = Config::load(Some(&path)).0;
         self.about.is_light = is_light(&self.colors.colors);
+    }
+
+    /// Look for wallpapers in the configured folder (or default) on a background thread.
+    fn load_folders(&mut self) {
+        let custom = pages::wallpaper_folder(&self.files);
+        self.wallpaper_folder.clone_from(&custom);
+        let teller = self.teller.clone();
+        thread::spawn(move || teller.tell(News::Folders(pictures::folders(custom.as_deref()))));
     }
 
     /// Something can be installed or removed at any time.
@@ -654,6 +666,30 @@ impl State {
                 {
                     self.color(self.about.is_light);
                 }
+                Ok(())
+            }
+            Act::OpenFolder(wanted) => {
+                let dir = wanted
+                    .filter(|dir| dir.is_dir())
+                    .or_else(|| {
+                        tapdraw::user_folder("PICTURES", "Pictures").filter(|dir| dir.is_dir())
+                    })
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .map(PathBuf::from)
+                            .filter(|dir| dir.is_dir())
+                    })
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                let children = pictures::subfolders(&dir);
+                self.view.open_folder(dir, children);
+                Ok(())
+            }
+            Act::WallpaperFolder(folder) => {
+                let value = folder
+                    .as_deref()
+                    .map(|path| Val::Text(pages::shorten_home(path)));
+                files.set(Which::Tapwm, "wallpaper-folder", value.as_ref())?;
+                self.load_folders();
                 Ok(())
             }
             Act::Colors(true) => {

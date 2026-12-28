@@ -55,6 +55,9 @@ startup = []
 # shell or a program in the startup list shows one.
 wallpaper = ""
 
+# The folder where tap-settings looks for wallpapers. Leave it empty to use your pictures folder.
+wallpaper-folder = ""
+
 # What shows that picture: "tap-shell", which has to be running, or a command that takes the file
 # at its end, such as "swaybg -m fill -i".
 wallpaper-program = "tap-shell"

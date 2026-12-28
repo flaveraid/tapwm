@@ -766,6 +766,8 @@ pub enum Target {
     Colors,
     /// Dark or light ones.
     Style,
+    /// The folder where wallpapers are listed from.
+    WallpaperFolder,
     /// Which of these power profiles to use.
     Profile(Vec<Profile>),
     Picture(Option<PathBuf>),
@@ -902,11 +904,39 @@ pub fn wallpaper(files: &Files) -> Option<PathBuf> {
     Some(expand(path))
 }
 
-fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
-        _ => path.into(),
+/// The custom folder where wallpapers are looked for, if one is set.
+pub fn wallpaper_folder(files: &Files) -> Option<PathBuf> {
+    let Val::Text(path) = files.get(Which::Tapwm, "wallpaper-folder")? else {
+        return None;
+    };
+    let path = path.trim();
+    (!path.is_empty()).then(|| expand(path))
+}
+
+/// Write a path under `$HOME` with `~`.
+pub fn shorten_home(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = Path::new(&home);
+        if path == home {
+            return "~".into();
+        }
+        if let Ok(rest) = path.strip_prefix(home) {
+            return format!("~/{}", rest.display());
+        }
     }
+    path.display().to_string()
+}
+
+fn expand(path: &str) -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        if path == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = path.strip_prefix("~/") {
+            return Path::new(&home).join(rest);
+        }
+    }
+    path.into()
 }
 
 /// Whether a command in `startup` does nothing but show a wallpaper.
@@ -1320,6 +1350,17 @@ fn add_pictures(items: &mut Vec<Item>, files: &Files, about: &About) {
         },
         target: Target::Style,
         back: about.is_light.then(|| Act::Light(false).into()),
+    });
+    let custom_folder = wallpaper_folder(files);
+    let shown_folder = custom_folder
+        .as_deref()
+        .map_or_else(|| "Default".into(), shorten_home);
+    items.push(Item::Row {
+        title: "Pictures folder".into(),
+        note: "Folder shown below for choosing a wallpaper.".into(),
+        control: Control::Open(shown_folder),
+        target: Target::WallpaperFolder,
+        back: custom_folder.map(|_| Act::WallpaperFolder(None).into()),
     });
     let now = wallpaper(files);
     let mut is_first = true;

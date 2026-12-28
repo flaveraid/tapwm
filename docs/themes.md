@@ -2,8 +2,14 @@
 
 ## Wallpaper
 
-[Settings](settings-app.md) > **Wallpaper and colors** lists your pictures folder and installed wallpapers. For other
-files:
+[Settings](settings-app.md) > **Wallpaper and colors** lists your pictures folder and installed wallpapers. Change
+**Pictures folder** there to browse for another folder, or set it in `tapwm/config.toml`:
+
+```toml
+wallpaper-folder = "~/Wallpapers"
+```
+
+For a single file outside that folder:
 
 ```toml
 wallpaper = "~/Downloads/beach.jpg"

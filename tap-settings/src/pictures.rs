@@ -54,10 +54,39 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<(SystemTime, PathBuf)>) {
     }
 }
 
+/// Subfolders of `dir`, sorted by name. Hidden ones are skipped.
+pub fn subfolders(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") {
+                return None;
+            }
+            let path = entry.path();
+            if !fs::metadata(&path).ok()?.is_dir() {
+                return None;
+            }
+            Some((name.to_string_lossy().into_owned(), path))
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.0.to_lowercase()
+            .cmp(&b.0.to_lowercase())
+            .then(a.0.cmp(&b.0))
+    });
+    found
+}
+
 /// The pictures of the user, the newest first, and then those that came with the system.
-pub fn folders() -> Vec<Folder> {
+pub fn folders(custom: Option<&Path>) -> Vec<Folder> {
     let mut own = Vec::new();
-    let dir = tapdraw::user_folder("PICTURES", "Pictures");
+    let dir = custom
+        .map(Path::to_path_buf)
+        .or_else(|| tapdraw::user_folder("PICTURES", "Pictures"));
     if let Some(dir) = &dir {
         collect(dir, DEEPEST, &mut own);
     }
@@ -217,5 +246,23 @@ mod tests {
         // Only its middle is left, and red and blue have changed places.
         assert_eq!(small.data()[..4], [250, 2, 1, 255]);
         assert!(shrink(&below.join("broken.jpg"), (40, 40)).is_none());
+    }
+
+    #[test]
+    fn subfolders_are_sorted_and_hidden_ones_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["zeta", "Alpha", ".hidden", "beta"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        fs::write(dir.path().join("file.png"), "x").unwrap();
+        let names: Vec<String> = subfolders(dir.path())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["Alpha", "beta", "zeta"]);
+
+        let own = folders(Some(dir.path())).into_iter().next().unwrap();
+        assert_eq!(own.path, dir.path());
+        assert_eq!(own.pictures, [dir.path().join("file.png")]);
     }
 }
