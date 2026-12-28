@@ -8,6 +8,8 @@ use std::{rc::Rc, time::Duration};
 
 use tapdraw::App;
 
+pub use tapui::{keys::Key, text::plain};
+
 use crate::{bands::Row, clock::Now, home::Pin, map::Rect};
 
 /// The list is no wider than this.
@@ -98,21 +100,6 @@ pub enum Act {
     Close,
 }
 
-/// What a key does here.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Key {
-    Text(String),
-    Back,
-    /// The whole word before.
-    BackWord,
-    Enter,
-    Escape,
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
 /// Where everything goes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Places {
@@ -179,21 +166,6 @@ pub struct Finder {
     pub has_keyboard: bool,
     /// The field was touched, or something was typed.
     is_used: bool,
-}
-
-/// Lower case, and without the accents that people leave out when they search.
-pub fn plain(text: &str) -> String {
-    let bare = |letter: char| match letter {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-        'ç' => 'c',
-        'è' | 'é' | 'ê' | 'ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' => 'i',
-        'ñ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' => 'u',
-        letter => letter,
-    };
-    text.to_lowercase().chars().map(bare).collect()
 }
 
 /// How well `text` fits what was typed, where less is better.

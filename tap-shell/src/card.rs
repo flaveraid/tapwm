@@ -230,12 +230,14 @@ impl Card {
 
     /// Free the memory for painting until there is something new to paint.
     pub fn rest(&mut self) {
-        self.canvas.iter_mut().for_each(Canvas::rest);
+        self.canvas.iter_mut().for_each(|canvas| canvas.rest());
         self.buffers.keep_last();
     }
 
     pub fn has_canvas(&self) -> bool {
-        self.canvas.as_ref().is_some_and(Canvas::has_pixels)
+        self.canvas
+            .as_ref()
+            .is_some_and(|canvas| canvas.has_pixels())
     }
 
     /// Describe the new picture. Returns whether it can be shown now. If not, the compositor

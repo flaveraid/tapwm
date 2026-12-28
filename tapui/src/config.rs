@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 /// The built-in settings, which double as the documentation for the file.
-pub const DEFAULT: &str = include_str!("../assets/config.toml");
+pub const DEFAULT: &str = include_str!("../assets/shell.toml");
 
 /// Red, green and blue.
 pub type Color = [u8; 3];

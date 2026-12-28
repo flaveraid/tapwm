@@ -161,7 +161,7 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tapboard
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %license tapboard/assets/DejaVuSans-LICENSE.txt
-%license tapboard/assets/words/LICENSE.md
+%license tapui/assets/words/LICENSE.md
 %doc tapboard/README.md
 %{_bindir}/tapboard
 

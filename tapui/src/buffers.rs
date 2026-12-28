@@ -16,7 +16,7 @@ use wayland_client::{
     Dispatch, QueueHandle,
 };
 
-use crate::draw::{Canvas, Rows};
+use crate::canvas::{Canvas, Rows};
 
 /// One on screen, one on its way there and one to draw in.
 const MOST: usize = 3;

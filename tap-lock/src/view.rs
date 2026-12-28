@@ -2,12 +2,7 @@
 
 use std::{error::Error, time::Duration};
 
-use tap_shell::{
-    buffers::Buffers,
-    clock::Now,
-    draw::{Canvas, Field, Labels, FIELD, LOCK_CLOCK},
-    motion::Spring,
-};
+use tapui::{buffers::Buffers, canvas::Canvas, clock::Now, labels::Labels, motion::Spring};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer, wl_output::WlOutput, wl_subsurface::WlSubsurface,
@@ -23,6 +18,7 @@ use wayland_protocols::{
 };
 
 use crate::{
+    draw::{Draw, Field, FIELD, LOCK_CLOCK},
     gate::{Gate, On},
     wayland::{Globals, State},
 };
@@ -70,7 +66,7 @@ pub fn places((width, height): (f64, f64), open: f64) -> Places {
 pub fn on(size: (f64, f64), (x, y): (f64, f64)) -> On {
     let corner = places(size, 1.0).field;
     let (x, y) = (x - corner.0, y - corner.1);
-    let is_in = |button: &tap_shell::map::Rect| {
+    let is_in = |button: &tapui::rect::Rect| {
         (button.x..button.right()).contains(&x) && (button.y..button.y + button.h).contains(&y)
     };
     let [eye, enter] = Field::buttons();

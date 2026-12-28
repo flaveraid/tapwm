@@ -8,12 +8,25 @@ use std::{
 
 use xkbcommon::xkb::{self, keysyms, Keycode, Keysym};
 
-use crate::finder::Key;
-
 /// Real ones are far smaller.
 const LARGEST_KEYMAP: u32 = 4 << 20;
 /// Between the numbers of the kernel and those of a keymap.
 const OFFSET: u32 = 8;
+
+/// What a key does here.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Key {
+    Text(String),
+    Back,
+    /// The whole word before.
+    BackWord,
+    Enter,
+    Escape,
+    Left,
+    Right,
+    Up,
+    Down,
+}
 
 pub struct Keys {
     state: Option<xkb::State>,

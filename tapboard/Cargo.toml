@@ -13,6 +13,7 @@ rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw" }
+tapui = { path = "../tapui" }
 toml = "1.2.3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }

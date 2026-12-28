@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tap_shell::{finder::Key, motion::Spring};
+use tapui::{keys::Key, motion::Spring};
 
 use crate::{checker::Reply, secret::Secret};
 

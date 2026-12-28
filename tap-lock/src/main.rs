@@ -13,7 +13,7 @@ use std::{
 use nix::unistd::{Uid, User};
 use rustix::process::{set_dumpable_behavior, DumpableBehavior};
 use tap_lock::checker::{serve, Checker};
-use tap_shell::config;
+use tapui::config;
 use wayland_client::Connection;
 
 mod pam;

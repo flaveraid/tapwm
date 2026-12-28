@@ -112,7 +112,8 @@ impl Canvas {
         (x, y): (f64, f64),
         room: f64,
     ) -> f64 {
-        let label = labels.text_within(text, style, labels.colors.text, (room, self.scale));
+        let color = labels.colors.text;
+        let label = labels.text_within(text, style, color, (room, self.scale));
         label.map_or(0.0, |(_, label)| {
             self.put(&label.picture, (x + label.width / 2.0, y), None, 1.0);
             label.width
@@ -126,7 +127,8 @@ impl Canvas {
         at: (f64, f64),
         shown: f64,
     ) {
-        if let Some(symbol) = labels.symbol(symbol, SYMBOL, labels.colors.text, self.scale) {
+        let color = labels.colors.text;
+        if let Some(symbol) = labels.symbol(symbol, SYMBOL, color, self.scale) {
             self.put(&symbol, at, None, shown);
         }
     }
@@ -326,7 +328,8 @@ impl Canvas {
         at: (f64, f64),
         shown: f64,
     ) {
-        if let Some(label) = labels.text(text, style, labels.colors.text, self.scale) {
+        let color = labels.colors.text;
+        if let Some(label) = labels.text(text, style, color, self.scale) {
             self.put(&label.picture, at, None, shown);
         }
     }
@@ -392,7 +395,8 @@ impl Canvas {
         }
         let apart = place.h * 0.17;
         self.write_within(labels, (name, NORMAL), (left, middle - apart), room);
-        let small = labels.text_within(&state, SMALL, labels.colors.text, (room, self.scale));
+        let color = labels.colors.text;
+        let small = labels.text_within(&state, SMALL, color, (room, self.scale));
         if let Some((_, label)) = small {
             let at = (left + label.width / 2.0, middle + apart);
             self.put(&label.picture, at, None, DIM);

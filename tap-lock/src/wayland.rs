@@ -11,8 +11,8 @@ use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     io::Errno,
 };
-use tap_shell::{clock::Clock, config::Config, draw::Labels, keys::Keys, memory};
 use tapdraw::Library;
+use tapui::{clock::Clock, config::Config, keys::Keys, labels::Labels, memory};
 use wayland_client::{
     backend::WaylandError,
     delegate_noop,
@@ -287,7 +287,7 @@ impl State {
             let rest = busy + LABELS_REST;
             if now >= rest {
                 self.busy = None;
-                self.labels.rest(&[]);
+                self.labels.rest();
                 memory::give_back();
             } else {
                 deadlines.push(rest);

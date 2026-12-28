@@ -11,16 +11,16 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::words::Words;
+use super::words::Words;
 
 macro_rules! built_in {
     ($($id:literal)*) => {
         /// The files of layouts, by the name that the settings have for the language.
         const LAYOUTS: &[(&str, &str)] =
-            &[$(($id, include_str!(concat!("../assets/layouts/", $id, ".toml")))),*];
+            &[$(($id, include_str!(concat!("../../assets/layouts/", $id, ".toml")))),*];
         /// Apart from the layouts, so that a program that needs no words does not contain them.
         const WORDS: &[(&str, &str)] =
-            &[$(($id, include_str!(concat!("../assets/words/", $id, ".txt")))),*];
+            &[$(($id, include_str!(concat!("../../assets/words/", $id, ".txt")))),*];
     };
 }
 

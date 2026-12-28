@@ -1,9 +1,13 @@
-//! Draws the lock screen, which is the program `tap-lock`.
+//! Draws the clock and the password field.
 
 use tapdraw::tiny_skia::PathBuilder;
 
-use super::{add_rounded, ink, mix, panel::behind, Canvas, Labels, Style, HIGHLIGHT};
-use crate::{clock::Now, map::Rect};
+use tapui::{
+    canvas::{add_rounded, Canvas},
+    clock::Now,
+    labels::{behind, ink, mix, Labels, Style, HIGHLIGHT},
+    rect::Rect,
+};
 
 const PADLOCK: &str = "M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 017 0V11";
 const EYE: &str = "M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12zM12 9.2a2.8 2.8 0 \
@@ -82,27 +86,34 @@ impl Field<'_> {
     }
 }
 
-impl Canvas {
+/// What the lock screen draws.
+pub trait Draw {
+    fn veil(&mut self, labels: &Labels, shown: f64);
+    fn lock_clock(&mut self, labels: &mut Labels, now: &Now);
+    fn lock_field(&mut self, labels: &mut Labels, field: &Field);
+}
+
+impl Draw for Canvas {
     /// One pixel for what is over the wallpaper, so that text can be read on it.
-    pub fn veil(&mut self, labels: &Labels, shown: f64) {
+    fn veil(&mut self, labels: &Labels, shown: f64) {
         self.fill_all(ink(behind(labels), shown));
     }
 
     /// The time, the date and the battery.
-    pub fn lock_clock(&mut self, labels: &mut Labels, now: &Now) {
+    fn lock_clock(&mut self, labels: &mut Labels, now: &Now) {
         let color = labels.colors.text;
         let middle = LOCK_CLOCK.0 / 2.0;
-        if let Some(time) = labels.text(&now.time, (TIME, 500), color, self.scale) {
+        if let Some(time) = labels.text(&now.time, (TIME, 500), color, self.scale()) {
             self.put(&time.picture, (middle, TIME_AT), None, 1.0);
         }
         let width = |labels: &mut Labels, text: &str, scale| {
             let label = labels.text(text, DATE, color, scale);
             label.map_or(0.0, |label| label.width)
         };
-        let date = width(labels, &now.date, self.scale);
+        let date = width(labels, &now.date, self.scale());
         let battery = now
             .battery
-            .map_or(0.0, |_| labels.battery_width(now, self.scale));
+            .map_or(0.0, |_| labels.battery_width(now, self.scale()));
         let gap = if battery > 0.0 { 16.0 } else { 0.0 };
         let left = middle - (date + gap + battery) / 2.0;
         self.write(labels, (&now.date, DATE), (left, DATE_AT), 1.0);
@@ -110,7 +121,7 @@ impl Canvas {
         self.battery(labels, (right, DATE_AT), now, 1.0);
     }
 
-    pub fn lock_field(&mut self, labels: &mut Labels, field: &Field) {
+    fn lock_field(&mut self, labels: &mut Labels, field: &Field) {
         let colors = labels.colors;
         let place = field.place();
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
@@ -118,18 +129,18 @@ impl Canvas {
         self.block(place, [place.h / 2.0; 4], color);
 
         let closed = 1.0 - 2.0 * field.open;
-        if let Some(lock) = labels.symbol(PADLOCK, SYMBOL, colors.active_text, self.scale) {
+        if let Some(lock) = labels.symbol(PADLOCK, SYMBOL, colors.active_text, self.scale()) {
             self.put(&lock, middle, None, closed);
         }
         let shown = 2.0 * field.open - 1.0;
         if shown <= 0.0 {
             return;
         }
-        self.typed(labels, field, middle, shown);
+        typed(self, labels, field, middle, shown);
         let [eye, enter] = Field::buttons().map(|button| button.x + button.w / 2.0);
         if field.count > 0 {
             let part = if field.on_eye { 1.0 } else { 0.7 };
-            if let Some(symbol) = labels.symbol(EYE, SYMBOL, colors.text, self.scale) {
+            if let Some(symbol) = labels.symbol(EYE, SYMBOL, colors.text, self.scale()) {
                 self.put(&symbol, (eye, middle.1), None, part * shown);
             }
         }
@@ -147,65 +158,71 @@ impl Canvas {
         } else {
             (colors.text, 0.4)
         };
-        if let Some(arrow) = labels.symbol(ARROW, SYMBOL, color, self.scale) {
+        if let Some(arrow) = labels.symbol(ARROW, SYMBOL, color, self.scale()) {
             self.put(&arrow, (enter, middle.1), None, part * shown);
         }
-        self.below(labels, field.note, shown);
+        below(self, labels, field.note, shown);
     }
+}
 
-    /// What was typed, or what to type.
-    fn typed(&mut self, labels: &mut Labels, field: &Field, (middle, y): (f64, f64), shown: f64) {
-        let colors = labels.colors;
-        if field.count == 0 {
-            let label = labels.text("Password", (17, 500), colors.text, self.scale);
-            if let Some(label) = label {
-                self.put(&label.picture, (middle, y), None, 0.6 * shown);
-            }
-            return;
+/// What was typed, or what to type.
+fn typed(
+    canvas: &mut Canvas,
+    labels: &mut Labels,
+    field: &Field,
+    (middle, y): (f64, f64),
+    shown: f64,
+) {
+    let colors = labels.colors;
+    if field.count == 0 {
+        let label = labels.text("Password", (17, 500), colors.text, canvas.scale());
+        if let Some(label) = label {
+            canvas.put(&label.picture, (middle, y), None, 0.6 * shown);
         }
-        let shown = if field.is_busy { 0.45 * shown } else { shown };
-        // The last ones, if there is not enough room.
-        let most = ((OPEN.0 - 2.0 * BUTTON) / STEP) as usize;
-        let count = field.count.min(most);
-        let left = middle - (count - 1) as f64 / 2.0 * STEP;
-        let mut dots = PathBuilder::new();
-        for index in 0..count {
-            let x = left + index as f64 * STEP;
-            let letter = field.letters.and_then(|letters| {
-                let letter = letters.chars().nth(field.count - count + index)?;
-                // One by one, so that the password is nowhere in what is kept of texts.
-                labels.text(
-                    letter.encode_utf8(&mut [0; 4]),
-                    LETTER,
-                    colors.text,
-                    self.scale,
-                )
-            });
-            match letter {
-                Some(letter) => self.put(&letter.picture, (x, y), None, shown),
-                None => dots.push_circle(x as f32, y as f32, DOT as f32),
-            }
-        }
-        self.fill(dots.finish(), ink(colors.text, shown));
+        return;
     }
+    let shown = if field.is_busy { 0.45 * shown } else { shown };
+    // The last ones, if there is not enough room.
+    let most = ((OPEN.0 - 2.0 * BUTTON) / STEP) as usize;
+    let count = field.count.min(most);
+    let left = middle - (count - 1) as f64 / 2.0 * STEP;
+    let mut dots = PathBuilder::new();
+    for index in 0..count {
+        let x = left + index as f64 * STEP;
+        let letter = field.letters.and_then(|letters| {
+            let letter = letters.chars().nth(field.count - count + index)?;
+            // One by one, so that the password is nowhere in what is kept of texts.
+            labels.text(
+                letter.encode_utf8(&mut [0; 4]),
+                LETTER,
+                colors.text,
+                canvas.scale(),
+            )
+        });
+        match letter {
+            Some(letter) => canvas.put(&letter.picture, (x, y), None, shown),
+            None => dots.push_circle(x as f32, y as f32, DOT as f32),
+        }
+    }
+    canvas.fill(dots.finish(), ink(colors.text, shown));
+}
 
-    /// A line below the field, on something that makes it easy to read.
-    fn below(&mut self, labels: &mut Labels, note: &str, shown: f64) {
-        let room = FIELD.0 - 32.0;
-        let color = labels.colors.text;
-        let Some((_, label)) = labels.text_within(note, NOTE, color, (room, self.scale)) else {
-            return;
-        };
-        let place = Rect {
-            x: (FIELD.0 - label.width) / 2.0 - 14.0,
-            y: 74.0,
-            w: label.width + 28.0,
-            h: 28.0,
-        };
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [14.0; 4]);
-        self.fill(path.finish(), ink(labels.colors.piece, 0.8 * shown));
-        let at = (FIELD.0 / 2.0, place.y + place.h / 2.0);
-        self.put(&label.picture, at, None, shown);
-    }
+/// A line below the field, on something that makes it easy to read.
+fn below(canvas: &mut Canvas, labels: &mut Labels, note: &str, shown: f64) {
+    let room = FIELD.0 - 32.0;
+    let color = labels.colors.text;
+    let Some((_, label)) = labels.text_within(note, NOTE, color, (room, canvas.scale())) else {
+        return;
+    };
+    let place = Rect {
+        x: (FIELD.0 - label.width) / 2.0 - 14.0,
+        y: 74.0,
+        w: label.width + 28.0,
+        h: 28.0,
+    };
+    let mut path = PathBuilder::new();
+    add_rounded(&mut path, place, [14.0; 4]);
+    canvas.fill(path.finish(), ink(labels.colors.piece, 0.8 * shown));
+    let at = (FIELD.0 / 2.0, place.y + place.h / 2.0);
+    canvas.put(&label.picture, at, None, shown);
 }

@@ -2,16 +2,16 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use tap_shell::{
-    config::{Color, Colors},
-    map::Rect,
-};
 use tapdraw::{
     tiny_skia::{
         Color as Ink, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder,
         Pattern, Pixmap, PixmapPaint, SpreadMode, Stroke, Transform,
     },
     Font, Library, Painter,
+};
+use tapui::{
+    config::{Color, Colors},
+    rect::Rect,
 };
 
 use crate::{

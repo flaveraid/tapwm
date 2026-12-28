@@ -1262,7 +1262,7 @@ impl View {
             self.height = height;
             self.canvas = Some(Canvas::new(width, height, self.scale));
         }
-        let Some(size) = self.canvas.as_ref().map(Canvas::size) else {
+        let Some(size) = self.canvas.as_ref().map(|canvas| canvas.size()) else {
             return Ok(());
         };
         let Some(index) = self.buffers.free(size, self.id, &globals.shm, qh)? else {

@@ -3,26 +3,9 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
+pub use tapui::rect::Rect;
+
 use crate::{pills::Pill, progress::Progress, protocol::tapwm_bar_v1::ShowKeys};
-
-/// A place on the bar's surface.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    pub fn right(&self) -> f64 {
-        self.x + self.w
-    }
-
-    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
-        (self.x..self.right()).contains(&x) && (self.y..self.y + self.h).contains(&y)
-    }
-}
 
 /// A window on the strip.
 #[derive(Debug, Clone, PartialEq, Default)]

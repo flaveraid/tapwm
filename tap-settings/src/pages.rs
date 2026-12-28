@@ -5,8 +5,8 @@ use std::{
     rc::Rc,
 };
 
-use tap_shell::profiles::{Profile, Profiles};
 use tapdraw::App;
+use tapui::profiles::{Profile, Profiles};
 
 use crate::{
     files::{Files, Val, Which},
@@ -846,7 +846,7 @@ impl Default for About {
             profiles: None,
             apps: Vec::new(),
             open: Vec::new(),
-            languages: tapboard::languages::all(None),
+            languages: tapui::keyboard::languages::all(None),
             shape: 2.0 / 3.0,
         }
     }

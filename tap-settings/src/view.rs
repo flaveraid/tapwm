@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use tap_shell::{finder::Key, map::Rect, profiles::Profile};
+use tapui::{keys::Key, profiles::Profile, rect::Rect};
 
 use crate::{
     files::{Files, Val, Which},

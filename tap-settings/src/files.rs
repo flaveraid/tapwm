@@ -40,8 +40,8 @@ impl Which {
     fn defaults(self) -> &'static str {
         match self {
             Self::Tapwm => include_str!("../../assets/config.toml"),
-            Self::Shell => tap_shell::config::DEFAULT,
-            Self::Keyboard => tapboard::config::DEFAULT,
+            Self::Shell => tapui::config::DEFAULT,
+            Self::Keyboard => tapui::keyboard::DEFAULT,
         }
     }
 }
