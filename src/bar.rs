@@ -26,7 +26,7 @@ use crate::{
     layers::ABOVE,
     limits::{may, Feature},
     monitors::MonitorId,
-    state::{app_id, window_title, App},
+    state::{app_id, window_title, App, ClientState},
 };
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
@@ -453,8 +453,8 @@ impl App {
     /// Which process a window is from, or 0. This helps to find its tray icon.
     fn process_of(&self, window: &Window) -> u32 {
         let client = window.wl_surface().and_then(|surface| surface.client());
-        let process = client.and_then(|client| client.get_credentials(&self.display).ok());
-        process.map_or(0, |credentials| credentials.pid.max(0) as u32)
+        let process = client.and_then(|client| ClientState::process_of(&client));
+        process.map_or(0, |process| process.max(0) as u32)
     }
 
     /// The bar is gone. Nothing stays the way it had it.

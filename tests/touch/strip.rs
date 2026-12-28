@@ -47,6 +47,29 @@ fn three_finger_swipe_changes_window() {
     rig.lift();
     rig.until("the red window", |rig| rig.colors() == [RED]);
     rig.until("focus to move", |_| red.focused() && !green.focused());
+
+    // The one that is off screen changes nothing when it draws, but it is not left waiting.
+    rig.settle();
+    for (client, shows) in [(&green, false), (&red, true)] {
+        client.run(|state, qh| {
+            let surface = state.surface.as_ref().unwrap();
+            surface.frame(qh, ());
+            surface.commit();
+            state.note("drawn".into());
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(100) {
+            // Without drawing.
+            let wait = Some(Duration::from_millis(5));
+            rig.event_loop.dispatch(wait, &mut rig.app).unwrap();
+            rig.app.display.flush_clients().unwrap();
+        }
+        assert!(client.events().contains(&"drawn".into()));
+        assert_eq!(rig.app.needs_redraw, shows);
+        rig.until("the next frame", |_| {
+            client.events().contains(&"frame".into())
+        });
+    }
 }
 
 #[test]

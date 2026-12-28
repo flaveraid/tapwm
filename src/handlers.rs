@@ -113,11 +113,14 @@ impl CompositorHandler for App {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
-        match self.monitor_showing(surface) {
-            Some(monitor) => {
-                // The overview shows windows of all screens.
+        self.plan_hidden_frames();
+        match self.showing(surface) {
+            Some((monitor, window)) => {
                 self.on_each(|app| {
-                    app.needs_redraw |= app.here == monitor || app.overview.is_open();
+                    let is_seen = || window.as_ref().is_none_or(|w| app.shows_window(w));
+                    // The overview shows windows of all screens.
+                    app.needs_redraw |=
+                        app.overview.is_open() || (app.here == monitor && is_seen());
                 });
             }
             None => self.redraw_all(),

@@ -57,6 +57,9 @@
 them to work on another screen. Coordinates start at the corner of each screen. Only the pointer has one position
 across all screens.
 
+**At rest:** no repeating timers. Settings files are watched, and frames for windows off screen are only sent after
+one of them has drawn.
+
 **Blur:** the area behind is drawn at half size, halved in steps and enlarged again. Texture filtering does the
 mixing, without shaders. The result is cached until something behind it changes.
 

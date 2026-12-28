@@ -35,7 +35,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::wl_surface::WlSurface,
-            Display, DisplayHandle, Resource,
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
@@ -59,6 +59,7 @@ use smithay::{
         virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
+use tapdraw::Watch;
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -126,9 +127,12 @@ use crate::{
     x11::X11,
 };
 
-/// Windows that are off screen are told to draw this often, so that apps which
-/// wait for a frame before doing anything else do not hang.
+/// Windows that are off screen are told to draw this long after they last did, so that apps
+/// which wait for a frame before doing anything else do not hang.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long to wait for the rest when a settings file changes.
+const SETTLING_TIME: Duration = Duration::from_millis(50);
 
 /// Settings from the command line.
 #[derive(Debug, Clone, Default)]
@@ -150,6 +154,8 @@ pub struct App {
     color_file: Option<ConfigFile>,
     /// What the color file says.
     color_text: String,
+    /// They changed, and are read in a moment.
+    reload_planned: bool,
     /// The ones from the settings with those from the color file on top.
     pub colors: Colors,
     pub display: DisplayHandle,
@@ -278,6 +284,8 @@ pub struct App {
     /// Keys whose press was a shortcut, so the release is not sent to the app.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
     pub terminals: Terminals,
+    /// Windows that are off screen are told to draw in a moment.
+    hidden_frames_planned: bool,
     /// What gets the keys of a shortcut from the bar or a gesture.
     pub shortcut_target: Target,
     pub shortcut_label: ShortcutLabel,
@@ -313,11 +321,6 @@ impl App {
                 Ok(PostAction::Continue)
             },
         )?;
-        loop_handle.insert_source(Timer::from_duration(HIDDEN_FRAME_INTERVAL), |_, _, app| {
-            app.on_each(|app| app.send_hidden_frames());
-            app.reload_config();
-            TimeoutAction::ToDuration(HIDDEN_FRAME_INTERVAL)
-        })?;
 
         let primary_selection_state = PrimarySelectionState::new::<App>(&dh);
         let mut seat_state = SeatState::new();
@@ -352,6 +355,7 @@ impl App {
             config_file: None,
             color_file: None,
             color_text: String::new(),
+            reload_planned: false,
             colors,
             usable: Rectangle::from_size((1, 1).into()),
             focused_layer: None,
@@ -454,6 +458,7 @@ impl App {
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
             terminals: Terminals::default(),
+            hidden_frames_planned: false,
             shortcut_target: Target::default(),
             shortcut_label: ShortcutLabel::default(),
             display: dh,
@@ -468,6 +473,7 @@ impl App {
             Ok(client) => {
                 if let Ok(credentials) = client.get_credentials(&self.display) {
                     let _ = state.program.set(program_name(credentials.pid));
+                    let _ = state.process.set(credentials.pid);
                 }
             }
             Err(err) => warn!(%err, "could not accept client"),
@@ -542,9 +548,43 @@ impl App {
 
     /// Use this settings file and the color file next to it, now and whenever they change.
     pub fn watch_config(&mut self, path: PathBuf) {
-        self.color_file = Some(ConfigFile::new(colors::path(&path)));
+        let color_path = colors::path(&path);
+        if let Err(err) = self.watch_files(vec![path.clone(), color_path.clone()]) {
+            warn!(%err, "changes to the settings are not noticed until the next start");
+        }
+        self.color_file = Some(ConfigFile::new(color_path));
         self.config_file = Some(ConfigFile::new(path));
         self.reload_config();
+    }
+
+    fn watch_files(&self, paths: Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
+        let source = Generic::new(Watch::new(paths)?, Interest::READ, PollMode::Level);
+        self.loop_handle
+            .insert_source(source, |_, watch, app| {
+                app.plan_reload();
+                Ok(match watch.read() {
+                    Ok(()) => PostAction::Continue,
+                    Err(err) => {
+                        warn!(%err, "changes to the settings are no longer noticed");
+                        PostAction::Remove
+                    }
+                })
+            })
+            .map_err(|err| err.error)?;
+        Ok(())
+    }
+
+    fn plan_reload(&mut self) {
+        if self.reload_planned {
+            return;
+        }
+        let timer = Timer::from_duration(SETTLING_TIME);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.reload_planned = false;
+            app.reload_config();
+            TimeoutAction::Drop
+        });
+        self.reload_planned = timer.is_ok();
     }
 
     /// Change something in the settings file, and use it.
@@ -1177,15 +1217,7 @@ impl App {
             self.send_lock_frames(output, now);
             return;
         }
-        let showing = |placed: &Placed<Window>| {
-            let mut on_screen = self.strip.visible().chain(self.strip.drawn());
-            // Small windows leave room for some of the next ones.
-            self.overview.is_showing()
-                || self.bar.has_room()
-                || self.bar.shows(placed.item)
-                || on_screen.any(|p| p.item == placed.item)
-        };
-        for placed in self.strip.placed().filter(showing) {
+        for placed in self.strip.placed().filter(|p| self.shows_on_strip(p.item)) {
             placed
                 .item
                 .send_frame(output, now, None, |_, _| Some(output.clone()));
@@ -1211,14 +1243,45 @@ impl App {
         }
     }
 
+    /// Whether any of this window on the strip can be seen on this screen.
+    fn shows_on_strip(&self, window: &Window) -> bool {
+        let mut on_screen = self.strip.visible().chain(self.strip.drawn());
+        // Small windows leave room for some of the next ones.
+        self.overview.is_showing()
+            || self.bar.has_room()
+            || self.bar.shows(window)
+            || on_screen.any(|placed| placed.item == window)
+    }
+
+    /// Whether this screen, or a recording, changes when a window of this screen draws.
+    pub fn shows_window(&self, window: &Window) -> bool {
+        self.capture.records(window)
+            || (!self.lock.is_covered()
+                && (self.floats.contains(window) || self.shows_on_strip(window)))
+    }
+
+    /// Something has drawn. If it cannot be seen, let it do so again after a while.
+    pub fn plan_hidden_frames(&mut self) {
+        if self.hidden_frames_planned {
+            return;
+        }
+        let timer = Timer::from_duration(HIDDEN_FRAME_INTERVAL);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.hidden_frames_planned = false;
+            app.on_each(|app| app.send_hidden_frames());
+            TimeoutAction::Drop
+        });
+        self.hidden_frames_planned = timer.is_ok();
+    }
+
     fn send_hidden_frames(&self) {
         let Some(output) = &self.output else { return };
         let now = self.now();
         for window in self.windows_here() {
-            window.send_frame(output, now, Some(HIDDEN_FRAME_INTERVAL / 2), |_, _| None);
+            window.send_frame(output, now, Some(Duration::ZERO), |_, _| None);
         }
         for pip in self.visible_pips() {
-            let throttle = Some(HIDDEN_FRAME_INTERVAL / 2);
+            let throttle = Some(Duration::ZERO);
             send_frames_surface_tree(pip.surface, output, now, throttle, |_, _| None);
         }
     }
@@ -1361,6 +1424,8 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// For the log.
     program: OnceLock<String>,
+    /// Asking the system each time is slow.
+    process: OnceLock<i32>,
     pub access: Access,
 }
 
@@ -1370,6 +1435,11 @@ impl ClientState {
             access,
             ..Self::default()
         }
+    }
+
+    /// The process id of a program.
+    pub fn process_of(client: &Client) -> Option<i32> {
+        client.get_data::<Self>()?.process.get().copied()
     }
 }
 

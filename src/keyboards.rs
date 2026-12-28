@@ -23,7 +23,12 @@ use smithay::reexports::{
 };
 use tracing::{debug, warn};
 
-use crate::{config::ShowKeys, session, state::App, watcher};
+use crate::{
+    config::ShowKeys,
+    session,
+    state::{App, ClientState},
+    watcher,
+};
 
 /// Wait this long after a change. A keyboard that is being clipped on can
 /// connect several times, and appears as several devices.
@@ -326,8 +331,7 @@ impl App {
         let Some(child) = &self.keyboards.on_screen else {
             return false;
         };
-        let process = client.get_credentials(&self.display).ok();
-        let process = process.and_then(|credentials| Pid::from_raw(credentials.pid));
+        let process = ClientState::process_of(client).and_then(Pid::from_raw);
         // The shell that started it is in the same process group.
         process.is_some_and(|pid| getpgid(Some(pid)) == Ok(Pid::from_child(child)))
     }

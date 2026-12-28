@@ -34,7 +34,11 @@ use smithay::{
     },
     desktop::Window,
     reexports::{
-        calloop::{generic::Generic, Interest, Mode, PostAction},
+        calloop::{
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+            Interest, Mode, PostAction,
+        },
         rustix::fs::Dev,
         wayland_protocols::ext::{
             image_capture_source::v1::server::{
@@ -241,6 +245,8 @@ pub struct Capture {
     /// How many frames were drawn on each screen.
     frames: HashMap<MonitorId, u64>,
     graphics_card: Option<GraphicsCard>,
+    /// When programs stop asking, this is looked at again after a while.
+    tidying_planned: bool,
 }
 
 /// Where programs can make buffers that need no way through main memory.
@@ -668,6 +674,13 @@ impl Capture {
         *self.frames.entry(monitor).or_default() += 1;
     }
 
+    /// Whether someone records just this window, whether or not it shows.
+    pub fn records(&self, window: &Window) -> bool {
+        let sources = self.sessions.iter().flat_map(|session| &session.source);
+        let mut sources = sources.chain(self.requests.iter().map(|request| &request.source));
+        sources.any(|source| matches!(source, Source::Window(w) if w == window))
+    }
+
     /// Whether a frame was drawn since this recording was last compared to the screen.
     fn is_news(&mut self, id: u64, monitor: MonitorId) -> bool {
         let now = (monitor, self.frames.get(&monitor).copied().unwrap_or(0));
@@ -740,6 +753,22 @@ impl App {
                 backend.keep_recordings(|id| recordings.iter().any(|r| r.id == id));
             }
         }
+        self.plan_tidying();
+    }
+
+    /// Come back when it is time to forget recordings that nothing else says the end of.
+    fn plan_tidying(&mut self) {
+        let mut owners = self.capture.recordings.iter().map(|r| &r.owner);
+        let can_end = owners.any(|owner| matches!(owner, Owner::Manager { .. }));
+        if self.capture.tidying_planned || !can_end {
+            return;
+        }
+        let timer = Timer::from_duration(FORGET_AFTER);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.capture.tidying_planned = false;
+            TimeoutAction::Drop
+        });
+        self.capture.tidying_planned = timer.is_ok();
     }
 
     /// Returns nothing if the program should wait until something changes.
