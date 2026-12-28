@@ -9,7 +9,7 @@ files:
 wallpaper = "~/Downloads/beach.jpg"
 ```
 
-tap-shell shows it. For another program:
+tap-shell shows it. To change it, use **Wallpaper program** on the same page, or the config file:
 
 ```toml
 wallpaper-program = "swaybg -m fill -i"   # the file is added at the end
