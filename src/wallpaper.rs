@@ -9,10 +9,8 @@ use std::{
 
 use tracing::warn;
 
-use crate::{config::Config, state::App};
+use crate::{bar::ON_BAR, config::Config, state::App};
 
-/// As `wallpaper-program`, this leaves the picture to the bar.
-const ON_BAR: &str = "tap-shell";
 /// The old picture stays this long, until the new one shows.
 const OVERLAP: Duration = Duration::from_secs(3);
 
@@ -23,7 +21,7 @@ pub struct Wallpaper {
     /// The file and the program that the settings named last.
     shown: (String, String),
     child: Option<Child>,
-    /// The file for tap-shell to show, or empty.
+    /// The file for a connected bar client to show, or empty.
     for_bar: String,
 }
 
@@ -60,7 +58,7 @@ fn problem(config: &Config, has_program: impl FnOnce(&str) -> bool) -> Option<St
         Some(format!("wallpaper: there is no file {path}"))
     } else {
         program
-            .filter(|program| !has_program(program))
+            .filter(|program| *program != ON_BAR && !has_program(program))
             .map(|program| format!("wallpaper needs {program}, which is not installed"))
     }
 }
@@ -140,5 +138,8 @@ mod tests {
         assert!(message.contains("other"), "{message}");
         assert_eq!(problem(&config, |program| program == "other"), None);
         assert_eq!(Config::default().wallpaper_program, ON_BAR);
+        let bar_text = format!("wallpaper = '{file}'\nwallpaper-program = '{ON_BAR}'");
+        let (bar_config, _) = Config::parse(&bar_text);
+        assert_eq!(problem(&bar_config, |_| false), None);
     }
 }

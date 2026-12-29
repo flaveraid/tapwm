@@ -39,24 +39,21 @@ const LONGEST_CHAIN: usize = 16;
 
 /// These are in the list unless it says something else about them. Without them, a mistake in
 /// the list could leave nothing to unlock the screen, to type with or to start apps with.
-const ALWAYS: [(&str, &[Feature]); 4] = [
-    ("swaylock", &[Feature::Lock]),
-    ("tap-lock", &[Feature::Lock]),
+/// The boolean marks programs that get their features only over a connection tapwm makes.
+const ALWAYS: [(&str, &[Feature], bool); 4] = [
+    ("swaylock", &[Feature::Lock], false),
+    ("tap-lock", &[Feature::Lock], true),
     (
         "tapboard",
         &[Feature::Panels, Feature::Typing, Feature::InputMethod],
+        true,
     ),
-    ("tap-shell", &[Feature::Panels, Feature::Windows]),
+    ("tap-shell", &[Feature::Panels, Feature::Windows], true),
 ];
 const ALWAYS_IN: [&str; 2] = ["/usr/local/bin", "/usr/bin"];
 
-/// The programs of tapwm. They get their features only over a connection that tapwm made for
-/// them, so that no app gets these by starting one itself.
-const OWN: [&str; 3] = ["tap-lock", "tapboard", "tap-shell"];
-
 fn is_own(program: &Program) -> bool {
-    let name = program.path.file_name().and_then(|name| name.to_str());
-    !program.started_by_anyone && name.is_some_and(|name| OWN.contains(&name))
+    program.only_from_tapwm
 }
 
 /// What not every program may do.
@@ -109,6 +106,9 @@ struct Program {
     /// It does not matter who started it.
     #[serde(default)]
     started_by_anyone: bool,
+    /// It gets its features only over a connection that tapwm makes for it.
+    #[serde(default)]
+    only_from_tapwm: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -162,7 +162,16 @@ impl Limits {
         let mut programs = Vec::new();
         for (index, program) in file.program.into_iter().enumerate() {
             match program.try_into::<Program>() {
-                Ok(program) if program.path.is_absolute() => programs.push(program),
+                Ok(mut program) if program.path.is_absolute() => {
+                    if program.only_from_tapwm && program.started_by_anyone {
+                        problems.push(format!(
+                            "program {}: only-from-tapwm and started-by-anyone cannot both be true",
+                            index + 1
+                        ));
+                        program.started_by_anyone = false;
+                    }
+                    programs.push(program);
+                }
                 Ok(_) => problems.push(format!("program {}: needs a whole path", index + 1)),
                 Err(err) => {
                     let err = err.to_string();
@@ -170,7 +179,7 @@ impl Limits {
                 }
             }
         }
-        for (name, features) in ALWAYS {
+        for (name, features, only_from_tapwm) in ALWAYS {
             let paths = ALWAYS_IN.map(|dir| Path::new(dir).join(name));
             if programs.iter().any(|program| paths.contains(&program.path)) {
                 continue;
@@ -179,6 +188,7 @@ impl Limits {
                 path,
                 may: features.to_vec(),
                 started_by_anyone: false,
+                only_from_tapwm,
             }));
         }
         let limits = Self {
@@ -376,6 +386,7 @@ mod tests {
             path: path.into_iter().find(|path| path.exists()).unwrap(),
             may: vec![Feature::Screenshots],
             started_by_anyone: false,
+            only_from_tapwm: false,
         }
     }
 
@@ -490,12 +501,39 @@ mod tests {
         assert_eq!(limits.handed(&sleep.path, true), given);
         assert_eq!(limits.handed(&sleep.path, false), None);
 
-        let own = |started_by_anyone| Program {
-            path: "/usr/bin/tap-shell".into(),
-            may: Vec::new(),
-            started_by_anyone,
+        let own = Program {
+            path: "/usr/bin/my-shell".into(),
+            only_from_tapwm: true,
+            ..sleep.clone()
         };
-        assert!(is_own(&own(false)) && !is_own(&own(true)) && !is_own(&sleep));
+        assert!(is_own(&own) && !is_own(&sleep));
+
+        let handed_sleep = Program {
+            only_from_tapwm: true,
+            ..sleep.clone()
+        };
+        let limits = Limits {
+            programs: Some(vec![handed_sleep.clone()]),
+            logged: HashSet::new(),
+        };
+        assert_eq!(limits.handed(&sleep.path, false), given);
+        assert_eq!(
+            verdict("exec sleep 20", &[handed_sleep]),
+            Verdict::OnlyHanded
+        );
+
+        let (parsed, problems) = Limits::parse(
+            r#"
+            [[program]]
+            path = "/usr/bin/my-shell"
+            may = ["panels", "windows"]
+            only-from-tapwm = true
+            started-by-anyone = true
+            "#,
+        );
+        let parsed = &parsed.programs.unwrap()[0];
+        assert_eq!(problems.len(), 1);
+        assert!(parsed.only_from_tapwm && !parsed.started_by_anyone);
     }
 
     #[test]

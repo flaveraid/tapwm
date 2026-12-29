@@ -121,6 +121,9 @@ impl State {
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
             let screen = (view.id, &view.output, view.scale);
             let page = Page::new(screen, (finder, home), &self.globals, qh);
+            if !is_over {
+                view.mark_empty_page(&page.card.surface);
+            }
             self.pages.push(page);
         }
         self.listen(qh);

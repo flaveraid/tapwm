@@ -76,7 +76,21 @@
       <entry name="pinned" value="2"/>
     </enum>
 
+    <enum name="surface_role">
+      <description summary="special handling for a layer surface of this bar"/>
+      <entry name="empty_page" value="0" summary="moves with the empty page at the end of the strip"/>
+      <entry name="self_animated" value="1" summary="the bar animates showing and hiding it itself"/>
+    </enum>
+
     <request name="destroy" type="destructor"/>
+
+    <request name="set_surface_role">
+      <description summary="mark a layer surface for special handling by tapwm">
+        Marks a layer surface belonging to this client. Call before committing a buffer.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="role" type="uint" enum="surface_role"/>
+    </request>
 
     <request name="go_to_window">
       <arg name="window" type="uint" summary="number from the window event"/>

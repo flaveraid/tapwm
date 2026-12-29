@@ -58,9 +58,9 @@ wallpaper = ""
 # The folder where tap-settings looks for wallpapers. Leave it empty to use your pictures folder.
 wallpaper-folder = ""
 
-# What shows that picture: "tap-shell", which has to be running, or a command that takes the file
+# What shows that picture: "bar" for a connected bar client, or a command that takes the file
 # at its end, such as "swaybg -m fill -i".
-wallpaper-program = "tap-shell"
+wallpaper-program = "bar"
 
 # Move the wallpaper a little when you move along the windows. The picture is made a quarter wider
 # than the screen for this.

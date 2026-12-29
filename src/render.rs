@@ -32,7 +32,7 @@ use crate::{
     blur::{Blur, Placed, Wish},
     closing::{KeepTexture, Pictures, Subject},
     labels::{self, Label, Named},
-    layers::{ABOVE, BELOW, LIST_OF_APPS},
+    layers::{is_empty_page, ABOVE, BELOW},
     monitors::MonitorId,
     overview::Group,
     panels::Look,
@@ -354,7 +354,7 @@ fn layers<R>(
     R::TextureId: Clone + Send + 'static,
 {
     for (layer, origin) in app.layers(wanted) {
-        if app.overview.is_showing() && layer.namespace() == LIST_OF_APPS {
+        if app.overview.is_showing() && is_empty_page(layer.wl_surface()) {
             // It would show between the windows.
             continue;
         }

@@ -525,7 +525,7 @@ const LOCKERS: &[Program] = &[
 ];
 
 const WALLPAPER_PROGRAMS: &[Program] = &[
-    piece("tap-shell", "tap-shell", Part::Shell),
+    piece("tap-shell", "bar", Part::Shell),
     program("swaybg", "swaybg -m fill -i"),
 ];
 

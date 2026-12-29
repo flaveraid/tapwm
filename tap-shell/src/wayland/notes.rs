@@ -99,7 +99,9 @@ impl State {
         if let Some((view, from)) = place {
             let screen = (view.id, &view.output, view.scale);
             let place = (from, view.screen().0);
-            self.bubble = Some(Bubble::new(screen, note, place, &self.globals, qh));
+            let bubble = Bubble::new(screen, note, place, &self.globals, qh);
+            view.mark_self_animated(&bubble.card.surface);
+            self.bubble = Some(bubble);
         }
     }
 

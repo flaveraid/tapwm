@@ -121,6 +121,10 @@ impl State {
         let plan = Plan::new(status, place, view.screen());
         let screen = (id, &view.output, view.scale);
         let mut panel = Panel::new(screen, plan, x, now, &self.globals, qh);
+        view.mark_self_animated(&panel.cover.surface);
+        if !panel.plan.is_corner() {
+            view.mark_self_animated(&panel.card.surface);
+        }
         if self.levels.is_some() {
             panel.is_ready();
         }

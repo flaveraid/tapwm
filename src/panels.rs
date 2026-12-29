@@ -14,14 +14,11 @@ use smithay::{
 
 use crate::{
     animation::{Animations, Kind, Pose, Style, Timing},
-    layers::{has_content, ABOVE},
+    layers::{has_content, is_self_animated, ABOVE},
     state::App,
 };
 
 type Rect = Rectangle<f64, Logical>;
-
-/// These move by themselves: the control panel of tap-shell and its new notifications.
-const OWN_WAY: [&str; 2] = ["tap-shell-panel", "tap-shell-bubble"];
 
 #[derive(Debug)]
 struct Panel {
@@ -162,8 +159,7 @@ impl App {
         let mut lingering = Vec::new();
         for layer in ABOVE {
             for (surface, corner) in self.layers(&[layer]) {
-                let name = surface.namespace();
-                if OWN_WAY.iter().any(|own| name.starts_with(own)) {
+                if is_self_animated(surface.wl_surface()) {
                     continue;
                 }
                 let is_keyboard = self.is_shown_as_keyboard(&surface);

@@ -23,14 +23,14 @@ use smithay::{
 use crate::{
     animation::Kind,
     config::{Command, ShowKeys},
-    layers::ABOVE,
+    layers::{set_layer_role, LayerRole, ABOVE},
     limits::{may, Feature},
     monitors::MonitorId,
     state::{app_id, window_title, App, ClientState},
 };
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, PairPin, TapwmBarV1},
+    tapwm_bar_v1::{self, PairPin, SurfaceRole, TapwmBarV1},
 };
 
 /// Generated from the description of the protocol.
@@ -51,8 +51,8 @@ pub mod protocol {
 
 type Rect = Rectangle<f64, Logical>;
 
-/// As the launcher in the settings, this means the search of tap-shell.
-pub const LAUNCHER_ON_BAR: &str = "bar";
+/// Setting value that asks a connected bar client to handle the launcher or wallpaper.
+pub const ON_BAR: &str = "bar";
 /// Windows shrink on a spring that does not bounce.
 const STIFFNESS: f64 = 400.0;
 const DAMPING: f64 = 40.0;
@@ -486,15 +486,29 @@ impl App {
         windows.find(|window| number(window) == wanted).cloned()
     }
 
-    fn bar_request(&mut self, request: tapwm_bar_v1::Request) {
+    fn bar_request(&mut self, client: &Client, request: tapwm_bar_v1::Request) {
         use tapwm_bar_v1::Request;
         let now = self.now();
         if self.lock.is_locked()
-            && !matches!(request, Request::ShowPreviews | Request::SetRoom { .. })
+            && !matches!(
+                request,
+                Request::ShowPreviews | Request::SetRoom { .. } | Request::SetSurfaceRole { .. }
+            )
         {
             return;
         }
         match request {
+            Request::SetSurfaceRole { surface, role } => {
+                if surface.client().as_ref() != Some(client) {
+                    return;
+                }
+                let role = match role.into_result() {
+                    Ok(SurfaceRole::EmptyPage) => LayerRole::EmptyPage,
+                    Ok(SurfaceRole::SelfAnimated) => LayerRole::SelfAnimated,
+                    _ => return,
+                };
+                set_layer_role(&surface, role);
+            }
             Request::GoToWindow { window } => {
                 let page = self.numbered(window).and_then(|window| {
                     self.strip.focus_on_page(&window);
@@ -717,7 +731,7 @@ impl Dispatch<TapwmBarManagerV1, ()> for App {
 impl Dispatch<TapwmBarV1, Option<MonitorId>> for App {
     fn request(
         app: &mut Self,
-        _client: &Client,
+        client: &Client,
         bar: &TapwmBarV1,
         request: tapwm_bar_v1::Request,
         monitor: &Option<MonitorId>,
@@ -728,7 +742,7 @@ impl Dispatch<TapwmBarV1, Option<MonitorId>> for App {
         app.on(monitor, |app| {
             let link = app.bar.link.as_ref();
             if link.is_some_and(|link| link.bar == *bar) {
-                app.bar_request(request);
+                app.bar_request(client, request);
             }
         });
     }

@@ -25,7 +25,7 @@ use crate::{
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
     progress::Progress,
-    protocol::tapwm_bar_v1::{Command as Request, PairPin, ShowKeys, TapwmBarV1},
+    protocol::tapwm_bar_v1::{Command as Request, PairPin, ShowKeys, SurfaceRole, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::{Entry, Item},
@@ -264,6 +264,15 @@ impl View {
         }
         let cover = self.cover.as_ref()?;
         (cover.surface == *surface).then_some(Part::Cover)
+    }
+
+    pub fn mark_empty_page(&self, surface: &WlSurface) {
+        self.bar.set_surface_role(surface, SurfaceRole::EmptyPage);
+    }
+
+    pub fn mark_self_animated(&self, surface: &WlSurface) {
+        self.bar
+            .set_surface_role(surface, SurfaceRole::SelfAnimated);
     }
 
     /// Show the picture in this file behind the windows, or none with "".
