@@ -18,7 +18,10 @@ use smithay::{
         touch::{DownEvent, MotionEvent as TouchMotion, UpEvent},
     },
     reexports::{
-        calloop::timer::{TimeoutAction, Timer},
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Size, SERIAL_COUNTER},
@@ -31,7 +34,7 @@ use crate::{
     backend::Backend,
     bar::ON_BAR,
     config::{Command, KeyBinding, KeyBindings},
-    gesture::{Action, HOLD_TIME, LONG_HOLD},
+    gesture::{ContinuousKind, GestureEvent, GesturePhase, HOLD_TIME, LONG_HOLD},
     layers::ABOVE,
     overview::{self, Outcome},
     state::App,
@@ -53,6 +56,47 @@ const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
 pub enum Holder {
     Finger(TouchSlot),
     Mouse,
+}
+
+/// Which subsystem currently owns an active touchscreen slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchOwner {
+    /// Owned by the compositor's touchscreen recognizer.
+    Recognizer,
+    /// Forwarded to the tap-shell bar.
+    Bar,
+    /// Forwarded to an on-screen keyboard.
+    Keyboard,
+    /// Pressing the config-problems card.
+    Problems,
+    /// Grabbed by the overview.
+    Overview,
+    /// Grabbing a split separator.
+    Separator,
+    /// Dragging or pinching a picture-in-picture window.
+    Pip,
+    /// Dragging a floating window.
+    Float,
+    /// Forwarded to a client surface.
+    App,
+    /// Cancelled mid-contact; ignore motion until the finger lifts.
+    Cancelled,
+}
+
+impl TouchOwner {
+    fn can_pinch_pip(self) -> bool {
+        matches!(
+            self,
+            Self::App | Self::Pip | Self::Float | Self::Separator | Self::Overview
+        )
+    }
+}
+
+/// Last known position and owner of an active touchscreen slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackedTouch {
+    pub pos: Point<f64, Logical>,
+    pub owner: TouchOwner,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,7 +318,7 @@ impl App {
         self.touchpad_gesture(action, self.now());
     }
 
-    fn touchpad_gesture(&mut self, action: Action, time: Duration) {
+    fn touchpad_gesture(&mut self, action: GestureEvent, time: Duration) {
         if let Some(report) = self.touchpad.take_report() {
             self.report(&format!("Touchpad: {report}"));
         }
@@ -457,19 +501,70 @@ impl App {
         self.show_cursor(false);
         self.show_touch(slot, pos);
         if self.press_problems(Holder::Finger(slot), pos) {
+            self.touch_slots.insert(
+                slot,
+                TrackedTouch {
+                    pos,
+                    owner: TouchOwner::Problems,
+                },
+            );
             return;
         }
-        // The bar has gestures of its own.
-        if self.starts_typing(pos) || (!self.recognizer.is_captured() && self.is_on_bar(pos)) {
-            self.typing_fingers.push((slot, pos));
+        if self.starts_typing(pos) {
+            self.touch_slots.insert(
+                slot,
+                TrackedTouch {
+                    pos,
+                    owner: TouchOwner::Keyboard,
+                },
+            );
             self.forward_down(slot, pos, time);
             return;
         }
         self.recognizer.set_has_panel(self.bar.is_there());
-        match self.recognizer.down(slot, (pos.x, pos.y), time) {
-            Action::Forward => self.forward_down(slot, pos, time),
-            Action::TakeOver => self.cancel_app_touches(slot, time),
-            action => self.gesture(action, time),
+        let on_bar = !self.recognizer.is_captured() && self.is_on_bar(pos);
+        let action = if on_bar {
+            let on_bottom = self.is_on_bottom_bar(pos);
+            self.recognizer
+                .down_on_bar(slot, (pos.x, pos.y), time, on_bottom)
+        } else {
+            self.recognizer.down(slot, (pos.x, pos.y), time)
+        };
+        match action {
+            GestureEvent::Forward if on_bar => {
+                self.touch_slots.insert(
+                    slot,
+                    TrackedTouch {
+                        pos,
+                        owner: TouchOwner::Bar,
+                    },
+                );
+                self.forward_down(slot, pos, time);
+            }
+            GestureEvent::Forward => {
+                let owner = self.forward_down(slot, pos, time);
+                self.touch_slots.insert(slot, TrackedTouch { pos, owner });
+            }
+            GestureEvent::TakeOver => {
+                self.touch_slots.insert(
+                    slot,
+                    TrackedTouch {
+                        pos,
+                        owner: TouchOwner::Recognizer,
+                    },
+                );
+                self.take_over_from_recognizer(Some(slot), time);
+            }
+            action => {
+                self.touch_slots.insert(
+                    slot,
+                    TrackedTouch {
+                        pos,
+                        owner: TouchOwner::Recognizer,
+                    },
+                );
+                self.gesture(action, time);
+            }
         }
         self.start_long_hold_timer(false);
     }
@@ -482,23 +577,50 @@ impl App {
             && self.is_on_keys(pos)
     }
 
+    /// Whether `pos` lies on the bar's resting strip at the bottom of the screen.
+    fn is_on_bottom_bar(&self, pos: Point<f64, Logical>) -> bool {
+        pos.y >= f64::from(self.usable.loc.y + self.usable.size.h)
+    }
+
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.on(self.tablet, |app| app.finger_moved(slot, pos, time));
     }
 
     fn finger_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        let Some(touch) = self.touch_slots.get_mut(&slot) else {
+            return;
+        };
+        touch.pos = pos;
+        let owner = touch.owner;
+        if owner == TouchOwner::Cancelled {
+            return;
+        }
         self.move_shown_touch(slot, pos);
-        if self.is_on_problems(Holder::Finger(slot)) {
-            return;
-        }
-        if let Some(finger) = self.typing_fingers.iter_mut().find(|f| f.0 == slot) {
-            finger.1 = pos;
-            self.forward_motion(slot, pos, time);
-            return;
-        }
-        match self.recognizer.motion(slot, (pos.x, pos.y), time) {
-            Action::Forward => self.forward_motion(slot, pos, time),
-            action => self.gesture(action, time),
+        match owner {
+            TouchOwner::Problems | TouchOwner::Cancelled => {}
+            TouchOwner::Keyboard => self.forward_motion(slot, pos, time),
+            TouchOwner::Recognizer => {
+                let action = self.recognizer.motion(slot, (pos.x, pos.y), time);
+                if action != GestureEvent::Forward {
+                    self.gesture(action, time);
+                }
+            }
+            TouchOwner::Bar
+            | TouchOwner::Overview
+            | TouchOwner::Separator
+            | TouchOwner::Pip
+            | TouchOwner::Float
+            | TouchOwner::App => {
+                let was_captured = self.recognizer.is_captured();
+                let action = self.recognizer.motion(slot, (pos.x, pos.y), time);
+                if !was_captured && self.recognizer.is_captured() {
+                    self.take_over_from_recognizer(None, time);
+                }
+                match action {
+                    GestureEvent::Forward => self.forward_motion(slot, pos, time),
+                    action => self.gesture(action, time),
+                }
+            }
         }
     }
 
@@ -508,23 +630,49 @@ impl App {
 
     fn finger_up(&mut self, slot: TouchSlot, time: Duration) {
         self.fade_shown_touch(slot);
-        if self.release_problems(Holder::Finger(slot)) {
+        let Some(touch) = self.touch_slots.remove(&slot) else {
             return;
-        }
-        if let Some(index) = self.typing_fingers.iter().position(|f| f.0 == slot) {
-            self.typing_fingers.swap_remove(index);
-            self.forward_up(slot, time);
-            return;
-        }
-        let captured = self.recognizer.is_captured();
-        let action = self.recognizer.up(slot, time);
-        if captured {
-            // Shows whether the touchscreen drops fingers mid-swipe.
-            debug!(?slot, ?time, ?action, "finger lifted during gesture");
-        }
-        match action {
-            Action::Forward => self.forward_up(slot, time),
-            action => self.gesture(action, time),
+        };
+        match touch.owner {
+            TouchOwner::Problems => {
+                self.release_problems(Holder::Finger(slot));
+            }
+            TouchOwner::Cancelled => {
+                if !self.recognizer.is_captured() {
+                    let _ = self.recognizer.up(slot, time);
+                }
+            }
+            TouchOwner::Keyboard => {
+                self.forward_up(slot, time);
+            }
+            TouchOwner::Recognizer => {
+                let captured = self.recognizer.is_captured();
+                let action = self.recognizer.up(slot, time);
+                if captured {
+                    // Shows whether the touchscreen drops fingers mid-swipe.
+                    debug!(?slot, ?time, ?action, "finger lifted during gesture");
+                }
+                if action != GestureEvent::Forward {
+                    self.gesture(action, time);
+                }
+            }
+            TouchOwner::Bar
+            | TouchOwner::Overview
+            | TouchOwner::Separator
+            | TouchOwner::Pip
+            | TouchOwner::Float
+            | TouchOwner::App => {
+                let captured = self.recognizer.is_captured();
+                let action = self.recognizer.up(slot, time);
+                if captured {
+                    // Shows whether the touchscreen drops fingers mid-swipe.
+                    debug!(?slot, ?time, ?action, "finger lifted during gesture");
+                }
+                match action {
+                    GestureEvent::Forward => self.forward_up(slot, time),
+                    action => self.gesture(action, time),
+                }
+            }
         }
     }
 
@@ -543,9 +691,7 @@ impl App {
         self.touches.clear();
         self.needs_redraw = true;
         self.nudge_app_touches(None, time);
-        for (slot, pos) in std::mem::take(&mut self.typing_fingers) {
-            self.forward_motion(slot, pos, time);
-        }
+        self.touch_slots.clear();
         let touch = self.touch.clone();
         touch.cancel(self);
         self.text_fields.tap.cancel();
@@ -553,20 +699,25 @@ impl App {
         self.gesture(action, time);
     }
 
-    fn forward_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+    fn forward_down(
+        &mut self,
+        slot: TouchSlot,
+        pos: Point<f64, Logical>,
+        time: Duration,
+    ) -> TouchOwner {
         let mut under = self.surface_under(pos);
         let client = under.as_ref().and_then(|(surface, _)| surface.client());
         let client = client.map(|client| client.id());
         self.text_fields.tap.down(slot, pos, time, client);
         if self.lock.is_locked() {
             self.send_down(slot, under, pos, time);
-            return;
+            return TouchOwner::App;
         }
         if !self.is_on_keys(pos) {
             self.use_this_monitor();
         }
         if self.press_overview(Holder::Finger(slot), pos) {
-            return;
+            return TouchOwner::Overview;
         }
         let surface = under.as_ref().map(|(surface, _)| surface);
         self.dismiss_popups_outside(surface);
@@ -574,15 +725,16 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.pinch_pip(slot, pos, time)
-            || self.grab_pip(Holder::Finger(slot), pos)
-            || self.grab_float(Holder::Finger(slot), pos)
-            || self.grab_separator(Holder::Finger(slot), pos)
-        {
-            return;
+        } else if self.pinch_pip(slot, pos, time) || self.grab_pip(Holder::Finger(slot), pos) {
+            return TouchOwner::Pip;
+        } else if self.grab_float(Holder::Finger(slot), pos) {
+            return TouchOwner::Float;
+        } else if self.grab_separator(Holder::Finger(slot), pos) {
+            return TouchOwner::Separator;
         }
         self.focus_touched_window(under.as_ref().map(|(surface, _)| surface));
         self.send_down(slot, under, pos, time);
+        TouchOwner::App
     }
 
     fn send_down(
@@ -844,6 +996,28 @@ impl App {
         self.text_fields.tap.cancel();
     }
 
+    /// Cancel client touches after the recognizer captures active fingers, keeping
+    /// recognizer-tracked bar slots routed to the recognizer instead of inert.
+    fn take_over_from_recognizer(&mut self, newest: Option<TouchSlot>, time: Duration) {
+        let promoted: Vec<TouchSlot> = self
+            .touch_slots
+            .iter()
+            .filter(|(slot, touch)| {
+                touch.owner == TouchOwner::Bar
+                    && Some(**slot) != newest
+                    && self.recognizer.tracks(slot)
+            })
+            .map(|(slot, _)| *slot)
+            .collect();
+        self.nudge_app_touches(newest, time);
+        let touch = self.touch.clone();
+        touch.cancel(self);
+        self.text_fields.tap.cancel();
+        for slot in promoted {
+            self.set_touch_owner(slot, TouchOwner::Recognizer);
+        }
+    }
+
     /// The same for all fingers that are down.
     pub fn take_app_touches(&mut self) {
         let now = self.now();
@@ -853,19 +1027,62 @@ impl App {
         self.text_fields.tap.cancel();
     }
 
+    /// If exactly one other active app/grab touch exists, return its slot and position.
+    pub fn other_touch_for_pip(&self, slot: TouchSlot) -> Option<(TouchSlot, Point<f64, Logical>)> {
+        let mut others = self
+            .touch_slots
+            .iter()
+            .filter(|(other, touch)| **other != slot && touch.owner.can_pinch_pip());
+        match (others.next(), others.next()) {
+            (Some((other, touch)), None) => Some((*other, touch.pos)),
+            _ => None,
+        }
+    }
+
+    /// Last known position of an active (non-cancelled, non-problems) touch slot.
+    pub fn active_touch_pos(&self, slot: TouchSlot) -> Option<Point<f64, Logical>> {
+        self.touch_slots
+            .get(&slot)
+            .filter(|touch| !matches!(touch.owner, TouchOwner::Cancelled | TouchOwner::Problems))
+            .map(|touch| touch.pos)
+    }
+
+    /// Update ownership of an already tracked touch slot.
+    pub fn set_touch_owner(&mut self, slot: TouchSlot, owner: TouchOwner) {
+        if let Some(touch) = self.touch_slots.get_mut(&slot) {
+            touch.owner = owner;
+        }
+    }
+
     /// Repeat each finger's last position to the app.
     ///
     /// Smithay 0.7 skips `cancel` for fingers with no event since the last
     /// frame, which is the usual case when a finger is resting. This makes sure
     /// each one has an event pending.
     fn nudge_app_touches(&mut self, except: Option<TouchSlot>, time: Duration) {
-        let fingers: Vec<_> = self
-            .recognizer
-            .fingers()
-            .filter(|(slot, _)| Some(*slot) != except)
-            .collect();
-        for (slot, pos) in fingers {
-            self.forward_motion(slot, pos.into(), time);
+        let mut to_nudge = Vec::new();
+        for (&slot, touch) in &mut self.touch_slots {
+            let next_owner = match touch.owner {
+                TouchOwner::Bar | TouchOwner::Keyboard => TouchOwner::Cancelled,
+                TouchOwner::App
+                | TouchOwner::Overview
+                | TouchOwner::Separator
+                | TouchOwner::Pip
+                | TouchOwner::Float => {
+                    if Some(slot) == except {
+                        continue;
+                    }
+                    TouchOwner::Recognizer
+                }
+                TouchOwner::Recognizer | TouchOwner::Problems | TouchOwner::Cancelled => continue,
+            };
+            touch.owner = next_owner;
+            if Some(slot) != except {
+                to_nudge.push((slot, touch.pos));
+            }
+        }
+        for (slot, pos) in to_nudge {
+            self.forward_motion(slot, pos, time);
             self.release_separator(Holder::Finger(slot));
             self.release_pip(Holder::Finger(slot));
             self.release_float(Holder::Finger(slot));
@@ -874,7 +1091,7 @@ impl App {
     }
 
     /// Do what fingers on the tablet's screen ask for.
-    fn gesture(&mut self, action: Action, time: Duration) {
+    fn gesture(&mut self, action: GestureEvent, time: Duration) {
         if let Some(report) = self.recognizer.take_report() {
             self.report(&report);
         }
@@ -883,29 +1100,26 @@ impl App {
     }
 
     /// `place` is where the fingers are, if they are on the screen.
-    fn act_on(&mut self, action: Action, place: Option<Point<f64, Logical>>, time: Duration) {
+    fn act_on(&mut self, action: GestureEvent, place: Option<Point<f64, Logical>>, time: Duration) {
         let now = self.now();
         let is_for_this = match &action {
-            Action::Trigger(command) => !leaves_monitor(command),
-            Action::ScrollBegin
-            | Action::PullBegin(_)
-            | Action::PinchBegin(_)
-            | Action::PreviewsBegin(_) => true,
+            GestureEvent::Trigger(command) => !leaves_monitor(command),
+            GestureEvent::Continuous(_, GesturePhase::Begin { .. }) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
             self.use_this_monitor();
         }
         match action {
-            Action::Hold => {
+            GestureEvent::Hold => {
                 self.start_hold_timer();
                 return;
             }
-            Action::Release | Action::ReleaseTap => {
-                self.release_held_fingers(action == Action::ReleaseTap, time);
+            GestureEvent::Release | GestureEvent::ReleaseTap => {
+                self.release_held_fingers(action == GestureEvent::ReleaseTap, time);
                 return;
             }
-            Action::Trigger(command) => {
+            GestureEvent::Trigger(command) => {
                 debug!(?command, "gesture");
                 match (&command, place) {
                     (Command::Shortcut(shortcut), Some(place)) if !self.lock.is_locked() => {
@@ -917,32 +1131,63 @@ impl App {
             }
             // There is nothing to scroll on the lock screen.
             _ if self.lock.is_locked() => return,
-            Action::ScrollBegin if self.overview.is_open() => self.overview.swipe_begin(),
-            Action::ScrollUpdate(dx) if self.overview.is_swiped() => {
-                self.overview.swipe_to(dx / self.swipe_per_page(place));
-            }
-            Action::ScrollEnd(velocity) if self.overview.is_swiped() => {
-                self.overview
-                    .swipe_end(velocity / self.swipe_per_page(place));
-            }
-            Action::ScrollCancel if self.overview.is_swiped() => self.overview.swipe_end(0.0),
-            Action::ScrollBegin => {
-                self.dismiss_popups();
-                self.strip.drag_begin();
-            }
-            Action::ScrollUpdate(dx) => self.strip.drag_to(dx),
-            Action::ScrollEnd(velocity) => self.strip.drag_end(velocity, now),
-            Action::ScrollCancel => self.strip.drag_cancel(now),
-            Action::PullBegin(x) => self.pull_control_panel(x),
-            Action::PullUpdate(distance) => self.move_control_panel(distance),
-            Action::PullEnd(speed) => self.let_go_of_control_panel(speed),
-            Action::PreviewsBegin(x) => self.hold_bar(x),
-            Action::PreviewsUpdate(distance) => self.move_held_bar(distance),
-            Action::PreviewsEnd => self.let_go_of_held_bar(),
-            Action::PinchBegin(pinch) => self.begin_overview_pinch(pinch),
-            Action::PinchUpdate(part) => self.overview.pinch_to(part),
-            Action::PinchEnd(enough) => self.end_overview_pinch(enough),
-            Action::Swallow | Action::Forward | Action::TakeOver => return,
+            GestureEvent::Continuous(kind, phase) => match (kind, phase) {
+                (ContinuousKind::Scroll, GesturePhase::Begin { .. }) if self.overview.is_open() => {
+                    self.overview.swipe_begin();
+                }
+                (ContinuousKind::Scroll, GesturePhase::Update(dx)) if self.overview.is_swiped() => {
+                    self.overview.swipe_to(dx / self.swipe_per_page(place));
+                }
+                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. })
+                    if self.overview.is_swiped() =>
+                {
+                    self.overview
+                        .swipe_end(velocity / self.swipe_per_page(place));
+                }
+                (ContinuousKind::Scroll, GesturePhase::Cancel) if self.overview.is_swiped() => {
+                    self.overview.swipe_end(0.0);
+                }
+                (ContinuousKind::Scroll, GesturePhase::Begin { .. }) => {
+                    self.dismiss_popups();
+                    self.strip.drag_begin();
+                }
+                (ContinuousKind::Scroll, GesturePhase::Update(dx)) => self.strip.drag_to(dx),
+                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. }) => {
+                    self.strip.drag_end(velocity, now);
+                }
+                (ContinuousKind::Scroll, GesturePhase::Cancel) => self.strip.drag_cancel(now),
+                (ContinuousKind::PullPanel, GesturePhase::Begin { anchor }) => {
+                    self.pull_control_panel(anchor);
+                }
+                (ContinuousKind::PullPanel, GesturePhase::Update(distance)) => {
+                    self.move_control_panel(distance);
+                }
+                (ContinuousKind::PullPanel, GesturePhase::End { velocity, .. }) => {
+                    self.let_go_of_control_panel(velocity);
+                }
+                (ContinuousKind::PullPanel, GesturePhase::Cancel) => self.cancel_control_panel(),
+                (ContinuousKind::Previews, GesturePhase::Begin { anchor }) => {
+                    self.hold_bar(anchor);
+                }
+                (ContinuousKind::Previews, GesturePhase::Update(distance)) => {
+                    self.move_held_bar(distance);
+                }
+                (ContinuousKind::Previews, GesturePhase::End { .. }) => {
+                    self.let_go_of_held_bar();
+                }
+                (ContinuousKind::Previews, GesturePhase::Cancel) => self.cancel_held_bar(),
+                (ContinuousKind::Pinch(pinch), GesturePhase::Begin { .. }) => {
+                    self.begin_overview_pinch(pinch, place.is_some());
+                }
+                (ContinuousKind::Pinch(_), GesturePhase::Update(part)) => {
+                    self.overview.pinch_to(part);
+                }
+                (ContinuousKind::Pinch(_), GesturePhase::End { commit, .. }) => {
+                    self.end_overview_pinch(commit);
+                }
+                (ContinuousKind::Pinch(_), GesturePhase::Cancel) => self.end_overview_pinch(false),
+            },
+            GestureEvent::Swallow | GestureEvent::Forward | GestureEvent::TakeOver => return,
         }
         self.needs_redraw = true;
     }
@@ -961,14 +1206,23 @@ impl App {
     fn release_held_fingers(&mut self, lifted: bool, time: Duration) {
         let fingers = self.recognizer.held();
         for finger in &fingers {
-            self.forward_down(finger.slot, finger.landed.into(), time);
+            let landed = finger.landed.into();
+            let owner = self.forward_down(finger.slot, landed, time);
+            if !lifted {
+                self.touch_slots
+                    .insert(finger.slot, TrackedTouch { pos: landed, owner });
+            }
         }
         self.touch_frame();
         for finger in fingers {
             if lifted {
                 self.forward_up(finger.slot, time);
             } else if finger.current != finger.landed {
-                self.forward_motion(finger.slot, finger.current.into(), time);
+                let current = finger.current.into();
+                if let Some(touch) = self.touch_slots.get_mut(&finger.slot) {
+                    touch.pos = current;
+                }
+                self.forward_motion(finger.slot, current, time);
             }
         }
     }
@@ -982,7 +1236,7 @@ impl App {
         let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
             app.hold_timer = None;
             let action = app.recognizer.give_up();
-            if action == Action::Release {
+            if action == GestureEvent::Release {
                 app.on(app.tablet, |app| app.gesture(action, started + HOLD_TIME));
                 app.touch_frame();
             }
@@ -991,9 +1245,17 @@ impl App {
         self.hold_timer = timer.ok();
     }
 
+    fn hold_timer_slot(&mut self, on_touchpad: bool) -> &mut Option<RegistrationToken> {
+        if on_touchpad {
+            &mut self.touchpad_hold_timer
+        } else {
+            &mut self.touch_hold_timer
+        }
+    }
+
     /// Fingers that landed may stay where they are, which can be a gesture as well.
     fn start_long_hold_timer(&mut self, on_touchpad: bool) {
-        if let Some(timer) = self.long_hold_timer.take() {
+        if let Some(timer) = self.hold_timer_slot(on_touchpad).take() {
             self.loop_handle.remove(timer);
         }
         let recognizer = if on_touchpad {
@@ -1006,7 +1268,7 @@ impl App {
         }
         let timer = Timer::from_duration(LONG_HOLD);
         let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-            app.long_hold_timer = None;
+            *app.hold_timer_slot(on_touchpad) = None;
             let now = app.now();
             if on_touchpad {
                 let action = app.touchpad.held_still();
@@ -1017,7 +1279,7 @@ impl App {
             }
             TimeoutAction::Drop
         });
-        self.long_hold_timer = timer.ok();
+        *self.hold_timer_slot(on_touchpad) = timer.ok();
     }
 
     /// Touching anything that is not part of the app with an open menu closes
@@ -1334,5 +1596,318 @@ mod tests {
             ),
             Some(Shortcut::Bound(Command::Run("echo up".into()), false))
         );
+    }
+
+    fn test_app() -> (smithay::reexports::calloop::EventLoop<'static, App>, App) {
+        use std::sync::OnceLock;
+        static RUNTIME_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            let dir = RUNTIME_DIR
+                .get_or_init(|| {
+                    let dir = tempfile::tempdir().unwrap().keep();
+                    std::env::set_var("XDG_RUNTIME_DIR", &dir);
+                    dir
+                })
+                .clone();
+            let _ = dir;
+        }
+        let event_loop = smithay::reexports::calloop::EventLoop::try_new().unwrap();
+        let app = App::new(&event_loop, crate::state::Options::default()).unwrap();
+        (event_loop, app)
+    }
+
+    #[test]
+    fn hold_timers_are_independent_per_source() {
+        let (_event_loop, mut app) = test_app();
+        app.touchpad.set_has_panel(true);
+        app.recognizer.set_has_panel(true);
+
+        app.touchpad.touchpad_begin(3, false, Duration::ZERO);
+        assert!(app.touchpad.may_hold());
+        app.start_long_hold_timer(true);
+        assert!(app.touchpad_hold_timer.is_some());
+        assert!(app.touch_hold_timer.is_none());
+
+        for i in 0..3 {
+            app.recognizer.down(
+                TouchSlot::from(Some(i)),
+                (100.0 * f64::from(i), 100.0),
+                Duration::ZERO,
+            );
+        }
+        assert!(app.recognizer.may_hold());
+        app.start_long_hold_timer(false);
+        assert!(app.touch_hold_timer.is_some());
+        assert!(app.touchpad_hold_timer.is_some());
+
+        // Clearing one source's timer leaves the other running.
+        app.recognizer.reset();
+        app.start_long_hold_timer(false);
+        assert!(app.touch_hold_timer.is_none());
+        assert!(app.touchpad_hold_timer.is_some());
+
+        app.touchpad.reset();
+        app.start_long_hold_timer(true);
+        assert!(app.touchpad_hold_timer.is_none());
+    }
+
+    #[test]
+    fn cancel_app_touches_marks_shell_slots_cancelled_and_ignores_motion() {
+        let (_event_loop, mut app) = test_app();
+        app.usable = smithay::utils::Rectangle::from_size((1000, 600).into());
+        app.strip.resize((1000, 600), false);
+        app.recognizer.set_screen(1000.0, 600.0);
+        for owner in [TouchOwner::Keyboard, TouchOwner::Bar] {
+            app.touch_slots.clear();
+            app.recognizer.reset();
+            let shell = TouchSlot::from(Some(0));
+            let newest = TouchSlot::from(Some(3));
+
+            app.touch_slots.insert(
+                shell,
+                TrackedTouch {
+                    pos: Point::from((10.0, 10.0)),
+                    owner,
+                },
+            );
+            app.separator_drag = Some((Holder::Finger(shell), 0.0));
+            app.cancel_app_touches(newest, Duration::from_millis(10));
+            assert_eq!(
+                app.touch_slots.get(&shell).map(|t| t.owner),
+                Some(TouchOwner::Cancelled)
+            );
+            assert!(app.separator_drag.is_none());
+
+            // Subsequent motion on a cancelled bar/keyboard slot must not forward to
+            // the app (separator drag stays untouched) or into the recognizer.
+            app.separator_drag = Some((Holder::Finger(shell), 0.0));
+            let before_pos = app.strip.position();
+            app.finger_moved(
+                shell,
+                Point::from((500.0, 100.0)),
+                Duration::from_millis(15),
+            );
+            assert_eq!(app.strip.position(), before_pos);
+            assert!(!app.recognizer.is_captured());
+            assert_eq!(app.separator_drag, Some((Holder::Finger(shell), 0.0)));
+            app.separator_drag = None;
+
+            // Even with a 3-finger scroll active, moving the cancelled slot does not
+            // enter recognizer.motion or record velocity samples.
+            for i in 1..=3 {
+                let slot = TouchSlot::from(Some(i));
+                app.finger_down(
+                    slot,
+                    Point::from((100.0 * f64::from(i), 200.0)),
+                    Duration::from_millis(20),
+                );
+            }
+            for i in 1..=3 {
+                let slot = TouchSlot::from(Some(i));
+                app.finger_moved(
+                    slot,
+                    Point::from((100.0 * f64::from(i) + 40.0, 200.0)),
+                    Duration::from_millis(30),
+                );
+            }
+            let scroll_pos = app.strip.position();
+            app.finger_moved(
+                shell,
+                Point::from((900.0, 200.0)),
+                Duration::from_millis(40),
+            );
+            assert_eq!(app.strip.position(), scroll_pos);
+            assert!(app.recognizer.is_captured());
+
+            app.finger_up(shell, Duration::from_millis(50));
+            assert!(!app.touch_slots.contains_key(&shell));
+            assert!(app.recognizer.is_captured());
+            assert_eq!(
+                app.recognizer.up(shell, Duration::from_millis(55)),
+                GestureEvent::Swallow
+            );
+
+            // Even if a bar/keyboard slot equals `except`, it is marked Cancelled without nudging.
+            app.touch_slots.insert(
+                newest,
+                TrackedTouch {
+                    pos: Point::from((20.0, 20.0)),
+                    owner,
+                },
+            );
+            app.separator_drag = Some((Holder::Finger(newest), 0.0));
+            app.cancel_app_touches(newest, Duration::from_millis(60));
+            assert_eq!(
+                app.touch_slots.get(&newest).map(|t| t.owner),
+                Some(TouchOwner::Cancelled)
+            );
+            assert_eq!(app.separator_drag, Some((Holder::Finger(newest), 0.0)));
+            app.separator_drag = None;
+        }
+    }
+
+    #[test]
+    fn touch_owner_helpers_filter_non_app_and_cancelled_slots() {
+        let (_event_loop, mut app) = test_app();
+        let app_slot = TouchSlot::from(Some(0));
+        let bar_slot = TouchSlot::from(Some(1));
+        let kbd_slot = TouchSlot::from(Some(2));
+        let cancelled_slot = TouchSlot::from(Some(3));
+        let incoming = TouchSlot::from(Some(4));
+
+        app.touch_slots.insert(
+            app_slot,
+            TrackedTouch {
+                pos: Point::from((50.0, 60.0)),
+                owner: TouchOwner::App,
+            },
+        );
+        app.touch_slots.insert(
+            bar_slot,
+            TrackedTouch {
+                pos: Point::from((10.0, 590.0)),
+                owner: TouchOwner::Bar,
+            },
+        );
+        app.touch_slots.insert(
+            kbd_slot,
+            TrackedTouch {
+                pos: Point::from((20.0, 500.0)),
+                owner: TouchOwner::Keyboard,
+            },
+        );
+        app.touch_slots.insert(
+            cancelled_slot,
+            TrackedTouch {
+                pos: Point::from((30.0, 30.0)),
+                owner: TouchOwner::Cancelled,
+            },
+        );
+
+        assert_eq!(
+            app.other_touch_for_pip(incoming),
+            Some((app_slot, Point::from((50.0, 60.0))))
+        );
+        assert_eq!(
+            app.active_touch_pos(app_slot),
+            Some(Point::from((50.0, 60.0)))
+        );
+        assert_eq!(app.active_touch_pos(cancelled_slot), None);
+
+        app.set_touch_owner(app_slot, TouchOwner::Pip);
+        assert_eq!(
+            app.touch_slots.get(&app_slot).map(|t| t.owner),
+            Some(TouchOwner::Pip)
+        );
+    }
+
+    #[test]
+    fn app_slot_taken_over_by_three_fingers_keeps_driving_recognizer_only() {
+        let (_event_loop, mut app) = test_app();
+        app.recognizer.set_screen(1000.0, 600.0);
+        let slots = [
+            TouchSlot::from(Some(0)),
+            TouchSlot::from(Some(1)),
+            TouchSlot::from(Some(2)),
+        ];
+        app.finger_down(
+            slots[0],
+            Point::from((100.0, 100.0)),
+            Duration::from_millis(0),
+        );
+        app.finger_down(
+            slots[1],
+            Point::from((200.0, 100.0)),
+            Duration::from_millis(0),
+        );
+        assert_eq!(
+            app.touch_slots.get(&slots[0]).map(|t| t.owner),
+            Some(TouchOwner::App)
+        );
+        app.finger_down(
+            slots[2],
+            Point::from((300.0, 100.0)),
+            Duration::from_millis(0),
+        );
+        for slot in slots {
+            assert_eq!(
+                app.touch_slots.get(&slot).map(|t| t.owner),
+                Some(TouchOwner::Recognizer)
+            );
+        }
+        // Motion still flows through recognizer without calling forward_motion.
+        app.separator_drag = Some((Holder::Finger(slots[0]), 0.0));
+        for slot in slots {
+            app.finger_moved(slot, Point::from((140.0, 100.0)), Duration::from_millis(10));
+        }
+        assert!(app.recognizer.is_captured());
+        assert_eq!(app.separator_drag, Some((Holder::Finger(slots[0]), 0.0)));
+    }
+
+    #[test]
+    fn bar_slot_takeover_promotes_tracked_bar_slots_only() {
+        let (_event_loop, mut app) = test_app();
+        app.usable = smithay::utils::Rectangle::from_size((1000, 556).into());
+        app.recognizer.set_screen(1000.0, 600.0);
+
+        let bar_slot = TouchSlot::from(Some(0));
+        let kbd_slot = TouchSlot::from(Some(1));
+        let untracked_bar = TouchSlot::from(Some(2));
+        app.touch_slots.insert(
+            bar_slot,
+            TrackedTouch {
+                pos: Point::from((500.0, 570.0)),
+                owner: TouchOwner::Bar,
+            },
+        );
+        app.touch_slots.insert(
+            kbd_slot,
+            TrackedTouch {
+                pos: Point::from((200.0, 500.0)),
+                owner: TouchOwner::Keyboard,
+            },
+        );
+        app.touch_slots.insert(
+            untracked_bar,
+            TrackedTouch {
+                pos: Point::from((700.0, 570.0)),
+                owner: TouchOwner::Bar,
+            },
+        );
+        assert_eq!(
+            app.recognizer
+                .down_on_bar(bar_slot, (500.0, 570.0), Duration::from_millis(0), true),
+            GestureEvent::Forward
+        );
+        assert!(!app.recognizer.is_captured());
+
+        // Swiping up past HOLD_SLOP captures the bar slot and promotes only tracked Bar slots.
+        app.finger_moved(
+            bar_slot,
+            Point::from((500.0, 540.0)),
+            Duration::from_millis(10),
+        );
+        assert!(app.recognizer.is_captured());
+        assert_eq!(
+            app.touch_slots.get(&bar_slot).map(|t| t.owner),
+            Some(TouchOwner::Recognizer)
+        );
+        assert_eq!(
+            app.touch_slots.get(&kbd_slot).map(|t| t.owner),
+            Some(TouchOwner::Cancelled)
+        );
+        assert_eq!(
+            app.touch_slots.get(&untracked_bar).map(|t| t.owner),
+            Some(TouchOwner::Cancelled)
+        );
+
+        app.finger_moved(
+            bar_slot,
+            Point::from((500.0, 480.0)),
+            Duration::from_millis(20),
+        );
+        app.finger_up(bar_slot, Duration::from_millis(30));
+        assert!(!app.touch_slots.contains_key(&bar_slot));
+        assert!(!app.recognizer.is_captured());
     }
 }

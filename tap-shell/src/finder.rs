@@ -6,6 +6,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use tap_gesture::{duration_from_millis, Axis, DragGate, Momentum, VelocityTracker2D};
 use tapdraw::App;
 
 pub use tapui::{keys::Key, text::plain};
@@ -25,13 +26,6 @@ const LEAST_CELL: f64 = 164.0;
 const MOST_ROWS: f64 = 5.0;
 /// At the right end of the field, to start over.
 const CLEAR: f64 = 60.0;
-/// Before a finger does something else than a tap.
-const SLOP: f64 = 10.0;
-/// The speed at the end is measured over this many milliseconds.
-const TRAIL: f64 = 80.0;
-/// How soon the list comes to rest: the part of its speed that it loses in a second.
-const FRICTION: f64 = 3.0;
-const SLOW: f64 = 12.0;
 
 /// Heights for fingers, or for the mouse.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,10 +123,10 @@ enum Grab {
 #[derive(Debug, Clone)]
 struct Finger {
     id: i32,
-    start: (f64, f64),
+    gate: DragGate,
     grab: Grab,
     /// Recent places with their times.
-    trail: Vec<(f64, (f64, f64))>,
+    trail: VelocityTracker2D,
 }
 
 #[derive(Debug, Default)]
@@ -157,7 +151,7 @@ pub struct Finder {
     /// What Enter opens.
     pub chosen: Option<usize>,
     scroll: f64,
-    speed: f64,
+    speed: Momentum,
     finger: Option<Finger>,
     pub pointed: Option<Thing>,
     /// Keys go here.
@@ -281,7 +275,7 @@ impl Finder {
         let typed = plain(self.text.trim());
         let apps = self.apps.iter().enumerate();
         self.scroll = 0.0;
-        self.speed = 0.0;
+        self.speed.stop();
         if typed.is_empty() {
             // What was started last, and then everything.
             let known = |id: &String| self.apps.iter().position(|app| app.id == *id);
@@ -486,13 +480,15 @@ impl Finder {
             return Vec::new();
         }
         // A finger on a list that still moves only stops it.
-        let was_still = std::mem::take(&mut self.speed) == 0.0;
+        let was_still = self.speed.stop() == 0.0;
         let thing = self.thing_at(pos).filter(|_| was_still);
+        let mut trail = VelocityTracker2D::new();
+        trail.push(duration_from_millis(at), pos);
         self.finger = Some(Finger {
             id,
-            start: pos,
+            gate: DragGate::standard(pos),
             grab: Grab::Tap(thing),
-            trail: vec![(at, pos)],
+            trail,
         });
         vec![Act::Redraw]
     }
@@ -502,48 +498,42 @@ impl Finder {
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return Vec::new();
         };
-        finger.trail.retain(|(time, _)| at - time <= TRAIL);
-        finger.trail.push((at, pos));
-        let (x, y) = (pos.0 - finger.start.0, pos.1 - finger.start.1);
+        finger.trail.push(duration_from_millis(at), pos);
         let mut acts = Vec::new();
-        if matches!(finger.grab, Grab::Tap(_)) && x.hypot(y) > SLOP {
-            finger.start = pos;
-            if x.abs() <= y.abs() {
-                finger.grab = Grab::Scroll(self.scroll);
-            } else if self.is_over {
-                finger.grab = Grab::Tap(None);
-            } else {
-                finger.grab = Grab::Strip;
-                acts.push(Act::Grab);
-            }
-            acts.push(Act::Redraw);
-        }
-        match finger.grab {
-            Grab::Scroll(from) => {
-                self.scroll = (from + finger.start.1 - pos.1).clamp(0.0, most);
+        if matches!(finger.grab, Grab::Tap(_)) {
+            if let Some(axis) = finger.gate.update(pos) {
+                finger.gate.set_origin(pos);
+                if axis == Axis::Vertical {
+                    finger.grab = Grab::Scroll(self.scroll);
+                } else if self.is_over {
+                    finger.grab = Grab::Tap(None);
+                } else {
+                    finger.grab = Grab::Strip;
+                    acts.push(Act::Grab);
+                }
                 acts.push(Act::Redraw);
             }
-            Grab::Strip => acts.push(Act::Drag(pos.0 - finger.start.0)),
+        }
+        let (dx, dy) = finger.gate.delta(pos);
+        match finger.grab {
+            Grab::Scroll(from) => {
+                self.scroll = (from - dy).clamp(0.0, most);
+                acts.push(Act::Redraw);
+            }
+            Grab::Strip => acts.push(Act::Drag(dx)),
             Grab::Tap(_) => {}
         }
         acts
     }
 
     pub fn up(&mut self, id: i32, at: f64) -> Vec<Act> {
-        let Some(mut finger) = self.finger.take_if(|finger| finger.id == id) else {
+        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
             return Vec::new();
         };
-        finger.trail.retain(|(time, _)| at - time <= TRAIL);
-        let speed = match (finger.trail.first(), finger.trail.last()) {
-            (Some((then, from)), Some((_, to))) if at > *then => {
-                let seconds = (at - then) / 1000.0;
-                ((to.0 - from.0) / seconds, (to.1 - from.1) / seconds)
-            }
-            _ => (0.0, 0.0),
-        };
+        let speed = finger.trail.velocity(duration_from_millis(at));
         let mut acts = vec![Act::Redraw];
         match finger.grab {
-            Grab::Scroll(_) => self.speed = -speed.1,
+            Grab::Scroll(_) => self.speed.speed = -speed.1,
             Grab::Strip => acts.push(Act::Fling(speed.0)),
             Grab::Tap(Some(Thing::Found(found))) => acts.push(self.open(found)),
             Grab::Tap(Some(Thing::Field)) => {
@@ -556,7 +546,7 @@ impl Finder {
                 self.find();
             }
             Grab::Tap(None) => {
-                let is_beside = !self.places().card.contains(finger.start);
+                let is_beside = !self.places().card.contains(finger.gate.origin());
                 acts.extend((self.is_over && is_beside).then_some(Act::Close));
             }
         }
@@ -589,17 +579,11 @@ impl Finder {
 
     /// Whether the list goes on by itself.
     pub fn is_coasting(&self) -> bool {
-        self.speed != 0.0
+        self.speed.is_moving()
     }
 
     pub fn coast(&mut self, passed: Duration) {
-        let passed = passed.as_secs_f64().min(0.04);
-        let wanted = self.scroll + self.speed * passed;
-        self.scroll = wanted.clamp(0.0, self.most());
-        self.speed *= (-FRICTION * passed).exp();
-        if self.scroll != wanted || self.speed.abs() < SLOW {
-            self.speed = 0.0;
-        }
+        self.scroll = self.speed.step(self.scroll, self.most(), passed);
     }
 
     fn open(&self, found: Found) -> Act {

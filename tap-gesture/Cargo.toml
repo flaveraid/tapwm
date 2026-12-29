@@ -1,0 +1,18 @@
+[package]
+name = "tap-gesture"
+version = "0.8.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Shared gesture schema, validation, and touch physics primitives"
+repository = "https://github.com/flaveraid/tapwm"
+license = "MIT"
+publish = false
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+
+[lints.rust]
+unsafe_code = "deny"

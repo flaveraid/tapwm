@@ -13,6 +13,7 @@
 | `tap-profile/` | [Profiler](#profiling), and the code for it in all programs |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
 | `tapui/` | Shared code: settings of tap-shell, painting, keys, clock |
+| `tap-gesture/` | Shared gesture schema, validation, and touch physics primitives |
 | `tap-keyboard/` | Default keyboard settings, layouts, and word lists of tapboard |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
@@ -145,6 +146,15 @@ Programs use this instead of each other. tapdraw is below it.
 | `portal.rs` | Folder picker through the desktop portal |
 
 `profiles` and `portal` are behind Cargo features so `tap-lock` can leave out `zbus`.
+
+### tap-gesture
+
+| File in `tap-gesture/src/` | Purpose |
+|---|---|
+| `schema.rs` | Shared directions, edges, pinches, triggers, places, action metadata, and validation |
+| `physics.rs` | Shared touch constants, velocity trackers, `DragGate`, and `Momentum` |
+
+`serde` is behind a Cargo feature so `tap-shell`, `tap-settings`, and `tap-lock` stay zero-dependency.
 
 ### tap-keyboard
 

@@ -1,6 +1,6 @@
 [workspace]
-members = ["tap-keyboard", "tap-lock", "tap-profile", "tap-progress", "tapboard", "tapdraw", "tapui", "tap-shell", "tap-settings"]
-default-members = [".", "tap-keyboard", "tap-lock", "tap-profile", "tap-progress", "tapboard", "tapdraw", "tapui", "tap-shell", "tap-settings"]
+members = ["tap-gesture", "tap-keyboard", "tap-lock", "tap-profile", "tap-progress", "tapboard", "tapdraw", "tapui", "tap-shell", "tap-settings"]
+default-members = [".", "tap-gesture", "tap-keyboard", "tap-lock", "tap-profile", "tap-progress", "tapboard", "tapdraw", "tapui", "tap-shell", "tap-settings"]
 
 [package]
 name = "tapwm"
@@ -16,6 +16,7 @@ publish = false
 libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["socket", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tap-gesture = { path = "tap-gesture", features = ["serde"] }
 tap-profile = { path = "tap-profile" }
 tapdraw = { path = "tapdraw" }
 toml = "1.2.3"

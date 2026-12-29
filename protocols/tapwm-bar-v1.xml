@@ -82,6 +82,12 @@
       <entry name="self_animated" value="1" summary="the bar animates showing and hiding it itself"/>
     </enum>
 
+    <enum name="gesture_kind">
+      <description summary="a continuous gesture that the compositor drives on the bar"/>
+      <entry name="panel_pull" value="0" summary="pull the control panel down from the top edge"/>
+      <entry name="previews" value="1" summary="hold still on the windows to show previews"/>
+    </enum>
+
     <request name="destroy" type="destructor"/>
 
     <request name="set_surface_role">
@@ -229,37 +235,28 @@
       <description summary="let the user look for an app, or stop that"/>
     </event>
 
-    <event name="pull">
-      <description summary="a finger begins to pull the control panel down">
-        It comes from the top edge of the screen. pull_to and pull_end follow.
+    <event name="gesture_begin">
+      <description summary="a continuous gesture begins">
+        gesture_update events may follow, then gesture_end or gesture_cancel.
       </description>
-      <arg name="x" type="fixed" summary="from the left of the screen, in logical pixels"/>
+      <arg name="kind" type="uint" enum="gesture_kind"/>
+      <arg name="x" type="fixed" summary="horizontal position from the left of the screen, in logical pixels"/>
     </event>
 
-    <event name="pull_to">
-      <description summary="the finger is here now"/>
-      <arg name="distance" type="fixed" summary="since pull, in logical pixels, positive downwards"/>
-    </event>
-
-    <event name="pull_end">
-      <description summary="the finger let go"/>
-      <arg name="speed" type="fixed" summary="logical pixels per second, positive downwards"/>
-    </event>
-
-    <event name="hold">
-      <description summary="fingers hold still on the windows, so show the previews">
-        hold_to and hold_end follow.
+    <event name="gesture_update">
+      <description summary="how far the fingers moved since gesture_begin">
+        In logical pixels: positive downwards for panel_pull, positive to the right for previews.
       </description>
-      <arg name="x" type="fixed" summary="the middle of the fingers, from the left of the screen, in logical pixels"/>
+      <arg name="distance" type="fixed"/>
     </event>
 
-    <event name="hold_to">
-      <description summary="the fingers are here now"/>
-      <arg name="distance" type="fixed" summary="since hold, in logical pixels, positive to the right"/>
+    <event name="gesture_end">
+      <description summary="the gesture ended normally"/>
+      <arg name="speed" type="fixed" summary="logical pixels per second for panel_pull; 0 for previews"/>
     </event>
 
-    <event name="hold_end">
-      <description summary="the fingers let go"/>
+    <event name="gesture_cancel">
+      <description summary="the gesture was aborted and should revert without committing"/>
     </event>
 
     <event name="shortcut">

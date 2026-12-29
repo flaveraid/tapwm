@@ -1088,13 +1088,7 @@ fn add_gestures(items: &mut Vec<Item>, files: &Files, about: &About) {
     used.retain(|(slot, _)| !has_page(slot));
     let defaults = files.default_gestures();
     for group in gestures::groups(&used) {
-        let is_bottom = group.title.contains("bottom");
         items.push(Item::Heading(group.title));
-        if is_bottom {
-            items.push(Item::Text(
-                "Not used while tap-shell is running. The bar has its own gestures.".into(),
-            ));
-        }
         for (title, slot) in group.slots {
             let find = |all: &[(Slot, Doing)]| {
                 let found = all.iter().find(|(known, _)| *known == slot);

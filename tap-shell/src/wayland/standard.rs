@@ -51,6 +51,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     lazy_x11: false,
     rotation_lock: false,
     session_actions: false,
+    compositor_edge_gestures: false,
 };
 
 #[derive(Default)]

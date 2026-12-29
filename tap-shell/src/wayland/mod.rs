@@ -117,6 +117,8 @@ pub struct State {
     /// The tray icon that was clicked last.
     clicked: Option<Clicked>,
     panel: Option<Panel>,
+    /// Active compositor-driven continuous gesture, if any.
+    active_gesture: Option<(u32, tapwm::GestureKind)>,
     notices: Option<Notices>,
     board: Board,
     bubble: Option<Bubble>,
@@ -284,6 +286,7 @@ pub fn run(
         waiting: None,
         clicked: None,
         panel: None,
+        active_gesture: None,
         notices: None,
         board: Board::default(),
         bubble: None,
@@ -584,6 +587,9 @@ impl State {
         }
         self.fingers.retain(|_, (view, _)| *view != id);
         self.mouse_on = self.mouse_on.filter(|(view, _)| *view != id);
+        if self.active_gesture.is_some_and(|(view, _)| view == id) {
+            self.active_gesture = None;
+        }
         if self.panel.as_ref().is_some_and(|panel| panel.view == id) {
             self.drop_panel();
         }

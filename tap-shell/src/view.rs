@@ -758,6 +758,7 @@ impl View {
             strip_physics: caps.strip_physics,
             live_previews: caps.live_previews,
             show_keys: caps.show_keys,
+            compositor_edge_gestures: caps.compositor_edge_gestures,
         }
     }
 
@@ -1051,6 +1052,14 @@ impl View {
         }
         self.ticked = self.ticked.max(now);
         self.touched(config, |touch, scene| touch.hold_end(scene));
+    }
+
+    pub fn hold_cancel(&mut self, now: Duration, config: &Config) {
+        if !self.bar.capabilities().live_previews {
+            return;
+        }
+        self.ticked = self.ticked.max(now);
+        self.touched(config, |touch, scene| touch.hold_cancel(scene));
     }
 
     pub fn cancel(&mut self, config: &Config) {

@@ -28,10 +28,12 @@ If you also run a [desktop shell](programs.md#desktop-shells), turn off its bott
 | Flick left or right | Next or previous window |
 | Slide left or right | Move along the strip |
 | Hold | [Previews](#previews) |
-| Swipe up | [Overview](overview.md) |
-| Two-finger swipe up | [On-screen keyboard](on-screen-keyboard.md) |
+| Swipe up | Launcher (configured by tapwm's bottom-edge gesture) |
+| Two-finger swipe up | [On-screen keyboard](on-screen-keyboard.md) (configured by tapwm's bottom-edge gesture) |
 
-These replace the bottom-edge gestures of tapwm.
+Taps, holds, and horizontal slides go straight to the bar with no delay. Under tapwm, swipe-up, region swipes, and
+three- or four-finger gestures starting on the bar use [tapwm's gesture settings](controls.md#custom-gestures). On other
+compositors, swipe-up gestures run only if the backend supports them.
 
 ## Previews
 

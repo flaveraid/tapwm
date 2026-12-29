@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 rustix = { version = "1", features = ["event", "fs", "process"] }
+tap-gesture = { path = "../tap-gesture" }
 tap-keyboard = { path = "../tap-keyboard" }
 tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw", features = ["picture"] }

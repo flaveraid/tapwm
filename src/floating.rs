@@ -25,7 +25,7 @@ use tracing::info;
 
 use crate::{
     animation::Kind,
-    input::Holder,
+    input::{Holder, TouchOwner},
     layers::ABOVE,
     state::{app_id, configure_size, is_configured, App},
     strip::Placed,
@@ -632,6 +632,9 @@ impl App {
             return;
         }
         if let Some(drag) = self.take_app_drag(surface, serial) {
+            if let Holder::Finger(slot) = drag.holder {
+                self.set_touch_owner(slot, TouchOwner::Float);
+            }
             self.start_float_drag(drag.holder, window, drag.start - place.loc);
             self.drag_float(drag.holder, drag.pos);
         }
@@ -657,15 +660,14 @@ impl App {
         if let Some(start) = self.touch.grab_start_data() {
             let focus = start.focus.as_ref().map(|(surface, _)| surface);
             if ours(focus, self.touch.has_grab(serial)) {
-                let mut fingers = self.recognizer.fingers();
-                let (slot, pos) = fingers.find(|(slot, _)| *slot == start.slot)?;
-                drop(fingers);
+                let slot = start.slot;
+                let pos = self.active_touch_pos(slot)?;
                 // From here on, the finger is no longer the app's.
                 self.take_app_touches();
                 return Some(AppDrag {
                     holder: Holder::Finger(slot),
                     start: start.location,
-                    pos: pos.into(),
+                    pos,
                 });
             }
         }

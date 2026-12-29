@@ -23,7 +23,7 @@ use tracing::info;
 use crate::{
     animation::Kind,
     floating::is_on_handle,
-    input::Holder,
+    input::{Holder, TouchOwner},
     layers::{has_content, ABOVE},
     monitors::MonitorId,
     pip_shell::protocol::xx_pip_v1::XxPipV1,
@@ -696,15 +696,10 @@ impl App {
             pinch.apart = pinch.apart().max(1.0);
             return true;
         }
-        let mut others = self
-            .recognizer
-            .fingers()
-            .filter(|(other, _)| *other != slot);
-        let (Some((other, other_pos)), None) = (others.next(), others.next()) else {
+        let Some((other, other_pos)) = self.other_touch_for_pip(slot) else {
             return false;
         };
-        drop(others);
-        let fingers = [(other, other_pos.into()), (slot, pos)];
+        let fingers = [(other, other_pos), (slot, pos)];
         let is_covered = |pos| self.layer_surface_under(&ABOVE, pos).is_some();
         if self.lock.is_locked() || fingers.iter().any(|(_, pos)| is_covered(*pos)) {
             return false;
@@ -732,6 +727,7 @@ impl App {
             apart: distance(fingers[0].1, fingers[1].1).max(1.0),
             before: fit(size, room(self.usable.size)),
         };
+        self.set_touch_owner(other, TouchOwner::Pip);
         self.start_pip_drag(finger, surface, Holding::Pinch(pinch), pos);
         true
     }
@@ -784,6 +780,9 @@ impl App {
                 return;
             }
             if let Some(drag) = app.take_app_drag(&surface, serial) {
+                if let Holder::Finger(slot) = drag.holder {
+                    app.set_touch_owner(slot, TouchOwner::Pip);
+                }
                 let holding = holding(drag.start, place);
                 app.start_pip_drag(drag.holder, surface.clone(), holding, drag.start);
                 app.drag_pip(drag.holder, drag.pos);

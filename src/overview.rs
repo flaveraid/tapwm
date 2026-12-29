@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use tap_gesture::{Axis, VelocityTracker};
 
 use crate::{
     animation::Timing,
@@ -44,14 +45,17 @@ const DAMPING: f64 = 22.0;
 /// It is worked out in steps no longer than this, in seconds.
 const STEP: f64 = 0.004;
 /// A pause between frames counts as no more than this.
-const LONGEST_FRAME: Duration = Duration::from_millis(40);
+const LONGEST_FRAME: Duration = tap_gesture::MAX_DT;
 /// How far the row goes on after a finger lets go, in seconds at that speed.
 const COAST: f64 = 0.25;
 /// A finger this fast goes to the next screenful, however short its way, in pages per second.
 const FLICK: f64 = 0.35;
 const FASTEST: f64 = 10.0;
+/// Minimum elapsed window when computing overview row release speed.
+const MIN_VELOCITY_DT: Duration = Duration::from_millis(8);
 /// The speed at the end is measured over this time.
-const TRAIL: Duration = Duration::from_millis(80);
+#[cfg(test)]
+const TRAIL: Duration = tap_gesture::VELOCITY_WINDOW;
 /// How much the row follows a finger beyond its ends.
 const RESISTANCE: f64 = 0.35;
 /// A window that is held this close to a side moves the row, at this speed in pages per second.
@@ -214,7 +218,7 @@ struct Press<T> {
     /// It moves the row, which was here before.
     slides: Option<f64>,
     /// Recent positions with their times.
-    trail: Vec<(Duration, f64)>,
+    trail: VelocityTracker,
     lifted: Option<Lifted<T>>,
 }
 
@@ -879,6 +883,8 @@ impl<T: PartialEq + Clone> Overview<T> {
             if !catches {
                 self.set_view(self.view.round());
             }
+            let mut trail = VelocityTracker::new();
+            trail.push(now, point.x);
             self.press = Some(Press {
                 holder,
                 item: self.item_at(point, now),
@@ -888,7 +894,7 @@ impl<T: PartialEq + Clone> Overview<T> {
                 moved: catches,
                 last: point,
                 slides: catches.then_some(self.view),
-                trail: vec![(now, point.x)],
+                trail,
                 lifted: None,
             });
         }
@@ -924,10 +930,12 @@ impl<T: PartialEq + Clone> Overview<T> {
                 .cells
                 .iter()
                 .find(|cell| Some(&cell.item) == press.item.as_ref());
-            if moved.x.abs() > moved.y.abs() && cell.is_some_and(is_guest) {
-                press.lift(&self.cells, now);
-            } else if moved.x.abs() > moved.y.abs() {
-                press.slides = Some(self.view);
+            if Axis::from_delta(moved.x, moved.y) == Axis::Horizontal {
+                if cell.is_some_and(is_guest) {
+                    press.lift(&self.cells, now);
+                } else {
+                    press.slides = Some(self.view);
+                }
             } else if moved.y > 0.0 {
                 press.lift(&self.cells, now);
             }
@@ -936,8 +944,7 @@ impl<T: PartialEq + Clone> Overview<T> {
             lifted.by = moved;
             self.aim();
         } else if let Some(from) = press.slides {
-            press.trail.retain(|(time, _)| *time + TRAIL >= now);
-            press.trail.push((now, point.x));
+            press.trail.push(now, point.x);
             let view = from - moved.x / self.pitch;
             self.pull_row(view);
         } else if press.moved {
@@ -982,11 +989,7 @@ impl<T: PartialEq + Clone> Overview<T> {
 
     /// How fast a finger moves the row, in screenfuls per second.
     fn speed_of(&self, press: &Press<T>, now: Duration) -> f64 {
-        let trail = press.trail.iter().find(|(time, _)| *time + TRAIL >= now);
-        trail.map_or(0.0, |(time, x)| {
-            let passed = now.saturating_sub(*time).as_secs_f64();
-            (x - press.last.x) / passed.max(0.008) / self.pitch
-        })
+        -press.trail.velocity_with_min_dt(now, MIN_VELOCITY_DT) / self.pitch
     }
 
     /// Let windows go on from where they were pulled to. Returns the height of the one that

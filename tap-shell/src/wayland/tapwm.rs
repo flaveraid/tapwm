@@ -29,6 +29,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     lazy_x11: true,
     rotation_lock: true,
     session_actions: true,
+    compositor_edge_gestures: true,
 };
 
 pub(super) struct TapwmBackend {
@@ -321,38 +322,96 @@ impl Dispatch<TapwmBarV1, u32> for State {
             } => state.set_pinned([first, second], pinned != 0),
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
-            tapwm_bar_v1::Event::Pull { x } => {
-                state.open_panel(*id, panel::Opener::Finger(x), now, qh);
-                if let Some(panel) = &mut state.panel {
-                    panel.grab();
+            tapwm_bar_v1::Event::GestureBegin { kind, x } => {
+                let Ok(kind) = kind.into_result() else { return };
+                cancel_active_gesture(state, now, &config);
+                match kind {
+                    tapwm_bar_v1::GestureKind::PanelPull => {
+                        state.open_panel(*id, panel::Opener::Finger(x), now, qh);
+                        if let Some(panel) = &mut state.panel {
+                            panel.grab();
+                            state.active_gesture = Some((*id, GestureKind::PanelPull));
+                        }
+                    }
+                    tapwm_bar_v1::GestureKind::Previews => {
+                        state.drop_panel();
+                        state.drop_search();
+                        if let Some(view) = state.view(*id) {
+                            view.hold(x, now, &config);
+                            state.active_gesture = Some((*id, GestureKind::Previews));
+                        }
+                    }
                 }
             }
-            tapwm_bar_v1::Event::PullTo { distance } => {
-                if let Some(panel) = &mut state.panel {
-                    panel.pull_to(distance);
+            tapwm_bar_v1::Event::GestureUpdate { distance } => match state.active_gesture {
+                Some((active_id, GestureKind::PanelPull)) if active_id == *id => {
+                    if let Some(panel) = &mut state.panel {
+                        panel.pull_to(distance);
+                    }
+                }
+                Some((active_id, GestureKind::Previews)) if active_id == *id => {
+                    if let Some(view) = state.view(*id) {
+                        view.hold_to(distance, &config);
+                    }
+                }
+                _ => {}
+            },
+            tapwm_bar_v1::Event::GestureEnd { speed } => {
+                let Some((_, kind)) = state
+                    .active_gesture
+                    .take_if(|(active_id, _)| *active_id == *id)
+                else {
+                    return;
+                };
+                match kind {
+                    GestureKind::PanelPull => {
+                        if let Some(panel) = &mut state.panel {
+                            panel.let_go(speed);
+                        }
+                    }
+                    GestureKind::Previews => {
+                        if let Some(view) = state.view(*id) {
+                            view.hold_end(now, &config);
+                        }
+                    }
                 }
             }
-            tapwm_bar_v1::Event::PullEnd { speed } => {
-                if let Some(panel) = &mut state.panel {
-                    panel.let_go(speed);
+            tapwm_bar_v1::Event::GestureCancel => {
+                if state
+                    .active_gesture
+                    .is_some_and(|(active_id, _)| active_id == *id)
+                {
+                    cancel_active_gesture(state, now, &config);
                 }
             }
-            tapwm_bar_v1::Event::Hold { x } => {
-                state.drop_panel();
-                state.drop_search();
-                if let Some(view) = state.view(*id) {
-                    view.hold(x, now, &config);
-                }
+        }
+    }
+}
+
+/// Active continuous gesture routed from `tapwm-bar-v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GestureKind {
+    PanelPull,
+    Previews,
+}
+
+fn cancel_active_gesture(
+    state: &mut State,
+    now: std::time::Duration,
+    config: &crate::config::Config,
+) {
+    let Some((view_id, kind)) = state.active_gesture.take() else {
+        return;
+    };
+    match kind {
+        GestureKind::PanelPull => {
+            if let Some(panel) = &mut state.panel {
+                panel.cancel_pull();
             }
-            tapwm_bar_v1::Event::HoldTo { distance } => {
-                if let Some(view) = state.view(*id) {
-                    view.hold_to(distance, &config);
-                }
-            }
-            tapwm_bar_v1::Event::HoldEnd => {
-                if let Some(view) = state.view(*id) {
-                    view.hold_end(now, &config);
-                }
+        }
+        GestureKind::Previews => {
+            if let Some(view) = state.view(view_id) {
+                view.hold_cancel(now, config);
             }
         }
     }
