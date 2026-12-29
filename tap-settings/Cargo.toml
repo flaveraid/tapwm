@@ -10,9 +10,10 @@ publish = false
 
 [dependencies]
 rustix = { version = "1", features = ["event", "fs", "process"] }
+tap-keyboard = { path = "../tap-keyboard" }
 tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw", features = ["picture"] }
-tapui = { path = "../tapui" }
+tapui = { path = "../tapui", default-features = false, features = ["profiles", "portal"] }
 tempfile = "3"
 toml_edit = "0.25"
 wayland-client = "0.31"

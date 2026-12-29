@@ -238,7 +238,7 @@ pub fn capital(character: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyboard::languages;
+    use crate::languages;
 
     fn words(language: &str) -> Words {
         languages::load(language, None).unwrap().words.unwrap()

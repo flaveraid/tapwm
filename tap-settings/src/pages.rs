@@ -863,7 +863,7 @@ impl Default for About {
             profiles: None,
             apps: Vec::new(),
             open: Vec::new(),
-            languages: tapui::keyboard::languages::all(None),
+            languages: tap_keyboard::languages::all(None),
             shape: 2.0 / 3.0,
         }
     }

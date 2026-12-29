@@ -62,5 +62,5 @@ Other distributions: [build from source](docs/install.md#from-source).
 [MIT](LICENSE), except:
 
 - [Font of tapboard](tapboard/assets/DejaVuSans-LICENSE.txt)
-- [Word lists of tapboard](tapui/assets/words/LICENSE.md)
+- [Word lists of tapboard](tap-keyboard/assets/words/LICENSE.md)
 - [Wallpaper](assets/README.md)

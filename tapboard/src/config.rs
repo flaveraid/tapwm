@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The built-in settings, which double as the documentation for the file.
-pub use tapui::keyboard::{DEFAULT, LAYOUTS};
+pub use tap_keyboard::{DEFAULT, LAYOUTS};
 
 /// Blue, green, red and unused, as the screen wants it.
 pub type Color = [u8; 4];

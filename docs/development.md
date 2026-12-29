@@ -12,7 +12,8 @@
 | `tap-progress/` | Reports the progress of terminal programs to tap-shell |
 | `tap-profile/` | [Profiler](#profiling), and the code for it in all programs |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
-| `tapui/` | Shared code: settings of tap-shell, painting, keys, clock, keyboard languages |
+| `tapui/` | Shared code: settings of tap-shell, painting, keys, clock |
+| `tap-keyboard/` | Default keyboard settings, layouts, and word lists of tapboard |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
 | `packaging/` | [Fedora package](packaging.md) |
@@ -140,7 +141,16 @@ Programs use this instead of each other. tapdraw is below it.
 | `canvas.rs`, `labels.rs`, `glass.rs`, `buffers.rs` | Painting, text, picture memory |
 | `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
 | `clock.rs`, `profiles.rs`, `memory.rs` | Time and battery, power profiles, returning memory |
-| `keyboard/` | Languages and word suggestions of tapboard; its default settings |
+| `portal.rs` | Folder picker through the desktop portal |
+
+`profiles` and `portal` are behind Cargo features so `tap-lock` can leave out `zbus`.
+
+### tap-keyboard
+
+| File in `tap-keyboard/src/` | Purpose |
+|---|---|
+| `lib.rs` | Default keyboard settings and user layout folder name |
+| `languages.rs`, `words.rs` | Languages, layouts, and word suggestions of tapboard |
 
 ### tapdraw
 

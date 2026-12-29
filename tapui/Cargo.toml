@@ -8,8 +8,13 @@ repository = "https://github.com/flaveraid/tapwm"
 license = "MIT"
 publish = false
 
+[features]
+default = ["profiles", "portal"]
+profiles = ["dep:futures-util", "dep:zbus"]
+portal = ["dep:futures-util", "dep:zbus"]
+
 [dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"], optional = true }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system"] }
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
@@ -19,7 +24,7 @@ tapdraw = { path = "../tapdraw" }
 toml = "1.2.3"
 wayland-client = "0.31"
 xkbcommon = { version = "0.8", default-features = false }
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -311,7 +311,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     surface.commit();
 
     let files = Files::new(base);
-    let layouts = files.dir(Which::Keyboard).join(tapui::keyboard::LAYOUTS);
+    let layouts = files.dir(Which::Keyboard).join(tap_keyboard::LAYOUTS);
     let changes = watch(&files)
         .inspect_err(|err| eprintln!("tap-settings: cannot follow changes of the files: {err}"))
         .ok();
@@ -359,7 +359,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         windows: Vec::new(),
         shown_on: Vec::new(),
         about: About {
-            languages: tapui::keyboard::languages::all(Some(&layouts)),
+            languages: tap_keyboard::languages::all(Some(&layouts)),
             missing: Part::missing(&files),
             profiles: Some(Profiles::unknown()),
             ..About::default()
