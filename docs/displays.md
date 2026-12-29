@@ -2,7 +2,8 @@
 
 ## Rotation
 
-The screen rotates with the tablet while no keyboard is attached. Requires `iio-sensor-proxy`:
+The screen rotates with the tablet while no keyboard is attached, and resets upright when one attaches (with auto-rotate
+on and unlocked). Requires `iio-sensor-proxy`:
 
 ```sh
 sudo dnf install iio-sensor-proxy
@@ -29,9 +30,10 @@ By default, each monitor has its own strip of windows. New windows open on the s
 | Move any window | Drag it in the overview | |
 | Mirror or extend | | Super+P |
 
-- The four-finger swipe takes the window on the tablet; on a touchpad, the active window.
-- Unplugging moves windows to the end of the tablet's strip. They return when the monitor is plugged in again,
-  until tapwm restarts.
+- The four-finger swipe takes the window on the tablet; on a touchpad, the monitor under the cursor if visible (otherwise
+  the active window's monitor).
+- Unplugging moves windows to the end of the tablet's strip. Strip windows (and their attached floats) return when the
+  monitor is plugged in again, until tapwm restarts; picture-in-picture and empty-screen floating windows do not.
 - The on-screen keyboard stays on the tablet and types into the active window on any screen.
 
 ```toml

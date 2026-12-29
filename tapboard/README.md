@@ -127,4 +127,4 @@ See [Known issues](../docs/known-issues.md#keyboard).
 MIT, except:
 
 - `assets/DejaVuSans.ttf`, the fallback font: [license](assets/DejaVuSans-LICENSE.txt)
-- `assets/words/`: [CC BY-SA 4.0](assets/words/LICENSE.md). Made by `tools/word-lists.py`
+- `../tap-keyboard/assets/words/`: [CC BY-SA 4.0](../tap-keyboard/assets/words/LICENSE.md). Made by `../tools/word-lists.py`

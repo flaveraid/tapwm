@@ -50,7 +50,7 @@
 | `lock.rs`, `lock_keys.rs`, `lock_surface.rs` | Lock screen |
 | `watcher.rs` | Ends the login if tapwm dies while locked |
 | `sleep.rs`, `idle.rs`, `power_button.rs` | Sleep and cover, idle, power button |
-| `sandbox.rs`, `limits.rs` | App permissions, program limits |
+| `sandbox.rs`, `limits.rs`, `start.rs` | App permissions, program limits, launching commands |
 | `capture.rs`, `touches.rs` | Screenshots and recording; show touches |
 | `session.rs`, `x11.rs` | D-Bus and systemd session; X11 apps |
 | `memory.rs` | Returns memory to the system |
@@ -103,7 +103,7 @@ accept everything the app writes.
 |---|---|
 | `pages.rs`, `search.rs` | Pages, settings and search |
 | `files.rs` | Edits the settings files |
-| `gestures.rs`, `regions.rs`, `shortcuts.rs` | Gestures, regions, shortcuts |
+| `gestures.rs`, `regions.rs`, `shortcuts.rs`, `bindings.rs` | Gestures, regions, shortcuts, `[[key]]` bindings |
 | `pictures.rs`, `theme.rs` | Wallpapers; colors with matugen |
 | `view.rs`, `draw.rs`, `wayland.rs` | Layout and input, painting, window |
 
@@ -111,6 +111,7 @@ accept everything the app writes.
 
 | File in `tap-lock/src/` | Purpose |
 |---|---|
+| `config.rs` | Settings file and `colors.toml` |
 | `gate.rs`, `view.rs`, `draw.rs` | Input; layout and painting of one screen |
 | `wayland.rs`, `protocol.rs` | Connection to the compositor |
 | `secret.rs` | Keeps the typed password |
@@ -154,7 +155,8 @@ Programs use this instead of each other. tapdraw is below it.
 | `schema.rs` | Shared directions, edges, pinches, triggers, places, action metadata, and validation |
 | `physics.rs` | Shared touch constants, velocity trackers, `DragGate`, and `Momentum` |
 
-`serde` is behind a Cargo feature so `tap-shell`, `tap-settings`, and `tap-lock` stay zero-dependency.
+`serde` is behind a Cargo feature so `tap-gesture` has zero required dependencies for `tap-shell`, `tap-settings`, and
+`tap-lock`.
 
 ### tap-keyboard
 
@@ -179,12 +181,12 @@ Programs use this instead of each other. tapdraw is below it.
 ## Tests
 
 ```sh
-cargo test --workspace
+cargo test --workspace --locked
 ```
 
 Runs the compositor in memory with real Wayland clients, simulated fingers and monitors. Requires `dbus-daemon` and
 `Xvfb`, but no screen. CI also runs `cargo fmt --all --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`.
+`cargo clippy --workspace --all-targets --locked -- -D warnings`.
 
 ## Profiling
 
@@ -237,9 +239,10 @@ Denied by default. Each of the nine exceptions states why it is sound:
 | Idle | ext-idle-notify, idle-inhibit |
 | Screen off | wlr-output-power-management |
 | Night light | wlr-gamma-control |
-| Display settings | wlr-output-management |
+| Display settings | wlr-output-management, xdg-output |
 | Screenshots and recording | wlr-screencopy, ext-image-copy-capture |
-| Clipboard history | wlr-data-control, ext-data-control |
+| Clipboard history and primary selection | wlr-data-control, ext-data-control, primary-selection |
+| Rendering, scaling, cursor, decorations | linux-dmabuf, viewporter, fractional-scale, cursor-shape, xdg-decoration |
 | Sandboxed apps | security-context |
 | tap-shell | tapwm-bar v1 (private, changes between versions) |
 | tap-lock | tapwm-lock v1 (private) |

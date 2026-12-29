@@ -11,10 +11,11 @@ anything important.**
 | Take screenshots or record the screen | Through a [portal](programs.md#file-pickers-dark-mode-and-screen-sharing) | Yes |
 | Type or press shortcuts | No | Yes |
 | Act as an input method, which sees what you type | No | Yes |
-| List, switch and close other windows | No | Yes |
+| List, switch and close other windows or workspaces | No | Yes |
 | Draw over everything, like a panel | No | Yes |
 | Lock and unlock the screen | No | Yes |
 | Turn off the screen, or change its scale, rotation or colors | No | Yes |
+| Create nested sandboxes (`security-context`) | No | Yes |
 
 A sandboxed app that asks for a feature marked "No" is disconnected.
 
@@ -42,4 +43,5 @@ screen.
 ## Other users
 
 Other users cannot connect to tapwm if only you can open `XDG_RUNTIME_DIR`, as set up by logind and elogind. X11 apps
-are turned off if other users could change `/tmp/.X11-unix`; the log says so.
+are turned off if other users could change `/tmp/.X11-unix` (unless owned by root or you with the sticky bit set); the
+log says so.

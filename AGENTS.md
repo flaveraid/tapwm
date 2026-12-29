@@ -11,9 +11,10 @@ layouts and architecture details, see [docs/development.md](docs/development.md)
 | `tap-shell` | `tap-shell/` | Bar, Home, control panel, notifications, tray |
 | `tap-settings` | `tap-settings/` | Touch settings app |
 | `tapboard` | `tapboard/` | On-screen keyboard |
-| `tap-lock` | `tap-lock/` | Lock screen for tap-shell |
+| `tap-lock` | `tap-lock/` | Lock screen |
 | `tapdraw` | `tapdraw/` | Shared fonts, icons, shortcuts, config file editing |
 | `tapui` | `tapui/` | Shared settings, painting, keys, clock |
+| `tap-gesture` | `tap-gesture/` | Shared gesture schema, validation, and touch physics |
 | `tap-keyboard` | `tap-keyboard/` | Default keyboard settings, layouts, and word lists |
 | `tap-progress` | `tap-progress/` | Reports terminal progress (OSC 9;4) to tap-shell |
 | `tap-profile` | `tap-profile/` | Span and GPU timing profiler |

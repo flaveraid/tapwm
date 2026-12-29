@@ -12,13 +12,13 @@ power-button = "sleep"
 | Value | Short press |
 |---|---|
 | `"sleep"` | Sleep. [Locks first](lock-screen.md#sleep-and-cover) |
-| `"power-menu"` | [Power menu](control-panel.md#power-menu) of tap-shell; otherwise sleep |
+| `"power-menu"` | [Power menu](control-panel.md#power-menu) of tap-shell; otherwise (or on the lock screen) sleep |
 | `"lock"` | Lock |
 | `"screen-off"` | Turn off the screen **without locking** |
 | `"power-off"` | Power off **immediately, without asking** |
 | `"nothing"` | Nothing |
 
-- While the screen is off, a press only turns it on.
+- While the screen is off or waking from sleep (within 2 seconds), a press only turns it on.
 - Presses of 2 seconds or more are ignored.
 - While tapwm runs, this overrides `HandlePowerKey` in `logind.conf`.
 - With seatd only, other programs such as acpid may also react to the button.
@@ -26,7 +26,7 @@ power-button = "sleep"
 
 ## Idle
 
-In minutes. 0, the default, is never.
+In minutes (up to 1440). 0, the default, is never. `lock-on-sleep` defaults to `true`.
 
 ```toml
 lock-after = 5
@@ -35,7 +35,7 @@ sleep-after = 15        # locks first
 ```
 
 - Also applies while charging.
-- Video playback prevents all three if the app requests it.
+- Video playback prevents all three if the app requests it, while unlocked and visible.
 - Do not combine with the idle settings of a shell or `swayidle`.
 
 ## Power profiles

@@ -44,7 +44,8 @@ In the shell, each workspace is one screen of the strip.
 | Screenshots | `grim` |
 | Clipboard history | `cliphist` with `wl-paste --watch` |
 | Night light | `wlsunset` |
-| Display scale and rotation | `wlr-randr` |
+| Display scale and rotation | `wlr-randr` (add to `/etc/tapwm/programs.toml` if limits are on) |
+| [Input methods](input-methods.md) | `fcitx5` |
 
 Programs that use the same [protocols](development.md#protocols) should work too.
 
@@ -76,6 +77,9 @@ sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wl
 
 Requires PipeWire and a program to choose the screen: `slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, or `fuzzel` with
 newer portals. `slurp` is not used when the app can also share single windows, as in Firefox.
+
+The example `assets/programs.toml` allows `slurp`, `bemenu` and `wmenu` to be started by portals (`started-by-anyone =
+true`); add `wofi`, `rofi`, or `started-by-anyone = true` on `fuzzel` if you use them.
 
 If sharing fails without asking for a screen, that program is missing, or not in the list of
 [program limits](limits.md).

@@ -1,6 +1,6 @@
 # Home
 
-Home comes after the last window. Requires [tap-shell](bar.md).
+Home comes after the last window. Requires [tap-shell](bar.md) running under tapwm.
 
 - **Left:** pinned apps, then all apps, by name or by category.
 - **Right:** recent apps without a window.
@@ -9,7 +9,7 @@ Home comes after the last window. Requires [tap-shell](bar.md).
 | Action | Result |
 |---|---|
 | Tap an app | Start it |
-| Hold an app and let go, or right-click it | Menu to pin or unpin |
+| Hold an app and let go, or right-click it | Menu to pin, unpin, swap/separate pairs, or manage groups |
 | Hold an app and drag it | Pin, reorder, or unpin by dragging it away |
 | Type on a keyboard | [Search](#search) |
 | Swipe sideways | Back to the windows |
@@ -22,7 +22,7 @@ Drag an app onto a pinned app:
 - **Pair** (lower half): opens both apps in [split view](windows.md#split-view). Open windows are reused.
 
 To pin an open pair, use **Pin pair** in the [overview](overview.md#buttons), or **Pin pair to Home** in the menu of a
-window on the bar. **Pin category** in the category list pins all its apps, including ones installed later.
+window on the bar (tapwm). **Pin category** in the category list pins all its apps, including ones installed later.
 
 ## Fan
 
@@ -51,7 +51,8 @@ In `~/.config/tap-shell/config.toml`:
 
 | Setting | Default | |
 |---|---|---|
-| `search` | `true` | `false` leaves Home empty and uses the launcher of tapwm |
+| `search` | `true` | `false` leaves Home empty and uses the launcher of tapwm (no effect outside tapwm) |
 | `terminal` | `"foot"` | For apps that run in a terminal |
 
-Pins are in `~/.local/state/tap-shell/pinned.toml`, recent apps in `recent-apps` next to it.
+Pins are in `tap-shell/pinned.toml` and recent apps in `recent-apps` next to it, under `$XDG_STATE_HOME` (default:
+`~/.local/state`).

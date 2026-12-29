@@ -18,10 +18,11 @@ A line marks the active window (`active-line-width`).
 
 ## Floating windows
 
-Dialogs, file pickers and windows with a fixed size float. All others go on the strip.
+Dialogs, file pickers, apps in `floating-apps`, and non-fullscreen windows with a fixed size smaller than the screen
+float. All others go on the strip.
 
 - **Move:** drag the handle above the window, or its title bar.
-- **Close:** Super+Q, or swipe it up in the [overview](overview.md).
+- **Close:** Super+Q, or swipe it up in the [overview](overview.md) (except floating windows over the empty screen).
 - **Float or unfloat:** Super+F, or a gesture with the action `float`.
 
 Floating windows stay with the window they opened over.

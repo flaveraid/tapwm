@@ -39,8 +39,8 @@ Packs the last commit, without uncommitted changes. The build runs the tests.
 
 ## Copr
 
-Source type SCM, build method `make srpm`, with `.copr/Makefile`. Builds `main` or a release tag, without network
-access. The owner starts a build:
+Source type SCM, build method `make srpm`, with `.copr/Makefile`. Builds `main` or a release tag; `srpm.sh` fetches tags
+and vendors crates, then the RPM build runs without network access. The owner starts a build:
 
 ```sh
 copr-cli build-package tapwm --name tapwm
@@ -49,4 +49,4 @@ copr-cli build-package tapwm --name tapwm
 ## CI
 
 `.github/workflows/fedora.yml` builds, installs and starts the packages on Fedora 45, for release tags and for pull
-requests that change packaging, assets or dependencies. The packages are attached to the run for 90 days.
+requests that change packaging, top-level `assets/` or dependencies. The packages are attached to the run for 90 days.
