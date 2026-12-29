@@ -1495,4 +1495,19 @@ fn the_settings_app_only_writes_what_the_programs_accept() {
         .set(Which::Tapwm, "wallpaper", Some(&picture))
         .unwrap();
     check(&files, "the rest");
+    assert_eq!(
+        include_str!("../../tap-settings/assets/config.toml"),
+        include_str!("../../assets/config.toml"),
+        "tap-settings/assets/config.toml is out of date with assets/config.toml"
+    );
+    assert_eq!(
+        include_str!("../../tap-settings/assets/matugen/tapwm.toml"),
+        include_str!("../../assets/matugen/tapwm.toml"),
+        "tap-settings/assets/matugen/tapwm.toml is out of date with assets/matugen/tapwm.toml"
+    );
+    assert_eq!(
+        include_str!("../../tap-settings/assets/matugen/tapboard.toml"),
+        include_str!("../../tapboard/assets/matugen/tapboard.toml"),
+        "tap-settings/assets/matugen/tapboard.toml is out of date with tapboard/assets/matugen/tapboard.toml"
+    );
 }

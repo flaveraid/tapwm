@@ -1,0 +1,15 @@
+# Template for matugen, and for desktop shells that take its templates. See docs/themes.md in
+# the source of tapwm. The result goes to ~/.config/tapboard/colors.toml.
+#
+# These are the same colors as in the template for tap-shell. tapboard makes the others from them.
+[colors]
+key = "{{colors.surface_container_highest.dark.hex}}"
+text = "{{colors.on_surface.dark.hex}}"
+active = "{{colors.primary.dark.hex}}"
+active-text = "{{colors.on_primary.dark.hex}}"
+
+[light-colors]
+key = "{{colors.surface_container_highest.light.hex}}"
+text = "{{colors.on_surface.light.hex}}"
+active = "{{colors.primary.light.hex}}"
+active-text = "{{colors.on_primary.light.hex}}"

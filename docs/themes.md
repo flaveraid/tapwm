@@ -43,7 +43,7 @@ For your own matugen setup, or Dux, which uses it. From the source folder:
 
 ```sh
 mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard ~/.config/tap-shell
-cp assets/matugen/*.toml ~/.config/matugen/templates/
+cp assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml tapboard/assets/matugen/tapboard.toml ~/.config/matugen/templates/
 ```
 
 Add this to `~/.config/matugen/config.toml`. A new file has to begin with a line `[config]`.

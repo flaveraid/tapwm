@@ -40,7 +40,7 @@ impl Which {
 
     fn defaults(self) -> &'static str {
         match self {
-            Self::Tapwm => include_str!("../../assets/config.toml"),
+            Self::Tapwm => include_str!("../assets/config.toml"),
             Self::Shell => tapui::config::DEFAULT,
             Self::Keyboard => tapui::keyboard::DEFAULT,
         }
