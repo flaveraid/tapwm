@@ -24,81 +24,76 @@ pub const DEFAULT: &str = include_str!("../assets/config.toml");
 /// A day, in minutes.
 const LONGEST_WAIT: u64 = 24 * 60;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Edge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-/// Fingers that move together or apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Pinch {
-    In,
-    Out,
-}
-
-/// The movement that sets off a gesture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trigger {
-    Tap,
-    /// Fingers that land and stay where they are.
-    Hold,
-    Swipe(Direction),
-    Pinch(Pinch),
-}
+pub use tap_gesture::{ActionKind, Direction, Edge, Pinch, Place, Trigger};
 
 impl Command {
+    /// Built-in action kind, or `None` for custom shortcuts and shell commands.
+    pub const fn action_kind(&self) -> Option<ActionKind> {
+        match self {
+            Self::Scroll => Some(ActionKind::Scroll),
+            Self::FocusLeft => Some(ActionKind::FocusLeft),
+            Self::FocusRight => Some(ActionKind::FocusRight),
+            Self::CloseWindow => Some(ActionKind::CloseWindow),
+            Self::Terminal => Some(ActionKind::Terminal),
+            Self::Launcher => Some(ActionKind::Launcher),
+            Self::Split => Some(ActionKind::Split),
+            Self::Float => Some(ActionKind::Float),
+            Self::PictureInPicture => Some(ActionKind::PictureInPicture),
+            Self::Overview => Some(ActionKind::Overview),
+            Self::ControlPanel => Some(ActionKind::ControlPanel),
+            Self::Previews => Some(ActionKind::Previews),
+            Self::NextMonitor => Some(ActionKind::NextMonitor),
+            Self::MoveToMonitor => Some(ActionKind::MoveToMonitor),
+            Self::Mirror => Some(ActionKind::Mirror),
+            Self::Rotate => Some(ActionKind::Rotate),
+            Self::RotationLock => Some(ActionKind::RotationLock),
+            Self::OnScreenKeyboard => Some(ActionKind::OnScreenKeyboard),
+            Self::Lock => Some(ActionKind::Lock),
+            Self::Sleep => Some(ActionKind::Sleep),
+            Self::PowerMenu => Some(ActionKind::PowerMenu),
+            Self::ScreenOff => Some(ActionKind::ScreenOff),
+            Self::PowerOff => Some(ActionKind::PowerOff),
+            Self::Quit => Some(ActionKind::Quit),
+            Self::Shortcut(_) | Self::Run(_) => None,
+        }
+    }
+
+    pub const fn from_action(action: ActionKind) -> Self {
+        match action {
+            ActionKind::Scroll => Self::Scroll,
+            ActionKind::FocusLeft => Self::FocusLeft,
+            ActionKind::FocusRight => Self::FocusRight,
+            ActionKind::CloseWindow => Self::CloseWindow,
+            ActionKind::Terminal => Self::Terminal,
+            ActionKind::Launcher => Self::Launcher,
+            ActionKind::Split => Self::Split,
+            ActionKind::Float => Self::Float,
+            ActionKind::PictureInPicture => Self::PictureInPicture,
+            ActionKind::Overview => Self::Overview,
+            ActionKind::ControlPanel => Self::ControlPanel,
+            ActionKind::Previews => Self::Previews,
+            ActionKind::NextMonitor => Self::NextMonitor,
+            ActionKind::MoveToMonitor => Self::MoveToMonitor,
+            ActionKind::Mirror => Self::Mirror,
+            ActionKind::Rotate => Self::Rotate,
+            ActionKind::RotationLock => Self::RotationLock,
+            ActionKind::OnScreenKeyboard => Self::OnScreenKeyboard,
+            ActionKind::Lock => Self::Lock,
+            ActionKind::Sleep => Self::Sleep,
+            ActionKind::PowerMenu => Self::PowerMenu,
+            ActionKind::ScreenOff => Self::ScreenOff,
+            ActionKind::PowerOff => Self::PowerOff,
+            ActionKind::Quit => Self::Quit,
+        }
+    }
+
     /// What the settings file calls it.
     pub fn name(&self) -> &str {
         match self {
-            Self::Scroll => "scroll",
-            Self::FocusLeft => "focus-left",
-            Self::FocusRight => "focus-right",
-            Self::CloseWindow => "close-window",
-            Self::Terminal => "terminal",
-            Self::Launcher => "launcher",
-            Self::Split => "split",
-            Self::Float => "float",
-            Self::PictureInPicture => "picture-in-picture",
-            Self::Overview => "overview",
-            Self::ControlPanel => "control-panel",
-            Self::Previews => "previews",
-            Self::NextMonitor => "next-monitor",
-            Self::MoveToMonitor => "move-to-monitor",
-            Self::Mirror => "mirror",
-            Self::Rotate => "rotate",
-            Self::RotationLock => "rotation-lock",
-            Self::OnScreenKeyboard => "on-screen-keyboard",
-            Self::Lock => "lock",
-            Self::Sleep => "sleep",
-            Self::PowerMenu => "power-menu",
-            Self::ScreenOff => "screen-off",
-            Self::PowerOff => "power-off",
-            Self::Quit => "quit",
             Self::Shortcut(what) | Self::Run(what) => what,
+            other => other.action_kind().map_or("", ActionKind::config_name),
         }
     }
-}
-
-/// Where a gesture has to start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Place {
-    Region(String),
-    Edge(Edge),
-    Anywhere,
 }
 
 /// What a gesture does.
@@ -226,8 +221,11 @@ impl Gestures {
     }
 
     fn is_on(&self, binding: &Binding) -> bool {
-        let needs_bar = [Command::ControlPanel, Command::Previews];
-        self.has_panel || !needs_bar.contains(&binding.command)
+        self.has_panel
+            || !binding
+                .command
+                .action_kind()
+                .is_some_and(ActionKind::needs_bar)
     }
 }
 
@@ -537,7 +535,7 @@ struct File {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawKey {
     keys: String,
-    action: Option<ActionName>,
+    action: Option<ActionChoice>,
     shortcut: Option<String>,
     run: Option<String>,
     when_locked: Option<bool>,
@@ -555,39 +553,32 @@ struct RawGesture {
     hold: bool,
     edge: Option<Edge>,
     region: Option<String>,
-    action: Option<ActionName>,
+    action: Option<ActionChoice>,
     shortcut: Option<String>,
     run: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum ActionName {
-    Scroll,
-    FocusLeft,
-    FocusRight,
-    CloseWindow,
-    Terminal,
-    Launcher,
-    Split,
-    Float,
-    PictureInPicture,
-    Overview,
-    ControlPanel,
-    Previews,
-    NextMonitor,
-    MoveToMonitor,
-    Mirror,
-    Rotate,
-    RotationLock,
-    OnScreenKeyboard,
-    Lock,
-    Sleep,
-    PowerMenu,
-    ScreenOff,
-    PowerOff,
-    Quit,
+#[derive(Debug, Clone, Copy)]
+enum ActionChoice {
     None,
+    Action(ActionKind),
+}
+
+impl<'de> Deserialize<'de> for ActionChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name == "none" {
+            return Ok(Self::None);
+        }
+        ActionKind::from_name(&name)
+            .map(Self::Action)
+            .ok_or_else(|| {
+                serde::de::Error::invalid_value(
+                    serde::de::Unexpected::Str(&name),
+                    &"a known action name or \"none\"",
+                )
+            })
+    }
 }
 
 impl Default for Config {
@@ -857,7 +848,7 @@ impl Config {
 }
 
 fn check_command(
-    action: Option<ActionName>,
+    action: Option<ActionChoice>,
     shortcut: Option<String>,
     run: Option<String>,
     shortcuts: &[Shortcut],
@@ -871,61 +862,20 @@ fn check_command(
             }
             Ok(Some(Command::Shortcut(shortcut)))
         }
-        (Some(action), None, None) => Ok(match action {
-            ActionName::Scroll => {
-                let Some(trigger) = trigger else {
-                    return Err("scroll only works with a gesture".into());
-                };
-                let sideways = [Direction::Left, Direction::Right].map(Trigger::Swipe);
-                if !sideways.contains(&trigger) {
-                    return Err("scroll only works with a left or right swipe".into());
-                }
-                Some(Command::Scroll)
-            }
-            ActionName::FocusLeft => Some(Command::FocusLeft),
-            ActionName::FocusRight => Some(Command::FocusRight),
-            ActionName::CloseWindow => Some(Command::CloseWindow),
-            ActionName::Terminal => Some(Command::Terminal),
-            ActionName::Launcher => Some(Command::Launcher),
-            ActionName::Split => Some(Command::Split),
-            ActionName::Float => Some(Command::Float),
-            ActionName::PictureInPicture => Some(Command::PictureInPicture),
-            ActionName::Overview => Some(Command::Overview),
-            ActionName::ControlPanel => Some(Command::ControlPanel),
-            ActionName::Previews => {
-                if trigger != Some(Trigger::Hold) {
-                    return Err("previews only works with hold = true".into());
-                }
-                Some(Command::Previews)
-            }
-            ActionName::NextMonitor => Some(Command::NextMonitor),
-            ActionName::MoveToMonitor => Some(Command::MoveToMonitor),
-            ActionName::Mirror => Some(Command::Mirror),
-            ActionName::Rotate => Some(Command::Rotate),
-            ActionName::RotationLock => Some(Command::RotationLock),
-            ActionName::OnScreenKeyboard => Some(Command::OnScreenKeyboard),
-            ActionName::Lock => Some(Command::Lock),
-            ActionName::Sleep => Some(Command::Sleep),
-            ActionName::PowerMenu => Some(Command::PowerMenu),
-            ActionName::ScreenOff => Some(Command::ScreenOff),
-            ActionName::PowerOff => Some(Command::PowerOff),
-            ActionName::Quit => Some(Command::Quit),
-            ActionName::None => None,
-        }),
+        (Some(ActionChoice::None), None, None) => Ok(None),
+        (Some(ActionChoice::Action(action)), None, None) => {
+            tap_gesture::validate_action(action, trigger)?;
+            Ok(Some(Command::from_action(action)))
+        }
         _ => Err("needs one of an action, a shortcut or a command to run".into()),
     }
 }
 
 fn default_when_locked(keys: Keys, command: &Command) -> bool {
-    if matches!(
-        command,
-        Command::OnScreenKeyboard
-            | Command::Sleep
-            | Command::PowerMenu
-            | Command::Lock
-            | Command::ScreenOff
-            | Command::PowerOff
-    ) {
+    if command
+        .action_kind()
+        .is_some_and(ActionKind::default_when_locked)
+    {
         return true;
     }
     matches!(command, Command::Run(_))
@@ -959,37 +909,19 @@ impl RawGesture {
         regions: &[Region],
         shortcuts: &[Shortcut],
     ) -> Result<(usize, Trigger, Place, Option<Command>), String> {
-        if !(1..=4).contains(&self.fingers) {
-            return Err(format!("fingers must be from 1 to 4, not {}", self.fingers));
+        let trigger = tap_gesture::validate_trigger(
+            self.fingers,
+            self.swipe,
+            self.pinch,
+            self.tap,
+            self.hold,
+        )?;
+        let place = tap_gesture::validate_place(self.fingers, self.edge, self.region)?;
+        if let Place::Region(name) = &place {
+            if !regions.iter().any(|r| r.name == *name) {
+                return Err(format!("there is no usable region called {name:?}"));
+            }
         }
-        let trigger = match (self.swipe, self.pinch, self.tap, self.hold) {
-            (Some(direction), None, false, false) => Trigger::Swipe(direction),
-            (None, Some(_), false, false) if self.fingers < 2 => {
-                return Err("a pinch needs two fingers or more".into())
-            }
-            (None, Some(pinch), false, false) => Trigger::Pinch(pinch),
-            (None, None, true, false) => Trigger::Tap,
-            // Apps have long presses of their own.
-            (None, None, false, true) if self.fingers < 3 => {
-                return Err("hold = true needs three or four fingers".into())
-            }
-            (None, None, false, true) => Trigger::Hold,
-            _ => {
-                return Err(
-                    "needs one of a swipe direction, a pinch, tap = true or hold = true".into(),
-                )
-            }
-        };
-        let place = match (self.edge, self.region) {
-            (Some(_), Some(_)) => return Err("can have an edge or a region, not both".into()),
-            (Some(edge), None) => Place::Edge(edge),
-            (None, Some(name)) if regions.iter().any(|r| r.name == name) => Place::Region(name),
-            (None, Some(name)) => return Err(format!("there is no usable region called {name:?}")),
-            (None, None) if self.fingers < 3 => {
-                return Err("one and two finger gestures need an edge or a region".into())
-            }
-            (None, None) => Place::Anywhere,
-        };
         let command = check_command(
             self.action,
             self.shortcut,

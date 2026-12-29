@@ -30,7 +30,7 @@ use crate::{
 };
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, PairPin, SurfaceRole, TapwmBarV1},
+    tapwm_bar_v1::{self, GestureKind, PairPin, SurfaceRole, TapwmBarV1},
 };
 
 /// Generated from the description of the protocol.
@@ -162,6 +162,8 @@ pub struct Bar {
     /// What it said meanwhile about pinning two windows.
     pins: Vec<([u32; 2], PairPin)>,
     position: Option<f64>,
+    /// Active continuous gesture sent to the bar, if any.
+    gesture: Option<GestureKind>,
     /// The time of the last frame.
     now: Duration,
 }
@@ -621,22 +623,39 @@ impl App {
         }
     }
 
-    pub fn pull_control_panel(&mut self, x: f64) {
+    /// Pull the control panel down with fingers centered at `x`, if that is known.
+    pub fn pull_control_panel(&mut self, x: Option<f64>) {
         self.dismiss_popups();
+        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
         if let Some(link) = &self.bar.link {
-            link.bar.pull(x);
+            self.bar.gesture = Some(GestureKind::PanelPull);
+            link.bar.gesture_begin(GestureKind::PanelPull, x);
         }
     }
 
     pub fn move_control_panel(&self, distance: f64) {
-        if let Some(link) = &self.bar.link {
-            link.bar.pull_to(distance);
+        if self.bar.gesture == Some(GestureKind::PanelPull) {
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_update(distance);
+            }
         }
     }
 
-    pub fn let_go_of_control_panel(&self, speed: f64) {
-        if let Some(link) = &self.bar.link {
-            link.bar.pull_end(speed.clamp(-FASTEST, FASTEST));
+    pub fn let_go_of_control_panel(&mut self, speed: f64) {
+        if self.bar.gesture == Some(GestureKind::PanelPull) {
+            self.bar.gesture = None;
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_end(speed.clamp(-FASTEST, FASTEST));
+            }
+        }
+    }
+
+    pub fn cancel_control_panel(&mut self) {
+        if self.bar.gesture == Some(GestureKind::PanelPull) {
+            self.bar.gesture = None;
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_cancel();
+            }
         }
     }
 
@@ -648,19 +667,34 @@ impl App {
         self.dismiss_popups();
         let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
         if let Some(link) = &self.bar.link {
-            link.bar.hold(x);
+            self.bar.gesture = Some(GestureKind::Previews);
+            link.bar.gesture_begin(GestureKind::Previews, x);
         }
     }
 
     pub fn move_held_bar(&self, distance: f64) {
-        if let Some(link) = &self.bar.link {
-            link.bar.hold_to(distance);
+        if self.bar.gesture == Some(GestureKind::Previews) {
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_update(distance);
+            }
         }
     }
 
-    pub fn let_go_of_held_bar(&self) {
-        if let Some(link) = &self.bar.link {
-            link.bar.hold_end();
+    pub fn let_go_of_held_bar(&mut self) {
+        if self.bar.gesture == Some(GestureKind::Previews) {
+            self.bar.gesture = None;
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_end(0.0);
+            }
+        }
+    }
+
+    pub fn cancel_held_bar(&mut self) {
+        if self.bar.gesture == Some(GestureKind::Previews) {
+            self.bar.gesture = None;
+            if let Some(link) = &self.bar.link {
+                link.bar.gesture_cancel();
+            }
         }
     }
 

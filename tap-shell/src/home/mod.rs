@@ -6,6 +6,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use tap_gesture::{duration_from_millis, Axis, DragGate, Momentum, VelocityTracker2D};
 use tapdraw::App;
 
 mod category;
@@ -22,17 +23,10 @@ pub use places::{Places, Title, What};
 
 use crate::{clock::Now, finder::Act, finder::Key, map::Rect};
 
-/// Before a finger does something else than a tap.
-const SLOP: f64 = 10.0;
 /// How long to hold something until it can be moved.
-const HOLD: Duration = Duration::from_millis(450);
-/// The speed at the end is measured over this many milliseconds.
-const TRAIL: f64 = 80.0;
-/// The parts of the speed of a list, and of the way to where it goes, that are gone after a
-/// second.
-const FRICTION: f64 = 3.0;
+const HOLD: Duration = tap_gesture::HOLD_CONTEXT;
+/// The part of the way to where the list goes that is gone after a second.
 const GLIDE: f64 = 12.0;
-const SLOW: f64 = 12.0;
 /// At the sides of an app, something goes next to it instead of onto it.
 const BESIDE: f64 = 0.2;
 /// This close to the upper or lower end, the list moves along with what is carried.
@@ -120,11 +114,11 @@ enum Grab {
 #[derive(Debug, Clone)]
 struct Finger {
     id: i32,
-    start: (f64, f64),
+    gate: DragGate,
     since: Duration,
     grab: Grab,
     /// Recent places with their times.
-    trail: Vec<(f64, (f64, f64))>,
+    trail: VelocityTracker2D,
 }
 
 #[derive(Debug, Default)]
@@ -145,7 +139,7 @@ pub struct Home {
     /// These change with what the rows of the list and of Recents do not tell.
     versions: [u64; 2],
     /// Of the list, or of Recents.
-    speed: (f64, f64),
+    speed: (Momentum, Momentum),
     /// Where the list goes by itself.
     goal: Option<f64>,
     finger: Option<Finger>,
@@ -208,7 +202,9 @@ impl Home {
     /// Nobody sees it any more, so the next visit starts at the top.
     pub fn start_over(&mut self) {
         (self.scroll, self.recents_scroll) = (0.0, 0.0);
-        (self.speed, self.goal) = ((0.0, 0.0), None);
+        self.speed.0.stop();
+        self.speed.1.stop();
+        self.goal = None;
         (self.finger, self.pointed) = (None, None);
         (self.popup, self.subject) = (None, None);
         (self.carried, self.fan) = (None, None);
@@ -348,8 +344,10 @@ impl Home {
         let grab = self.finger.as_ref().map(|finger| finger.grab);
         let has = |is_it: fn(Grab) -> bool| grab.is_some_and(is_it);
         [
-            self.speed.0 != 0.0 || self.goal.is_some() || has(|g| matches!(g, Grab::Scroll(_))),
-            self.speed.1 != 0.0 || has(|g| matches!(g, Grab::ScrollRecents(_))),
+            self.speed.0.is_moving()
+                || self.goal.is_some()
+                || has(|g| matches!(g, Grab::Scroll(_))),
+            self.speed.1.is_moving() || has(|g| matches!(g, Grab::ScrollRecents(_))),
         ]
     }
 
@@ -360,7 +358,7 @@ impl Home {
             return Vec::new();
         }
         // A finger on a list that still moves only stops it.
-        let was_still = std::mem::take(&mut self.speed) == (0.0, 0.0);
+        let was_still = self.speed.0.stop() == 0.0 && self.speed.1.stop() == 0.0;
         self.goal = None;
         let places = self.places();
         let thing = self.thing_at(&places, pos).filter(|_| was_still);
@@ -374,12 +372,14 @@ impl Home {
             self.fan = Some(Fan::new(pos, self.size(), self.kinds.clone()));
             grab = Grab::Fan;
         }
+        let mut trail = VelocityTracker2D::new();
+        trail.push(duration_from_millis(at), pos);
         self.finger = Some(Finger {
             id,
-            start: pos,
+            gate: DragGate::standard(pos),
             since: now,
             grab,
-            trail: vec![(at, pos)],
+            trail,
         });
         acts
     }
@@ -388,60 +388,57 @@ impl Home {
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return Vec::new();
         };
-        finger.trail.retain(|(time, _)| at - time <= TRAIL);
-        finger.trail.push((at, pos));
-        let (x, y) = (pos.0 - finger.start.0, pos.1 - finger.start.1);
-        let (start, mut grab) = (finger.start, finger.grab);
+        finger.trail.push(duration_from_millis(at), pos);
+        let (x, y) = finger.gate.delta(pos);
+        let (start, mut grab) = (finger.gate.origin(), finger.grab);
         let mut acts = Vec::new();
-        if matches!(grab, Grab::Tap(_)) && x.hypot(y) > SLOP {
-            let places = self.places();
-            let is_upright = x.abs() <= y.abs();
-            grab = if self.popup.is_some() {
-                Grab::Nothing
-            } else if is_upright && places.main.contains(start) {
-                Grab::Scroll(self.scroll)
-            } else if is_upright && places.recents.contains(start) {
-                Grab::ScrollRecents(self.recents_scroll)
-            } else if is_upright {
-                Grab::Nothing
-            } else {
-                acts.push(Act::Grab);
-                Grab::Strip
-            };
-            if let Some(finger) = &mut self.finger {
-                (finger.grab, finger.start) = (grab, pos);
+        if matches!(grab, Grab::Tap(_)) {
+            if let Some(axis) = finger.gate.update(pos) {
+                let places = self.places();
+                let is_upright = axis == Axis::Vertical;
+                grab = if self.popup.is_some() {
+                    Grab::Nothing
+                } else if is_upright && places.main.contains(start) {
+                    Grab::Scroll(self.scroll)
+                } else if is_upright && places.recents.contains(start) {
+                    Grab::ScrollRecents(self.recents_scroll)
+                } else if is_upright {
+                    Grab::Nothing
+                } else {
+                    acts.push(Act::Grab);
+                    Grab::Strip
+                };
+                if let Some(finger) = &mut self.finger {
+                    finger.grab = grab;
+                    finger.gate.reset(pos);
+                }
+                acts.push(Act::Redraw);
+                return acts;
             }
-            acts.push(Act::Redraw);
-            return acts;
         }
+        let is_away = matches!(grab, Grab::Carry) && finger.gate.update(pos).is_some();
         match grab {
             Grab::Scroll(from) => self.scroll = from + start.1 - pos.1,
             Grab::ScrollRecents(from) => self.recents_scroll = from + start.1 - pos.1,
             Grab::Strip => return vec![Act::Drag(x)],
             Grab::Fan => self.fan.iter_mut().for_each(|fan| fan.motion(pos)),
-            Grab::Carry => self.carry(pos, x.hypot(y) > SLOP),
+            Grab::Carry => self.carry(pos, is_away),
             Grab::Tap(_) | Grab::Nothing => return Vec::new(),
         }
+        let _ = y;
         self.stay_inside();
         vec![Act::Redraw]
     }
 
     pub fn up(&mut self, id: i32, at: f64) -> Vec<Act> {
-        let Some(mut finger) = self.finger.take_if(|finger| finger.id == id) else {
+        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
             return Vec::new();
         };
-        finger.trail.retain(|(time, _)| at - time <= TRAIL);
-        let speed = match (finger.trail.first(), finger.trail.last()) {
-            (Some((then, from)), Some((_, to))) if at > *then => {
-                let seconds = (at - then) / 1000.0;
-                ((to.0 - from.0) / seconds, (to.1 - from.1) / seconds)
-            }
-            _ => (0.0, 0.0),
-        };
+        let speed = finger.trail.velocity(duration_from_millis(at));
         let mut acts = vec![Act::Redraw];
         match finger.grab {
-            Grab::Scroll(_) => self.speed.0 = -speed.1,
-            Grab::ScrollRecents(_) => self.speed.1 = -speed.1,
+            Grab::Scroll(_) => self.speed.0.speed = -speed.1,
+            Grab::ScrollRecents(_) => self.speed.1.speed = -speed.1,
             Grab::Strip => acts.push(Act::Fling(speed.0)),
             Grab::Fan => {
                 let pick = self.fan.take().and_then(|fan| fan.pick);
@@ -672,7 +669,7 @@ impl Home {
         let Some(finger) = &mut self.finger else {
             return false;
         };
-        let (Grab::Tap(Some(thing)), at) = (finger.grab, finger.start) else {
+        let (Grab::Tap(Some(thing)), at) = (finger.grab, finger.gate.origin()) else {
             return false;
         };
         finger.grab = Grab::Carry;
@@ -811,30 +808,21 @@ impl Home {
     // ---- Movements that go on by themselves ----
 
     pub fn is_coasting(&self) -> bool {
-        self.speed != (0.0, 0.0) || self.goal.is_some()
+        self.speed.0.is_moving() || self.speed.1.is_moving() || self.goal.is_some()
     }
 
     pub fn coast(&mut self, passed: Duration) {
-        let passed = passed.as_secs_f64().min(0.04);
+        let secs = passed.min(tap_gesture::MAX_DT).as_secs_f64();
         if let Some(goal) = self.goal {
-            self.scroll += (goal - self.scroll) * (1.0 - (-GLIDE * passed).exp());
+            self.scroll += (goal - self.scroll) * (1.0 - (-GLIDE * secs).exp());
             if (goal - self.scroll).abs() < 0.5 {
                 self.scroll = goal;
                 self.goal = None;
             }
         }
         let (main, recents) = most(&self.places());
-        for (scroll, speed, most) in [
-            (&mut self.scroll, &mut self.speed.0, main),
-            (&mut self.recents_scroll, &mut self.speed.1, recents),
-        ] {
-            let wanted = *scroll + *speed * passed;
-            *scroll = wanted.clamp(0.0, most);
-            *speed *= (-FRICTION * passed).exp();
-            if *scroll != wanted || speed.abs() < SLOW {
-                *speed = 0.0;
-            }
-        }
+        self.scroll = self.speed.0.step(self.scroll, main, passed);
+        self.recents_scroll = self.speed.1.step(self.recents_scroll, recents, passed);
     }
 
     // ---- Keys, while a popup is open ----

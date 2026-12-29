@@ -253,6 +253,11 @@ impl Panel {
         self.out.to = if opens { 1.0 } else { 0.0 };
     }
 
+    /// Abort an in-progress pull and close the panel.
+    pub fn cancel_pull(&mut self) {
+        cancel_pull_state(&mut self.pulled, &mut self.is_opening, &mut self.out);
+    }
+
     /// Move the panel with a finger that is on it. Returns what is left to do.
     pub fn follow(&mut self, acts: Vec<Act>) -> Vec<Act> {
         let mut rest = Vec::new();
@@ -345,5 +350,30 @@ impl Panel {
     pub fn destroy(&self) {
         self.card.destroy();
         self.cover.destroy();
+    }
+}
+
+fn cancel_pull_state(pulled: &mut Option<f64>, is_opening: &mut bool, out: &mut Spring) {
+    *pulled = None;
+    *is_opening = false;
+    out.to = 0.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_pull_closes_panel_and_clears_pull_state() {
+        let mut pulled = Some(120.0);
+        let mut is_opening = true;
+        let mut out = Spring::default();
+        out.jump(0.8);
+        out.to = 1.0;
+
+        cancel_pull_state(&mut pulled, &mut is_opening, &mut out);
+        assert_eq!(pulled, None);
+        assert!(!is_opening);
+        assert_eq!(out.to, 0.0);
     }
 }

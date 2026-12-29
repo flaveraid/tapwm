@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use tap_gesture::{Axis, DragGate, Momentum, VelocityTracker};
 use tapui::{keys::Key, profiles::Profile, rect::Rect};
 
 use crate::{
@@ -81,20 +82,25 @@ pub const CLOSE: f64 = 44.0;
 /// What moves a row in its list, at its left.
 const HANDLE: f64 = 44.0;
 
-/// Before a finger does something else than a tap.
-const SLOP: f64 = 10.0;
-/// The speed at the end is measured over this many milliseconds.
-const TRAIL: f64 = 80.0;
 /// The part of its speed that a page loses in a second.
 const FRICTION: f64 = 3.0;
-const SLOW: f64 = 12.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scroll {
     pub at: f64,
-    speed: f64,
+    momentum: Momentum,
     /// How far it can go.
     most: f64,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Self {
+            at: 0.0,
+            momentum: Momentum::new(FRICTION),
+            most: 0.0,
+        }
+    }
 }
 
 impl Scroll {
@@ -106,16 +112,12 @@ impl Scroll {
     fn go(&mut self, to: f64) {
         self.at = to.clamp(0.0, self.most);
         if self.at != to {
-            self.speed = 0.0;
+            self.momentum.stop();
         }
     }
 
-    fn tick(&mut self, passed: f64) {
-        self.go(self.at + self.speed * passed);
-        self.speed *= (-FRICTION * passed).exp();
-        if self.speed.abs() < SLOW {
-            self.speed = 0.0;
-        }
+    fn tick(&mut self, passed: Duration) {
+        self.at = self.momentum.step(self.at, self.most, passed);
     }
 }
 
@@ -368,11 +370,11 @@ enum Grab {
 #[derive(Debug, Clone)]
 struct Finger {
     id: i32,
-    start: (f64, f64),
+    gate: DragGate,
     thing: Option<Thing>,
     grab: Grab,
     /// Recent places from top to bottom, with their times.
-    trail: Vec<(f64, f64)>,
+    trail: VelocityTracker,
 }
 
 pub struct View {
@@ -1024,16 +1026,18 @@ impl View {
         }
         if let Some(scroll) = self.pane(pane) {
             // This only stops it.
-            if std::mem::take(&mut scroll.speed) != 0.0 {
+            if scroll.momentum.stop() != 0.0 {
                 thing = None;
             }
         }
+        let mut trail = VelocityTracker::new();
+        trail.push(now, at.1);
         self.finger = Some(Finger {
             id,
-            start: at,
+            gate: DragGate::standard(at),
             thing,
             grab: Grab::Tap,
-            trail: vec![(millis(now), at.1)],
+            trail,
         });
     }
 
@@ -1045,26 +1049,27 @@ impl View {
         let Some(mut finger) = self.finger.take_if(|finger| finger.id == id) else {
             return;
         };
-        let (dx, dy) = (at.0 - finger.start.0, at.1 - finger.start.1);
-        let now = millis(now);
-        finger.trail.push((now, at.1));
-        finger.trail.retain(|(time, _)| now - time <= TRAIL);
-        if finger.grab == Grab::Tap && dx.hypot(dy) > SLOP {
-            let pane = self.pane_at(finger.start);
-            finger.grab = match finger.thing {
-                Some(Thing::Slider(index)) if dx.abs() > dy.abs() => Grab::Slide(index),
-                Some(Thing::Area(index)) => match self.area_part(index, finger.start) {
-                    Some(part) => Grab::Area(index, part, at),
-                    None => Grab::Nothing,
-                },
-                Some(Thing::Handle(index)) => Grab::Move(index),
-                _ if dy.abs() > dx.abs() => {
-                    let from = self.pane(pane).map_or(0.0, |scroll| scroll.at);
-                    // It starts where the finger is now, and does not jump there.
-                    Grab::Scroll(pane, from + dy)
-                }
-                _ => Grab::Nothing,
-            };
+        let start = finger.gate.origin();
+        let (dx, dy) = finger.gate.delta(at);
+        finger.trail.push(now, at.1);
+        if finger.grab == Grab::Tap {
+            if let Some(axis) = finger.gate.update(at) {
+                let pane = self.pane_at(start);
+                finger.grab = match finger.thing {
+                    Some(Thing::Slider(index)) if axis == Axis::Horizontal => Grab::Slide(index),
+                    Some(Thing::Area(index)) => match self.area_part(index, start) {
+                        Some(part) => Grab::Area(index, part, at),
+                        None => Grab::Nothing,
+                    },
+                    Some(Thing::Handle(index)) => Grab::Move(index),
+                    _ if axis == Axis::Vertical && dy.abs() > dx.abs() => {
+                        let from = self.pane(pane).map_or(0.0, |scroll| scroll.at);
+                        // It starts where the finger is now, and does not jump there.
+                        Grab::Scroll(pane, from + dy)
+                    }
+                    _ => Grab::Nothing,
+                };
+            }
         }
         match finger.grab {
             Grab::Scroll(pane, from) => {
@@ -1120,7 +1125,7 @@ impl View {
         match finger.grab {
             Grab::Tap => {
                 if let Some(Thing::Slider(index)) = finger.thing {
-                    self.slide_to(index, finger.start.0);
+                    self.slide_to(index, finger.gate.origin().0);
                     return self.let_go();
                 }
                 self.tap(finger.thing?, files)
@@ -1158,13 +1163,9 @@ impl View {
                 Some(Act::MoveShortcut(from, to))
             }
             Grab::Scroll(pane, _) => {
-                let now = millis(now);
-                let trail: Vec<_> = finger.trail.iter().filter(|p| now - p.0 <= TRAIL).collect();
-                if let (Some(first), Some(last)) = (trail.first(), trail.last()) {
-                    let passed = (last.0 - first.0) / 1000.0;
-                    if let Some(scroll) = self.pane(pane).filter(|_| passed > 0.0) {
-                        scroll.speed = -(last.1 - first.1) / passed;
-                    }
+                let speed = -finger.trail.velocity(now);
+                if let Some(scroll) = self.pane(pane).filter(|_| speed != 0.0) {
+                    scroll.momentum.speed = speed;
                 }
                 None
             }
@@ -1202,18 +1203,17 @@ impl View {
     pub fn wheel(&mut self, at: (f64, f64), by: f64) {
         let pane = self.pane_at(at);
         if let Some(scroll) = self.pane(pane) {
-            scroll.speed = 0.0;
+            scroll.momentum.stop();
             scroll.go(scroll.at + by);
         }
     }
 
     /// Move along with what was set in motion. Returns whether anything still moves.
     pub fn tick(&mut self, passed: Duration) -> bool {
-        let passed = passed.as_secs_f64().min(0.04);
         let sheet = self.sheet.as_mut().map(|sheet| &mut sheet.scroll);
         let mut any = false;
         for scroll in [&mut self.list, &mut self.scroll].into_iter().chain(sheet) {
-            if scroll.speed != 0.0 {
+            if scroll.momentum.is_moving() {
                 scroll.tick(passed);
                 any = true;
             }
@@ -1445,7 +1445,7 @@ impl View {
         let now = now.unwrap_or_else(Doing::nothing);
         let send = ("Send shortcut…".to_string(), Pick::Send(slot.clone()));
         let actions = slot.actions().map(|(name, label)| {
-            let doing = Doing::Action((*name).into());
+            let doing = Doing::Action(name.into());
             let gesture = Pick::Gesture(slot.clone(), doing);
             self.option(label, gesture, Part::for_action(name, files), files)
         });
@@ -1547,7 +1547,7 @@ impl View {
         let actions = bindings::actions().map(|(name, label)| {
             let next = KeyBinding {
                 keys: binding.keys.clone(),
-                doing: Doing::Action((*name).into()),
+                doing: Doing::Action(name.into()),
                 when_locked: None,
             };
             let pick = Pick::KeyBinding(next);
@@ -1604,7 +1604,7 @@ impl View {
                 .map(|(name, label)| {
                     let next = KeyBinding {
                         keys: keys.clone(),
-                        doing: Doing::Action((*name).into()),
+                        doing: Doing::Action(name.into()),
                         when_locked: None,
                     };
                     let pick = Pick::KeyBinding(next);
@@ -1922,10 +1922,6 @@ fn edit(text: &mut Vec<char>, cursor: &mut usize, key: &Key) {
         Key::Down => *cursor = text.len(),
         _ => {}
     }
-}
-
-fn millis(time: Duration) -> f64 {
-    time.as_secs_f64() * 1000.0
 }
 
 /// The settings that are on a page.
@@ -2289,6 +2285,26 @@ mod tests {
         let place = view.control(index);
         assert_eq!(tap(&mut view, middle(place)), None);
         assert!(!view.tick(ms(16)));
+
+        // Pausing within TRAIL damps the release speed instead of keeping pre-pause velocity.
+        let mut paused_view = self::view(Page::Touchpad, (1368.0, 400.0));
+        paused_view.wheel((900.0, 200.0), down);
+        view.down(4, (x, y), ms(200));
+        view.motion(4, (x + 5.0, y + 30.0), ms(210));
+        view.motion(4, (x + 5.0, y + 60.0), ms(220));
+        assert_eq!(view.up(4, ms(220), &files()), None);
+        let fast = view.scroll.momentum.speed;
+
+        paused_view.down(4, (x, y), ms(200));
+        paused_view.motion(4, (x + 5.0, y + 30.0), ms(210));
+        paused_view.motion(4, (x + 5.0, y + 60.0), ms(220));
+        assert_eq!(paused_view.up(4, ms(280), &files()), None);
+        let paused = paused_view.scroll.momentum.speed;
+        assert!(fast < 0.0, "expected upward scroll speed, got {fast}");
+        assert!(
+            (paused - fast / 4.0).abs() < 1.0,
+            "pause should damp speed to a quarter: paused={paused}, fast={fast}"
+        );
     }
 
     #[test]

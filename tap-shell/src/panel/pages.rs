@@ -274,7 +274,7 @@ impl Plan {
         }
         self.opened = page;
         self.scroll = if is_back { self.kept_scroll } else { 0.0 };
-        self.speed = 0.0;
+        self.speed.stop();
         self.pointed = None;
         (self.sought, self.joined) = (None, None);
         if was_home {

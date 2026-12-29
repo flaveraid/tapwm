@@ -143,6 +143,9 @@ impl State {
         self.system = None;
         self.radios = None;
         self.around.bluetooth.question = None;
+        self.active_gesture = self
+            .active_gesture
+            .filter(|(_, kind)| *kind != super::tapwm::GestureKind::PanelPull);
         if let Some(panel) = self.panel.take() {
             panel.destroy();
             self.typing.focus = self.typing.focus.filter(|(_, part)| !is_panel(*part));

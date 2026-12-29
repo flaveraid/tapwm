@@ -64,6 +64,8 @@ pub struct Capabilities {
     pub rotation_lock: bool,
     /// Locking the screen and logging out through the compositor.
     pub session_actions: bool,
+    /// Compositor handles bottom-edge and region swipes over the bar.
+    pub compositor_edge_gestures: bool,
 }
 
 /// Per-screen connection to the compositor backend.

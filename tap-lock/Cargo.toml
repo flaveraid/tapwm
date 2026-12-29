@@ -13,6 +13,7 @@ libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["user"] }
 rustix = { version = "1", features = ["event", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tap-gesture = { path = "../tap-gesture" }
 tap-profile = { path = "../tap-profile" }
 tapdraw = { path = "../tapdraw" }
 tapui = { path = "../tapui", default-features = false }

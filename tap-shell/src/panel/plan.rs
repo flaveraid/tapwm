@@ -5,6 +5,8 @@
 
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
+use tap_gesture::{duration_from_millis, Axis, Momentum, VelocityTracker, SLOP};
+
 use super::{
     form::{Attempt, Form},
     pages::{Button, Page},
@@ -251,14 +253,10 @@ const MOUSE: Sizes = Sizes {
 };
 /// Space at the sides of the screen.
 const SIDE: f64 = 10.0;
-/// Before a finger does something else than a tap.
-const SLOP: f64 = 10.0;
 /// A finger that rests this long on an app gets its menu.
-const HOLD: Duration = Duration::from_millis(450);
+const HOLD: Duration = tap_gesture::HOLD_CONTEXT;
 /// What ends everything that is open takes this long.
-const LONG_HOLD: Duration = Duration::from_millis(900);
-/// The speed at the end is measured over this many milliseconds.
-const TRAIL: f64 = 80.0;
+const LONG_HOLD: Duration = tap_gesture::HOLD_DESTRUCTIVE;
 /// Between a switch and what opens its page.
 const SPLIT: f64 = 2.0;
 /// How far a list goes for each step of a wheel.
@@ -271,7 +269,6 @@ pub(super) const ABOVE_AND_BELOW: f64 = 70.0;
 const FAR: f64 = 90.0;
 /// How soon the list comes to rest: the part of its speed that it loses in a second.
 const FRICTION: f64 = 4.0;
-const SLOW: f64 = 12.0;
 
 /// Where everything goes.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -358,7 +355,7 @@ struct Finger {
     /// It began in a list that is all there is on a page, so it moves nothing else.
     is_in_page: bool,
     /// Recent heights with their times.
-    trail: Vec<(f64, f64)>,
+    trail: VelocityTracker,
 }
 
 /// Where the panel is.
@@ -379,7 +376,7 @@ pub struct Plan {
     pub(super) screen: (f64, f64),
     /// How far the list is scrolled, and how fast it goes on, in pixels per second.
     pub(super) scroll: f64,
-    pub(super) speed: f64,
+    pub(super) speed: Momentum,
     /// Where the list was before another page came up over it.
     pub(super) kept_scroll: f64,
     /// The device that was tapped last, and whether it is known to have begun since then.
@@ -418,6 +415,7 @@ impl Plan {
             status,
             place,
             screen,
+            speed: Momentum::new(FRICTION),
             ..Self::default()
         }
     }
@@ -689,7 +687,7 @@ impl Plan {
     /// Whether something has to stay where it is, as a finger is on the list or it still goes on.
     pub(super) fn holds_list(&self) -> bool {
         let finger = self.finger.as_ref();
-        self.speed != 0.0 || finger.is_some_and(|finger| finger.is_in_page)
+        self.speed.is_moving() || finger.is_some_and(|finger| finger.is_in_page)
     }
 
     /// New levels, except for a slider that a finger is on.
@@ -741,10 +739,12 @@ impl Plan {
             return Vec::new();
         }
         // On a list that still moves, a finger only stops it.
-        let stops = std::mem::take(&mut self.speed) != 0.0;
+        let stops = self.speed.stop() != 0.0;
         let thing = self.at(pos).filter(|thing| !(stops && thing.is_in_list()));
         let slider = thing.filter(|thing| thing.is_slider());
         let is_in_page = self.is_list() && self.places().list.contains(pos);
+        let mut trail = VelocityTracker::new();
+        trail.push(duration_from_millis(at), pos.1);
         self.finger = Some(Finger {
             id,
             start: pos,
@@ -754,7 +754,7 @@ impl Plan {
                 thing => Grab::Tap(thing, now),
             },
             is_in_page,
-            trail: vec![(at, pos.1)],
+            trail,
         });
         match slider {
             Some(thing) => self.slide(thing, pos.0),
@@ -770,8 +770,7 @@ impl Plan {
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return Vec::new();
         };
-        finger.trail.retain(|(time, _)| at - time <= TRAIL);
-        finger.trail.push((at, pos.1));
+        finger.trail.push(duration_from_millis(at), pos.1);
         let way = (pos.0 - finger.start.0, pos.1 - finger.start.1);
         if let Grab::Hold(_, since) = finger.grab {
             if way.0.hypot(way.1) <= SLOP {
@@ -814,7 +813,7 @@ impl Plan {
                 vec![Act::Redraw]
             }
             Grab::Tap(..) if way.0.hypot(way.1) > SLOP => {
-                if is_corner || way.0.abs() > way.1.abs() {
+                if is_corner || Axis::from_delta(way.0, way.1) == Axis::Horizontal {
                     finger.grab = Grab::Nothing;
                     return vec![Act::Redraw];
                 }
@@ -843,15 +842,9 @@ impl Plan {
                 [Act::Redraw].into_iter().chain(gone).collect()
             }
             Grab::Pull | Grab::Scroll(_) => {
-                let mut trail = finger.trail.iter().filter(|(time, _)| at - time <= TRAIL);
-                let speed = match (trail.clone().next(), trail.next_back()) {
-                    (Some(first), Some(last)) if at > first.0 => {
-                        (last.1 - first.1) / (at - first.0) * 1000.0
-                    }
-                    _ => 0.0,
-                };
+                let speed = finger.trail.velocity(duration_from_millis(at));
                 if let Grab::Scroll(_) = finger.grab {
-                    self.speed = -speed;
+                    self.speed.speed = -speed;
                     if speed == 0.0 {
                         self.let_in();
                     }
@@ -957,20 +950,14 @@ impl Plan {
 
     /// Let the list go on after a finger. Returns whether it does.
     pub fn coast(&mut self, passed: Duration) -> bool {
-        if self.speed == 0.0 {
+        if !self.speed.is_moving() {
             return false;
         }
         let places = self.places();
         let most = (places.whole - places.list.h).max(0.0);
-        let passed = passed.as_secs_f64().min(0.04);
-        let wanted = self.scroll + self.speed * passed;
-        self.scroll = wanted.clamp(0.0, most);
-        self.speed *= (-FRICTION * passed).exp();
-        if self.scroll != wanted || self.speed.abs() < SLOW {
-            self.speed = 0.0;
-            if self.finger.is_none() {
-                self.let_in();
-            }
+        self.scroll = self.speed.step(self.scroll, most, passed);
+        if !self.speed.is_moving() && self.finger.is_none() {
+            self.let_in();
         }
         true
     }

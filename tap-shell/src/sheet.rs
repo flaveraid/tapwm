@@ -3,10 +3,10 @@
 //! This knows nothing about Wayland. Lengths are in logical pixels, from the corner of the
 //! menu.
 
+use tap_gesture::DragGate;
+
 use crate::tray::{Entry, Mark};
 
-/// Movement before a finger scrolls.
-const SLOP: f64 = 10.0;
 /// Space above the first row and below the last one, and at the sides of the light behind one.
 pub const PADDING: f64 = 8.0;
 pub const LINE: f64 = 9.0;
@@ -55,9 +55,8 @@ pub enum Act {
 #[derive(Debug, Clone, Copy)]
 struct Finger {
     id: i32,
-    y: f64,
+    gate: DragGate,
     scroll: f64,
-    moved: bool,
 }
 
 /// An open menu.
@@ -242,20 +241,16 @@ impl Sheet {
         }
         self.finger = Some(Finger {
             id,
-            y,
+            gate: DragGate::standard((0.0, y)),
             scroll: self.scroll,
-            moved: false,
         });
         self.light(self.row_at(y))
     }
 
     pub fn motion(&mut self, id: i32, y: f64) -> Option<Act> {
         let finger = self.finger.as_mut().filter(|finger| finger.id == id)?;
-        finger.moved |= (y - finger.y).abs() > SLOP;
-        if !finger.moved {
-            return None;
-        }
-        let to = finger.scroll + finger.y - y;
+        finger.gate.update((0.0, y))?;
+        let to = finger.scroll - finger.gate.delta((0.0, y)).1;
         self.scroll_to(to);
         self.lit = None;
         Some(Act::Redraw)
@@ -264,7 +259,7 @@ impl Sheet {
     pub fn up(&mut self, id: i32) -> Option<Act> {
         let finger = self.finger.filter(|finger| finger.id == id)?;
         self.finger = None;
-        let lit = self.lit.filter(|_| !finger.moved);
+        let lit = self.lit.filter(|_| !finger.gate.is_dragging());
         let Some(action) = lit.and_then(|lit| self.rows[lit].action.clone()) else {
             return self.light(None);
         };

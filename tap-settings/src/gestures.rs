@@ -1,5 +1,6 @@
 //! Gestures and what they can do, in words.
 
+use tap_gesture::{ActionKind, Direction, Edge, Pinch, Trigger};
 use toml_edit::{value, Table, TableLike};
 
 /// A movement in a place.
@@ -22,34 +23,6 @@ pub enum Doing {
     Shortcut(String),
     Run(String),
 }
-
-/// The name in the settings file, and what to call it.
-pub const ACTIONS: [(&str, &str); 21] = [
-    ("none", "None"),
-    ("scroll", "Scroll windows"),
-    ("focus-left", "Focus window on the left"),
-    ("focus-right", "Focus window on the right"),
-    ("overview", "Overview"),
-    ("previews", "Window previews"),
-    ("split", "Toggle split view"),
-    ("close-window", "Close window"),
-    ("float", "Toggle floating window"),
-    (
-        "picture-in-picture",
-        "Move picture-in-picture to next corner",
-    ),
-    ("control-panel", "Toggle control panel"),
-    ("launcher", "Open launcher"),
-    ("terminal", "Open terminal"),
-    ("on-screen-keyboard", "Toggle on-screen keyboard"),
-    ("lock", "Lock screen"),
-    ("rotate", "Rotate screen by 90°"),
-    ("rotation-lock", "Toggle rotation lock"),
-    ("next-monitor", "Focus next monitor"),
-    ("move-to-monitor", "Move window to next monitor"),
-    ("mirror", "Toggle screen mirroring"),
-    ("quit", "Quit tapwm"),
-];
 
 type MakeDoing = fn(String) -> Doing;
 
@@ -76,17 +49,16 @@ impl Doing {
 
     pub fn label(&self) -> String {
         match self {
-            Self::Action(name) => {
-                let known = ACTIONS.iter().find(|(known, _)| known == name);
-                known.map_or(name.as_str(), |(_, label)| label).into()
-            }
+            Self::Action(name) if name == "none" => "None".into(),
+            Self::Action(name) => ActionKind::from_name(name)
+                .map(ActionKind::label)
+                .unwrap_or(name)
+                .into(),
             Self::Shortcut(shortcut) => format!("Shortcut: {shortcut}"),
             Self::Run(command) => format!("Run: {command}"),
         }
     }
 }
-
-const WAYS: [&str; 4] = ["left", "right", "up", "down"];
 
 impl Slot {
     pub fn anywhere(fingers: i64, kind: &str, way: &str) -> Self {
@@ -96,6 +68,16 @@ impl Slot {
             way: way.into(),
             edge: None,
             region: None,
+        }
+    }
+
+    pub fn trigger(&self) -> Option<Trigger> {
+        match self.kind.as_str() {
+            "tap" => Some(Trigger::Tap),
+            "hold" => Some(Trigger::Hold),
+            "swipe" => self.way.parse().ok().map(Trigger::Swipe),
+            "pinch" => self.way.parse().ok().map(Trigger::Pinch),
+            _ => None,
         }
     }
 
@@ -173,32 +155,38 @@ impl Slot {
     }
 
     /// The actions that it can have.
-    pub fn actions(&self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-        let sideways = self.kind == "swipe" && ["left", "right"].contains(&self.way.as_str());
-        let holds = self.kind == "hold";
-        let is_anywhere = self.region.is_none();
-        ACTIONS.iter().filter(move |(name, _)| match *name {
-            "scroll" => sideways,
-            "previews" => holds,
-            // Without an action, there is no such gesture in a region.
-            "none" => is_anywhere,
-            _ => true,
-        })
+    pub fn actions(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let trigger = self.trigger();
+        let none = self.region.is_none().then_some(("none", "None"));
+        let actions = ActionKind::ALL.into_iter().filter(move |action| {
+            trigger.is_some_and(|trigger| action.allowed_on_gesture(trigger))
+        });
+        none.into_iter()
+            .chain(actions.map(|action| (action.config_name(), action.label())))
     }
 }
 
 /// Everything that so many fingers can do.
 fn moves(fingers: i64) -> impl Iterator<Item = Slot> {
-    let swipes = WAYS.map(|way| Slot::anywhere(fingers, "swipe", way));
-    let pinches = ["in", "out"].map(|way| Slot::anywhere(fingers, "pinch", way));
-    let still = ["tap", "hold"].map(|kind| Slot::anywhere(fingers, kind, ""));
-    let all = swipes.into_iter().chain(pinches).chain(still);
-    all.filter(move |slot| match slot.kind.as_str() {
-        "pinch" => fingers >= 2,
-        // Apps have long presses of their own.
-        "hold" => fingers >= 3,
-        _ => true,
-    })
+    let swipes = Direction::ALL.map(|dir| (Trigger::Swipe(dir), "swipe", dir.as_str()));
+    let pinches = Pinch::ALL.map(|pinch| (Trigger::Pinch(pinch), "pinch", pinch.as_str()));
+    let still = [(Trigger::Tap, "tap", ""), (Trigger::Hold, "hold", "")];
+    swipes
+        .into_iter()
+        .chain(pinches)
+        .chain(still)
+        .filter(move |(trigger, _, _)| {
+            let (swipe, pinch, tap, hold) = match *trigger {
+                Trigger::Swipe(dir) => (Some(dir), None, false, false),
+                Trigger::Pinch(pinch) => (None, Some(pinch), false, false),
+                Trigger::Tap => (None, None, true, false),
+                Trigger::Hold => (None, None, false, true),
+            };
+            usize::try_from(fingers)
+                .ok()
+                .is_some_and(|n| tap_gesture::validate_trigger(n, swipe, pinch, tap, hold).is_ok())
+        })
+        .map(move |(_, kind, way)| Slot::anywhere(fingers, kind, way))
 }
 
 /// All that a region can have.
@@ -225,20 +213,20 @@ pub fn groups(used: &[(Slot, Doing)]) -> Vec<Group> {
         });
     }
     for (edge, way) in [
-        ("left", "right"),
-        ("right", "left"),
-        ("top", "down"),
-        ("bottom", "up"),
+        (Edge::Left, Direction::Right),
+        (Edge::Right, Direction::Left),
+        (Edge::Top, Direction::Down),
+        (Edge::Bottom, Direction::Up),
     ] {
         let slots = (1..=4).map(|fingers| {
             let slot = Slot {
-                edge: Some(edge.into()),
-                ..Slot::anywhere(fingers, "swipe", way)
+                edge: Some(edge.as_str().into()),
+                ..Slot::anywhere(fingers, "swipe", way.as_str())
             };
             (slot.fingers_label().to_string(), slot)
         });
         groups.push(Group {
-            title: format!("Swipe from {edge} edge"),
+            title: format!("Swipe from {} edge", edge.as_str()),
             slots: slots.collect(),
         });
     }
@@ -284,5 +272,28 @@ mod tests {
         }
         let label = "2-finger tap in region corner";
         assert_eq!(corner.whole_label(), label);
+    }
+
+    #[test]
+    fn gesture_actions_include_power_actions() {
+        let swipe_down = Slot::anywhere(3, "swipe", "down");
+        let names: Vec<_> = swipe_down.actions().map(|(name, _)| name).collect();
+        for power in ["sleep", "power-menu", "screen-off", "power-off"] {
+            assert!(names.contains(&power), "missing {power} in {names:?}");
+        }
+        assert!(!names.contains(&"scroll"));
+        assert!(!names.contains(&"previews"));
+
+        let swipe_left: Vec<_> = Slot::anywhere(3, "swipe", "left")
+            .actions()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(swipe_left.contains(&"scroll"));
+
+        let hold: Vec<_> = Slot::anywhere(3, "hold", "")
+            .actions()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(hold.contains(&"previews"));
     }
 }

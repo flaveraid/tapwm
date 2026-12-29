@@ -158,11 +158,49 @@ fn the_bar_goes_from_window_to_window() {
     // Nothing on the bar is for the windows.
     assert_eq!(red.events(), Vec::<String>::new());
 
-    // Swiping up on the bar opens the overview.
+    // Swiping up on the bar uses tapwm's configured bottom-edge gesture (default: launcher).
+    let dir = tempfile::tempdir().unwrap();
+    let launched = dir.path().join("launched");
+    rig.app.config.launcher = format!("touch {}", launched.display());
     rig.down(0, 300.0, ON_BAR);
     rig.slide((300.0, ON_BAR), (300.0, 250.0));
     rig.up(0);
+    rig.until("the launcher", |_| launched.exists());
+    assert!(!rig.app.overview.is_open());
+
+    // Setting bottom-edge swipe-up to none suppresses swipe-up on the bar too.
+    let (config, problems) =
+        Config::parse("[[gesture]]\nfingers = 1\nswipe = 'up'\nedge = 'bottom'\naction = 'none'");
+    assert!(problems.is_empty(), "{problems:?}");
+    rig.app.config.gestures = config.gestures;
+    rig.app
+        .recognizer
+        .set_gestures(rig.app.config.gestures.clone());
+    std::fs::remove_file(&launched).unwrap();
+    rig.down(0, 300.0, ON_BAR);
+    rig.slide((300.0, ON_BAR), (300.0, 250.0));
+    rig.up(0);
+    rig.wait(Duration::from_millis(50));
+    assert!(!launched.exists());
+    assert!(!rig.app.overview.is_open());
+
+    // Three-finger swipe down starting on the bar escalates to tapwm and opens overview mid-swipe.
+    for finger in 0..3 {
+        rig.down(finger, 240.0 + 40.0 * f64::from(finger), ON_BAR);
+    }
+    for step in 1..=10 {
+        for finger in 0..3 {
+            rig.motion(
+                finger,
+                240.0 + 40.0 * f64::from(finger),
+                ON_BAR + 10.0 * f64::from(step),
+            );
+        }
+    }
     rig.until("the overview", |rig| rig.app.overview.is_open());
+    for finger in 0..3 {
+        rig.up(finger);
+    }
 }
 
 #[test]

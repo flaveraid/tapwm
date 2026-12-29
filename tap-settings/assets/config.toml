@@ -338,6 +338,10 @@ terminal = "Ctrl+Shift+W"
 #              "launcher"
 #              "on-screen-keyboard"   show or hide it
 #              "lock"          lock the screen
+#              "sleep"         put the tablet to sleep (needs systemd-logind or elogind)
+#              "power-menu"    open the power page of tap-shell, or sleep without it
+#              "screen-off"    turn off the screen
+#              "power-off"     power off (needs systemd-logind or elogind)
 #              "quit"
 #              "none"          turn off a default gesture
 #   shortcut keys to send to the app in use, instead of an action: the name of a shortcut from

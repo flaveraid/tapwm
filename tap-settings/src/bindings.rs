@@ -1,12 +1,10 @@
 //! Compositor keyboard shortcuts (`[[key]]`) and what they can do, in words.
 
+use tap_gesture::ActionKind;
 use tapdraw::Keys;
 use toml_edit::{value, Table, TableLike};
 
-use crate::{
-    gestures::{self, Doing},
-    shortcuts,
-};
+use crate::{gestures::Doing, shortcuts};
 
 /// Hardware keys offered directly on the shortcut pad and grouped together.
 pub const HARDWARE_KEYS: [&str; 7] = [
@@ -17,14 +15,6 @@ pub const HARDWARE_KEYS: [&str; 7] = [
     "Next track",
     "Previous track",
     "Power",
-];
-
-/// Extra actions that `[[key]]` supports beyond gestures.
-pub const POWER_ACTIONS: [(&str, &str); 4] = [
-    ("sleep", "Sleep"),
-    ("power-menu", "Power menu"),
-    ("screen-off", "Turn off screen"),
-    ("power-off", "Power off"),
 ];
 
 /// A keyboard shortcut handled by tapwm itself.
@@ -50,20 +40,23 @@ pub fn label(keys: &str) -> String {
 }
 
 /// All actions allowed in `[[key]]`.
-pub fn actions() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    let gesture = gestures::ACTIONS
-        .iter()
-        .filter(|(name, _)| !matches!(*name, "scroll" | "previews"));
-    gesture.chain(POWER_ACTIONS.iter())
+pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let key_actions = ActionKind::ALL
+        .into_iter()
+        .filter(|action| action.allowed_on_key())
+        .map(|action| (action.config_name(), action.label()));
+    std::iter::once(("none", "None")).chain(key_actions)
 }
 
 /// What to call what a key binding does.
 pub fn action_label(doing: &Doing) -> String {
     match doing {
-        Doing::Action(name) => {
-            let known = actions().find(|(known, _)| known == name);
-            known.map_or(name.as_str(), |(_, label)| label).into()
-        }
+        Doing::Action(name) if name == "none" => "None".into(),
+        Doing::Action(name) => ActionKind::from_name(name)
+            .filter(|action| action.allowed_on_key())
+            .map(ActionKind::label)
+            .unwrap_or(name)
+            .into(),
         other => other.label(),
     }
 }
@@ -81,10 +74,7 @@ fn is_hardware_key(keys: &str) -> bool {
 /// Mirrors `default_when_locked` in `src/config.rs`.
 pub fn default_when_locked(keys: &str, doing: &Doing) -> bool {
     if let Doing::Action(name) = doing {
-        return matches!(
-            name.as_str(),
-            "on-screen-keyboard" | "sleep" | "power-menu" | "lock" | "screen-off" | "power-off"
-        );
+        return ActionKind::from_name(name).is_some_and(ActionKind::default_when_locked);
     }
     matches!(doing, Doing::Run(_)) && is_hardware_key(keys)
 }
@@ -195,8 +185,8 @@ mod tests {
         assert_eq!(KeyBinding::read(&binding.table()), Some(binding));
         assert!(same_keys("super + return", "Super+Enter"));
         assert!(!same_keys("Super+Q", "Super+W"));
-        assert!(actions().all(|(name, _)| !matches!(*name, "scroll" | "previews")));
-        assert!(actions().any(|(name, _)| *name == "power-off"));
+        assert!(actions().all(|(name, _)| !matches!(name, "scroll" | "previews")));
+        assert!(actions().any(|(name, _)| name == "power-off"));
     }
 
     #[test]

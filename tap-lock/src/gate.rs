@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use tap_gesture::DragGate;
 use tapui::{keys::Key, motion::Spring};
 
 use crate::{checker::Reply, secret::Secret};
@@ -35,10 +36,9 @@ pub enum On {
 struct Finger {
     id: i32,
     on: On,
-    from: f64,
+    gate: DragGate,
     /// How open it was then.
     open: f64,
-    moves: bool,
 }
 
 #[derive(Default)]
@@ -111,9 +111,8 @@ impl Gate {
             self.finger = Some(Finger {
                 id,
                 on,
-                from: y,
+                gate: DragGate::new((0.0, y), SLOP),
                 open: self.open.now,
-                moves: false,
             });
         }
     }
@@ -124,9 +123,8 @@ impl Gate {
         let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
             return;
         };
-        let way = finger.from - y;
-        finger.moves |= way.abs() > SLOP;
-        if finger.moves && finger.on == On::Nothing && !is_busy {
+        if finger.gate.update((0.0, y)).is_some() && finger.on == On::Nothing && !is_busy {
+            let way = -finger.gate.delta((0.0, y)).1;
             let to = self.open.to;
             self.open.jump((finger.open + way / REACH).clamp(0.0, 1.0));
             // It stays open or closed until the finger lets go.
@@ -141,10 +139,11 @@ impl Gate {
             return false;
         };
         self.is_new = true;
+        let moves = finger.gate.is_dragging();
         match finger.on {
-            On::Enter => return !finger.moves && self.is_ready(),
+            On::Enter => return !moves && self.is_ready(),
             On::Nothing if self.is_busy() => {}
-            On::Nothing if !finger.moves => self.set_open(true),
+            On::Nothing if !moves => self.set_open(true),
             On::Nothing if self.is_open() => self.set_open(self.open.now > 1.0 - ENOUGH),
             On::Nothing => self.set_open(self.open.now > ENOUGH),
             On::Eye => {}
@@ -244,7 +243,11 @@ impl Gate {
 
     /// Move on by the time since the last call.
     pub fn tick(&mut self, now: Duration, passed: Duration) {
-        if self.finger.as_ref().is_none_or(|finger| !finger.moves) {
+        if self
+            .finger
+            .as_ref()
+            .is_none_or(|finger| !finger.gate.is_dragging())
+        {
             self.open.tick(passed, 1.0, 0.002);
         }
         self.shaking_since.take_if(|since| now >= *since + SHAKE);

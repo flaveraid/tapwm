@@ -2272,6 +2272,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap-gesture"
+version = "0.8.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "tap-keyboard"
 version = "0.8.0"
 dependencies = [
@@ -2288,6 +2295,7 @@ dependencies = [
  "nix",
  "rustix 1.1.7",
  "serde",
+ "tap-gesture",
  "tap-profile",
  "tapdraw",
  "tapui",
@@ -2324,6 +2332,7 @@ version = "0.8.0"
 dependencies = [
  "image",
  "rustix 1.1.7",
+ "tap-gesture",
  "tap-keyboard",
  "tap-profile",
  "tapdraw",
@@ -2346,6 +2355,7 @@ dependencies = [
  "libc",
  "rustix 1.1.7",
  "serde",
+ "tap-gesture",
  "tap-profile",
  "tapdraw",
  "tapui",
@@ -2421,6 +2431,7 @@ dependencies = [
  "nix",
  "serde",
  "smithay",
+ "tap-gesture",
  "tap-lock",
  "tap-profile",
  "tap-settings",

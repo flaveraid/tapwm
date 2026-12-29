@@ -117,7 +117,7 @@ use smithay::{
 };
 
 use crate::{
-    input::Holder,
+    input::{Holder, TouchOwner, TrackedTouch},
     limits::{may, Access, Feature, Limits},
     power_button::Power,
     rotation::Rotation,
@@ -229,8 +229,8 @@ pub struct App {
     pub input_method: InputMethod,
     pub text_fields: TextFields,
     pub typing_help: TypingHelp,
-    /// Fingers that landed on an on-screen keyboard, and where they are now.
-    pub typing_fingers: Vec<(TouchSlot, Point<f64, Logical>)>,
+    /// Active touchscreen slots and which subsystem owns each one.
+    pub touch_slots: HashMap<TouchSlot, TrackedTouch>,
     /// The dots that show where fingers are.
     pub touches: Touches,
     pub toplevels: Toplevels,
@@ -277,7 +277,8 @@ pub struct App {
     pub touchpad: Recognizer<TouchSlot>,
     /// Runs out when fingers have been held back from the app for too long.
     pub hold_timer: Option<RegistrationToken>,
-    pub long_hold_timer: Option<RegistrationToken>,
+    pub touch_hold_timer: Option<RegistrationToken>,
+    pub touchpad_hold_timer: Option<RegistrationToken>,
     pub cursor: Cursor,
     /// Marks the active one of two windows.
     pub active_line: Id,
@@ -347,9 +348,10 @@ impl App {
         let mut app = Self {
             options,
             recognizer: Recognizer::new(config.gestures.clone()),
-            touchpad: Recognizer::new(config.gestures.clone()),
+            touchpad: Recognizer::touchpad(config.gestures.clone()),
             hold_timer: None,
-            long_hold_timer: None,
+            touch_hold_timer: None,
+            touchpad_hold_timer: None,
             config,
             limits: Limits::default(),
             wallpaper: Wallpaper::default(),
@@ -367,7 +369,7 @@ impl App {
             input_method: InputMethod::default(),
             text_fields: TextFields::default(),
             typing_help: TypingHelp::default(),
-            typing_fingers: Vec::new(),
+            touch_slots: HashMap::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),
             workspaces: Workspaces::new(&dh),
@@ -857,12 +859,13 @@ impl App {
     }
 
     /// Fingers begin to pinch in to open the overview, or out to go back.
-    pub fn begin_overview_pinch(&mut self, pinch: Pinch) {
+    pub fn begin_overview_pinch(&mut self, pinch: Pinch, from_touch: bool) {
         match pinch {
             Pinch::In if !self.overview.is_open() => self.open_overview(),
             Pinch::Out if self.overview.is_open() => {
                 // Spreading the fingers over a window goes to that one.
-                match self.window_between_fingers() {
+                let target = from_touch.then(|| self.window_between_fingers()).flatten();
+                match target {
                     Some(window) => self.go_to(&window),
                     None => self.go_back_from_overview(),
                 }
@@ -875,9 +878,11 @@ impl App {
     /// In the overview, the window of this screen in the middle of the fingers.
     fn window_between_fingers(&self) -> Option<Window> {
         let (mut sum, mut count) = (Point::<f64, Logical>::default(), 0);
-        for (_, pos) in self.recognizer.fingers() {
-            sum += pos.into();
-            count += 1;
+        for touch in self.touch_slots.values() {
+            if touch.owner == TouchOwner::Recognizer {
+                sum += touch.pos;
+                count += 1;
+            }
         }
         if count == 0 {
             return None;

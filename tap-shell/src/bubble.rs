@@ -2,6 +2,7 @@
 
 use std::{error::Error, rc::Rc, time::Duration};
 
+use tap_gesture::DragGate;
 use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
     QueueHandle,
@@ -33,8 +34,6 @@ const ABOVE: f64 = 6.0;
 /// How long it stays, in milliseconds, unless the app has a wish within these bounds.
 const STAY: u64 = 8000;
 const STAY_BOUNDS: (i32, i32) = (3000, 20000);
-/// Before a finger does something else than a tap.
-const SLOP: f64 = 10.0;
 /// It goes when it is pushed this far.
 const FAR: f64 = 80.0;
 
@@ -102,7 +101,7 @@ pub struct Bubble {
     out: Spring,
     /// How far a finger has pushed it aside.
     aside: Spring,
-    finger: Option<(i32, (f64, f64), bool)>,
+    finger: Option<(i32, DragGate)>,
     until: Option<Duration>,
     pub is_pointed: bool,
     ticked: Duration,
@@ -190,36 +189,35 @@ impl Bubble {
 
     /// The button under a finger.
     fn lit(&self) -> Option<usize> {
-        let (_, start, moved) = self.finger?;
-        self.button(start).filter(|_| !moved)
+        let (_, gate) = self.finger?;
+        self.button(gate.origin()).filter(|_| !gate.is_dragging())
     }
 
     pub fn down(&mut self, id: i32, pos: (f64, f64)) {
         if self.finger.is_none() && !self.is_closing() {
-            self.finger = Some((id, pos, false));
+            self.finger = Some((id, DragGate::standard(pos)));
             self.card.needs_draw = true;
         }
     }
 
     pub fn motion(&mut self, id: i32, pos: (f64, f64)) {
-        let Some((_, start, moved)) = self.finger.as_mut().filter(|finger| finger.0 == id) else {
+        let Some((_, gate)) = self.finger.as_mut().filter(|finger| finger.0 == id) else {
             return;
         };
-        let way = (pos.0 - start.0, pos.1 - start.1);
-        if !*moved && way.0.hypot(way.1) > SLOP {
-            *moved = true;
-            self.card.needs_draw = true;
-        }
-        if *moved {
-            self.aside.jump(way.0);
+        let was_dragging = gate.is_dragging();
+        if gate.update(pos).is_some() {
+            if !was_dragging {
+                self.card.needs_draw = true;
+            }
+            self.aside.jump(gate.delta(pos).0);
         }
     }
 
     pub fn up(&mut self, id: i32) -> Option<Act> {
-        let (_, start, moved) = self.finger.take_if(|finger| finger.0 == id)?;
+        let (_, gate) = self.finger.take_if(|finger| finger.0 == id)?;
         self.card.needs_draw = true;
-        if !moved {
-            return Some(self.button(start).map_or(Act::Open, Act::Press));
+        if !gate.is_dragging() {
+            return Some(self.button(gate.origin()).map_or(Act::Open, Act::Press));
         }
         let far = self.aside.now.abs() > FAR;
         self.aside.to = if far {

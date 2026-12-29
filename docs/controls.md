@@ -18,7 +18,8 @@
 | Swipe up from the bottom edge | Launcher |
 | Two-finger swipe up from the bottom edge | [On-screen keyboard](on-screen-keyboard.md) |
 
-With tap-shell, the [bar](bar.md#gestures) handles the bottom edge.
+On the [bar](bar.md#gestures) of tap-shell, taps, holds, and horizontal slides go straight to the bar with no delay;
+bottom-edge swipes, region swipes, and three- or four-finger gestures use these settings.
 
 All other touches with one or two fingers go to the app.
 
@@ -27,8 +28,8 @@ All other touches with one or two fingers go to the app.
 Swipes, pinches and holds with three or four fingers work as on the touchscreen. Edge swipes and regions do not.
 A four-finger tap has to last about 0.2 seconds.
 
-In the [overview](overview.md), a three-finger swipe left or right passes several windows. The swipe down that opens
-the overview can turn sideways without lifting.
+In the [overview](overview.md), a three-finger swipe left or right passes several windows. A swipe down that opens
+the overview can turn sideways without lifting, on both the touchscreen and the touchpad.
 
 ## Keyboard
 
@@ -70,7 +71,7 @@ keys = "Super+Q"
 action = "none" # turn off a default
 ```
 
-- `action` accepts the same actions as gestures, plus `sleep`, `power-menu`, `screen-off` and `power-off`.
+- `action` accepts the same actions as gestures (including `sleep`, `power-menu`, `screen-off` and `power-off`), except `scroll` and `previews`.
 - `when-locked = true` lets a binding run on the lock screen. Volume, media and power keys default to `true`.
 - `Ctrl+Alt+F1` to `F12` always switch virtual terminals.
 - `tapwm --print-config` lists all default keybindings.
@@ -111,7 +112,7 @@ shortcut = "Paste"
 
 - One- and two-finger gestures only work in a region or from an edge.
 - In regions that use them, other touches reach apps with a short delay.
-- Regions do not work on the bar of tap-shell.
+- On the bar of tap-shell, region swipes work, while taps and holds go straight to the bar with no delay.
 
 ## Send shortcuts
 
