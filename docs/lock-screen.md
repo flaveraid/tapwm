@@ -27,7 +27,7 @@ own settings from `~/.config/tap-lock/config.toml` (or `-c` / `--config <FILE>`)
 **From source:**
 
 ```sh
-sudo install -Dm755 target/release/tap-lock -t /usr/local/bin
+sudo install -Dm755 target/release/tap-lock -t /usr/bin
 sudo install -Dm644 tap-lock/assets/pam.conf /etc/pam.d/tap-lock
 ```
 

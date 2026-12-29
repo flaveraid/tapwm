@@ -82,7 +82,7 @@ Repeat after each build.
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
     target/release/tap-progress target/release/tap-settings target/release/tap-profile \
-    assets/tapwm-session -t /usr/local/bin
+    assets/tapwm-session -t /usr/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
 sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
@@ -99,9 +99,9 @@ tap-lock has [its own steps](lock-screen.md#tap-lock).
 Run this before installing the packages, not after: some of the paths are the same.
 
 ```sh
-sudo rm -f /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell \
-    /usr/local/bin/tap-progress /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
-    /usr/local/bin/tap-profile /usr/local/bin/tap-lock /etc/pam.d/tap-lock \
+sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell \
+    /usr/bin/tap-progress /usr/bin/tap-settings /usr/bin/tapwm-session \
+    /usr/bin/tap-profile /usr/bin/tap-lock /etc/pam.d/tap-lock \
     /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
     /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg \
     /usr/share/xdg-desktop-portal/tapwm-portals.conf /usr/share/tapwm/wallpaper.jpg \
