@@ -10,9 +10,9 @@ use crate::files::{Files, Which};
 
 fn template(which: Which) -> &'static str {
     match which {
-        Which::Tapwm => include_str!("../../assets/matugen/tapwm.toml"),
-        Which::Shell => include_str!("../../assets/matugen/tap-shell.toml"),
-        Which::Keyboard => include_str!("../../assets/matugen/tapboard.toml"),
+        Which::Tapwm => include_str!("../assets/matugen/tapwm.toml"),
+        Which::Shell => tapui::config::MATUGEN,
+        Which::Keyboard => include_str!("../assets/matugen/tapboard.toml"),
     }
 }
 

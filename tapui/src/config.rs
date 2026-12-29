@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/shell.toml");
+/// The matugen template for `colors.toml`.
+pub const MATUGEN: &str = include_str!("../assets/matugen/tap-shell.toml");
 
 /// Red, green and blue.
 pub type Color = [u8; 3];
@@ -307,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_matugen_template_sets_every_color() {
-        let text: String = include_str!("../../assets/matugen/tap-shell.toml")
+        let text: String = MATUGEN
             .split("{{")
             .map(|part| {
                 part.split_once("}}")

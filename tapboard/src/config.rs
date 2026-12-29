@@ -844,7 +844,7 @@ mod tests {
 
     #[test]
     fn the_matugen_template_leaves_no_color_from_elsewhere() {
-        let text: String = include_str!("../../assets/matugen/tapboard.toml")
+        let text: String = include_str!("../assets/matugen/tapboard.toml")
             .split("{{")
             .map(|part| {
                 part.split_once("}}")
