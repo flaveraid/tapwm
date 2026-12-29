@@ -445,7 +445,7 @@ pub struct Config {
     pub startup: Vec<String>,
     /// The picture behind the windows. May be empty.
     pub wallpaper: String,
-    /// What shows it: "tap-shell", or a command that takes the file.
+    /// What shows it: "bar", or a command that takes the file.
     pub wallpaper_program: String,
     /// Move it a little along with the windows.
     pub moving_wallpaper: bool,

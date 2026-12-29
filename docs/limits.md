@@ -25,9 +25,11 @@ A listed program gets access only if tapwm or another listed program started it,
 
 This means:
 
-- `tap-shell`, `tapboard` and `tap-lock` get access only from a connection tapwm makes for them. The setting that starts
-  them must be one program with its options: no `;`, `|`, `&`, quotes or `$`. Starting them any other way gives nothing,
-  unless listed with `started-by-anyone = true`.
+- `tap-shell`, `tapboard` and `tap-lock` default to `only-from-tapwm = true`, so they get access only from a connection
+  tapwm makes for them. The setting that starts them must be one program with its options: no `;`, `|`, `&`, quotes or
+  `$`. Starting them any other way gives nothing, unless listed without `only-from-tapwm = true`.
+- Other shells, lockers and keyboards can use `only-from-tapwm = true` in `/etc/tapwm/programs.toml` to get the same
+  rule.
 - The same applies to another listed on-screen keyboard on the lock screen.
 - `grim`, `wl-paste` and similar do not work in a terminal. They work from a gesture.
 - Programs that a shell starts and detaches have no access, even if listed.

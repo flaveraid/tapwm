@@ -15,10 +15,11 @@
 #
 # A program only gets this if tapwm or another program in the list has started it. For one
 # that something else starts, such as a portal, add started-by-anyone = true. Then any app
-# can start it too and have it do these things.
+# can start it too and have it do these things. To limit a program to connections that tapwm
+# itself makes for it, add only-from-tapwm = true.
 #
 # swaylock, tapboard, tap-shell and tap-lock are always in the list, unless you list them with
-# something else.
+# something else. tapboard, tap-shell and tap-lock default to only-from-tapwm = true.
 
 # Dux (Dank Material Shell). Which of these it really needs has not been worked out, so this
 # is generous.

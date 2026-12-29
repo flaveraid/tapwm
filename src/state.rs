@@ -80,7 +80,7 @@ use crate::{
     input_method::InputMethod,
     keyboards::Keyboards,
     labels::Labels,
-    layers::{ABOVE, BELOW, LIST_OF_APPS},
+    layers::{is_empty_page, ABOVE, BELOW},
     lock::{Lock, LockScreen},
     lock_keys,
     monitors::{Away, Mirror, Monitor, MonitorId, Side},
@@ -1053,7 +1053,7 @@ impl App {
         // Home stays there when the strip leaves it, but keys are for the window then.
         let is_on_empty = self.strip.focused_page() == self.strip.empty_page();
         let is_done = |layer: &LayerSurface| {
-            !layer.alive() || (!is_on_empty && layer.namespace() == LIST_OF_APPS)
+            !layer.alive() || (!is_on_empty && is_empty_page(layer.wl_surface()))
         };
         if self.focused_layer.as_ref().is_some_and(is_done) {
             self.focused_layer = None;

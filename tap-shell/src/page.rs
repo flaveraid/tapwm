@@ -52,7 +52,7 @@ impl Page {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Self {
-        // tapwm knows the first one by its name, and gives it the keyboard.
+        // tapwm marks the empty-page surface via set_surface_role and gives it the keyboard.
         let (about, keyboard) = if finder.is_over {
             let about = (Layer::Top, "tap-shell-search", Part::Finder);
             (about, KeyboardInteractivity::Exclusive)

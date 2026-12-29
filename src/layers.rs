@@ -41,9 +41,53 @@ pub const ABOVE: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// Layers drawn below the windows, topmost first.
 pub const BELOW: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
-/// Home of tap-shell, which is on the empty page. It is placed as if that page filled the screen,
-/// and moves along with the strip here. If the shell moved it, it would trail behind the windows.
-pub const LIST_OF_APPS: &str = "tap-shell-new";
+/// Special handling requested for a layer surface by a connected bar client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerRole {
+    /// Placed on the empty page and moves along with the strip.
+    EmptyPage,
+    /// Animated by its owning client rather than by `panels.rs`.
+    SelfAnimated,
+}
+
+#[derive(Default)]
+struct SurfaceRoles {
+    empty_page: AtomicBool,
+    self_animated: AtomicBool,
+}
+
+/// Marks a layer surface with a role requested by its owning bar client.
+pub fn set_layer_role(surface: &WlSurface, role: LayerRole) {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing_threadsafe(SurfaceRoles::default);
+        if let Some(roles) = states.data_map.get::<SurfaceRoles>() {
+            match role {
+                LayerRole::EmptyPage => roles.empty_page.store(true, Ordering::Relaxed),
+                LayerRole::SelfAnimated => roles.self_animated.store(true, Ordering::Relaxed),
+            }
+        }
+    });
+}
+
+pub fn is_empty_page(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<SurfaceRoles>()
+            .is_some_and(|roles| roles.empty_page.load(Ordering::Relaxed))
+    })
+}
+
+pub fn is_self_animated(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<SurfaceRoles>()
+            .is_some_and(|roles| roles.self_animated.load(Ordering::Relaxed))
+    })
+}
 
 /// Marks a surface that was a layer surface and is no longer.
 #[derive(Default)]
@@ -149,7 +193,7 @@ impl App {
         };
         let placed = |(layer, origin): (LayerSurface, Point<i32, Logical>)| {
             let mut origin = origin.to_f64();
-            if layer.namespace() == LIST_OF_APPS {
+            if is_empty_page(layer.wl_surface()) {
                 origin += self.empty_page_offset();
             }
             origin += self.drift_of(&layer);
@@ -277,12 +321,12 @@ impl App {
         })
     }
 
-    /// The apps that tap-shell has on the empty page. Keys go there, because there is
+    /// The surface a bar placed on the empty page. Keys go there, because there is
     /// nothing else to type into.
     pub fn list_of_apps(&self) -> Option<LayerSurface> {
         let layers = self.layers(&BELOW).into_iter().map(|(layer, _)| layer);
         layers
-            .filter(|layer| layer.namespace() == LIST_OF_APPS)
+            .filter(|layer| is_empty_page(layer.wl_surface()))
             .find(|layer| layer.can_receive_keyboard_focus() && has_content(layer.wl_surface()))
     }
 

@@ -29,7 +29,7 @@ use tracing::{debug, warn};
 
 use crate::{
     backend::Backend,
-    bar::LAUNCHER_ON_BAR,
+    bar::ON_BAR,
     config::{Command, KeyBinding, KeyBindings},
     gesture::{Action, HOLD_TIME, LONG_HOLD},
     layers::ABOVE,
@@ -1115,7 +1115,7 @@ impl App {
                 let configured = &self.config.terminal;
                 self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
-            Command::Launcher if self.config.launcher == LAUNCHER_ON_BAR => self.toggle_search(),
+            Command::Launcher if self.config.launcher == ON_BAR => self.toggle_search(),
             Command::Launcher => self.spawn(&self.config.launcher),
             Command::Split => {
                 let now = self.now();

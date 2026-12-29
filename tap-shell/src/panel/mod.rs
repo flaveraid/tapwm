@@ -53,8 +53,8 @@ pub struct Panel {
     pub plan: Plan,
     /// The left end, for one that a finger pulls.
     left: f64,
-    card: Card,
-    cover: Cover,
+    pub card: Card,
+    pub cover: Cover,
     /// From 0 to 1 for all of it.
     out: Spring,
     /// How much of it is out in pixels, while a finger pulls.

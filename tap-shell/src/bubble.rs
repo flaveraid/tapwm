@@ -96,7 +96,7 @@ pub struct Bubble {
     /// The middle and the width of what it grows out of.
     from: (f64, f64),
     screen: f64,
-    card: Card,
+    pub card: Card,
     text: Option<BubbleText>,
     places: Places,
     out: Spring,
