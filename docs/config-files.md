@@ -24,15 +24,18 @@ Put settings without a table, such as `startup`, above the first line in square 
 
 Changes apply when you save, except:
 
-- **tapwm:** `scale`, `startup`, `ignore-keyboards` and `x11-command` require a new login.
+- **tapwm:** `scale` and `startup` require a new login; `ignore-keyboards` applies to keyboards connected afterward,
+  and `x11-command` needs a new login if it was empty at start or an X11 app has already connected.
 - **tap-shell:** `tray` and `notifications` require a restart of tap-shell.
+- **tap-lock:** reads its files when the screen locks (changes apply on the next lock).
 
 ## Errors
 
-- `tapwm --check-config` lists mistakes. They also appear at the top of the screen.
+- `tapwm --check-config` lists mistakes in `config.toml` and `colors.toml`; `config.toml`, wallpaper, and
+  `/etc/tapwm/programs.toml` mistakes also appear at the top of the screen (`colors.toml` mistakes are only logged).
 - Entries with mistakes are skipped.
-- If the file cannot be read, for example because of a misspelled setting, **all of it is ignored**, `startup`
-  included.
+- If a config file cannot be read, for example because of a misspelled setting, **all of it is ignored** (`startup`
+  included in `tapwm`). `tap-shell`, `tap-lock` and `tapboard` log errors to stderr and have no `--check-config`.
 
 ## Animations
 

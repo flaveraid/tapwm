@@ -2,8 +2,8 @@
 
 ## Fedora
 
-Fedora 45, x86_64. Packages come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/),
-not from Fedora itself.
+Fedora 45 (`x86_64` and `aarch64` in the spec; Copr instructions below use `x86_64`). Packages come
+from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/), not from Fedora itself.
 
 ```sh
 sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
@@ -17,9 +17,9 @@ Log out and choose tapwm on the login screen.
 | `tapwm` | Compositor, [tap-profile](profiling.md) | Yes |
 | `tapboard` | [On-screen keyboard](on-screen-keyboard.md) | Yes |
 | `tap-settings` | [Settings app](settings-app.md) | Yes |
-| `tap-shell` | [Shell](bar.md), [tap-lock](lock-screen.md#tap-lock), [tap-progress](bar.md#progress) | No |
+| `tap-shell` | [Shell](bar.md), [tap-lock](lock-screen.md#tap-lock), [tap-progress](bar.md#progress) | Yes (recommended by `tap-settings`) |
 
-- To add the shell: `sudo dnf install tap-shell`, then [enable it](bar.md#setup).
+- To enable the shell at login, [add it to `startup`](bar.md#setup).
 - To skip optional programs, add `--setopt=install_weak_deps=False`. Keep `swaylock`; it is the fallback
   [lock screen](lock-screen.md).
 - Log out and in again after an update.
@@ -37,13 +37,14 @@ Requires Rust 1.87 or newer and 2 to 3 GB of free memory. Dependencies on Fedora
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
     libxkbcommon-devel libdrm-devel pixman-devel pam-devel xkeyboard-config \
-    foot fuzzel swaylock swaybg
+    dbus-daemon xorg-x11-server-Xvfb foot fuzzel swaylock
 ```
 
 Dependencies on Debian and Ubuntu:
 
 ```sh
 sudo apt-get install -y --no-install-recommends \
+    cargo gcc pkg-config libwayland-dev \
     dbus-daemon libseat-dev libinput-dev libudev-dev libgbm-dev libegl-dev \
     libxkbcommon-dev libdrm-dev libpixman-1-dev libpam0g-dev xkb-data xvfb
 ```
@@ -85,7 +86,10 @@ sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
 sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
+sudo install -Dm644 assets/tapwm-portals.conf -t /usr/share/xdg-desktop-portal
 sudo install -Dm644 assets/wallpaper.jpg -t /usr/share/tapwm
+sudo install -Dm644 assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml \
+    tapboard/assets/matugen/tapboard.toml -t /usr/share/tapwm/matugen
 ```
 
 tap-lock has [its own steps](lock-screen.md#tap-lock).
@@ -99,5 +103,8 @@ sudo rm -f /usr/local/bin/tapwm /usr/local/bin/tapboard /usr/local/bin/tap-shell
     /usr/local/bin/tap-progress /usr/local/bin/tap-settings /usr/local/bin/tapwm-session \
     /usr/local/bin/tap-profile /usr/local/bin/tap-lock /etc/pam.d/tap-lock \
     /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
-    /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg /usr/share/tapwm/wallpaper.jpg
+    /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg \
+    /usr/share/xdg-desktop-portal/tapwm-portals.conf /usr/share/tapwm/wallpaper.jpg \
+    /usr/share/tapwm/matugen/tapwm.toml /usr/share/tapwm/matugen/tap-shell.toml \
+    /usr/share/tapwm/matugen/tapboard.toml
 ```

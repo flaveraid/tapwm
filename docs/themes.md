@@ -15,7 +15,8 @@ For a single file outside that folder:
 wallpaper = "~/Downloads/beach.jpg"
 ```
 
-tap-shell shows it. To change it, use **Wallpaper program** on the same page, or the config file:
+tap-shell shows it when running (it is not in the default `startup`). To change it, use **Wallpaper program** on the same
+page, or the config file:
 
 ```toml
 wallpaper-program = "swaybg -m fill -i"   # the file is added at the end
@@ -23,7 +24,7 @@ wallpaper-program = "swaybg -m fill -i"   # the file is added at the end
 
 If a desktop shell shows the wallpaper, choose it there and leave `wallpaper` empty.
 
-The wallpaper moves with the windows and is enlarged by a quarter for this. To turn it off:
+The wallpaper moves sideways with the windows and is made a quarter wider for this. To turn it off:
 
 ```toml
 moving-wallpaper = false
@@ -31,11 +32,12 @@ moving-wallpaper = false
 
 ## Colors from the wallpaper
 
-With [matugen](https://github.com/InioX/matugen) installed, turn on **Colors from wallpaper** in Settings. This writes
-`colors.toml` for tapwm, tap-shell and tapboard. It does not change your matugen settings. Turning it off renames the
-files to `colors.toml.off`.
+With [matugen](https://github.com/InioX/matugen) installed and a wallpaper chosen, turn on **Colors from wallpaper** in
+Settings. This writes `colors.toml` for tapwm, tap-shell and tapboard (not tap-lock). It does not change your matugen
+settings. Turning it off renames the files to `colors.toml.off`.
 
-`colors.toml` overrides the `[colors]` table of the [config files](config-files.md). Changes apply immediately.
+`colors.toml` overrides `[colors]` in the [config files](config-files.md) (and `[light-colors]` in tapboard). Changes
+apply immediately, except in tap-lock, which reads it on the next lock.
 
 ### matugen or Dux
 
@@ -45,6 +47,8 @@ For your own matugen setup, or Dux, which uses it. From the source folder:
 mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard ~/.config/tap-shell
 cp assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml tapboard/assets/matugen/tapboard.toml ~/.config/matugen/templates/
 ```
+
+There is no matugen template for tap-lock; `tap-shell.toml` sets `outline`, which tap-lock rejects.
 
 Add this to `~/.config/matugen/config.toml`. A new file has to begin with a line `[config]`.
 

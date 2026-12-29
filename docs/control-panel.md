@@ -1,7 +1,7 @@
 # Control panel
 
-Swipe down from the top edge, press Super+C, or tap the time on the bar. Push it up or tap beside it to close.
-From the time, it opens in the corner next to it.
+Swipe down from the top edge (tapwm), press Super+C, or tap the time on the bar. Push it up (when opened from the top
+edge) or tap beside it to close. From the time, or with Super+C in desktop mode, it opens in the corner next to it.
 Requires [tap-shell](bar.md).
 
 Controls only appear if the hardware and software for them are present:
@@ -15,11 +15,12 @@ Controls only appear if the hardware and software for them are present:
 | [Bluetooth](#bluetooth) | BlueZ |
 | [Mobile data](#mobile-data) | Modem, NetworkManager and ModemManager |
 | Airplane mode | Wi-Fi, Bluetooth or mobile data |
-| Rotation lock | No physical keyboard attached |
-| Auto keyboard | An on-screen keyboard, and no physical one attached |
+| Do not disturb | tap-shell owns notifications |
+| Rotation lock | tapwm, and no physical keyboard attached |
+| Auto keyboard | tapwm, an on-screen keyboard, and no physical one attached |
 | [Power profile](power.md#power-profiles) | power-profiles-daemon or TuneD |
 | Settings | [tap-settings](settings-app.md) |
-| [Power menu](#power-menu) | logind or elogind to sleep, reboot and power off |
+| [Power menu](#power-menu) | tapwm (Lock, Log out) and/or logind or elogind (Sleep, Reboot, Power off) |
 
 Below them are apps [running in the background](tray.md) and [notifications](notifications.md).
 
@@ -70,13 +71,13 @@ Paired devices reconnect by themselves if they support it.
 ## Mobile data
 
 Tap **Mobile data** to turn it on or off, or the arrow to choose a SIM card, enter its PIN or allow data roaming.
-Roaming is off by default.
+New connections created by tap-shell have roaming off by default.
 
 If NetworkManager does not know the provider, set it up with `nmcli` or `nm-connection-editor`.
 
 ## Power menu
 
 - **Tap:** Lock, Sleep.
-- **Hold for 1 second:** Log out, Reboot, Power off. Log out ends tapwm.
+- **Hold for 0.9 seconds:** Log out, Reboot, Power off. Log out ends tapwm.
 
 To open it with the [power button](power.md#power-button): `power-button = "power-menu"`.

@@ -19,14 +19,14 @@
 | Two-finger swipe up from the bottom edge | [On-screen keyboard](on-screen-keyboard.md) |
 
 On the [bar](bar.md#gestures) of tap-shell, taps, holds, and horizontal slides go straight to the bar with no delay;
-bottom-edge swipes, region swipes, and three- or four-finger gestures use these settings.
+bottom-edge swipes, region swipes and two-finger region pinches, and three- or four-finger gestures use these settings.
 
 All other touches with one or two fingers go to the app.
 
 ## Touchpad
 
 Swipes, pinches and holds with three or four fingers work as on the touchscreen. Edge swipes and regions do not.
-A four-finger tap has to last about 0.2 seconds.
+A four-finger tap must lift within 0.3 seconds.
 
 In the [overview](overview.md), a three-finger swipe left or right passes several windows. A swipe down that opens
 the overview can turn sideways without lifting, on both the touchscreen and the touchpad.
@@ -55,11 +55,13 @@ the overview can turn sideways without lifting, on both the touchscreen and the 
 | Volume up, Volume down, Mute | Change or mute volume (`wpctl`) |
 | Ctrl+Alt+F1 to F12 | Switch virtual terminal |
 
-These also work from the on-screen keyboard: tap Super, then the key.
+These also work from the on-screen keyboard: tap Super, then the key. When running nested in a window, `Super`
+shortcuts without `Alt` use `Alt` instead.
 
 ## Custom keys
 
-Override or add shortcuts in `~/.config/tapwm/config.toml` with `[[key]]`:
+Use [Settings](settings-app.md) > **Keyboard shortcuts**, or override and add shortcuts in `~/.config/tapwm/config.toml`
+with `[[key]]`:
 
 ```toml
 [[key]]
@@ -71,8 +73,11 @@ keys = "Super+Q"
 action = "none" # turn off a default
 ```
 
-- `action` accepts the same actions as gestures (including `sleep`, `power-menu`, `screen-off` and `power-off`), except `scroll` and `previews`.
-- `when-locked = true` lets a binding run on the lock screen. Volume, media and power keys default to `true`.
+- `action` accepts the same actions as gestures (including `sleep`, `power-menu`, `screen-off` and `power-off`), except
+  `scroll` and `previews`. A binding can also use `run = "..."` or [send a shortcut](#send-shortcuts).
+- Setting `keys = "Power"` to `action = "none"` also sets `power-button = "nothing"`.
+- `when-locked = true` lets a binding run on the lock screen. `on-screen-keyboard`, `lock`, `sleep`, `power-menu`,
+  `screen-off` and `power-off` default to `true`, as do volume, media and `Power` keys when using `run = "..."`.
 - `Ctrl+Alt+F1` to `F12` always switch virtual terminals.
 - `tapwm --print-config` lists all default keybindings.
 
@@ -87,8 +92,9 @@ swipe = "down"
 action = "close-window"
 ```
 
-`tapwm --print-config` lists all gestures and actions. A gesture can also run a command (`run = "..."`) or
-[send a shortcut](#send-shortcuts).
+Triggers use `swipe`, `pinch = "in" | "out"`, `tap = true`, or `hold = true` (required for `previews`). `action =
+"none"` turns a default gesture off. `tapwm --print-config` lists all gestures and actions. A gesture can also run a
+command (`run = "..."`) or [send a shortcut](#send-shortcuts).
 
 ## Gesture regions
 
@@ -112,7 +118,8 @@ shortcut = "Paste"
 
 - One- and two-finger gestures only work in a region or from an edge.
 - In regions that use them, other touches reach apps with a short delay.
-- On the bar of tap-shell, region swipes work, while taps and holds go straight to the bar with no delay.
+- On the bar of tap-shell, region swipes and two-finger region pinches can take over from the bar, while taps and holds
+  go straight to the bar with no delay.
 
 ## Send shortcuts
 

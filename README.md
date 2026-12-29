@@ -27,7 +27,7 @@ Other distributions: [build from source](docs/install.md#from-source).
 | Three-finger swipe left or right | Move between windows |
 | Three-finger swipe up | Split the screen, or undo it |
 | Three-finger swipe down | Overview |
-| Swipe up from the bottom edge | Launcher, or the overview with the shell |
+| Swipe up from the bottom edge | Launcher |
 | Two-finger swipe up from the bottom edge | On-screen keyboard |
 
 [All gestures and shortcuts](docs/controls.md)

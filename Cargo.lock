@@ -2351,8 +2351,6 @@ dependencies = [
  "async-io",
  "enumflags2",
  "futures-util",
- "jiff",
- "libc",
  "rustix 1.1.7",
  "serde",
  "tap-gesture",
@@ -2367,7 +2365,6 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "x11rb",
- "xkbcommon",
  "zbus",
  "zeroize",
 ]

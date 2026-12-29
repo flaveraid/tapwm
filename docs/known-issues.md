@@ -115,5 +115,5 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Area | Issue | Status |
 |---|---|---|
 | Login screen | Display managers other than GDM and SDDM | Untested |
-| Fedora | Packages for other versions and for ARM | Not supported |
+| Fedora | Packages for other versions (spec targets `x86_64` and `aarch64`; Copr setup documents `x86_64`) | Not supported |
 | Without systemd | Alpine and Void | Tested in a virtual machine only |

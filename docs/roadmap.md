@@ -13,7 +13,6 @@ No dates. See also [Known issues](known-issues.md).
 | Performance | [Cheaper background blur](#background-blur) |
 | Settings app | Blur strength slider |
 | Settings app | Switch costly effects off on battery, off by default |
-| Architecture | [Decouple components so they run on their own](decoupling.md) |
 
 ## Considering
 
