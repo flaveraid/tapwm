@@ -3,7 +3,8 @@
 | Program | File |
 |---|---|
 | tapwm | `~/.config/tapwm/config.toml` |
-| tap-shell, tap-lock | `~/.config/tap-shell/config.toml` |
+| tap-shell | `~/.config/tap-shell/config.toml` |
+| tap-lock | `~/.config/tap-lock/config.toml` |
 | tapboard | `~/.config/tapboard/config.toml` |
 | [Colors](themes.md) | `colors.toml` next to each |
 | [Program limits](limits.md) | `/etc/tapwm/programs.toml` |
@@ -15,7 +16,7 @@ mkdir -p ~/.config/tapwm
 tapwm --print-config > ~/.config/tapwm/config.toml
 ```
 
-The same works for `tap-shell` and `tapboard`.
+The same works for `tap-shell`, `tap-lock` and `tapboard`.
 
 Put settings without a table, such as `startup`, above the first line in square brackets.
 

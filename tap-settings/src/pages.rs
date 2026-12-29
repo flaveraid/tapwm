@@ -673,7 +673,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(KEY_COLORS, (Keyboard, "theme"), ("Theme", "Auto follows the desktop theme."), Choice(&[("Auto", Text("auto")), ("Dark", Text("dark")), ("Light", Text("light"))])).words("dark mode light"),
     setting(LOCKS, (Tapwm, "lock-after"), ("Lock while not in use", ""), Choice(WAITS)).words("idle timeout inactivity screensaver"),
     setting(LOCKS, (Tapwm, "lock-on-sleep"), ("Lock on sleep", "Also locks when the cover closes."), Switch).words("suspend cover lid close password"),
-    setting(LOCKER, (Tapwm, "lock-command"), ("Lock screen program", "tap-lock has the look of tap-shell, and uses its colors and time format."), Kind::Program(LOCKERS)).words("swaylock tap-lock password"),
+    setting(LOCKER, (Tapwm, "lock-command"), ("Lock screen program", "tap-lock has the look of tap-shell, with its own config file."), Kind::Program(LOCKERS)).words("swaylock tap-lock password"),
 ];
 
 impl Setting {

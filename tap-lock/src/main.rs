@@ -12,21 +12,23 @@ use std::{
 
 use nix::unistd::{Uid, User};
 use rustix::process::{set_dumpable_behavior, DumpableBehavior};
-use tap_lock::checker::{serve, Checker};
-use tapui::config;
+use tap_lock::{
+    checker::{serve, Checker},
+    config,
+};
 use wayland_client::Connection;
 
 mod pam;
 
 const HELP: &str = "\
-tap-lock, the lock screen of tap-shell
+tap-lock, a lock screen for Wayland
 
 Usage: tap-lock [OPTIONS]
 
-Locks the screen until you type your password. Colors and the way to write the time come from the
-settings of tap-shell.
+Locks the screen until you type your password.
 
-  -c, --config <FILE>  Settings file [default: ~/.config/tap-shell/config.toml]
+  -c, --config <FILE>  Settings file [default: ~/.config/tap-lock/config.toml]
+      --print-config   Print the default settings file
   -h, --help           Show this help
   -V, --version        Show the version
 ";
@@ -35,6 +37,7 @@ settings of tap-shell.
 /// this by itself.
 const CHECK: &str = "--check-passwords";
 
+#[derive(Debug, PartialEq, Eq)]
 enum What {
     Lock(Option<PathBuf>),
     Check,
@@ -48,6 +51,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<What, String> {
         match arg.as_str() {
             "-c" | "--config" => {
                 path = Some(args.next().ok_or(format!("{arg} needs a value"))?.into());
+            }
+            "--print-config" => {
+                print!("{}", config::DEFAULT);
+                return Ok(What::Nothing);
             }
             CHECK => return Ok(What::Check),
             "-h" | "--help" => {
@@ -150,5 +157,29 @@ fn main() -> ExitCode {
             eprintln!("tap-lock: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_handles_config_and_print_config() {
+        assert_eq!(parse_args(args(&[])), Ok(What::Lock(None)));
+        assert_eq!(
+            parse_args(args(&["-c", "/tmp/lock.toml"])),
+            Ok(What::Lock(Some(PathBuf::from("/tmp/lock.toml"))))
+        );
+        assert_eq!(
+            parse_args(args(&["--config", "/tmp/lock.toml"])),
+            Ok(What::Lock(Some(PathBuf::from("/tmp/lock.toml"))))
+        );
+        assert_eq!(parse_args(args(&["--print-config"])), Ok(What::Nothing));
+        assert!(parse_args(args(&["-c"])).is_err());
     }
 }

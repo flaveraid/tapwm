@@ -13,7 +13,9 @@ supports `ext-session-lock` works; set `lock-command`.
 
 ## tap-lock
 
-A lock screen for touch, with the look of [tap-shell](bar.md). tap-shell does not have to run.
+A lock screen for touch, with the look of [tap-shell](bar.md). tap-shell does not have to run, and
+`tap-lock` reads its own settings from `~/.config/tap-lock/config.toml` (with `colors.toml` next to
+it). Run `tap-lock --print-config` for the defaults.
 
 - Swipe up, tap or press a key for the password field.
 - Hold the eye to show the password.

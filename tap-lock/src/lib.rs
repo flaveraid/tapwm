@@ -1,6 +1,7 @@
-//! tap-lock, the lock screen of tap-shell.
+//! tap-lock, a lock screen for Wayland.
 
 pub mod checker;
+pub mod config;
 pub mod draw;
 mod gate;
 mod protocol;

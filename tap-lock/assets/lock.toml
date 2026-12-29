@@ -1,0 +1,12 @@
+# Settings of tap-lock. Copy this to ~/.config/tap-lock/config.toml and keep what you want to
+# change.
+
+# "12", "24", or "auto" for what is usual in the region of the system's language settings.
+hours = "auto"
+
+# colors.toml next to this file overrides these.
+[colors]
+piece = "#393339"
+text = "#eae0e7"
+active = "#e7b6f1"
+active-text = "#462151"

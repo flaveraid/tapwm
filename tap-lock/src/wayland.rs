@@ -12,7 +12,7 @@ use rustix::{
     io::Errno,
 };
 use tapdraw::Library;
-use tapui::{clock::Clock, config::Config, keys::Keys, labels::Labels, memory};
+use tapui::{clock::Clock, keys::Keys, labels::Labels, memory};
 use wayland_client::{
     backend::WaylandError,
     delegate_noop,
@@ -47,6 +47,7 @@ use wayland_protocols::{
 
 use crate::{
     checker::Checker,
+    config::Config,
     gate::{Gate, On},
     protocol::tapwm_lock_v1::TapwmLockV1,
     view::{on, View},
@@ -99,8 +100,7 @@ pub struct State {
     started: Instant,
 }
 
-/// Lock the screen until someone types the right password. The settings of tap-shell are in the
-/// file at `path`.
+/// Lock the screen until someone types the right password. The settings are in the file at `path`.
 pub fn run(
     connection: &Connection,
     path: Option<&Path>,
@@ -147,7 +147,7 @@ pub fn run(
         checker,
         is_open: false,
         clock,
-        labels: Labels::new(&config, &Library::of(Vec::new())),
+        labels: Labels::with_colors(config.colors, &Library::of(Vec::new())),
         busy: None,
         started: Instant::now(),
     };

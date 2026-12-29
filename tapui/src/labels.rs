@@ -68,11 +68,15 @@ pub struct Labels {
 impl Labels {
     /// `library` is where the apps are installed.
     pub fn new(config: &Config, library: &Library) -> Self {
+        Self::with_colors(config.colors, library)
+    }
+
+    pub fn with_colors(colors: Colors, library: &Library) -> Self {
         Self {
             library: library.clone(),
             painter: None,
             is_awake: false,
-            colors: config.colors,
+            colors,
             is_blurred: false,
             marks: HashMap::new(),
             digits: HashMap::new(),
