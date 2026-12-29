@@ -116,6 +116,8 @@ impl State {
             airplane: self.airplane,
             has_settings: launch::is_there(&self.sources.settings),
             has_browser: launch::is_there(&self.sources.browser),
+            can_rotate: view.capabilities().rotation_lock,
+            can_session: view.capabilities().session_actions,
             ..Status::default()
         };
         let plan = Plan::new(status, place, view.screen());
@@ -232,6 +234,8 @@ impl State {
                 airplane: self.airplane,
                 has_settings: panel.plan.status.has_settings,
                 has_browser: panel.plan.status.has_browser,
+                can_rotate: view.capabilities().rotation_lock,
+                can_session: view.capabilities().session_actions,
             });
         }
         let acts = panel.plan.wait(now);

@@ -1,7 +1,8 @@
 # Bar
 
 tap-shell is the touch shell of tapwm: this bar, [Home](home.md), the [control panel](control-panel.md),
-[notifications](notifications.md) and the [tray](tray.md). It is optional and only runs in tapwm.
+[notifications](notifications.md) and the [tray](tray.md). It is optional and also runs on other
+compositors with `wlr-layer-shell` (using `wlr-foreign-toplevel-management` or `ext-workspace`).
 
 The bar is a map of the strip. Each item is a window; the last one is Home. The two windows of a split pair touch.
 

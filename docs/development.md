@@ -77,7 +77,7 @@ into bands on surfaces of their own, which tapwm moves when the list scrolls.
 |---|---|
 | `view.rs` | Combines everything for one screen |
 | `backend.rs` | Backend interface, types, and capability flags |
-| `wayland/`, `protocol.rs` | Connection to tapwm (`wayland/tapwm.rs` implements `tapwm-bar-v1`) |
+| `wayland/`, `protocol.rs` | Connection to the compositor (`wayland/tapwm.rs` for `tapwm-bar-v1`, `wayland/standard.rs` for `wlr-foreign-toplevel-management` / `ext-workspace`) |
 | `map.rs`, `pills.rs` | Positions of bar items and shortcuts |
 | `touch.rs` | Touch |
 | `draw/`, `glass.rs`, `bands.rs` | Painting, see-through areas, scrolling lists |

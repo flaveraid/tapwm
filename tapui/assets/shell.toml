@@ -63,6 +63,10 @@ search = true
 # the end of it.
 terminal = "foot"
 
+# Picture to show behind windows on a background layer surface when the compositor does not hand one
+# off (such as outside tapwm). Empty for none.
+wallpaper = ""
+
 # matugen can replace these, see docs/themes.md in the source of tapwm.
 [colors]
 piece = "#393339"

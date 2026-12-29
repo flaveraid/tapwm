@@ -27,6 +27,8 @@ const CAPABILITIES: Capabilities = Capabilities {
     show_keys: true,
     wallpaper_handoff: true,
     lazy_x11: true,
+    rotation_lock: true,
+    session_actions: true,
 };
 
 pub(super) struct TapwmBackend {
@@ -34,6 +36,10 @@ pub(super) struct TapwmBackend {
 }
 
 impl TapwmBackend {
+    pub(super) fn capabilities() -> Capabilities {
+        CAPABILITIES
+    }
+
     pub(super) fn bind(list: &GlobalList, qh: &QueueHandle<State>) -> Result<Self, BindError> {
         let manager = list.bind(qh, 1..=1, ())?;
         Ok(Self { manager })

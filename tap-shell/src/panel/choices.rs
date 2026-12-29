@@ -327,9 +327,9 @@ impl Plan {
     pub(super) fn deeds(&self) -> Vec<Deed> {
         let can = self.status.levels.can;
         let all = [
-            (Deed::Lock, true),
+            (Deed::Lock, self.status.can_session),
             (Deed::Sleep, can.sleep),
-            (Deed::LogOut, true),
+            (Deed::LogOut, self.status.can_session),
             (Deed::Reboot, can.reboot),
             (Deed::PowerOff, can.power_off),
         ];
