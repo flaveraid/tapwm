@@ -121,7 +121,7 @@ fn key_name(code: u32) -> &'static str {
         .expect("the built-in keymap has all these keys")
 }
 
-pub use tapui::keyboard::words::capital;
+pub use tap_keyboard::words::capital;
 
 #[cfg(test)]
 mod tests {

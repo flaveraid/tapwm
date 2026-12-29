@@ -42,7 +42,7 @@ impl Which {
         match self {
             Self::Tapwm => include_str!("../assets/config.toml"),
             Self::Shell => tapui::config::DEFAULT,
-            Self::Keyboard => tapui::keyboard::DEFAULT,
+            Self::Keyboard => tap_keyboard::DEFAULT,
         }
     }
 }

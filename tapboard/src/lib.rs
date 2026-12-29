@@ -12,5 +12,5 @@ mod picture;
 mod theme;
 mod wayland;
 
-pub use tapui::keyboard::{languages, words};
+pub use tap_keyboard::{languages, words};
 pub use wayland::run;

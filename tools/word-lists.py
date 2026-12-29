@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the word lists of the on-screen keyboard, tapui/assets/words/*.txt.
+"""Makes the word lists of the on-screen keyboard, tap-keyboard/assets/words/*.txt.
 
 They are in the source already, so this is only for making them anew. It needs msgpack, and
 these packages, unpacked into one folder each:
@@ -22,7 +22,7 @@ import sys
 
 import msgpack
 
-OUT = pathlib.Path(__file__).parent.parent / "tapui/assets/words"
+OUT = pathlib.Path(__file__).parent.parent / "tap-keyboard/assets/words"
 COUNT = 20000
 LONGEST = 24
 # Our name for the language, and what the packages call it
