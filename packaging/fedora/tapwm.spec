@@ -122,8 +122,7 @@ wallpaper. It is made for touch.
 %prep
 %autosetup -a1
 %cargo_prep -v vendor
-# The files in the source are for an installation by hand
-sed -i 's|/usr/local/bin/|%{_bindir}/|' assets/tapwm.desktop
+sed -i 's|/usr/bin/|%{_bindir}/|' assets/tapwm.desktop
 
 %build
 %cargo_build

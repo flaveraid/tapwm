@@ -102,8 +102,8 @@ Run this before installing the packages, not after: some of the paths are the sa
 sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell \
     /usr/bin/tap-progress /usr/bin/tap-settings /usr/bin/tapwm-session \
     /usr/bin/tap-profile /usr/bin/tap-lock /etc/pam.d/tap-lock \
-    /usr/share/wayland-sessions/tapwm.desktop /usr/local/share/applications/tap-settings.desktop \
-    /usr/local/share/icons/hicolor/scalable/apps/tap-settings.svg \
+    /usr/share/wayland-sessions/tapwm.desktop /usr/share/applications/tap-settings.desktop \
+    /usr/share/icons/hicolor/scalable/apps/tap-settings.svg \
     /usr/share/xdg-desktop-portal/tapwm-portals.conf /usr/share/tapwm/wallpaper.jpg \
     /usr/share/tapwm/matugen/tapwm.toml /usr/share/tapwm/matugen/tap-shell.toml \
     /usr/share/tapwm/matugen/tapboard.toml
