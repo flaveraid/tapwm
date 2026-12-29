@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::protocol::tapwm_bar_v1::ShowKeys;
+use crate::backend::ShowKeys;
 
 const NAMES: [(&str, ShowKeys); 3] = [
     ("tap", ShowKeys::Tap),

@@ -220,7 +220,10 @@ impl State {
                 levels: panel.plan.status.levels.clone(),
                 around: panel.plan.status.around.clone(),
                 rotation_locked: view.strip.rotation_locked,
-                show_keys: view.strip.show_keys,
+                show_keys: view
+                    .strip
+                    .show_keys
+                    .filter(|_| view.capabilities().show_keys),
                 keyboard: view.strip.keyboard,
                 running,
                 notes,
@@ -351,7 +354,10 @@ impl State {
                 }
                 Act::ShowKeys => {
                     let path = self.sources.show_keys.as_deref();
-                    let view = self.views.iter().find(|view| view.id == id);
+                    let view = self
+                        .views
+                        .iter()
+                        .find(|view| view.id == id && view.capabilities().show_keys);
                     if let Some((view, now)) = view.and_then(|it| Some((it, it.strip.show_keys?))) {
                         view.set_show_keys(show_keys::flip(now, path));
                     }

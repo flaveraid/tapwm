@@ -6,12 +6,12 @@ use super::{
     Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
 };
 use crate::{
+    backend::ShowKeys,
     config::Color,
     glass::Shape,
     map::Rect,
     panel::{Line, Pick, Places, Plan, Thing},
     profiles::Profile,
-    protocol::tapwm_bar_v1::ShowKeys,
     radios::Link,
 };
 

@@ -12,6 +12,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
+    backend::{BarBackend, Capabilities, Command as Request, PairPin, ShowKeys, SurfaceRole},
     buffers::Buffers,
     card::damage,
     card::Cover,
@@ -25,7 +26,6 @@ use crate::{
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
     progress::Progress,
-    protocol::tapwm_bar_v1::{Command as Request, PairPin, ShowKeys, SurfaceRole, TapwmBarV1},
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::{Entry, Item},
@@ -111,7 +111,7 @@ pub struct View {
     pub scale: u32,
     pub surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
-    bar: TapwmBarV1,
+    bar: Box<dyn BarBackend>,
     cover: Option<Cover>,
     wallpaper: Option<Wallpaper>,
 
@@ -173,7 +173,13 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(id: u32, output: WlOutput, globals: &Globals, qh: &QueueHandle<State>) -> Self {
+    pub fn new(
+        id: u32,
+        output: WlOutput,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+        make_bar: impl FnOnce(&WlSurface) -> Box<dyn BarBackend>,
+    ) -> Self {
         let surface = globals.compositor.create_surface(qh, ());
         let layer = globals.layer_shell.get_layer_surface(
             &surface,
@@ -187,7 +193,7 @@ impl View {
         layer.set_size(0, RESERVED as u32);
         layer.set_exclusive_zone(RESERVED as i32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        let bar = globals.manager.get_bar(&surface, qh, id);
+        let bar = make_bar(&surface);
         surface.commit();
         Self {
             id,
@@ -254,6 +260,10 @@ impl View {
         }
     }
 
+    pub fn capabilities(&self) -> Capabilities {
+        self.bar.capabilities()
+    }
+
     /// Which part of this bar a surface is.
     pub fn part(&self, surface: &WlSurface) -> Option<Part> {
         if self.surface == *surface {
@@ -267,7 +277,9 @@ impl View {
     }
 
     pub fn mark_empty_page(&self, surface: &WlSurface) {
-        self.bar.set_surface_role(surface, SurfaceRole::EmptyPage);
+        if self.bar.capabilities().strip_physics {
+            self.bar.set_surface_role(surface, SurfaceRole::EmptyPage);
+        }
     }
 
     pub fn mark_self_animated(&self, surface: &WlSurface) {
@@ -359,9 +371,13 @@ impl View {
 
     /// All windows are listed, so this is the strip now.
     pub fn strip_changed(&mut self, strip: Strip) {
+        let show_keys = strip
+            .show_keys
+            .filter(|_| self.bar.capabilities().show_keys);
         self.strip = Strip {
             windows: std::mem::take(&mut self.incoming),
             position: self.strip.position,
+            show_keys,
             ..strip
         };
         self.units.to = map::units(&self.strip);
@@ -379,11 +395,18 @@ impl View {
     }
 
     pub fn shortcut_listed(&mut self, shortcut: Shortcut) {
-        self.incoming_shortcuts.push(shortcut);
+        if self.bar.capabilities().shortcuts {
+            self.incoming_shortcuts.push(shortcut);
+        }
     }
 
     /// The same for shortcuts.
     pub fn shortcuts_changed(&mut self) {
+        if !self.bar.capabilities().shortcuts {
+            self.incoming_shortcuts.clear();
+            self.shortcuts.clear();
+            return;
+        }
         self.shortcuts = std::mem::take(&mut self.incoming_shortcuts);
         self.restyle();
     }
@@ -522,7 +545,10 @@ impl View {
             anchor.mouse,
             (room - MENU_GAP).max(MENU_LEAST),
         );
-        if has_home && window.is_some_and(|window| self.beside(window).is_some()) {
+        if has_home
+            && self.bar.capabilities().pair_pins
+            && window.is_some_and(|window| self.beside(window).is_some())
+        {
             sheet.offer_pair();
         }
         if let Some(is_pinned) = is_pinned {
@@ -635,16 +661,23 @@ impl View {
     }
 
     pub fn tell_pair_pin(&self, [first, second]: [u32; 2], pin: PairPin) {
-        self.bar.set_pair_pin(first, second, pin);
+        if self.bar.capabilities().pair_pins {
+            self.bar.set_pair_pin(first, second, pin);
+        }
     }
 
     /// Have these two share a page.
     pub fn pair(&self, first: u32, second: u32) {
-        self.bar.pair(first, second);
+        if self.bar.capabilities().strip_physics {
+            self.bar.pair(first, second);
+        }
     }
 
     /// Show the on-screen keyboard, or hide it.
     pub fn show_keys(&self, show: bool) {
+        if !self.bar.capabilities().show_keys {
+            return;
+        }
         self.bar.run(if show {
             Request::Type
         } else {
@@ -654,6 +687,9 @@ impl View {
 
     /// The windows follow a finger that is not on them.
     pub fn drag_strip(&self, act: &finder::Act) {
+        if !self.bar.capabilities().strip_physics {
+            return;
+        }
         match act {
             finder::Act::Grab => self.bar.grab(),
             finder::Act::Drag(distance) => self.bar.drag(*distance),
@@ -682,7 +718,9 @@ impl View {
     }
 
     pub fn set_show_keys(&self, when: ShowKeys) {
-        self.bar.set_show_keys(when);
+        if self.bar.capabilities().show_keys {
+            self.bar.set_show_keys(when);
+        }
     }
 
     pub fn lock(&self) {
@@ -709,8 +747,20 @@ impl View {
         }
     }
 
+    fn touch_options(&self, config: &Config) -> Options {
+        let caps = self.bar.capabilities();
+        Options {
+            start_anywhere: config.start_anywhere,
+            short_slides: config.short_slides,
+            strip_physics: caps.strip_physics,
+            live_previews: caps.live_previews,
+            show_keys: caps.show_keys,
+        }
+    }
+
     fn look(&self, config: &Config) -> Look {
         let is_desktop = self.is_desktop(config);
+        let caps = self.bar.capabilities();
         Look {
             width: self.width.unwrap_or(1.0),
             height: self.height,
@@ -723,7 +773,7 @@ impl View {
             } else {
                 0.0
             },
-            keys: config.keyboard_button && self.strip.show_keys.is_some(),
+            keys: config.keyboard_button && caps.show_keys && self.strip.show_keys.is_some(),
             tray: self.tray.len(),
             pills: map::pills_width(&self.pills),
             // They go along with the last window, as they are of no use on Home.
@@ -742,6 +792,7 @@ impl View {
     fn touched(&mut self, config: &Config, what: impl FnOnce(&mut Touch, &Scene) -> Vec<Act>) {
         let look = self.look(config);
         let pieces = self.pieces(&look);
+        let options = self.touch_options(config);
         let mut touch = std::mem::take(&mut self.touch);
         let acts = what(
             &mut touch,
@@ -750,10 +801,7 @@ impl View {
                 needs: self.needs.as_deref().unwrap_or_default(),
                 pieces: &pieces,
                 look: &look,
-                options: Options {
-                    start_anywhere: config.start_anywhere,
-                    short_slides: config.short_slides,
-                },
+                options,
                 open: self.open,
             },
         );
@@ -764,36 +812,50 @@ impl View {
     }
 
     fn perform(&mut self, act: Act, look: &Look, config: &Config) {
+        let caps = self.bar.capabilities();
         match act {
-            Act::Slide(position) => self.bar.slide(position),
-            Act::Page(page) => self.bar.go_to_page(page as u32),
+            Act::Slide(position) => {
+                if caps.strip_physics {
+                    self.bar.slide(position);
+                }
+            }
+            Act::Page(page) => {
+                if caps.strip_physics {
+                    self.bar.go_to_page(page as u32);
+                }
+            }
             Act::Window(window) => self.bar.go_to_window(window),
-            Act::Grow(come) => {
+            Act::Grow(come) if caps.strip_physics => {
                 self.grown.to = 1.0;
                 self.come(come, look, false);
                 if !look.desktop {
                     self.set_room(map::ROOM_GROWN);
                 }
             }
-            Act::Shrink => {
+            Act::Grow(_) => {}
+            Act::Shrink if caps.strip_physics => {
                 self.grown.to = 0.0;
                 self.set_room(0);
                 self.recenter = Some(self.ticked + RECENTER);
             }
-            Act::Open(come) => {
+            Act::Shrink => {}
+            Act::Open(come) if caps.live_previews => {
                 self.open = true;
                 self.opened.to = 1.0;
                 self.hover = None;
                 self.come(come, look, true);
                 self.set_room(map::ROOM_OPEN);
             }
+            Act::Open(_) => {}
             Act::Close => self.close(),
             Act::Run(command) => self.bar.run(match command {
                 Command::Overview => Request::Overview,
                 Command::Keyboard => Request::OnScreenKeyboard,
             }),
             Act::New(page) => {
-                self.bar.go_to_page(page as u32);
+                if caps.strip_physics {
+                    self.bar.go_to_page(page as u32);
+                }
                 if !config.search {
                     self.bar.run(Request::Launcher);
                 }
@@ -823,6 +885,9 @@ impl View {
     }
 
     fn set_room(&mut self, room: i32) {
+        if !self.bar.capabilities().strip_physics {
+            return;
+        }
         if self.room != room {
             self.room = room;
             self.bar.set_room(room);
@@ -930,12 +995,12 @@ impl View {
                         }
                         None => {}
                     },
-                    Some((_, Corner::Pill(index), _)) => {
+                    Some((_, Corner::Pill(index), _)) if self.bar.capabilities().shortcuts => {
                         if let Some(pill) = self.pills.get(index) {
                             self.bar.send_shortcut(pill.shortcut.clone());
                         }
                     }
-                    None => {}
+                    Some((_, Corner::Pill(_), _)) | None => {}
                 }
                 self.touched(config, |touch, scene| touch.up(id, at, scene));
             }
@@ -961,16 +1026,24 @@ impl View {
 
     /// Fingers hold still on the windows, with their middle here.
     pub fn hold(&mut self, x: f64, now: Duration, config: &Config) {
+        if !self.bar.capabilities().live_previews {
+            return;
+        }
         self.ticked = self.ticked.max(now);
         self.close_popup();
         self.touched(config, |touch, scene| touch.hold(x, scene));
     }
 
     pub fn hold_to(&mut self, distance: f64, config: &Config) {
-        self.touched(config, |touch, scene| touch.hold_to(distance, scene));
+        if self.bar.capabilities().live_previews {
+            self.touched(config, |touch, scene| touch.hold_to(distance, scene));
+        }
     }
 
     pub fn hold_end(&mut self, now: Duration, config: &Config) {
+        if !self.bar.capabilities().live_previews {
+            return;
+        }
         self.ticked = self.ticked.max(now);
         self.touched(config, |touch, scene| touch.hold_end(scene));
     }
@@ -1005,16 +1078,18 @@ impl View {
 
     /// A finger moved the windows themselves.
     fn dragged(&mut self, acts: Vec<DragAct>, config: &Config) {
+        let strip_physics = self.bar.capabilities().strip_physics;
         for act in acts {
             match act {
-                DragAct::Grab => self.bar.grab(),
-                DragAct::Move(distance) => self.bar.drag(distance),
-                DragAct::Fling(speed) => self.bar.fling(speed),
+                DragAct::Grab if strip_physics => self.bar.grab(),
+                DragAct::Move(distance) if strip_physics => self.bar.drag(distance),
+                DragAct::Fling(speed) if strip_physics => self.bar.fling(speed),
                 DragAct::Tap(x, y) => {
                     let look = self.look(config);
                     self.tap_window((x, y), &look);
                     self.close();
                 }
+                _ => {}
             }
         }
     }
@@ -1039,7 +1114,8 @@ impl View {
                 let window = if is_first { first } else { second };
                 self.bar.go_to_window(window.id);
             }
-            _ => self.bar.go_to_page(page as u32),
+            _ if self.bar.capabilities().strip_physics => self.bar.go_to_page(page as u32),
+            _ => {}
         }
     }
 
@@ -1131,6 +1207,9 @@ impl View {
     }
 
     pub fn wheel(&mut self, steps: f64, now: Duration) {
+        if !self.bar.capabilities().strip_physics {
+            return;
+        }
         if steps != 0.0 && now >= self.wheel {
             self.wheel = now + WHEEL;
             let page = self.strip.focus as f64 + steps.signum();
@@ -1144,7 +1223,7 @@ impl View {
     /// When to call `wait` if nothing else happens.
     pub fn deadline(&self, config: &Config) -> Option<Duration> {
         [
-            self.touch.deadline(self.open),
+            self.touch.deadline(self.open, self.touch_options(config)),
             self.recenter,
             self.hover_change(config).map(|(time, _)| time),
             self.held_tray(config).map(|(time, _)| time),
@@ -1157,7 +1236,11 @@ impl View {
     /// The preview that the mouse asks for, and when it is time for that.
     fn hover_change(&self, config: &Config) -> Option<(Duration, Option<u32>)> {
         let look = self.look(config);
-        let may = look.desktop && !self.open && !self.touch.is_down() && self.opened.now == 0.0;
+        let may = self.bar.capabilities().live_previews
+            && look.desktop
+            && !self.open
+            && !self.touch.is_down()
+            && self.opened.now == 0.0;
         let may = may && self.popup.is_none();
         let wanted = self.pointed.filter(|_| may);
         if wanted == self.hover || (wanted.is_none() && may && self.is_on_hover(&look)) {
@@ -1305,7 +1388,11 @@ impl View {
                 ..self.look(config)
             };
             let width = |text: &str| labels.pill_width(text, self.scale);
-            self.pills = pills::pills(config, &self.shortcuts, &look, width);
+            self.pills = if self.bar.capabilities().shortcuts {
+                pills::pills(config, &self.shortcuts, &look, width)
+            } else {
+                Vec::new()
+            };
         }
         let height = self.wanted_height();
         if self.height != height || self.canvas.is_none() {
@@ -1379,8 +1466,11 @@ impl View {
         Ok(())
     }
 
-    /// Have tapwm put the pictures of windows in the holes.
+    /// Have the compositor put the pictures of windows in the holes.
     fn send_previews(&mut self, pieces: &[Piece], look: &Look, hover: Option<(u32, Rect)>) {
+        if !self.bar.capabilities().live_previews {
+            return;
+        }
         let on_pieces = pieces.iter().filter_map(|piece| {
             let picture = draw::picture(piece, look)?;
             Some((self.strip.windows[piece.window?].id, picture))
@@ -1389,10 +1479,7 @@ impl View {
         if previews == self.previews {
             return;
         }
-        for (window, Rect { x, y, w, h }) in &previews {
-            self.bar.add_preview(*window, *x, *y, *w, *h);
-        }
-        self.bar.show_previews();
+        self.bar.set_previews(&previews);
         self.previews = previews;
     }
 
