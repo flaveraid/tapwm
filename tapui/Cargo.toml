@@ -1,6 +1,6 @@
 [package]
 name = "tapui"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.87"
 description = "What the programs of tapwm share to look and work alike"

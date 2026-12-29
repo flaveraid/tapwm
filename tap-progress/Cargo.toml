@@ -1,6 +1,6 @@
 [package]
 name = "tap-progress"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.87"
 description = "Shows on the bar how far programs in a terminal are"
