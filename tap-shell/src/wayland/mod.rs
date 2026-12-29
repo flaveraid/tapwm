@@ -61,18 +61,13 @@ use crate::{
     home::Pins,
     keys::Keys,
     launch::Recent,
-    map::{Strip, Window},
+    map::Window,
     memory,
     notices::{Board, Notices},
     page::Page,
     panel::{Panel, Pick, Plan, WasOn},
-    pills::Shortcut,
     popup::Anchor,
     progress::{Reports, Tasks},
-    protocol::{
-        tapwm_bar_manager_v1::TapwmBarManagerV1,
-        tapwm_bar_v1::{self, ShowKeys, TapwmBarV1},
-    },
     radios::{Around, Radios},
     system::{Levels, Sources, System},
     tray::{self, Entry, Item, Tray, Update},
@@ -84,20 +79,20 @@ const LABELS_REST: Duration = Duration::from_secs(5);
 /// How long a menu waits for what the app puts in it.
 const MENU_WAIT: Duration = Duration::from_millis(700);
 
-/// What tapwm offers.
+/// What the compositor offers.
 pub struct Globals {
     pub compositor: WlCompositor,
     pub subcompositor: WlSubcompositor,
     pub shm: WlShm,
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
-    pub manager: TapwmBarManagerV1,
     /// Blurs what is behind something.
     pub effects: Option<ExtBackgroundEffectManagerV1>,
 }
 
 pub struct State {
     globals: Globals,
+    bar_backend: TapwmBackend,
     seat: WlSeat,
     /// A keyboard, real or not.
     has_keys: bool,
@@ -260,14 +255,14 @@ pub fn run(
         viewporter: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("the viewporter protocol"))?,
-        manager: list
-            .bind(&qh, 1..=1, ())
-            .map_err(missing("the bar protocol of tapwm"))?,
         effects: list.bind(&qh, 1..=1, ()).ok(),
     };
+    let bar_backend =
+        TapwmBackend::bind(&list, &qh).map_err(missing("the bar protocol of tapwm"))?;
     let seat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
     let mut state = State {
         globals,
+        bar_backend,
         seat,
         has_keys: false,
         // With version 2, tapwm leaves it to the bar to say when to show the on-screen keyboard.
@@ -427,8 +422,10 @@ mod notes;
 mod pages;
 mod panel;
 mod progress;
+mod tapwm;
 
 use pages::{is_page, Pairing, Typing};
+use tapwm::TapwmBackend;
 
 fn is_panel(part: Part) -> bool {
     matches!(part, Part::Panel | Part::PanelCover)
@@ -441,7 +438,11 @@ impl State {
 
     fn add_output(&mut self, registry: &WlRegistry, id: u32, version: u32, qh: &QueueHandle<Self>) {
         let output = registry.bind(id, version.min(4), qh, id);
-        self.views.push(View::new(id, output, &self.globals, qh));
+        let backend = &self.bar_backend;
+        let view = View::new(id, output, &self.globals, qh, |surface| {
+            backend.create_bar(surface, id, qh)
+        });
+        self.views.push(view);
     }
 
     fn view(&mut self, id: u32) -> Option<&mut View> {
@@ -1051,150 +1052,6 @@ impl Dispatch<WlSeat, ()> for State {
     }
 }
 
-impl Dispatch<TapwmBarV1, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &TapwmBarV1,
-        event: tapwm_bar_v1::Event,
-        id: &u32,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        let now = state.now();
-        let config = state.config.clone();
-        let Some(view) = state.view(*id) else { return };
-        match event {
-            tapwm_bar_v1::Event::Window {
-                window,
-                page,
-                width,
-                height,
-                process,
-                app_id,
-                title,
-            } => view.window_listed(Window {
-                id: window,
-                page: page as usize,
-                width,
-                height,
-                process: Some(process).filter(|process| *process != 0),
-                app_id,
-                title,
-                ..Window::default()
-            }),
-            tapwm_bar_v1::Event::Shortcut {
-                name,
-                keys,
-                longest,
-            } => view.shortcut_listed(Shortcut {
-                name,
-                keys,
-                longest,
-            }),
-            tapwm_bar_v1::Event::Shortcuts => view.shortcuts_changed(),
-            tapwm_bar_v1::Event::Strip {
-                pages,
-                focus,
-                active,
-                page_width,
-                height,
-                below,
-                keyboard,
-                rotation_locked,
-                show_keys,
-            } => {
-                let before = view.strip.windows.clone();
-                view.strip_changed(Strip {
-                    pages: pages as usize,
-                    focus: focus as usize,
-                    active,
-                    page_width: page_width.into(),
-                    height: height.into(),
-                    below: below.into(),
-                    keyboard: keyboard != 0,
-                    rotation_locked: rotation_locked != 0,
-                    show_keys: show_keys
-                        .into_result()
-                        .ok()
-                        .filter(|when| *when != ShowKeys::Unavailable),
-                    ..Strip::default()
-                });
-                state.windows_changed(&before);
-                state.tell_pair_pins();
-                state.mark_windows();
-                // A list of apps needs more than what is on the bar.
-                if state.pages.is_empty() {
-                    let strips = state.views.iter().map(|view| &view.strip);
-                    state.labels.keep(strips);
-                }
-            }
-            tapwm_bar_v1::Event::Position { position } => view.moved(position),
-            tapwm_bar_v1::Event::TogglePanel => {
-                state.toggle_panel(*id, panel::Opener::Command, now, qh)
-            }
-            tapwm_bar_v1::Event::X11 { display } => {
-                // Each bar says the same.
-                let display = Some(display).filter(|display| !display.is_empty());
-                if state.x11 != display {
-                    state.x11.clone_from(&display);
-                    if let Some(tray) = &mut state.tray {
-                        tray.set_x11(display, state.config.colors.text);
-                    }
-                }
-            }
-            tapwm_bar_v1::Event::Wallpaper { path } => {
-                if let Some(view) = state.views.iter_mut().find(|view| view.id == *id) {
-                    view.set_wallpaper(&path, &state.globals, qh);
-                }
-            }
-            tapwm_bar_v1::Event::Overview { open } => {
-                view.in_overview = open != 0;
-                state.tell_pair_pins();
-            }
-            tapwm_bar_v1::Event::PinPair {
-                first,
-                second,
-                pinned,
-            } => state.set_pinned([first, second], pinned != 0),
-            tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
-            tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
-            tapwm_bar_v1::Event::Pull { x } => {
-                state.open_panel(*id, panel::Opener::Finger(x), now, qh);
-                if let Some(panel) = &mut state.panel {
-                    panel.grab();
-                }
-            }
-            tapwm_bar_v1::Event::PullTo { distance } => {
-                if let Some(panel) = &mut state.panel {
-                    panel.pull_to(distance);
-                }
-            }
-            tapwm_bar_v1::Event::PullEnd { speed } => {
-                if let Some(panel) = &mut state.panel {
-                    panel.let_go(speed);
-                }
-            }
-            tapwm_bar_v1::Event::Hold { x } => {
-                state.drop_panel();
-                state.drop_search();
-                if let Some(view) = state.view(*id) {
-                    view.hold(x, now, &config);
-                }
-            }
-            tapwm_bar_v1::Event::HoldTo { distance } => {
-                if let Some(view) = state.view(*id) {
-                    view.hold_to(distance, &config);
-                }
-            }
-            tapwm_bar_v1::Event::HoldEnd => {
-                if let Some(view) = state.view(*id) {
-                    view.hold_end(now, &config);
-                }
-            }
-        }
-    }
-}
-
 impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
     fn event(
         state: &mut Self,
@@ -1356,4 +1213,3 @@ delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
-delegate_noop!(State: TapwmBarManagerV1);

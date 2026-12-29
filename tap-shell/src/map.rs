@@ -5,7 +5,7 @@
 
 pub use tapui::rect::Rect;
 
-use crate::{pills::Pill, progress::Progress, protocol::tapwm_bar_v1::ShowKeys};
+use crate::{backend::ShowKeys, pills::Pill, progress::Progress};
 
 /// A window on the strip.
 #[derive(Debug, Clone, PartialEq, Default)]

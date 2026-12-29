@@ -10,10 +10,10 @@ use super::{
     pages::{Button, Page},
 };
 use crate::{
+    backend::ShowKeys,
     clock::Now,
     map::Rect,
     notices::Note,
-    protocol::tapwm_bar_v1::ShowKeys,
     radios::{bluetooth, mobile, wifi, Around},
     system::{Change, Levels},
     tray::{Item, Turn},

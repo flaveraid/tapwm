@@ -1,6 +1,7 @@
 //! tap-shell, a gesture bar for tapwm: a map of the windows on the strip.
 
 mod airplane;
+pub mod backend;
 mod bands;
 mod bubble;
 mod bus;

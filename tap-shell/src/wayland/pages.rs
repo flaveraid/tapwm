@@ -14,6 +14,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 
 use super::State;
 use crate::{
+    backend::PairPin,
     clock,
     finder::{Act, Finder, Key, Open},
     home::{Home, Pin},
@@ -21,7 +22,6 @@ use crate::{
     map::Window,
     page::{self, Page},
     panel::Panel,
-    protocol::tapwm_bar_v1::PairPin,
     view::{Part, View},
 };
 
@@ -86,7 +86,7 @@ impl State {
 
     pub(super) fn show_keys(&mut self, view: u32) {
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
-            if !view.strip.keyboard {
+            if view.capabilities().show_keys && !view.strip.keyboard {
                 view.show_keys(true);
                 self.typing.showed_keys = true;
             }
@@ -416,7 +416,10 @@ impl State {
 
     /// Pin a window and the one that shares its page.
     pub(super) fn pin_pair(&mut self, view: u32, window: u32) {
-        let view = self.views.iter().find(|known| known.id == view);
+        let view = self
+            .views
+            .iter()
+            .find(|known| known.id == view && known.capabilities().pair_pins);
         let both = view.and_then(|view| view.beside(window));
         if let Some(both) = both.map(|both| both.map(|window| window.id)) {
             self.set_pinned(both, true);
@@ -451,13 +454,20 @@ impl State {
 
     /// Tell the overviews that are open which pairs are pinned.
     pub(super) fn tell_pair_pins(&mut self) {
-        let pairs = self.views.iter().filter(|view| view.in_overview);
+        let pairs = self
+            .views
+            .iter()
+            .filter(|view| view.in_overview && view.capabilities().pair_pins);
         if pairs.flat_map(View::pairs).next().is_none() {
             // Looking for apps takes a while.
             return;
         }
         let apps = self.installed();
-        for view in self.views.iter().filter(|view| view.in_overview) {
+        for view in self
+            .views
+            .iter()
+            .filter(|view| view.in_overview && view.capabilities().pair_pins)
+        {
             for both in view.pairs() {
                 let pin = match pair_of(&apps, both.map(|window| &*window.app_id)) {
                     Some(pin) if self.pins.all.contains(&pin) => PairPin::Pinned,

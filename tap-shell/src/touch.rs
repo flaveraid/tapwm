@@ -69,11 +69,14 @@ pub enum Act {
     Menu(u32),
 }
 
-/// From the settings.
+/// From the settings and backend capabilities.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     pub start_anywhere: bool,
     pub short_slides: bool,
+    pub strip_physics: bool,
+    pub live_previews: bool,
+    pub show_keys: bool,
 }
 
 /// What is on the bar at the moment.
@@ -207,6 +210,9 @@ impl Touch {
 
     /// Fingers hold still on the windows. This opens the previews.
     pub fn hold(&mut self, x: f64, scene: &Scene) -> Vec<Act> {
+        if !scene.options.live_previews {
+            return Vec::new();
+        }
         self.finger = None;
         self.second = None;
         self.hold = Some(Hold {
@@ -338,7 +344,7 @@ impl Touch {
         }
         if finger.way == Way::None && dx.hypot(dy) > SLOP {
             finger.way = Way::Other;
-            if dx.abs() > dy.abs() && self.second.is_none() {
+            if scene.options.strip_physics && dx.abs() > dy.abs() && self.second.is_none() {
                 let anywhere = scene.options.start_anywhere && !scene.look.desktop;
                 if finger.on_map || anywhere {
                     finger.way = Way::Sideways;
@@ -351,19 +357,19 @@ impl Touch {
         }
         match finger.way {
             Way::Sideways => vec![Act::Slide(aim(finger, pos.0, scene))],
-            Way::Other if dy < -UP_DISTANCE && dy.abs() > dx.abs() => self.swiped_up(),
+            Way::Other if dy < -UP_DISTANCE && dy.abs() > dx.abs() => self.swiped_up(scene.options),
             _ => Vec::new(),
         }
     }
 
-    fn swiped_up(&mut self) -> Vec<Act> {
-        let command = if self.second.is_some() {
-            Command::Keyboard
+    fn swiped_up(&mut self, options: Options) -> Vec<Act> {
+        let (command, allowed) = if self.second.is_some() {
+            (Command::Keyboard, options.show_keys)
         } else {
-            Command::Overview
+            (Command::Overview, options.strip_physics)
         };
         self.finger = None;
-        vec![Act::Run(command)]
+        allowed.then_some(Act::Run(command)).into_iter().collect()
     }
 
     pub fn up(&mut self, id: i32, at: f64, scene: &Scene) -> Vec<Act> {
@@ -375,7 +381,7 @@ impl Touch {
             finger.last.1 - finger.landed.1,
         );
         if finger.way == Way::Other && dy < -SLOP && finger.speed.1 < -UP_SPEED {
-            return self.swiped_up();
+            return self.swiped_up(scene.options);
         }
         self.finger = None;
         if scene.open {
@@ -428,18 +434,25 @@ impl Touch {
     }
 
     /// When to call `wait` if nothing else happens.
-    pub fn deadline(&self, open: bool) -> Option<Duration> {
+    pub fn deadline(&self, open: bool, options: Options) -> Option<Duration> {
         let finger = self.finger.as_ref().filter(|_| !open)?;
         match finger.way {
-            Way::None if self.second.is_none() => Some(finger.down + HOLD_TIME),
-            Way::Sideways if !finger.big => Some(finger.slide? + FLICK_TIME),
+            Way::None if options.live_previews && self.second.is_none() => {
+                Some(finger.down + HOLD_TIME)
+            }
+            Way::Sideways if options.strip_physics && !finger.big => {
+                Some(finger.slide? + FLICK_TIME)
+            }
             _ => None,
         }
     }
 
     /// The time is up.
     pub fn wait(&mut self, now: Duration, scene: &Scene) -> Vec<Act> {
-        if self.deadline(scene.open).is_none_or(|time| now < time) {
+        if self
+            .deadline(scene.open, scene.options)
+            .is_none_or(|time| now < time)
+        {
             return Vec::new();
         }
         let Some(finger) = &mut self.finger else {
@@ -602,6 +615,9 @@ mod tests {
                 options: Options {
                     start_anywhere,
                     short_slides,
+                    strip_physics: true,
+                    live_previews: true,
+                    show_keys: true,
                 },
                 open: false,
                 time: 0.0,
@@ -803,7 +819,7 @@ mod tests {
     fn holding_opens_previews_to_choose_from() {
         let mut bar = Bar::new(true, true);
         bar.down(684.0, Y);
-        assert_eq!(bar.touch.deadline(false), Some(HOLD_TIME));
+        assert_eq!(bar.touch.deadline(false, bar.options), Some(HOLD_TIME));
         bar.time = 500.0;
         let now = bar.now();
         let acts = bar.with(|touch, scene| touch.wait(now, scene));
@@ -823,6 +839,44 @@ mod tests {
         let (x, y) = (search.x + 10.0, search.y + 10.0);
         assert_eq!(bar.down(x, y), [Act::Close, Act::Search]);
         assert_eq!(bar.down(20.0, 150.0), [Act::Close]);
+    }
+
+    #[test]
+    fn absent_capabilities_disable_corresponding_gestures() {
+        let mut bar = Bar::new(true, true);
+        bar.options.strip_physics = false;
+        bar.options.live_previews = false;
+        bar.options.show_keys = false;
+
+        bar.down(684.0, Y);
+        assert_eq!(bar.touch.deadline(false, bar.options), None);
+        assert_eq!(
+            bar.with(|touch, scene| touch.wait(HOLD_TIME, scene)),
+            Vec::new()
+        );
+        assert_eq!(bar.go((684.0, Y), (684.0 + 120.0, Y), 120.0), Vec::new());
+        assert_eq!(bar.up(), Vec::new());
+
+        assert_eq!(
+            bar.with(|touch, scene| touch.hold(600.0, scene)),
+            Vec::new()
+        );
+
+        // Swiping up (one or two fingers) does nothing without strip_physics / show_keys.
+        bar.down(600.0, Y);
+        assert_eq!(bar.go((600.0, Y), (600.0, Y - 60.0), 200.0), Vec::new());
+        assert_eq!(bar.up(), Vec::new());
+
+        bar.down(600.0, Y);
+        let (time, now) = (bar.time, bar.now());
+        bar.with(|touch, scene| touch.down(1, (700.0, Y), time, now, scene));
+        assert_eq!(bar.go((600.0, Y), (600.0, Y - 60.0), 200.0), Vec::new());
+        assert_eq!(bar.up(), Vec::new());
+
+        // Direct window taps still work.
+        let x = bar.middle_of(1);
+        assert_eq!(bar.down(x, Y), Vec::new());
+        assert_eq!(bar.up(), [Act::Window(2)]);
     }
 
     #[test]
