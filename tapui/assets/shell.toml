@@ -63,6 +63,11 @@ search = true
 # the end of it.
 terminal = "foot"
 
+# Weather widget location: empty for automatic IP lookup, "lat,lon", or a city name.
+weather-location = ""
+# Temperature unit for the weather widget: "auto", "c", or "f".
+weather-unit = "auto"
+
 # Picture to show behind windows on a background layer surface when the compositor does not hand one
 # off (such as outside tapwm). Empty for none.
 wallpaper = ""

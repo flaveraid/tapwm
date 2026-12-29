@@ -66,7 +66,11 @@ fn follow(from: Pos, hold: bool, ways: &[Pos]) -> f64 {
     let app = |name: &str| Pin::App(name.into());
     let pair = Pin::Pair(["Go".into(), "Mail".into()]);
     let pins = vec![app("Browser"), app("Draw"), pair, app("Paint")];
-    let mut home = Home::new(Rc::new(apps.collect()), Rc::new(pins), false);
+    let mut home = Home::new(
+        Rc::new(apps.collect()),
+        Rc::new(pins),
+        Rc::new(crate::home::Layout::default()),
+    );
     home.set_room((1368.0, 856.0));
     home.set_recents(vec![(1, "now".into()), (2, "1 min".into())]);
 
@@ -125,7 +129,7 @@ fn a_fan_that_is_painted_in_parts_is_whole() {
 
 #[test]
 fn a_carried_app_that_is_painted_in_parts_is_whole() {
-    let ways = [(300.0, 330.0), (900.0, 280.0), (700.0, 640.0)];
-    let part = follow((230.0, 300.0), true, &ways);
+    let ways = [(300.0, 280.0), (900.0, 280.0), (700.0, 640.0)];
+    let part = follow((230.0, 230.0), true, &ways);
     assert!(part < 0.45, "{part}");
 }

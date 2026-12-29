@@ -28,6 +28,7 @@ pub mod tray;
 mod view;
 mod wallpaper;
 mod wayland;
+pub mod weather;
 
 pub use system::Sources;
 pub use tapui::{buffers, clock, config, keys, memory, motion, profiles};

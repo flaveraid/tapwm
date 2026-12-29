@@ -61,6 +61,10 @@ pub struct Sources {
     pub recent: Option<PathBuf>,
     /// Keeps what is pinned to Home.
     pub pinned: Option<PathBuf>,
+    /// Keeps the Home widget layout and All apps groups.
+    pub home: Option<PathBuf>,
+    /// Program used to fetch weather (normally `curl`). `None` disables network fetches.
+    pub weather: Option<PathBuf>,
     /// Keeps what airplane mode turned off.
     pub airplane: Option<PathBuf>,
     /// Keeps when the on-screen keyboard came up by itself, while it does not.
@@ -93,6 +97,8 @@ impl Default for Sources {
             others: Duration::from_secs(5),
             apps: Library::system(),
             pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
+            home: state_dir().map(|dir| dir.join("tap-shell/home.toml")),
+            weather: Some("curl".into()),
             recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
             airplane: state_dir().map(|dir| dir.join("tap-shell/airplane-mode")),
             show_keys: state_dir().map(|dir| dir.join("tap-shell/show-keys")),

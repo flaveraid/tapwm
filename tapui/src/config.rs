@@ -62,6 +62,18 @@ pub enum ShortcutLabels {
     Icons,
 }
 
+/// Temperature unit for the Home weather widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub enum WeatherUnit {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "c")]
+    Celsius,
+    #[serde(rename = "f")]
+    Fahrenheit,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub start_anywhere: bool,
@@ -83,6 +95,8 @@ pub struct Config {
     pub progress: bool,
     pub search: bool,
     pub terminal: String,
+    pub weather_location: String,
+    pub weather_unit: WeatherUnit,
     /// Picture to show behind windows when the compositor does not hand one off.
     pub wallpaper: String,
     pub colors: Colors,
@@ -109,6 +123,8 @@ struct File {
     progress: Option<bool>,
     search: Option<bool>,
     terminal: Option<String>,
+    weather_location: Option<String>,
+    weather_unit: Option<WeatherUnit>,
     wallpaper: Option<String>,
     colors: RawColors,
 }
@@ -152,6 +168,8 @@ impl Default for Config {
             progress: true,
             search: true,
             terminal: String::new(),
+            weather_location: String::new(),
+            weather_unit: WeatherUnit::Auto,
             wallpaper: String::new(),
             colors: Colors {
                 piece: black,
@@ -201,11 +219,15 @@ impl Config {
         self.notifications = file.notifications.unwrap_or(self.notifications);
         self.progress = file.progress.unwrap_or(self.progress);
         self.search = file.search.unwrap_or(self.search);
+        self.weather_unit = file.weather_unit.unwrap_or(self.weather_unit);
         if let Some(shortcuts) = file.shortcuts {
             self.shortcuts = shortcuts;
         }
         if let Some(terminal) = file.terminal {
             self.terminal = terminal;
+        }
+        if let Some(location) = file.weather_location {
+            self.weather_location = location;
         }
         if let Some(wallpaper) = file.wallpaper {
             self.wallpaper = wallpaper;
@@ -291,11 +313,15 @@ mod tests {
 
     #[test]
     fn files_go_on_top_of_the_defaults() {
-        let settings = "short-slides = false\nmode = 'desktop'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'";
+        let settings = "short-slides = false\nmode = 'desktop'\nweather-location = 'Seattle'\nweather-unit = 'f'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'";
         let (config, problems) = Config::parse(settings, "[colors]\npiece = '#0a0b0c'");
         assert_eq!(problems, Vec::<String>::new());
         assert!(config.start_anywhere && !config.short_slides);
         assert_eq!(config.mode, Mode::Desktop);
+        assert_eq!(config.weather_location, "Seattle");
+        assert_eq!(config.weather_unit, WeatherUnit::Fahrenheit);
+        assert_eq!(Config::default().weather_location, "");
+        assert_eq!(Config::default().weather_unit, WeatherUnit::Auto);
         assert_eq!(config.wallpaper, "/tmp/bg.png");
         assert_eq!(Config::default().wallpaper, "");
         assert_eq!(

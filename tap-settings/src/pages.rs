@@ -614,6 +614,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(APPEARANCE, (Shell, "keyboard-button"), ("On-screen keyboard button", "Shown on the bar, left of the time. Shows or hides the keyboard."), Switch).words("osk").needs(Part::Keyboard),
     setting(APPEARANCE, (Shell, "hours"), ("Time format", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("12-hour", Text("12")), ("24-hour", Text("24"))])).words("clock 24h am pm"),
     setting(FEATURES, (Shell, "search"), ("App list and search", "Shown on Home, after the last window. Off: the default launcher is used."), Switch).words("launcher home drawer"),
+    setting(FEATURES, (Shell, "weather-unit"), ("Weather temperature unit", "Auto follows the language settings of the system."), Choice(&[("Auto", Text("auto")), ("Celsius", Text("c")), ("Fahrenheit", Text("f"))])).words("home forecast celsius fahrenheit"),
     setting(FEATURES, (Shell, "tray"), ("Tray menus", "Adds the tray menu of an app to its windows on the bar. Requires a restart of tap-shell."), Switch).words("systray status icons"),
     setting(FEATURES, (Shell, "notifications"), ("Notifications", "Requires a restart of tap-shell."), Switch).words("alerts popups"),
     setting(FEATURES, (Shell, "progress"), ("Progress on bar items", "Fills the bar item of a window during downloads and builds. Terminals need tap-progress."), Switch).words("percent download build"),

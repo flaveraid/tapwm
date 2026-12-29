@@ -35,8 +35,8 @@ pub struct Page {
     pub home: Option<Home>,
     is_search: bool,
     pub card: Card,
-    /// The lists are on top of that: both of Home, and what the search has found.
-    lists: [Bands<What>; 2],
+    /// The lists are on top of that: one Bands per visible Apps widget, plus search results.
+    lists: Vec<(u32, Bands<What>)>,
     found: Bands<Found>,
     /// Something of it can be seen.
     pub is_in_sight: bool,
@@ -72,7 +72,7 @@ impl Page {
             home,
             is_search: false,
             card,
-            lists: Default::default(),
+            lists: Vec::new(),
             found: Bands::default(),
             is_in_sight: true,
             is_preparing: false,
@@ -101,28 +101,33 @@ impl Page {
 
     /// Paint everything anew, because the settings changed.
     pub fn restyle(&mut self) {
-        self.lists.iter_mut().for_each(Bands::forget);
+        for (_, list) in &mut self.lists {
+            list.forget();
+        }
         self.found.forget();
         self.card.needs_draw = true;
     }
 
     /// Whether `rest` has anything to free.
     pub fn has_canvas(&self) -> bool {
-        let on_lists = self.lists.iter().any(Bands::has_canvas);
+        let on_lists = self.lists.iter().any(|(_, list)| list.has_canvas());
         self.card.has_canvas() || on_lists || self.found.has_canvas()
     }
 
     /// Free memory until something happens again.
     pub fn rest(&mut self) {
         self.card.rest();
-        self.lists.iter_mut().for_each(Bands::rest);
+        for (_, list) in &mut self.lists {
+            list.rest();
+        }
         self.found.rest();
     }
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
         self.card.buffer_released(buffer);
-        let lists = self.lists.iter_mut();
-        lists.for_each(|list| list.buffer_released(buffer));
+        for (_, list) in &mut self.lists {
+            list.buffer_released(buffer);
+        }
         self.found.buffer_released(buffer);
     }
 
@@ -310,7 +315,7 @@ impl Page {
             return Ok(());
         }
         let mut is_new = false;
-        for list in &mut self.lists {
+        for (_, list) in &mut self.lists {
             is_new |= list.hide();
         }
         let list = List {
@@ -352,31 +357,49 @@ impl Page {
         if !self.card.describe(self.scale, globals, qh, draw)? {
             return Ok(());
         }
-        // What is on the lists comes together with the rest.
         let mut patience = Some(PATIENCE);
         let mut is_new = self.found.hide();
-        let rows = home.rows(&places);
-        let areas = [places.main, places.recents_list];
-        for (index, bands) in self.lists.iter_mut().enumerate() {
-            if is_covered {
+
+        // Remove bands for widgets that no longer exist.
+        self.lists.retain(|(id, bands)| {
+            let keep = places.lists.iter().any(|l| l.widget == *id);
+            if !keep {
+                bands.destroy();
+                is_new = true;
+            }
+            keep
+        });
+
+        for list_layout in &places.lists {
+            let wid = list_layout.widget;
+            let pos = match self.lists.iter().position(|(id, _)| *id == wid) {
+                Some(idx) => idx,
+                None => {
+                    self.lists.push((wid, Bands::default()));
+                    self.lists.len() - 1
+                }
+            };
+            let bands = &mut self.lists[pos].1;
+            if is_covered || list_layout.list.h < 1.0 {
                 is_new |= bands.hide();
                 continue;
             }
             let list = List {
-                area: areas[index],
-                scroll: home.scrolls()[index],
-                rows: &rows[index],
-                version: home.versions()[index],
-                is_moving: home.moves()[index],
+                area: list_layout.list,
+                scroll: home.scroll_of(wid),
+                rows: &list_layout.rows,
+                version: home.version_of(wid),
+                is_moving: home.moves_widget(wid),
             };
             let on = (&self.card.surface, self.scale, self.view);
             let paint = |canvas: &mut Canvas, rows: &[Row<What>], top: f64| {
-                canvas.rows(labels, home, (rows, top), &mut patience)
+                canvas.rows(labels, home, list_layout, (rows, top), &mut patience)
             };
             let shown = bands.show(&list, on, globals, qh, paint)?;
             is_partial |= shown.is_partial;
             is_new |= shown.is_new;
         }
+
         // The rest of the icons comes with the next frame.
         if is_new || is_partial {
             self.card.go_on();
@@ -387,7 +410,9 @@ impl Page {
     }
 
     pub fn destroy(&self) {
-        self.lists.iter().for_each(Bands::destroy);
+        for (_, list) in &self.lists {
+            list.destroy();
+        }
         self.found.destroy();
         self.card.destroy();
     }

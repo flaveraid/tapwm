@@ -81,6 +81,12 @@ pub enum Act {
     Pair([usize; 2]),
     /// Something else is pinned now.
     Pins(Vec<Pin>),
+    /// Home widget layout or All apps groups changed.
+    Layout(crate::home::Layout),
+    /// Trigger an immediate weather fetch.
+    RefreshWeather,
+    /// Run a Home button widget action.
+    Button(crate::home::ButtonAction),
     /// Look for an app by its name.
     Search,
     /// The field was touched, so there has to be something to type with.

@@ -43,6 +43,8 @@ impl Bar {
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
             pinned: None,
+            home: None,
+            weather: None,
         }
     }
 
@@ -1084,6 +1086,8 @@ fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
         apps: tapdraw::Library::of(vec![dir.into()]),
         recent: Some(dir.join("recent")),
         pinned: Some(dir.join("pinned.toml")),
+        home: Some(dir.join("home.toml")),
+        weather: None,
         ..Bar::sources(None)
     }
 }

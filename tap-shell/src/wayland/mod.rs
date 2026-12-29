@@ -59,7 +59,7 @@ use crate::{
     clock::Clock,
     config::Config,
     draw::Labels,
-    home::Pins,
+    home::{HomeStore, Pins},
     keys::Keys,
     launch::Recent,
     map::{Strip, Window},
@@ -73,6 +73,7 @@ use crate::{
     system::{Levels, Sources, System},
     tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
+    weather,
 };
 
 /// The fonts are forgotten after nothing happened for this long.
@@ -127,9 +128,10 @@ pub struct State {
     pages: Vec<Page>,
     apps: Option<Installed>,
     recent: Recent,
-    /// What is on Home, and whether its list has categories.
+    /// Pinned apps/pairs/groups, Home widget layout, All apps groups, and weather state.
     pins: Pins,
-    by_category: bool,
+    home_store: HomeStore,
+    weather: weather::Fetcher,
     /// Two apps that are to share a page as soon as both have a window.
     pairing: Option<Pairing>,
     keys: Keys,
@@ -296,7 +298,8 @@ pub fn run(
         apps: None,
         recent: Recent::load(sources.recent.clone()),
         pins: Pins::load(sources.pinned.clone()),
-        by_category: false,
+        home_store: HomeStore::load(sources.home.clone()),
+        weather: weather::Fetcher::default(),
         pairing: None,
         keys: Keys::default(),
         typing: Typing::default(),
@@ -353,6 +356,7 @@ pub fn run(
         }
         let now = state.now();
         state.update_clock();
+        state.update_weather(now);
         state.update_tray(now, &qh)?;
         state.update_notes(now, &qh)?;
         state.update_progress();
@@ -395,6 +399,9 @@ pub fn run(
         }
         if let Some(radios) = &state.radios {
             waiting.push(PollFd::new(radios, PollFlags::IN));
+        }
+        if let Some(fd) = state.weather.fd() {
+            waiting.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
         }
         let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
         let pictures = state.views.iter().filter_map(View::wallpaper_fd);
@@ -638,7 +645,9 @@ impl State {
     fn update_clock(&mut self) {
         let config = &self.config;
         let is_shown = |view: &View| config.has_clock(view.is_desktop(config));
-        let is_on_page = self.pages.iter().any(|page| !page.finder.is_over);
+        let is_on_page = self.pages.iter().any(|page| {
+            !page.finder.is_over && page.home.as_ref().is_some_and(|h| h.layout.has_clock())
+        });
         if self.panel.is_none() && !is_on_page && !self.views.iter().any(is_shown) {
             self.clock = None;
         } else if self.clock.is_none() {
@@ -652,6 +661,28 @@ impl State {
             let now = self.clock.as_ref().filter(|_| is_shown(view));
             view.set_now(now.map(|clock| clock.now.clone()));
         }
+    }
+
+    fn has_weather_widget(&self) -> bool {
+        self.home_store.layout.has_weather()
+            && self
+                .pages
+                .iter()
+                .any(|page| !page.finder.is_over && page.home.is_some())
+    }
+
+    /// Fetch and update weather while a Weather widget is active on Home.
+    fn update_weather(&mut self, now: Duration) {
+        if !self.has_weather_widget() {
+            self.weather.stop();
+            return;
+        }
+        self.weather.update(
+            now,
+            self.sources.weather.as_deref(),
+            &self.config.weather_location,
+            self.config.weather_unit,
+        );
     }
 
     /// Take what is new in the tray, and do what the bars want from it.
@@ -854,6 +885,9 @@ impl State {
         deadlines.extend(self.bubble.as_ref().and_then(Bubble::deadline));
         deadlines.extend(self.keys.deadline());
         deadlines.extend(self.pages.iter().filter_map(Page::deadline));
+        if self.has_weather_widget() {
+            deadlines.extend(self.weather.deadline());
+        }
         let is_page_new = |page: &Page| page.card.needs_draw || page.is_moving();
         let is_over =
             self.panel.is_some() || self.bubble.is_some() || self.pages.iter().any(is_page_new);

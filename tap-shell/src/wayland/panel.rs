@@ -37,7 +37,7 @@ fn has_new_window(before: &[(u32, Vec<u32>)], views: &[View]) -> bool {
     now.any(|(active, ids)| active != 0 && !was_active(&active) || !ids.iter().all(known))
 }
 
-fn start(program: &Path, arguments: &[&str]) {
+pub(super) fn start(program: &Path, arguments: &[&str]) {
     let arguments = arguments.iter().map(|it| it.to_string());
     let app = tapdraw::App {
         command: [program.to_string_lossy().into_owned()]

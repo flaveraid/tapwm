@@ -17,7 +17,7 @@ use crate::{
     backend::PairPin,
     clock,
     finder::{Act, Finder, Key, Open},
-    home::{Home, Pin},
+    home::{ButtonAction, Home, Pin},
     launch,
     map::Window,
     page::{self, Page},
@@ -117,7 +117,8 @@ impl State {
     fn add_page(&mut self, view: u32, is_over: bool, qh: &QueueHandle<Self>) {
         let apps = self.installed();
         let finder = Finder::new(apps.clone(), self.recent.ids.clone(), is_over);
-        let home = (!is_over).then(|| Home::new(apps, self.pins.all.clone(), self.by_category));
+        let home = (!is_over)
+            .then(|| Home::new(apps, self.pins.all.clone(), self.home_store.layout.clone()));
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
             let screen = (view.id, &view.output, view.scale);
             let page = Page::new(screen, (finder, home), &self.globals, qh);
@@ -262,6 +263,8 @@ impl State {
                 let recents = recents(&home.apps, &self.recent, open);
                 is_new |= home.set_recents(recents);
                 is_new |= home.set_pins(&self.pins.all) | home.wait(now);
+                is_new |= home.set_layout(&self.home_store.layout);
+                is_new |= home.set_weather(self.weather.state.clone());
                 is_new |= home.set_room((view.screen().0, view.strip.height - page::BELOW));
                 is_new |= home.now != page.finder.now;
                 home.now.clone_from(&page.finder.now);
@@ -296,9 +299,7 @@ impl State {
         };
         let acts = what(page);
         page.card.needs_draw |= !acts.is_empty();
-        if let Some(home) = &page.home {
-            self.by_category = home.by_category;
-        }
+        let now = self.now();
         for act in acts {
             match act {
                 Act::Redraw => {}
@@ -320,6 +321,56 @@ impl State {
                     self.leave_page(view, part);
                 }
                 Act::Pins(pins) => self.set_pins(pins),
+                Act::Layout(layout) => {
+                    self.home_store.set(layout);
+                    let latest = self.home_store.layout.clone();
+                    for page in &mut self.pages {
+                        if let Some(home) = &mut page.home {
+                            if home.set_layout(&latest) {
+                                page.card.needs_draw = true;
+                            }
+                        }
+                    }
+                }
+                Act::RefreshWeather => self.weather.refresh_now(),
+                Act::Button(action) => match action {
+                    ButtonAction::Settings => super::panel::start(&self.sources.settings, &[]),
+                    ButtonAction::ControlPanel => {
+                        self.toggle_panel(view, super::panel::Opener::Command, now, qh);
+                    }
+                    ButtonAction::PowerMenu => self.toggle_power_menu(view, now, qh),
+                    ButtonAction::Lock => {
+                        if let Some(v) = self.view(view) {
+                            v.lock();
+                        }
+                    }
+                    ButtonAction::Keyboard => {
+                        let shown = self
+                            .views
+                            .iter()
+                            .find(|v| v.id == view)
+                            .is_some_and(|v| v.strip.keyboard);
+                        if let Some(v) = self.views.iter().find(|v| v.id == view) {
+                            v.show_keys(!shown);
+                        }
+                    }
+                    ButtonAction::RotationLock => {
+                        if let Some(v) = self.view(view) {
+                            v.toggle_rotation_lock();
+                        }
+                    }
+                    ButtonAction::Browser => super::panel::start(&self.sources.browser, &[]),
+                    ButtonAction::Edit => {}
+                    ButtonAction::Command { command, .. } => {
+                        let app = App {
+                            command: vec!["/bin/sh".into(), "-c".into(), command],
+                            ..App::default()
+                        };
+                        if let Err(err) = launch::start(&app, "") {
+                            eprintln!("tap-shell: could not run Home button command: {err}");
+                        }
+                    }
+                },
                 Act::Search => {
                     if let Some(page) = self.page(view, part) {
                         page.search();
