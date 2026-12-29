@@ -52,6 +52,10 @@ pub struct Status {
     pub has_settings: bool,
     /// There is something that opens a page in the browser.
     pub has_browser: bool,
+    /// The backend supports toggling rotation lock.
+    pub can_rotate: bool,
+    /// The backend supports locking the screen and logging out.
+    pub can_session: bool,
 }
 
 /// Which monitors to change.
@@ -475,11 +479,16 @@ impl Plan {
             w: sizes.round,
             h: sizes.round,
         };
-        places.things.push((Thing::PowerMenu, round(0.0)));
-        places.header.w = round(0.0).x - sizes.gap - left;
+        let mut slot = 0.0;
+        places.header.w = room;
+        if !self.deeds().is_empty() {
+            places.things.push((Thing::PowerMenu, round(slot)));
+            places.header.w = round(slot).x - sizes.gap - left;
+            slot += 1.0;
+        }
         if self.status.has_settings {
-            places.things.push((Thing::Settings, round(1.0)));
-            places.header.w = round(1.0).x - sizes.gap - left;
+            places.things.push((Thing::Settings, round(slot)));
+            places.header.w = round(slot).x - sizes.gap - left;
         }
         let mut y = sizes.pad + sizes.header;
         let levels = &self.status.levels;
@@ -530,7 +539,10 @@ impl Plan {
             (Thing::Mobile, around.mobile.on.is_some()),
             (Thing::Airplane, self.has_radio()),
             (Thing::Quiet, self.status.notes.is_some()),
-            (Thing::Rotation, !self.status.keyboard),
+            (
+                Thing::Rotation,
+                !self.status.keyboard && self.status.can_rotate,
+            ),
             (
                 Thing::ShowKeys,
                 !self.status.keyboard && self.status.show_keys.is_some(),
@@ -1058,6 +1070,8 @@ mod tests {
             },
             running: vec![app("a"), app("b")],
             notes: Some((1..=2).map(line).collect()),
+            can_rotate: true,
+            can_session: true,
             ..Status::default()
         };
         Plan::new(status, Place::Top, (1368.0, 912.0))
@@ -1100,8 +1114,21 @@ mod tests {
         }
         let few = Plan::new(Status::default(), Place::Top, (1368.0, 912.0)).places();
         let things: Vec<_> = few.things.iter().map(|(thing, _)| *thing).collect();
-        assert_eq!(things, [Thing::PowerMenu, Thing::Rotation, Thing::Grip]);
+        assert_eq!(things, [Thing::Grip]);
         assert_eq!(few.running, None);
+
+        let full = Status {
+            can_rotate: true,
+            can_session: true,
+            ..Status::default()
+        };
+        let things: Vec<_> = Plan::new(full, Place::Top, (1368.0, 912.0))
+            .places()
+            .things
+            .into_iter()
+            .map(|(thing, _)| thing)
+            .collect();
+        assert_eq!(things, [Thing::PowerMenu, Thing::Rotation, Thing::Grip]);
     }
 
     #[test]
@@ -1340,5 +1367,21 @@ mod tests {
 
         let acts = tap(&mut plan, Thing::Deed(Deed::Lock));
         assert_eq!(acts, [Act::Redraw, Act::Deed(Deed::Lock)]);
+    }
+
+    #[test]
+    fn hides_controls_without_backend_support() {
+        let mut plan = plan();
+        plan.status.can_rotate = false;
+        plan.status.can_session = false;
+        let things: Vec<_> = plan.places().things.into_iter().map(|(t, _)| t).collect();
+        assert!(!things.contains(&Thing::Rotation));
+        assert!(!things.contains(&Thing::PowerMenu));
+        assert!(plan.deeds().is_empty());
+
+        plan.status.levels.can.power_off = true;
+        let things: Vec<_> = plan.places().things.into_iter().map(|(t, _)| t).collect();
+        assert!(things.contains(&Thing::PowerMenu));
+        assert_eq!(plan.deeds(), [Deed::PowerOff]);
     }
 }

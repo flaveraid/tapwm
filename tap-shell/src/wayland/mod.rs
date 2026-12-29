@@ -1,5 +1,5 @@
-//! The connection to tapwm: a bar for each screen, fingers and the mouse, and waiting for
-//! whatever comes next.
+//! The connection to the compositor: a bar for each screen, fingers and the mouse, and waiting
+//! for whatever comes next.
 
 use std::{
     collections::HashMap,
@@ -54,6 +54,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     airplane,
+    backend::{BarBackend, Capabilities},
     bubble::Bubble,
     clock::Clock,
     config::Config,
@@ -61,7 +62,7 @@ use crate::{
     home::Pins,
     keys::Keys,
     launch::Recent,
-    map::Window,
+    map::{Strip, Window},
     memory,
     notices::{Board, Notices},
     page::Page,
@@ -92,7 +93,7 @@ pub struct Globals {
 
 pub struct State {
     globals: Globals,
-    bar_backend: TapwmBackend,
+    bar_backend: Backend,
     seat: WlSeat,
     /// A keyboard, real or not.
     has_keys: bool,
@@ -257,9 +258,11 @@ pub fn run(
             .map_err(missing("the viewporter protocol"))?,
         effects: list.bind(&qh, 1..=1, ()).ok(),
     };
-    let bar_backend =
-        TapwmBackend::bind(&list, &qh).map_err(missing("the bar protocol of tapwm"))?;
-    let seat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
+    let seat: WlSeat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
+    let bar_backend = match TapwmBackend::bind(&list, &qh) {
+        Ok(tapwm) => Backend::Tapwm(tapwm),
+        Err(_) => Backend::Standard(Box::new(StandardBackend::bind(&list, seat.clone(), &qh))),
+    };
     let mut state = State {
         globals,
         bar_backend,
@@ -313,6 +316,15 @@ pub fn run(
         state.tray = Tray::start(state.sources.session_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: there are no tray icons: {err}"))
             .ok();
+        if !state.bar_backend.capabilities().lazy_x11 {
+            let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty());
+            if let Some(display) = display {
+                state.x11 = Some(display.clone());
+                if let Some(tray) = &mut state.tray {
+                    tray.set_x11(Some(display), state.config.colors.text);
+                }
+            }
+        }
     }
     if state.config.notifications {
         let sources = &state.sources;
@@ -334,7 +346,7 @@ pub fn run(
         queue.dispatch_pending(&mut state)?;
         drop(events);
         if files.as_ref().is_some_and(Files::changed) {
-            state.reload(files.as_ref().map(|files| files.path.as_path()));
+            state.reload(files.as_ref().map(|files| files.path.as_path()), &qh);
         }
         let now = state.now();
         state.update_clock();
@@ -422,10 +434,46 @@ mod notes;
 mod pages;
 mod panel;
 mod progress;
+mod standard;
 mod tapwm;
 
 use pages::{is_page, Pairing, Typing};
+use standard::StandardBackend;
 use tapwm::TapwmBackend;
+
+enum Backend {
+    Tapwm(TapwmBackend),
+    Standard(Box<StandardBackend>),
+}
+
+impl Backend {
+    fn capabilities(&self) -> Capabilities {
+        match self {
+            Self::Tapwm(_) => TapwmBackend::capabilities(),
+            Self::Standard(standard) => standard.capabilities(),
+        }
+    }
+
+    fn create_bar(
+        &self,
+        surface: &WlSurface,
+        id: u32,
+        qh: &QueueHandle<State>,
+    ) -> Box<dyn BarBackend> {
+        match self {
+            Self::Tapwm(tapwm) => tapwm.create_bar(surface, id, qh),
+            Self::Standard(standard) => standard.create_bar(surface),
+        }
+    }
+}
+
+/// `~/` is the home folder.
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest).to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
+}
 
 fn is_panel(part: Part) -> bool {
     matches!(part, Part::Panel | Part::PanelCover)
@@ -436,13 +484,94 @@ impl State {
         self.started.elapsed()
     }
 
+    fn standard(&self) -> Option<&StandardBackend> {
+        match &self.bar_backend {
+            Backend::Standard(standard) => Some(standard),
+            Backend::Tapwm(_) => None,
+        }
+    }
+
+    fn standard_mut(&mut self) -> Option<&mut StandardBackend> {
+        match &mut self.bar_backend {
+            Backend::Standard(standard) => Some(standard),
+            Backend::Tapwm(_) => None,
+        }
+    }
+
+    fn sync_standard_views(&mut self) {
+        let Some(standard) = self.standard() else {
+            return;
+        };
+        let keyboard = self.has_keys;
+        let updates: Vec<(u32, Strip, Vec<Window>)> = self
+            .views
+            .iter()
+            .filter_map(|view| {
+                let strip = standard.build_strip(view.id, &view.output, view.screen().0, keyboard);
+                let unchanged = strip.windows.len() == view.strip.windows.len()
+                    && strip.windows.iter().zip(&view.strip.windows).all(|(a, b)| {
+                        (a.id, a.page, &a.app_id, &a.title) == (b.id, b.page, &b.app_id, &b.title)
+                    })
+                    && strip.focus == view.strip.focus
+                    && strip.active == view.strip.active
+                    && strip.page_width == view.strip.page_width
+                    && strip.height == view.strip.height
+                    && strip.below == view.strip.below
+                    && strip.keyboard == view.strip.keyboard;
+                if unchanged {
+                    return None;
+                }
+                Some((view.id, strip, view.strip.windows.clone()))
+            })
+            .collect();
+        if !updates.is_empty() {
+            let mut all_before = Vec::new();
+            for (id, mut strip, before) in updates {
+                all_before.extend(before);
+                if let Some(view) = self.view(id) {
+                    let position = strip.position;
+                    let windows = std::mem::take(&mut strip.windows);
+                    for window in windows {
+                        view.window_listed(window);
+                    }
+                    view.strip_changed(strip);
+                    view.moved(position);
+                }
+            }
+            self.windows_changed(&all_before);
+            if self.pages.is_empty() {
+                let strips = self.views.iter().map(|view| &view.strip);
+                self.labels.keep(strips);
+            }
+        }
+        self.mark_windows();
+    }
+
+    fn apply_wallpaper(&mut self, qh: &QueueHandle<Self>) {
+        if self.bar_backend.capabilities().wallpaper_handoff {
+            return;
+        }
+        let path = expand_home(&self.config.wallpaper);
+        for view in &mut self.views {
+            view.set_wallpaper(&path, &self.globals, qh);
+        }
+    }
+
     fn add_output(&mut self, registry: &WlRegistry, id: u32, version: u32, qh: &QueueHandle<Self>) {
-        let output = registry.bind(id, version.min(4), qh, id);
+        let output: WlOutput = registry.bind(id, version.min(4), qh, id);
+        let output_for_backend = output.clone();
         let backend = &self.bar_backend;
-        let view = View::new(id, output, &self.globals, qh, |surface| {
+        let mut view = View::new(id, output, &self.globals, qh, |surface| {
             backend.create_bar(surface, id, qh)
         });
+        if !self.bar_backend.capabilities().wallpaper_handoff && !self.config.wallpaper.is_empty() {
+            view.set_wallpaper(&expand_home(&self.config.wallpaper), &self.globals, qh);
+        }
         self.views.push(view);
+        if let Some(standard) = self.standard_mut() {
+            standard.add_output(id, &output_for_backend, qh);
+        }
+        self.sync_standard_views();
     }
 
     fn view(&mut self, id: u32) -> Option<&mut View> {
@@ -450,6 +579,9 @@ impl State {
     }
 
     fn remove_view(&mut self, id: u32) {
+        if let Some(standard) = self.standard_mut() {
+            standard.remove_output(id);
+        }
         self.fingers.retain(|_, (view, _)| *view != id);
         self.mouse_on = self.mouse_on.filter(|(view, _)| *view != id);
         if self.panel.as_ref().is_some_and(|panel| panel.view == id) {
@@ -464,15 +596,18 @@ impl State {
         }
     }
 
-    fn reload(&mut self, path: Option<&Path>) {
+    fn reload(&mut self, path: Option<&Path>, qh: &QueueHandle<Self>) {
         let config = load(path);
         if config == self.config {
             return;
         }
-        let had_progress = std::mem::replace(&mut self.config, config).progress;
-        if self.config.progress != had_progress {
+        let previous = std::mem::replace(&mut self.config, config);
+        if self.config.progress != previous.progress {
             self.start_progress();
             self.mark_windows();
+        }
+        if self.config.wallpaper != previous.wallpaper {
+            self.apply_wallpaper(qh);
         }
         self.clock = None;
         self.restyle();
@@ -689,7 +824,12 @@ impl State {
             view.mark_windows(|window| {
                 let own = || items_of(&self.items, window);
                 let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
-                let is_wanted = own().any(wants)
+                let urgent = match &self.bar_backend {
+                    Backend::Standard(standard) => standard.is_urgent(window.id),
+                    Backend::Tapwm(_) => false,
+                };
+                let is_wanted = urgent
+                    || own().any(wants)
                     || self.board.has_new(window)
                     || self.tasks.has_ended(window.id);
                 (own().next().is_some(), is_wanted, self.tasks.of(window.id))
@@ -1049,6 +1189,7 @@ impl Dispatch<WlSeat, ()> for State {
         } else {
             state.stop_listening();
         }
+        state.sync_standard_views();
     }
 }
 
@@ -1105,10 +1246,39 @@ impl Dispatch<WlOutput, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Scale { factor } = event {
-            if let Some(view) = state.view(*id) {
-                view.set_scale(factor.max(1) as u32);
+        match event {
+            wl_output::Event::Scale { factor } => {
+                let scale = factor.max(1) as u32;
+                if let Some(view) = state.view(*id) {
+                    view.set_scale(scale);
+                }
+                if let Some(standard) = state.standard_mut() {
+                    standard.set_scale(*id, scale);
+                }
+                state.sync_standard_views();
             }
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
+                if let Some(standard) = state.standard_mut() {
+                    standard.set_mode(*id, width, height);
+                }
+                state.sync_standard_views();
+            }
+            wl_output::Event::Geometry {
+                transform: WEnum::Value(transform),
+                ..
+            } => {
+                if let Some(standard) = state.standard_mut() {
+                    standard.set_transform(*id, transform);
+                }
+                state.sync_standard_views();
+            }
+            wl_output::Event::Done => state.sync_standard_views(),
+            _ => {}
         }
     }
 }

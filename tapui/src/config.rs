@@ -83,6 +83,8 @@ pub struct Config {
     pub progress: bool,
     pub search: bool,
     pub terminal: String,
+    /// Picture to show behind windows when the compositor does not hand one off.
+    pub wallpaper: String,
     pub colors: Colors,
 }
 
@@ -107,6 +109,7 @@ struct File {
     progress: Option<bool>,
     search: Option<bool>,
     terminal: Option<String>,
+    wallpaper: Option<String>,
     colors: RawColors,
 }
 
@@ -149,6 +152,7 @@ impl Default for Config {
             progress: true,
             search: true,
             terminal: String::new(),
+            wallpaper: String::new(),
             colors: Colors {
                 piece: black,
                 text: black,
@@ -202,6 +206,9 @@ impl Config {
         }
         if let Some(terminal) = file.terminal {
             self.terminal = terminal;
+        }
+        if let Some(wallpaper) = file.wallpaper {
+            self.wallpaper = wallpaper;
         }
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;
@@ -284,11 +291,13 @@ mod tests {
 
     #[test]
     fn files_go_on_top_of_the_defaults() {
-        let settings = "short-slides = false\nmode = 'desktop'\n[colors]\ntext = '#010203'";
+        let settings = "short-slides = false\nmode = 'desktop'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'";
         let (config, problems) = Config::parse(settings, "[colors]\npiece = '#0a0b0c'");
         assert_eq!(problems, Vec::<String>::new());
         assert!(config.start_anywhere && !config.short_slides);
         assert_eq!(config.mode, Mode::Desktop);
+        assert_eq!(config.wallpaper, "/tmp/bg.png");
+        assert_eq!(Config::default().wallpaper, "");
         assert_eq!(
             (config.colors.text, config.colors.piece),
             ([1, 2, 3], [10, 11, 12])

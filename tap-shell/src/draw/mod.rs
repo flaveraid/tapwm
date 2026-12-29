@@ -344,6 +344,9 @@ impl Labels {
 
     /// What to call the app of a window.
     fn app_name(&mut self, window: &Window) -> String {
+        if window.app_id.is_empty() {
+            return window.title.clone();
+        }
         if let Some(name) = self.app_names.get(&window.app_id) {
             return name.clone();
         }

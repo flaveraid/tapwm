@@ -700,12 +700,15 @@ impl View {
 
     /// The empty page after the last one is where the strip goes, or is.
     pub fn is_on_new(&self) -> bool {
-        self.strip.focus >= self.strip.pages
+        self.bar.capabilities().strip_physics && self.strip.focus >= self.strip.pages
     }
 
     /// Whether something of the empty page shows, or `None` if it is so far away that it does not
     /// have to be ready.
     pub fn empty_page(&self) -> Option<bool> {
+        if !self.bar.capabilities().strip_physics {
+            return None;
+        }
         let strip = &self.strip;
         let width = self.width.filter(|_| strip.height > 0.0)?;
         let away = strip.pages as f64 - strip.position;
@@ -858,6 +861,8 @@ impl View {
                 }
                 if !config.search {
                     self.bar.run(Request::Launcher);
+                } else if !caps.strip_physics {
+                    self.asks.push(Ask::Search);
                 }
             }
             Act::Search if config.search => self.asks.push(Ask::Search),

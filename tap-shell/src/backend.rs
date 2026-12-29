@@ -60,6 +60,10 @@ pub struct Capabilities {
     pub wallpaper_handoff: bool,
     /// Receiving the X11 display lazily when the first X11 app starts.
     pub lazy_x11: bool,
+    /// Toggling rotation lock through the compositor.
+    pub rotation_lock: bool,
+    /// Locking the screen and logging out through the compositor.
+    pub session_actions: bool,
 }
 
 /// Per-screen connection to the compositor backend.
