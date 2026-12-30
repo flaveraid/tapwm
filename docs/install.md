@@ -84,8 +84,8 @@ sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/
     target/release/tap-progress target/release/tap-settings target/release/tap-profile \
     assets/tapwm-session -t /usr/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
-sudo install -Dm644 assets/tap-settings.desktop -t /usr/local/share/applications
-sudo install -Dm644 assets/tap-settings.svg -t /usr/local/share/icons/hicolor/scalable/apps
+sudo install -Dm644 assets/tap-settings.desktop -t /usr/share/applications
+sudo install -Dm644 assets/tap-settings.svg -t /usr/share/icons/hicolor/scalable/apps
 sudo install -Dm644 assets/tapwm-portals.conf -t /usr/share/xdg-desktop-portal
 sudo install -Dm644 assets/wallpaper.jpg -t /usr/share/tapwm
 sudo install -Dm644 assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml \

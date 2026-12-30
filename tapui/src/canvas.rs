@@ -607,19 +607,31 @@ pub fn fill_rounded_fast(
                 w: 2.0 * edge,
                 h: edge,
             };
-            fill_path(pixmap, rounded_path(end, corners));
+            let mut path = PathBuilder::new();
+            add_rounded_raw(&mut path, end, corners.map(|corner| corner.max(0.0) as f32));
+            fill_path(pixmap, path.finish());
         }
     }
 }
 
 pub fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
+    if place.w <= 0.0 || place.h <= 0.0 {
+        return;
+    }
+    let most = place.w.min(place.h) / 2.0;
+    add_rounded_raw(
+        path,
+        place,
+        corners.map(|corner| corner.clamp(0.0, most) as f32),
+    );
+}
+
+fn add_rounded_raw(path: &mut PathBuilder, place: Rect, [a, b, c, d]: [f32; 4]) {
     /// Makes a curve like a quarter of a circle.
     const ARC: f32 = 0.5523;
     if place.w <= 0.0 || place.h <= 0.0 {
         return;
     }
-    let most = place.w.min(place.h) / 2.0;
-    let [a, b, c, d] = corners.map(|corner| corner.clamp(0.0, most) as f32);
     let (l, t) = (place.x as f32, place.y as f32);
     let (r, u) = (place.right() as f32, (place.y + place.h) as f32);
     let rest = 1.0 - ARC;
@@ -633,4 +645,30 @@ pub fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
     path.line_to(l, t + a);
     path.cubic_to(l, t + a * rest, l + a * rest, t, l + a, t);
     path.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_rounded_fast_keeps_full_corner_radius() {
+        let mut pixmap = Pixmap::new(120, 60).unwrap();
+        let place = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 120.0,
+            h: 60.0,
+        };
+        let r = 16.0;
+        fill_rounded_fast(&mut pixmap, 1, place, [r; 4], Ink::WHITE);
+        // For r = 16, (3, 3) (center 3.5, 3.5) is outside the corner arc (~17.7 px from (16, 16)).
+        // If the corner patch were clamped to r / 2 = 8, (3, 3) would be solidly inside (alpha 255).
+        for (x, y) in [(3, 3), (116, 3), (3, 56), (116, 56)] {
+            assert_eq!(pixmap.pixel(x, y).unwrap().alpha(), 0, "corner ({x}, {y})");
+        }
+        assert_eq!(pixmap.pixel(16, 16).unwrap().alpha(), 255);
+        assert_eq!(pixmap.pixel(60, 30).unwrap().alpha(), 255);
+        assert!(rounded_path(Rect { h: -0.5, ..place }, [r; 4]).is_none());
+    }
 }

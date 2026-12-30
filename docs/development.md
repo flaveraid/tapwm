@@ -83,7 +83,7 @@ into bands on surfaces of their own, which tapwm moves when the list scrolls.
 | `touch.rs` | Touch |
 | `draw/`, `glass.rs`, `bands.rs` | Painting, see-through areas, scrolling lists |
 | `card.rs`, `popup.rs`, `sheet.rs` | Temporary surfaces, and window menus |
-| `home/` | Home: pins, categories, fan |
+| `home/` | Home: widgets, layout, pins, groups, categories, fan |
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
 | `panel/` | Control panel and its pages |
 | `system.rs`, `system/` | Brightness, volume, monitors, power off |
@@ -92,7 +92,7 @@ into bands on surfaces of their own, which tapwm moves when the list scrolls.
 | `notices/`, `bubble.rs` | Notifications |
 | `tray/`, `bus.rs` | Tray icons, menus and pins (`old.rs`: X11); shared D-Bus code |
 | `progress.rs` | Progress of apps |
-| `wallpaper.rs` | Wallpaper |
+| `wallpaper.rs`, `weather.rs` | Wallpaper; Home weather widget |
 
 ### tap-settings
 
@@ -153,7 +153,7 @@ Programs use this instead of each other. tapdraw is below it.
 | File in `tap-gesture/src/` | Purpose |
 |---|---|
 | `schema.rs` | Shared directions, edges, pinches, triggers, places, action metadata, and validation |
-| `physics.rs` | Shared touch constants, velocity trackers, `DragGate`, and `Momentum` |
+| `physics.rs` | Shared touch constants, velocity trackers, `DragGate`, `Momentum`, and `Spring` |
 
 `serde` is behind a Cargo feature so `tap-gesture` has zero required dependencies for `tap-shell`, `tap-settings`, and
 `tap-lock`.
@@ -177,6 +177,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `watch.rs` | Notices changed files (inotify) |
 | `folders.rs` | User directories |
 | `picture.rs` | Reading and cropping pictures |
+| `wayland.rs` | Wayland queue polling and SHM buffers (behind `wayland` feature) |
 
 ## Tests
 

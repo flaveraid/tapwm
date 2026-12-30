@@ -61,10 +61,11 @@ impl Watch {
         loop {
             match events.next() {
                 Ok(event) => {
-                    if !event.events().contains(inotify::ReadFlags::IGNORED) {
+                    if !(event.events() - inotify::ReadFlags::IGNORED).is_empty() {
                         any = true;
                     }
                 }
+                Err(Errno::INTR) => continue,
                 Err(Errno::WOULDBLOCK) => break,
                 Err(err) => return Err(err.into()),
             }
