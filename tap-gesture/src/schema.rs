@@ -156,7 +156,6 @@ pub enum ActionKind {
     Previews,
     NextMonitor,
     MoveToMonitor,
-    Mirror,
     Rotate,
     RotationLock,
     OnScreenKeyboard,
@@ -170,7 +169,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Ordered list matching the settings UI display order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::Scroll,
         Self::FocusLeft,
         Self::FocusRight,
@@ -188,7 +187,6 @@ impl ActionKind {
         Self::RotationLock,
         Self::NextMonitor,
         Self::MoveToMonitor,
-        Self::Mirror,
         Self::Quit,
         Self::Sleep,
         Self::PowerMenu,
@@ -211,7 +209,6 @@ impl ActionKind {
             Self::Previews => "previews",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
-            Self::Mirror => "mirror",
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
@@ -249,7 +246,6 @@ impl ActionKind {
             Self::RotationLock => "Toggle rotation lock",
             Self::NextMonitor => "Focus next monitor",
             Self::MoveToMonitor => "Move window to next monitor",
-            Self::Mirror => "Toggle screen mirroring",
             Self::Quit => "Quit tapwm",
             Self::Sleep => "Sleep",
             Self::PowerMenu => "Power menu",

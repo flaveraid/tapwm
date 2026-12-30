@@ -485,7 +485,8 @@ enum ActionChoice {
 impl<'de> Deserialize<'de> for ActionChoice {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
-        if name == "none" {
+        // Files from when monitors could mirror the tablet can still have the second one.
+        if ["none", "mirror"].contains(&name.as_str()) {
             return Ok(Self::None);
         }
         ActionKind::from_name(&name)
@@ -925,6 +926,14 @@ mod tests {
         assert_eq!(auto("'x'"), (Config::default().on_screen_keyboard_auto, 1));
         let (_, problems) = Config::parse("on-screen-keyboard-auto = 'x'");
         assert!(problems[0].contains("focus"), "{problems:?}");
+    }
+
+    #[test]
+    fn settings_for_mirroring_do_nothing() {
+        let old = "[monitors]\nmode = 'mirror'\n[[key]]\nkeys = 'Super+P'\naction = 'mirror'";
+        let (config, problems) = Config::parse(old);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.keys, Config::default().keys);
     }
 
     #[test]

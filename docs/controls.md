@@ -48,7 +48,6 @@ the overview can turn sideways without lifting, on both the touchscreen and the 
 | Super+Shift+R | Rotation lock |
 | Super+M | Next [monitor](displays.md#external-monitors) |
 | Super+Shift+M | Move the window to the next monitor |
-| Super+P | Mirror or extend |
 | Super+L | Lock |
 | Super+Shift+E | Quit |
 | Volume up, Volume down, Mute | Change or mute volume (`wpctl`) |

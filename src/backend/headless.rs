@@ -120,17 +120,6 @@ impl Headless {
         Ok(true)
     }
 
-    pub fn draw_mirror(&mut self, app: &mut App, id: MonitorId) -> Result<(), Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
-        let elements =
-            render::elements(app, &mut self.renderer, pictures, PointerIn::Picture, true);
-        let screen = screen(&mut self.screens, id)?;
-        let elements = render::mirror(app, elements, screen.size);
-        screen.show(&mut self.renderer, &elements, Color32F::BLACK)?;
-        app.wait_one_frame(id);
-        Ok(())
-    }
-
     /// The last frame drawn, as rows of blue, green, red, unused bytes.
     pub fn pixels(&mut self, id: MonitorId) -> Result<Vec<u8>, Box<dyn Error>> {
         let screen = screen(&mut self.screens, id)?;

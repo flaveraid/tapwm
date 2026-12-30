@@ -126,7 +126,6 @@ swipe-speed = 1.0            # the same for three and four finger swipes
 
 # External monitors
 [monitors]
-mode = "extend"              # each has windows of its own; "mirror" shows the same as the tablet
 position = "right"           # the side of the tablet they are on, or "left", "above" or "below"
 # scale = 1.5                # normally chosen to suit each monitor
 
@@ -137,7 +136,7 @@ names = "title"              # the title of the window, "app" for the name of th
 icon-size = 24               # in logical pixels
 text-size = 14
 icon-theme = ""              # such as "Papirus"; with "" the one that GTK apps are set to
-buttons = true               # to pair two windows, and to split or pin a pair
+buttons = true               # to pair two windows, and to split a pair
 
 # Colors
 #
@@ -313,7 +312,6 @@ terminal = "Ctrl+Shift+W"
 #                              Without tap-shell, such a gesture is off
 #              "next-monitor"  go to the next monitor
 #              "move-to-monitor"   move the window there
-#              "mirror"        let monitors show the same as the tablet, or stop that
 #              "rotate"        turn the screen by a quarter, and keep it that way
 #              "rotation-lock" keep the screen as it is, or let it turn with the tablet
 #              "terminal"
@@ -503,10 +501,6 @@ action = "next-monitor"
 [[key]]
 keys = "Super+Shift+M"
 action = "move-to-monitor"
-
-[[key]]
-keys = "Super+P"
-action = "mirror"
 
 [[key]]
 keys = "Super+R"

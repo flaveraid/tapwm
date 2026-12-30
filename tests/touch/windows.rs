@@ -685,60 +685,6 @@ fn windows_return_when_a_monitor_does() {
 }
 
 #[test]
-fn monitors_can_mirror_the_tablet() {
-    let mut rig = Rig::new(1);
-    let red = rig.open(RED);
-    let monitor = rig.plug("A");
-    rig.settle();
-    rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.until("the window to move", |rig| rig.colors_of(monitor) == [RED]);
-
-    rig.command(Command::Action(ActionKind::Mirror));
-    // The tablet has another shape, so there is black at the sides.
-    let mirrored = |color| [0, color, 0];
-    rig.until("the picture on both", |rig| {
-        rig.colors() == [RED] && rig.colors_of(monitor) == mirrored(RED)
-    });
-    assert_eq!(red.size(), (WIDTH, HEIGHT));
-    // It is as high as the monitor and in the middle.
-    let row = &rig.pixels_of(monitor)[..MONITOR.0 as usize];
-    let red_ones = row.iter().filter(|c| **c == RED).count();
-    assert!((448..=450).contains(&red_ones), "{red_ones}");
-    assert_eq!((row[224], row[226]), (0, RED));
-
-    // It follows, and there is nowhere to move windows to.
-    let green = rig.open(GREEN);
-    rig.until("the new window", |rig| {
-        rig.colors_of(monitor) == mirrored(GREEN)
-    });
-    rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.command(Command::Action(ActionKind::NextMonitor));
-    rig.settle();
-    assert_eq!(rig.colors(), [GREEN]);
-    assert!(green.focused());
-    let locker = lock(&mut rig);
-    rig.until("the lock screen on both", |rig| {
-        rig.colors_of(monitor) == mirrored(BLUE)
-    });
-    unlock(&locker);
-    rig.until("the window", |rig| rig.all(GREEN));
-
-    // The window that was there goes back.
-    rig.command(Command::Action(ActionKind::Mirror));
-    rig.until("the monitor's own window", |rig| {
-        rig.colors_of(monitor) == [RED] && rig.colors() == [GREEN]
-    });
-    assert_eq!(red.size(), MONITOR);
-
-    rig.command(Command::Action(ActionKind::Mirror));
-    backend::headless::disconnect(&mut rig.app, monitor);
-    let monitor = rig.plug("A");
-    rig.until("the mirror after plugging it in again", |rig| {
-        rig.colors_of(monitor) == mirrored(GREEN)
-    });
-}
-
-#[test]
 fn monitor_settings_apply_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -759,14 +705,6 @@ fn monitor_settings_apply_at_once() {
     // It is still on the monitor.
     let at = rig.app.pointer.current_location();
     assert!(at.y < 0.0, "{at:?}");
-
-    std::fs::write(&path, "[monitors]\nmode = 'mirror'").unwrap();
-    // This also hides the mouse pointer.
-    rig.until("the setting", |rig| !rig.app.mirrors.is_empty());
-    rig.tap((100.0, 100.0));
-    rig.until("the mirror", |rig| {
-        rig.colors_of(monitor) == [0, GREEN, 0] && green.size() == (WIDTH, HEIGHT)
-    });
 }
 
 #[test]
@@ -785,7 +723,6 @@ fn the_lock_screen_covers_every_monitor() {
     assert_eq!(rig.colors_of(monitor), [BLUE]);
     rig.until("focus", |_| locker.focused() && !green.focused());
     rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.command(Command::Action(ActionKind::Mirror));
     rig.tap((100.0, 100.0));
     rig.settle();
     assert_eq!(rig.colors_of(monitor), [BLUE]);

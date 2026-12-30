@@ -308,11 +308,7 @@ impl App {
         let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
         let hidden = self
             .monitors()
-            .all(|monitor| monitor.lock_screen.drawn && !monitor.frame_pending)
-            && self
-                .mirrors
-                .iter()
-                .all(|mirror| !mirror.needs_redraw && !mirror.frame_pending);
+            .all(|monitor| monitor.lock_screen.drawn && !monitor.frame_pending);
         self.lock.covered && (hidden || paused)
     }
 

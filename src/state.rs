@@ -79,7 +79,7 @@ use crate::{
     labels::Labels,
     layers::{is_empty_page, ABOVE, BELOW},
     lock::Lock,
-    monitors::{Away, Mirror, Monitor, MonitorId, Side},
+    monitors::{Away, Monitor, MonitorId, Side},
     overview::{self, Group},
     problems::Problems,
     render::{Cursor, OverviewParts},
@@ -158,7 +158,6 @@ pub struct App {
     /// The screen whose turn it is. The others wait in `parked`, see `monitors.rs`.
     pub monitor: Monitor,
     pub parked: Vec<Monitor>,
-    pub mirrors: Vec<Mirror>,
     /// The number for the next monitor.
     pub next_monitor: MonitorId,
     /// The screen that has the keyboard and gets new windows.
@@ -173,7 +172,6 @@ pub struct App {
     pub pressed_on: Option<MonitorId>,
     /// The one that a swipe on a touchpad is for.
     pub touchpad_on: MonitorId,
-    pub mirroring: bool,
     /// Windows of monitors that are unplugged.
     pub away: Vec<Away>,
 
@@ -340,7 +338,6 @@ impl App {
             backend: None,
             monitor: Monitor::blank(0, separator_width),
             parked: Vec::new(),
-            mirrors: Vec::new(),
             next_monitor: 1,
             in_use: 0,
             tablet: 0,
@@ -348,7 +345,6 @@ impl App {
             pointer_corner: None,
             pressed_on: None,
             touchpad_on: 0,
-            mirroring: false,
             away: Vec::new(),
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
@@ -1071,7 +1067,6 @@ impl App {
         self.update_lock();
         self.update_idle();
         self.on_each(Self::draw_if_needed);
-        self.draw_mirrors();
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
@@ -1112,11 +1107,6 @@ impl App {
             return;
         };
         self.monitor.needs_redraw = false;
-        if self.monitor.id == self.tablet {
-            for mirror in &mut self.mirrors {
-                mirror.needs_redraw = true;
-            }
-        }
         self.arrange_overview(now);
         self.update_labels();
         self.update_problems();
