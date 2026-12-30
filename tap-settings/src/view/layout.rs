@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// The list while nothing is searched for.
 pub(super) fn all_pages() -> Vec<Entry> {
     let sections = SECTIONS.iter().flat_map(|section| {
         let heading = (!section.title.is_empty()).then_some(Entry::Section(section));

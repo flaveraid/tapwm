@@ -387,8 +387,6 @@ pub(super) fn moved(place: Rect, down: f64) -> Rect {
     }
 }
 
-/// The list while nothing is searched for.
-
 impl View {
     pub fn new(page: Option<Page>) -> Self {
         Self {
