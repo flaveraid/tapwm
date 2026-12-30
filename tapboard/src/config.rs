@@ -15,7 +15,9 @@ use crate::{
 };
 
 /// The built-in settings, which double as the documentation for the file.
-pub use tap_keyboard::{DEFAULT, LAYOUTS};
+pub const DEFAULT: &str = include_str!("../assets/keyboard.toml");
+/// The folder for files of one's own languages, beside the settings.
+const LAYOUTS: &str = "layouts";
 
 /// Blue, green, red and unused, as the screen wants it.
 pub type Color = [u8; 4];

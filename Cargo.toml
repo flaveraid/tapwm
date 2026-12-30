@@ -1,6 +1,6 @@
 [workspace]
-members = ["tap-gesture", "tap-keyboard", "tapboard", "tapdraw", "tapui", "tap-shell"]
-default-members = [".", "tap-gesture", "tap-keyboard", "tapboard", "tapdraw", "tapui", "tap-shell"]
+members = ["tap-gesture", "tapboard", "tapdraw", "tapui", "tap-shell"]
+default-members = [".", "tap-gesture", "tapboard", "tapdraw", "tapui", "tap-shell"]
 
 [workspace.package]
 version = "0.8.0"
@@ -23,7 +23,6 @@ resvg = { version = "0.50", default-features = false, features = ["text", "syste
 rustix = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 tap-gesture = { path = "tap-gesture" }
-tap-keyboard = { path = "tap-keyboard" }
 tap-shell = { path = "tap-shell" }
 tapboard = { path = "tapboard" }
 tapdraw = { path = "tapdraw" }
