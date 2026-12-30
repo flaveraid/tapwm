@@ -8,9 +8,8 @@
 | `tap-shell/` | Bar, Home, control panel, notifications |
 | `tapboard/` | On-screen keyboard |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
-| `tapui/` | Shared code: settings of tap-shell, painting, keys, clock |
+| `tapui/` | Settings, painting, keys and clock of tap-shell |
 | `tap-gesture/` | Shared gesture schema, validation, and touch physics primitives |
-| `tap-keyboard/` | Default keyboard settings and layouts of tapboard |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
 | `packaging/` | [Fedora package](packaging.md) |
@@ -86,11 +85,11 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `board.rs` | Key presses and releases |
 | `layout.rs`, `characters.rs`, `menu.rs` | Key layouts, characters and held-key menus |
 | `draw.rs`, `picture.rs` | Painting the keyboard, pixels and shapes |
-| `config.rs` | Settings |
+| `config.rs`, `languages.rs` | Settings, letters of each language |
 
 ### tapui
 
-Programs use this instead of each other. tapdraw is below it.
+Only tap-shell uses this. It keeps painting and settings apart from the logic of the bar. tapdraw is below it.
 
 | File in `tapui/src/` | Purpose |
 |---|---|
@@ -109,13 +108,6 @@ Programs use this instead of each other. tapdraw is below it.
 | `physics.rs` | Shared touch constants, velocity trackers, `DragGate`, `Momentum`, and `Spring` |
 
 `serde` is behind a Cargo feature so `tap-gesture` has zero required dependencies for `tap-shell`.
-
-### tap-keyboard
-
-| File in `tap-keyboard/src/` | Purpose |
-|---|---|
-| `lib.rs` | Default keyboard settings and user layout folder name |
-| `languages.rs` | Languages and layouts of tapboard |
 
 ### tapdraw
 

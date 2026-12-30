@@ -11,7 +11,6 @@ publish.workspace = true
 [dependencies]
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
-tap-keyboard.workspace = true
 tapdraw = { workspace = true, features = ["portal", "wayland"] }
 toml.workspace = true
 wayland-client.workspace = true

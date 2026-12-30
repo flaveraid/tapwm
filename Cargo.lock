@@ -2212,15 +2212,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tap-keyboard"
-version = "0.8.0"
-dependencies = [
- "serde",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "tap-shell"
 version = "0.8.0"
 dependencies = [
@@ -2249,7 +2240,6 @@ version = "0.8.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
- "tap-keyboard",
  "tapdraw",
  "tempfile",
  "toml",
