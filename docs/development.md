@@ -51,7 +51,7 @@
 | `watcher.rs` | Ends the login if tapwm dies while locked |
 | `sleep.rs`, `idle.rs`, `power_button.rs` | Sleep and cover, idle, power button |
 | `sandbox.rs`, `limits.rs`, `start.rs` | App permissions, program limits, launching commands |
-| `capture.rs`, `touches.rs` | Screenshots and recording; show touches |
+| `capture/`, `touches.rs` | Screenshots and recording (`wlr.rs`, `ext.rs`); show touches |
 | `session.rs`, `x11.rs` | D-Bus and systemd session; X11 apps |
 | `memory.rs` | Returns memory to the system |
 | `timing.rs` | Times of the graphics chip for `tap-profile` |
@@ -219,7 +219,7 @@ Functions instead of steps: `perf record -g -p $(pidof -s tapwm)`.
 Denied by default. Each of the nine exceptions states why it is sound:
 
 - `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
-- `src/capture.rs`: copies screenshots into shared memory
+- `src/capture/mod.rs`: copies screenshots into shared memory
 - `src/timing.rs` (two): asks the graphics driver for times
 - `src/memory.rs`, `tapui/src/memory.rs`: return memory to the system
 - `tap-lock/src/pam.rs` (two): calls into PAM, only in the process that checks passwords
