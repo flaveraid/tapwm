@@ -10,7 +10,6 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     error::Error,
-    future::Future,
     os::fd::{AsFd, BorrowedFd},
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -19,7 +18,7 @@ use std::{
 use async_channel::{Receiver, Sender};
 use enumflags2::BitFlags;
 use futures_util::{
-    future::{self, AbortHandle, Either, LocalBoxFuture},
+    future::{self, AbortHandle, LocalBoxFuture},
     pin_mut,
     stream::{self, FuturesUnordered, SelectAll},
     FutureExt, StreamExt,
@@ -32,7 +31,10 @@ use zbus::{
 };
 
 use crate::{
-    bus::{self, is_gone, new_owner, owner_changes, Inbox, Outbox, Which, BUS, BUS_PATH},
+    bus::{
+        self, has_owner, is_gone, new_owner, owner_changes, within, Inbox, Outbox, Which, BUS,
+        BUS_PATH,
+    },
     config::Color,
 };
 
@@ -253,15 +255,6 @@ where
         .await
 }
 
-/// `None` if it takes too long.
-async fn within<T>(time: Duration, task: impl Future<Output = T>) -> Option<T> {
-    pin_mut!(task);
-    match future::select(task, async_io::Timer::after(time)).await {
-        Either::Left((result, _)) => Some(result),
-        Either::Right(_) => None,
-    }
-}
-
 /// Signals of one object. An empty `member` is for all of them.
 async fn signals(
     connection: &Connection,
@@ -280,11 +273,6 @@ async fn signals(
         rule.member(member)?
     };
     MessageStream::for_match_rule(rule.build(), connection, None).await
-}
-
-async fn has_owner(connection: &Connection, name: &str) -> bool {
-    let reply = call(connection, (BUS, BUS_PATH), BUS, "NameHasOwner", &name).await;
-    reply.is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
 }
 
 /// The icons that there are, with a way to stop watching them.

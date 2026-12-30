@@ -4,7 +4,7 @@ use std::{
     error::Error,
     future::Future,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::Duration,
 };
 
@@ -23,13 +23,22 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// What is new from the thread. Readable when there is something.
 pub struct Inbox<T> {
     updates: mpsc::Receiver<T>,
-    news: OwnedFd,
+    news: Arc<OwnedFd>,
 }
 
 /// Where the thread puts it.
 pub struct Outbox<T> {
     updates: mpsc::Sender<T>,
-    news: OwnedFd,
+    news: Arc<OwnedFd>,
+}
+
+impl<T> Clone for Outbox<T> {
+    fn clone(&self) -> Self {
+        Self {
+            updates: self.updates.clone(),
+            news: Arc::clone(&self.news),
+        }
+    }
 }
 
 impl<T> Inbox<T> {
@@ -57,11 +66,11 @@ impl<T> Outbox<T> {
 
 /// A way from one thread to another.
 pub fn channel<T>() -> std::io::Result<(Outbox<T>, Inbox<T>)> {
-    let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+    let news = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
     let (sender, updates) = mpsc::channel();
     let outbox = Outbox {
         updates: sender,
-        news: news.try_clone()?,
+        news: Arc::clone(&news),
     };
     Ok((outbox, Inbox { updates, news }))
 }
@@ -152,4 +161,32 @@ pub fn new_owner(change: &zbus::Result<Message>) -> Option<String> {
 
 pub fn is_gone(change: &zbus::Result<Message>) -> bool {
     new_owner(change).is_none()
+}
+
+/// `None` if `task` takes longer than `time`.
+pub async fn within<T>(time: Duration, task: impl Future<Output = T>) -> Option<T> {
+    pin_mut!(task);
+    match future::select(task, async_io::Timer::after(time)).await {
+        Either::Left((result, _)) => Some(result),
+        Either::Right(_) => None,
+    }
+}
+
+/// Run a D-Bus call with a timeout, returning `TimedOut` if it takes too long.
+pub async fn within_zbus<T>(
+    patience: Duration,
+    call: impl Future<Output = zbus::Result<T>>,
+) -> zbus::Result<T> {
+    within(patience, call).await.unwrap_or_else(|| {
+        Err(zbus::Error::InputOutput(
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+        ))
+    })
+}
+
+/// Whether `name` currently has an owner on D-Bus (without activating it).
+pub async fn has_owner(connection: &Connection, name: &str) -> bool {
+    let call = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "NameHasOwner", &name);
+    call.await
+        .is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
 }

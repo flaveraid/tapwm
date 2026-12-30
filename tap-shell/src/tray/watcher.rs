@@ -41,7 +41,7 @@ impl Watcher {
         if let Some((app, _)) = split(&key) {
             let changes = owner_changes(&connection, app).await;
             // It may have gone before that was set up.
-            let is_there = super::has_owner(&connection, app).await;
+            let is_there = crate::bus::has_owner(&connection, app).await;
             if let (Ok(mut changes), true) = (changes, is_there) {
                 while let Some(change) = changes.next().await {
                     if super::is_gone(&change) {
