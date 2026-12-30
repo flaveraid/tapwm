@@ -62,7 +62,7 @@ use wayland_protocols::{
 };
 
 use crate::{
-    draw::{is_light, Canvas, Scene, Texts},
+    draw::{Canvas, Scene, Texts},
     files::{Files, Val, Which},
     pages::{self, About, Control, Item, Page, Part},
     pictures::{self, Pictures},
@@ -86,6 +86,7 @@ enum News {
     /// There is a small picture.
     Picture,
     Colors(Result<(), String>),
+    DesktopLight(bool),
     Folders(Vec<pictures::Folder>),
     FolderPicked(Result<Option<PathBuf>, String>),
     Apps(Vec<App>),
@@ -148,6 +149,8 @@ struct State {
     about: About,
     wallpaper_folder: Option<PathBuf>,
     colors: Config,
+    /// Whether the desktop portal prefers a light color scheme (dark when unknown).
+    desktop_is_light: bool,
     view: View,
     texts: Texts,
     pictures: Pictures,
@@ -222,10 +225,17 @@ struct Wake;
 
 impl Teller {
     fn tell(&self, news: News) {
+        let _ = self.try_tell(news);
+    }
+
+    fn try_tell(&self, news: News) -> bool {
         // Nobody listens any more when the window is gone.
-        let _ = self.sender.send(news);
+        if self.sender.send(news).is_err() {
+            return false;
+        }
         self.connection.display().sync(&self.qh, Wake);
         let _ = self.connection.flush();
+        true
     }
 }
 
@@ -328,6 +338,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         wallpaper_folder: None,
         files,
         colors: Config::default(),
+        desktop_is_light: false,
         view: View::new(page),
         texts: Texts::new(library),
         pictures: Pictures::start(move || for_pictures.tell(News::Picture)),
@@ -350,6 +361,12 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     };
     state.load_colors();
     state.load_folders();
+    let for_theme = state.teller.clone();
+    let _ = thread::Builder::new().name("theme".into()).spawn(move || {
+        let _ = tapui::portal::watch_color_scheme(|light| {
+            for_theme.try_tell(News::DesktopLight(light))
+        });
+    });
     while !state.done {
         let pass = tap_profile::pass();
         let events = tap_profile::span("events");
@@ -417,7 +434,7 @@ impl State {
         let path = self.files.dir(Which::Shell).join("config.toml");
         // tap-shell itself tells what is wrong with them.
         self.colors = Config::load(Some(&path)).0;
-        self.about.is_light = is_light(&self.colors.colors);
+        self.about.is_light = self.colors.is_light(self.desktop_is_light);
     }
 
     /// Look for wallpapers in the configured folder (or default) on a background thread.
@@ -441,6 +458,17 @@ impl State {
         while let Ok(news) = self.news.try_recv() {
             match news {
                 News::Picture => self.needs_draw = true,
+                News::DesktopLight(light) => {
+                    if self.desktop_is_light != light {
+                        self.desktop_is_light = light;
+                        let is_light = self.colors.is_light(light);
+                        if self.about.is_light != is_light {
+                            self.about.is_light = is_light;
+                            self.needs_update = true;
+                            self.needs_draw = true;
+                        }
+                    }
+                }
                 News::Folders(folders) => {
                     self.about.folders = folders;
                     self.needs_update = true;
@@ -633,9 +661,20 @@ impl State {
                 Ok(())
             }
             Act::Light(light) => {
-                self.about.is_light = light;
-                self.color(light);
-                thread::spawn(move || theme::tell_apps(light));
+                self.desktop_is_light = light;
+                self.about.is_light = self.colors.is_light(light);
+                self.needs_update = true;
+                self.needs_draw = true;
+                if pages::colors_follow(&self.files) && !self.about.missing.contains(&Part::Matugen)
+                {
+                    self.color(light);
+                }
+                let teller = self.teller.clone();
+                thread::spawn(move || {
+                    if let Err(err) = theme::tell_apps(light) {
+                        teller.tell(News::Problem(err));
+                    }
+                });
                 Ok(())
             }
             Act::Profile(profile) => {
@@ -743,7 +782,7 @@ impl State {
         });
         let scene = Scene {
             view: &self.view,
-            colors: self.colors.colors,
+            colors: self.colors.palette(self.desktop_is_light),
             pictures: &self.pictures,
             flip,
         };

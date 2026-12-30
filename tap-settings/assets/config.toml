@@ -131,6 +131,10 @@ edge-size = 20
 # such as Ctrl+Shift+C to copy. With false they are the same in all apps.
 terminal-shortcuts = true
 
+# "dark", "light", or "auto" to follow the desktop (needs xdg-desktop-portal; without it, auto is
+# dark). Applies to [colors] and [light-colors] below.
+theme = "auto"
+
 # The touchpad, for example the one in a keyboard cover.
 [touchpad]
 natural-scrolling = true     # the page follows your fingers; false for the reverse
@@ -160,14 +164,22 @@ blur = false                 # blur the wallpaper, which takes more work of the 
 
 # Colors
 #
-# What tapwm draws itself. To have them follow the wallpaper, a program such as matugen can
-# write the same table to colors.toml, next to this file. Those go on top of these.
+# What tapwm draws itself. Set `theme` above to choose dark, light, or auto. To have them follow
+# the wallpaper, a program such as matugen can write both color tables to colors.toml, next to
+# this file. Those go on top of these.
 [colors]
 background = "#1e1e1e"       # behind the windows, while there is no wallpaper
 line = "#4c4c4c"             # between two windows, and around floating ones without a shadow
 handle = "#999999"           # the part of that line to drag, and above floating windows
 handle-held = "#e5e5e5"
 frame = "#e5e5e5"            # around the current window in the overview, and the label of a sent shortcut
+
+[light-colors]
+background = "#e8e8ec"
+line = "#b0b0b6"
+handle = "#66666d"
+handle-held = "#1e1e22"
+frame = "#2b2b2f"
 
 # Animations
 #

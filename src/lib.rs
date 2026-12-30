@@ -47,6 +47,7 @@ mod start;
 pub mod state;
 pub mod strip;
 mod text_input;
+pub mod theme;
 mod timing;
 mod toplevels;
 mod touches;

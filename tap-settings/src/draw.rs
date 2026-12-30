@@ -9,7 +9,6 @@ use tapdraw::{
     },
     Library,
 };
-pub use tapui::labels::is_light;
 use tapui::{
     canvas::{fill_flat_rect, fill_rounded_fast, rounded_path as rounded},
     config::{Color, Colors},

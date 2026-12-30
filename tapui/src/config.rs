@@ -12,6 +12,17 @@ pub const MATUGEN: &str = include_str!("../assets/matugen/tap-shell.toml");
 /// Red, green and blue.
 pub type Color = [u8; 3];
 
+/// Dark or light palette selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// Follow the desktop settings portal (dark when unavailable).
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colors {
     pub piece: Color,
@@ -99,7 +110,9 @@ pub struct Config {
     pub weather_unit: WeatherUnit,
     /// Picture to show behind windows when the compositor does not hand one off.
     pub wallpaper: String,
+    pub theme: Theme,
     pub colors: Colors,
+    pub light_colors: Colors,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -126,14 +139,17 @@ struct File {
     weather_location: Option<String>,
     weather_unit: Option<WeatherUnit>,
     wallpaper: Option<String>,
+    theme: Option<Theme>,
     colors: RawColors,
+    light_colors: RawColors,
 }
 
 /// What a program such as matugen writes.
 #[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct ColorFile {
     colors: RawColors,
+    light_colors: RawColors,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -149,6 +165,13 @@ struct RawColors {
 impl Default for Config {
     fn default() -> Self {
         let black = [0; 3];
+        let empty_colors = Colors {
+            piece: black,
+            text: black,
+            active: black,
+            active_text: black,
+            outline: black,
+        };
         let mut config = Self {
             start_anywhere: true,
             short_slides: true,
@@ -171,13 +194,9 @@ impl Default for Config {
             weather_location: String::new(),
             weather_unit: WeatherUnit::Auto,
             wallpaper: String::new(),
-            colors: Colors {
-                piece: black,
-                text: black,
-                active: black,
-                active_text: black,
-                outline: black,
-            },
+            theme: Theme::Auto,
+            colors: empty_colors,
+            light_colors: empty_colors,
         };
         let file = toml::from_str(DEFAULT).expect("the built-in settings are valid");
         config.apply(file, &mut Vec::new());
@@ -241,6 +260,24 @@ impl Config {
         }
     }
 
+    /// Whether the active palette is light given the desktop portal preference.
+    pub fn is_light(&self, desktop_is_light: bool) -> bool {
+        match self.theme {
+            Theme::Auto => desktop_is_light,
+            Theme::Dark => false,
+            Theme::Light => true,
+        }
+    }
+
+    /// Return the dark or light palette selected by `theme` and the desktop portal preference.
+    pub fn palette(&self, desktop_is_light: bool) -> Colors {
+        if self.is_light(desktop_is_light) {
+            self.light_colors
+        } else {
+            self.colors
+        }
+    }
+
     fn apply(&mut self, file: File, problems: &mut Vec<String>) {
         self.start_anywhere = file.start_anywhere.unwrap_or(self.start_anywhere);
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
@@ -258,6 +295,7 @@ impl Config {
         self.progress = file.progress.unwrap_or(self.progress);
         self.search = file.search.unwrap_or(self.search);
         self.weather_unit = file.weather_unit.unwrap_or(self.weather_unit);
+        self.theme = file.theme.unwrap_or(self.theme);
         if let Some(shortcuts) = file.shortcuts {
             self.shortcuts = shortcuts;
         }
@@ -274,6 +312,7 @@ impl Config {
             self.icon_theme = theme;
         }
         self.colors.apply(file.colors, problems);
+        self.light_colors.apply(file.light_colors, problems);
     }
 
     /// The defaults with the settings and then the color file on top, and what is wrong with
@@ -284,6 +323,7 @@ impl Config {
         config.apply(parse_toml(settings, &mut problems), &mut problems);
         let file: ColorFile = parse_toml(colors, &mut problems);
         config.colors.apply(file.colors, &mut problems);
+        config.light_colors.apply(file.light_colors, &mut problems);
         (config, problems)
     }
 
@@ -322,23 +362,39 @@ mod tests {
 
     #[test]
     fn files_go_on_top_of_the_defaults() {
-        let settings = "short-slides = false\nmode = 'desktop'\nweather-location = 'Seattle'\nweather-unit = 'f'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'";
-        let (config, problems) = Config::parse(settings, "[colors]\npiece = '#0a0b0c'");
+        let settings = "short-slides = false\nmode = 'desktop'\ntheme = 'light'\nweather-location = 'Seattle'\nweather-unit = 'f'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'\n[light-colors]\ntext = '#040506'";
+        let (config, problems) = Config::parse(
+            settings,
+            "[colors]\npiece = '#0a0b0c'\n[light-colors]\npiece = '#0d0e0f'",
+        );
         assert_eq!(problems, Vec::<String>::new());
         assert!(config.start_anywhere && !config.short_slides);
         assert_eq!(config.mode, Mode::Desktop);
+        assert_eq!(config.theme, Theme::Light);
         assert_eq!(config.weather_location, "Seattle");
         assert_eq!(config.weather_unit, WeatherUnit::Fahrenheit);
         assert_eq!(Config::default().weather_location, "");
         assert_eq!(Config::default().weather_unit, WeatherUnit::Auto);
+        assert_eq!(Config::default().theme, Theme::Auto);
         assert_eq!(config.wallpaper, "/tmp/bg.png");
         assert_eq!(Config::default().wallpaper, "");
         assert_eq!(
             (config.colors.text, config.colors.piece),
             ([1, 2, 3], [10, 11, 12])
         );
+        assert_eq!(
+            (config.light_colors.text, config.light_colors.piece),
+            ([4, 5, 6], [13, 14, 15])
+        );
         assert_eq!(config.colors.active, Config::default().colors.active);
         assert_ne!(config.colors.active, [0; 3]);
+        assert_ne!(Config::default().colors, Config::default().light_colors);
+        assert_eq!(config.palette(false), config.light_colors);
+        assert_eq!(Config::default().palette(false), Config::default().colors);
+        assert_eq!(
+            Config::default().palette(true),
+            Config::default().light_colors
+        );
     }
 
     #[test]
@@ -370,6 +426,6 @@ mod tests {
             active_text: one,
             outline: one,
         };
-        assert_eq!(config.colors, all);
+        assert_eq!((config.colors, config.light_colors), (all, all));
     }
 }

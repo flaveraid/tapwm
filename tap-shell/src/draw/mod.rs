@@ -23,7 +23,7 @@ use tapdraw::{
 
 use crate::{
     clock::Now,
-    config::{Color, Config, Icons},
+    config::{Color, Colors, Config, Icons},
     glass::Shape,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     pills::{Face, Pill},
@@ -263,8 +263,13 @@ fn tint(icon: &mut Pixmap, dark: Color, light: Color) {
 impl Labels {
     /// `library` is where the apps are installed.
     pub fn new(config: &Config, library: &Library) -> Self {
+        Self::with_colors(config, config.colors, library)
+    }
+
+    /// Like [`Self::new`], using an explicit resolved palette.
+    pub fn with_colors(config: &Config, colors: Colors, library: &Library) -> Self {
         Self {
-            base: Base::new(config, library),
+            base: Base::with_colors(colors, library),
             icons: config.icons,
             icon_theme: config.icon_theme.clone(),
             app_names: HashMap::new(),

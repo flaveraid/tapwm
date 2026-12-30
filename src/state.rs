@@ -151,7 +151,9 @@ pub struct App {
     color_text: String,
     /// They changed, and are read in a moment.
     reload_planned: bool,
-    /// The ones from the settings with those from the color file on top.
+    /// Whether the desktop portal prefers a light color scheme (dark when unknown).
+    desktop_is_light: bool,
+    /// The active palette from the settings and color file.
     pub colors: Colors,
     pub display: DisplayHandle,
     pub loop_handle: LoopHandle<'static, App>,
@@ -331,6 +333,7 @@ impl App {
             color_file: None,
             color_text: String::new(),
             reload_planned: false,
+            desktop_is_light: false,
             colors,
             focused_layer: None,
             keyboards: Keyboards::default(),
@@ -577,8 +580,24 @@ impl App {
         }
     }
 
+    pub fn desktop_theme_changed(&mut self, light: bool) {
+        if self.desktop_is_light == light {
+            return;
+        }
+        self.desktop_is_light = light;
+        if self.config.theme == crate::colors::Theme::Auto {
+            self.use_colors();
+        }
+    }
+
     fn use_colors(&mut self) {
-        let (colors, problems) = self.config.colors.with_file(&self.color_text);
+        let (colors, problems) = Colors::resolve(
+            self.config.theme,
+            self.desktop_is_light,
+            self.config.colors,
+            self.config.light_colors,
+            &self.color_text,
+        );
         let path = self.color_file.as_ref().map(ConfigFile::path);
         for problem in problems {
             warn!(?path, "problem in colors: {problem}");

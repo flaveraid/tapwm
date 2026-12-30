@@ -1,8 +1,15 @@
 # Template for matugen, and for desktop shells that take its templates. See docs/themes.md in
 # the source of tapwm. The result goes to ~/.config/tapwm/colors.toml.
 [colors]
-background = "{{colors.surface_container_lowest.default.hex}}"
-line = "{{colors.inverse_primary.default.hex}}"
-handle = "{{colors.primary.default.hex}}"
-handle-held = "{{colors.on_primary_container.default.hex}}"
-frame = "{{colors.primary.default.hex}}"
+background = "{{colors.surface_container_lowest.dark.hex}}"
+line = "{{colors.inverse_primary.dark.hex}}"
+handle = "{{colors.primary.dark.hex}}"
+handle-held = "{{colors.on_primary_container.dark.hex}}"
+frame = "{{colors.primary.dark.hex}}"
+
+[light-colors]
+background = "{{colors.surface_container_lowest.light.hex}}"
+line = "{{colors.inverse_primary.light.hex}}"
+handle = "{{colors.primary.light.hex}}"
+handle-held = "{{colors.on_primary_container.light.hex}}"
+frame = "{{colors.primary.light.hex}}"

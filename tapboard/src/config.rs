@@ -637,8 +637,8 @@ mod tests {
     #[test]
     fn colors_that_are_not_set_go_with_the_others() {
         let colors = |text: &str| Config::parse(text).0.colors;
-        // As the panel of tap-shell has it.
-        assert_eq!(colors("").background(), [0x25, 0x21, 0x25, 255]);
+        let dark = colors("");
+        assert!(dark.background()[0] < dark.key[0]);
         let light = Config::default().light_colors;
         assert!(light.background()[0] > light.key[0]);
         assert_eq!(

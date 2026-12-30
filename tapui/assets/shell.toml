@@ -72,12 +72,23 @@ weather-unit = "auto"
 # off (such as outside tapwm). Empty for none.
 wallpaper = ""
 
+# "dark", "light", or "auto" to follow the desktop. That needs xdg-desktop-portal; without
+# it, auto is dark.
+theme = "auto"
+
 # matugen can replace these, see docs/themes.md in the source of tapwm.
 [colors]
-piece = "#393339"
-text = "#eae0e7"
+piece = "#343438"
+text = "#ececef"
 # The window that is showing
-active = "#e7b6f1"
-active-text = "#462151"
+active = "#d8d8de"
+active-text = "#18181b"
 # Around the piece for Home
-outline = "#cfc3cd"
+outline = "#9a9aa2"
+
+[light-colors]
+piece = "#e6e6ea"
+text = "#18181b"
+active = "#2b2b2f"
+active-text = "#f5f5f7"
+outline = "#686870"

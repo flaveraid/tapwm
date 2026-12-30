@@ -12,7 +12,7 @@ use tapdraw::Keys;
 
 use crate::{
     animation::{Animations, RawAnimations},
-    colors::{Colors, RawColors},
+    colors::{Colors, RawColors, Theme},
     labels::Style,
     monitors::Settings,
     shortcuts::{RawShortcut, Shortcut},
@@ -388,7 +388,9 @@ pub struct Config {
     pub show_touches: bool,
     pub touchpad: Touchpad,
     pub animations: Animations,
+    pub theme: Theme,
     pub colors: Colors,
+    pub light_colors: Colors,
     pub gestures: Gestures,
     pub keys: KeyBindings,
     /// Shortcuts to send, each with a name of its own.
@@ -436,7 +438,9 @@ struct File {
     terminal_shortcuts: Option<bool>,
     touchpad: Option<Touchpad>,
     animations: Option<RawAnimations>,
+    theme: Option<Theme>,
     colors: Option<RawColors>,
+    light_colors: Option<RawColors>,
     overview: Option<Style>,
     monitors: Option<Settings>,
     #[serde(default)]
@@ -527,7 +531,9 @@ impl Default for Config {
             show_touches: false,
             touchpad: Touchpad::default(),
             animations: Animations::default(),
+            theme: Theme::Auto,
             colors: Colors::default(),
+            light_colors: Colors::default(),
             gestures: Gestures::default(),
             keys: KeyBindings::default(),
             shortcuts: Vec::new(),
@@ -682,8 +688,14 @@ impl Config {
         if let Some(animations) = file.animations {
             self.animations.apply(animations, &mut problems);
         }
+        if let Some(theme) = file.theme {
+            self.theme = theme;
+        }
         if let Some(colors) = file.colors {
             self.colors.apply(colors, &mut problems);
+        }
+        if let Some(light_colors) = file.light_colors {
+            self.light_colors.apply(light_colors, &mut problems);
         }
 
         let mut names = HashSet::new();

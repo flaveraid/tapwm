@@ -93,14 +93,20 @@ pub fn put_away(files: &Files) -> Result<(), String> {
     Ok(())
 }
 
-/// Tell apps whether to be dark or light. Not every system has this.
-pub fn tell_apps(light: bool) {
+/// Tell apps whether to be dark or light via gsettings.
+pub fn tell_apps(light: bool) -> Result<(), String> {
     let scheme = if light { "prefer-light" } else { "prefer-dark" };
     let nothing = Stdio::null;
-    let _ = Command::new("gsettings")
+    let status = Command::new("gsettings")
         .args(["set", "org.gnome.desktop.interface", "color-scheme", scheme])
         .stdin(nothing())
         .stdout(nothing())
         .stderr(nothing())
-        .status();
+        .status()
+        .map_err(|err| format!("Could not change desktop theme: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Could not change desktop theme: gsettings failed.".into())
+    }
 }

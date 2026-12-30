@@ -317,8 +317,9 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 let display = Some(display).filter(|display| !display.is_empty());
                 if state.x11 != display {
                     state.x11.clone_from(&display);
+                    let text = state.active_colors().text;
                     if let Some(tray) = &mut state.tray {
-                        tray.set_x11(display, state.config.colors.text);
+                        tray.set_x11(display, text);
                     }
                 }
             }

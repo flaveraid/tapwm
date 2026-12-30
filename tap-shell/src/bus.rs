@@ -57,9 +57,17 @@ impl<T> AsFd for Inbox<T> {
 
 impl<T> Outbox<T> {
     pub fn send(&self, update: T) {
+        let _ = self.try_send(update);
+    }
+
+    /// Send an update, returning `false` once the receiver has been dropped.
+    pub fn try_send(&self, update: T) -> bool {
         if self.updates.send(update).is_ok() {
             // This only fails when there is a lot of unread news.
             let _ = rustix::io::write(&self.news, &1_u64.to_ne_bytes());
+            true
+        } else {
+            false
         }
     }
 }

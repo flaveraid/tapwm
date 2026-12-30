@@ -32,12 +32,13 @@ moving-wallpaper = false
 
 ## Colors from the wallpaper
 
-With [matugen](https://github.com/InioX/matugen) installed and a wallpaper chosen, turn on **Colors from wallpaper** in
-Settings. This writes `colors.toml` for tapwm, tap-shell and tapboard (not tap-lock). It does not change your matugen
-settings. Turning it off renames the files to `colors.toml.off`.
+Colors from wallpaper are off by default. With [matugen](https://github.com/InioX/matugen) installed and a wallpaper
+chosen, turn on **Colors from wallpaper** in Settings. This writes `colors.toml` with both `[colors]` (dark) and
+`[light-colors]` (light) for tapwm, tap-shell and tapboard (not tap-lock). It does not change your matugen settings.
+Turning it off renames the files to `colors.toml.off`.
 
-`colors.toml` overrides `[colors]` in the [config files](config-files.md) (and `[light-colors]` in tapboard). Changes
-apply immediately, except in tap-lock, which reads it on the next lock.
+`colors.toml` overrides `[colors]` and `[light-colors]` in the [config files](config-files.md). Changes apply
+immediately, except in tap-lock, which reads its `colors.toml` on the next lock.
 
 ### matugen or Dux
 
@@ -48,7 +49,8 @@ mkdir -p ~/.config/matugen/templates ~/.config/tapwm ~/.config/tapboard ~/.confi
 cp assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml tapboard/assets/matugen/tapboard.toml ~/.config/matugen/templates/
 ```
 
-There is no matugen template for tap-lock; `tap-shell.toml` sets `outline`, which tap-lock rejects.
+There is no matugen template for tap-lock; `tap-shell.toml` sets `outline` and `[light-colors]`, which tap-lock
+rejects.
 
 Add this to `~/.config/matugen/config.toml`. A new file has to begin with a line `[config]`.
 
@@ -87,4 +89,11 @@ matugen color hex "#3060c0" -m dark
 
 ## Dark and light
 
-The keyboard follows the desktop. tapwm and tap-shell use the style that the colors were made for.
+tapwm, tap-shell, tap-settings and tapboard default to neutral dark and light palettes with `theme = "auto"`, following
+the desktop settings portal (`org.freedesktop.portal.Settings`, `org.freedesktop.appearance.color-scheme`). Without a
+portal, `auto` uses dark; if the portal reports `0` (no preference), it uses light to match GTK/GNOME. Set
+`theme = "dark"` or `theme = "light"` in a program's config to pin it.
+
+**Theme** in Settings changes the desktop color scheme via `gsettings` even when **Colors from wallpaper** is off.
+tap-lock stays free of `zbus` and uses a static neutral dark palette (editable in `~/.config/tap-lock/config.toml` or
+`colors.toml`).

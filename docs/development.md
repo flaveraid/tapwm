@@ -144,7 +144,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `canvas.rs`, `labels.rs`, `glass.rs`, `buffers.rs` | Painting, text, picture memory |
 | `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
 | `clock.rs`, `profiles.rs`, `memory.rs` | Time and battery, power profiles, returning memory |
-| `portal.rs` | Folder picker through the desktop portal |
+| `portal.rs` | Folder picker and desktop color scheme through the portal |
 
 `buffers`, `clock`, `keys`, `profiles`, and `portal` are behind Cargo features so consumers only pull in what they use (for
 example, `tap-lock` leaves out `zbus` and `tap-settings` leaves out `jiff` and `tapui::buffers`).

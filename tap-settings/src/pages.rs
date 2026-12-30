@@ -323,7 +323,6 @@ pub fn off(target: &Target, files: &Files, about: &About) -> Option<Off> {
     }
     let reason = match target {
         Target::Setting(setting) => setting.ruled_out(files)?,
-        Target::Style if !colors_follow(files) => "Requires Colors from wallpaper.".into(),
         Target::Profile(_) if about.profiles.is_none() => {
             "Requires power-profiles-daemon or TuneD, which is not running.".into()
         }
@@ -793,7 +792,7 @@ impl Target {
             Self::Setting(setting) => [Part::of(setting.which), setting.part],
             Self::Listed(list, _) | Self::AddTo(list, _) => [Part::of(list.which), None],
             Self::Shortcut(_) | Self::AddShortcut(_) => [Some(Part::Shell), None],
-            Self::Colors | Self::Style => [Some(Part::Matugen), None],
+            Self::Colors => [Some(Part::Matugen), None],
             _ => [None; 2],
         }
     }
@@ -1766,6 +1765,22 @@ mod tests {
             std::fs::write(files.dir(which).join("colors.toml"), "").unwrap();
             assert!(colors_follow(&files), "{which:?}");
         }
+    }
+
+    #[test]
+    fn theme_toggle_works_without_matugen_or_colors_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path());
+        let about = About {
+            missing: vec![Part::Matugen],
+            ..About::default()
+        };
+        assert!(!colors_follow(&files));
+        assert_eq!(off(&Target::Style, &files, &about), None);
+        assert_eq!(
+            off(&Target::Colors, &files, &about),
+            Some(Off::Missing(Part::Matugen))
+        );
     }
 
     #[test]

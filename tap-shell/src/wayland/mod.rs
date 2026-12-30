@@ -49,8 +49,9 @@ use crate::{
     airplane,
     backend::{BarBackend, Capabilities},
     bubble::Bubble,
+    bus,
     clock::Clock,
-    config::Config,
+    config::{Colors, Config, Theme},
     draw::Labels,
     home::{HomeStore, Pins},
     keys::Keys,
@@ -141,6 +142,9 @@ pub struct State {
     known_radios: bool,
     sources: Sources,
     config: Config,
+    /// Whether the desktop portal prefers a light color scheme (dark when unknown).
+    desktop_is_light: bool,
+    theme_inbox: Option<bus::Inbox<bool>>,
     /// tapwm can blur what is behind something.
     has_blur: bool,
     labels: Labels,
@@ -283,6 +287,8 @@ pub fn run(
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
+        desktop_is_light: false,
+        theme_inbox: start_theme_watch(),
         has_blur: false,
         busy: Duration::ZERO,
         is_untidy: false,
@@ -296,8 +302,9 @@ pub fn run(
             let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty());
             if let Some(display) = display {
                 state.x11 = Some(display.clone());
+                let text = state.active_colors().text;
                 if let Some(tray) = &mut state.tray {
-                    tray.set_x11(Some(display), state.config.colors.text);
+                    tray.set_x11(Some(display), text);
                 }
             }
         }
@@ -324,6 +331,7 @@ pub fn run(
         if files.as_ref().is_some_and(Files::changed) {
             state.reload(files.as_ref().map(|files| files.path.as_path()), &qh);
         }
+        state.update_theme();
         let now = state.now();
         state.update_clock();
         state.update_weather(now);
@@ -364,9 +372,23 @@ pub fn run(
         if let Some(fd) = state.weather.fd() {
             waiting.push(fd);
         }
+        if let Some(inbox) = &state.theme_inbox {
+            waiting.push(inbox.as_fd());
+        }
         waiting.extend(state.views.iter().filter_map(View::wallpaper_fd));
         tapdraw::wayland::poll_queue(&mut queue, &waiting, timeout, || drop(pass))?;
     }
+}
+
+fn start_theme_watch() -> Option<bus::Inbox<bool>> {
+    let (outbox, inbox) = bus::channel().ok()?;
+    std::thread::Builder::new()
+        .name("theme".into())
+        .spawn(move || {
+            let _ = tapui::portal::watch_color_scheme(|light| outbox.try_send(light));
+        })
+        .ok()?;
+    Some(inbox)
 }
 
 /// The tray icons of the app that a window is from.
@@ -613,9 +635,30 @@ impl State {
         self.restyle();
     }
 
+    fn active_colors(&self) -> Colors {
+        self.config.palette(self.desktop_is_light)
+    }
+
+    fn update_theme(&mut self) {
+        let Some(light) = self
+            .theme_inbox
+            .as_ref()
+            .and_then(|inbox| inbox.updates().into_iter().last())
+        else {
+            return;
+        };
+        if self.desktop_is_light == light {
+            return;
+        }
+        self.desktop_is_light = light;
+        if self.config.theme == Theme::Auto {
+            self.restyle();
+        }
+    }
+
     /// Paint everything anew.
     fn restyle(&mut self) {
-        self.labels = Labels::new(&self.config, &self.sources.apps);
+        self.labels = Labels::with_colors(&self.config, self.active_colors(), &self.sources.apps);
         self.labels.is_blurred = self.has_blur && self.config.blur;
         for view in &mut self.views {
             view.restyle();

@@ -6,6 +6,28 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use smithay::backend::renderer::Color32F;
 
+/// Dark or light palette selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    /// Follow the desktop settings portal (dark when unavailable).
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl Theme {
+    /// Resolve whether to use the light palette given the desktop portal preference.
+    pub fn is_light(self, desktop_is_light: bool) -> bool {
+        match self {
+            Self::Auto => desktop_is_light,
+            Self::Dark => false,
+            Self::Light => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colors {
     /// Shown where nothing else draws. Wallpaper is up to a separate program.
@@ -42,10 +64,12 @@ pub struct RawColors {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct File {
     #[serde(default)]
     colors: RawColors,
+    #[serde(default)]
+    light_colors: RawColors,
 }
 
 impl Colors {
@@ -66,14 +90,34 @@ impl Colors {
         }
     }
 
-    /// These colors with the ones from a color file on top, and anything wrong with it.
-    pub fn with_file(mut self, text: &str) -> (Self, Vec<String>) {
+    /// Overlay `colors.toml` onto dark and light base palettes and return the active one.
+    pub fn resolve(
+        theme: Theme,
+        desktop_is_light: bool,
+        mut dark: Self,
+        mut light: Self,
+        text: &str,
+    ) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         match toml::from_str::<File>(text) {
-            Ok(file) => self.apply(file.colors, &mut problems),
+            Ok(file) => {
+                dark.apply(file.colors, &mut problems);
+                light.apply(file.light_colors, &mut problems);
+            }
             Err(err) => problems.push(err.to_string().trim_end().to_string()),
         }
-        (self, problems)
+        let chosen = if theme.is_light(desktop_is_light) {
+            light
+        } else {
+            dark
+        };
+        (chosen, problems)
+    }
+
+    /// These colors with the `[colors]` table from a color file on top, and anything wrong with it.
+    #[cfg(test)]
+    pub fn with_file(self, text: &str) -> (Self, Vec<String>) {
+        Self::resolve(Theme::Dark, false, self, self, text)
     }
 }
 
@@ -116,6 +160,45 @@ mod tests {
     }
 
     #[test]
+    fn theme_selects_dark_or_light_palette() {
+        let defaults = Config::default();
+        assert_eq!(defaults.theme, Theme::Auto);
+        assert_ne!(defaults.colors, defaults.light_colors);
+        assert_eq!(
+            Colors::resolve(
+                Theme::Auto,
+                false,
+                defaults.colors,
+                defaults.light_colors,
+                ""
+            )
+            .0,
+            defaults.colors
+        );
+        assert_eq!(
+            Colors::resolve(
+                Theme::Auto,
+                true,
+                defaults.colors,
+                defaults.light_colors,
+                ""
+            )
+            .0,
+            defaults.light_colors
+        );
+        let (light, problems) = Colors::resolve(
+            Theme::Light,
+            false,
+            defaults.colors,
+            defaults.light_colors,
+            "[light-colors]\nframe = '#ff0000'",
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(light.frame, Color32F::new(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(light.background, defaults.light_colors.background);
+    }
+
+    #[test]
     fn the_matugen_template_sets_every_color() {
         let text: String = include_str!("../assets/matugen/tapwm.toml")
             .split("{{")
@@ -124,8 +207,7 @@ mod tests {
                     .map_or(part.into(), |(_, rest)| format!("#010101{rest}"))
             })
             .collect();
-        let (colors, problems) = Config::default().colors.with_file(&text);
-        assert_eq!(problems, Vec::<String>::new());
+        let defaults = Config::default();
         let one = parse("#010101").unwrap();
         let all = Colors {
             background: one,
@@ -134,6 +216,22 @@ mod tests {
             handle_held: one,
             frame: one,
         };
-        assert_eq!(colors, all);
+        let (dark, dark_problems) = Colors::resolve(
+            Theme::Dark,
+            true,
+            defaults.colors,
+            defaults.light_colors,
+            &text,
+        );
+        let (light, light_problems) = Colors::resolve(
+            Theme::Light,
+            false,
+            defaults.colors,
+            defaults.light_colors,
+            &text,
+        );
+        assert_eq!(dark_problems, Vec::<String>::new());
+        assert_eq!(light_problems, Vec::<String>::new());
+        assert_eq!((dark, light), (all, all));
     }
 }

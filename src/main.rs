@@ -9,7 +9,7 @@ use tapwm::{
     backend, colors,
     config::{self, Config},
     limits::{self, Limits},
-    memory, rotation, session, sleep, watcher, x11, App, Options,
+    memory, rotation, session, sleep, theme, watcher, x11, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -183,6 +183,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         backend::winit::init(&mut app)?;
         x11::listen(&mut app, Path::new("/tmp"));
     }
+    theme::watch(&app);
 
     app.start_wallpaper();
     for command in app.config.startup.iter().chain(&args.exec) {
@@ -208,7 +209,14 @@ fn check_config(path: Option<PathBuf>) -> ExitCode {
     let mut fine = report(&path, &problems);
     let path = colors::path(&path);
     if let Ok(text) = std::fs::read_to_string(&path) {
-        fine &= report(&path, &config.colors.with_file(&text).1);
+        let (_, problems) = colors::Colors::resolve(
+            config.theme,
+            false,
+            config.colors,
+            config.light_colors,
+            &text,
+        );
+        fine &= report(&path, &problems);
     }
     let (limits, problems) = Limits::load(Path::new(limits::LIST));
     if limits.are_on() || !problems.is_empty() {
