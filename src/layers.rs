@@ -198,7 +198,6 @@ impl App {
             if is_empty_page(layer.wl_surface()) {
                 origin += self.empty_page_offset();
             }
-            origin += self.drift_of(&layer);
             (layer, origin)
         };
         layers_of(output, wanted).into_iter().map(placed).collect()
@@ -236,7 +235,7 @@ impl App {
         else {
             return false;
         };
-        self.arrange_layers(&mut map);
+        map.arrange();
         drop(map);
         let configured = with_states(surface, |states| {
             states
@@ -432,8 +431,7 @@ impl App {
         let origin = find_popup_root_surface(popup)
             .ok()
             .and_then(|root| {
-                let float = self.window_for(&root).and_then(|w| self.float_place(w));
-                if let Some(place) = float.or_else(|| self.place_of_pip(&root)) {
+                if let Some(place) = self.window_for(&root).and_then(|w| self.float_place(w)) {
                     return Some(place.loc.to_i32_round());
                 }
                 let window = self

@@ -24,10 +24,8 @@ use tapdraw::{
 use crate::{
     clock::Now,
     config::{Color, Colors, Config, Icons},
-    glass::Shape,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
     pills::{Face, Pill},
-    progress::Progress,
     sheet::{Action, Row, Sheet, LINE, PADDING},
     tray::{Icon, Item, Mark, Status},
 };
@@ -36,14 +34,21 @@ mod finder;
 mod home;
 mod note;
 mod panel;
-mod radios;
 #[cfg(test)]
 mod tests_canvas;
 
 pub use finder::PATIENCE;
 pub use note::BubbleText;
-pub(crate) use radios::PLUS;
 pub use tapui::canvas::Rows;
+
+const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
+
+/// A rounded rectangle described by its bounds and corner radii (TL, TR, BR, BL).
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    place: Rect,
+    corners: [f64; 4],
+}
 
 /// What the bar draws on.
 pub struct Canvas(Base_);
@@ -56,10 +61,50 @@ impl Canvas {
 
     /// Describe a new picture. Returns whether it differs from the last one that was painted.
     pub fn describe(&mut self, draw: impl FnOnce(&mut Self)) -> bool {
-        let _span = tap_profile::span("describe");
         self.0.begin();
         draw(self);
         self.0.is_new()
+    }
+
+    /// Fill a rounded shape with an optional even-odd cutout hole.
+    fn fill_shape(&mut self, shape: Shape, hole: Option<Shape>, color: Color, shown: f64) {
+        let mut path = PathBuilder::new();
+        for shape in [Some(shape), hole].into_iter().flatten() {
+            add_rounded(&mut path, shape.place, shape.corners);
+        }
+        self.fill(path.finish(), ink(color, shown));
+    }
+
+    /// Erase anything drawn above or below `list`.
+    fn clip_vertical(&mut self, list: Rect) {
+        let scale = f64::from(self.scale);
+        let (w, h) = (
+            f64::from(self.size().0) / scale,
+            f64::from(self.size().1) / scale,
+        );
+        if list.y > 0.0 {
+            let mut above = PathBuilder::new();
+            let rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h: list.y,
+            };
+            add_rounded(&mut above, rect, [0.0; 4]);
+            self.cut_out(above.finish());
+        }
+        let below_y = list.y + list.h;
+        if below_y < h {
+            let mut below = PathBuilder::new();
+            let rect = Rect {
+                x: 0.0,
+                y: below_y,
+                w,
+                h: h - below_y,
+            };
+            add_rounded(&mut below, rect, [0.0; 4]);
+            self.cut_out(below.finish());
+        }
     }
 
     /// Paint this picture whole, whatever the last one was.
@@ -98,9 +143,6 @@ const LEAST_TITLE: f64 = 90.0;
 /// The card that shows up under the mouse: its picture, and the space below it.
 const HOVER: (f64, f64) = (256.0, 160.0);
 const HOVER_GAP: f64 = 8.0;
-/// How much what is done differs from the rest of a piece, and how wide stripes are.
-const PROGRESS: f64 = 0.35;
-const STRIPE: f64 = 7.0;
 
 /// The symbol on the button for the on-screen keyboard.
 const KEYS: f64 = 20.0;
@@ -626,15 +668,13 @@ impl Canvas {
         let corners = map::corners(look, scene.pills);
         let shown = map::corner_shown(look);
         if let Some(place) = map::tray(&corners) {
-            self.corner_piece(labels, place, labels.colors.piece, shown);
+            self.corner_piece(place, labels.colors.piece, shown);
         }
         for (corner, place) in corners {
             let is_pressed = scene.pressed == Some(corner);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
-                (Corner::Clock, None) => {
-                    self.corner_piece(labels, place, labels.colors.piece, shown)
-                }
+                (Corner::Clock, None) => self.corner_piece(place, labels.colors.piece, shown),
                 (Corner::Keys, _) => self.keys_button(labels, place, shown),
                 (Corner::Tray(index), _) => {
                     self.tray_button(labels, &scene.tray[index], (place, is_pressed), shown);
@@ -692,13 +732,7 @@ impl Canvas {
             place,
             corners: [left, right, right, left],
         };
-        // The one in use stands out more this way.
-        let look_of = (labels.is_blurred, piece.glow, 1.0);
-        self.fill_glass(shape, hole, color, look_of);
-        if let Some(progress) = window.progress {
-            let text = mix(colors.active, colors.active_text, piece.glow);
-            self.progress(place, progress, ink(mix(color, text, PROGRESS), 1.0));
-        }
+        self.fill_shape(shape, hole, color, 1.0);
 
         let middle = match picture {
             Some(picture) => (picture.y + picture.h + place.y + place.h) / 2.0,
@@ -756,40 +790,6 @@ impl Canvas {
             let color = mix(colors.active, colors.active_text, piece.glow);
             self.fill(dot.finish(), ink(color, 1.0));
         }
-    }
-
-    /// Fill as much of a piece as an app is done with. Stripes are for when nobody knows. They do
-    /// not move, as that would keep the processor busy for as long as the app is.
-    fn progress(&mut self, place: Rect, progress: Progress, color: Ink) {
-        let mut path = PathBuilder::new();
-        let (top, end) = (place.y, place.y + place.h);
-        match progress {
-            Progress::Percent(percent) => {
-                let w = place.w * f64::from(percent) / 100.0;
-                add_rounded(&mut path, Rect { w, ..place }, [0.0; 4]);
-            }
-            Progress::Busy => {
-                // They lean to the right. At the ends of the piece, there is only part of one.
-                let mut x = place.x - place.h;
-                while x < place.right() {
-                    let across = [x, x + place.h, x + place.h + STRIPE, x + STRIPE];
-                    let corners: Vec<_> = across.into_iter().zip([end, top, top, end]).collect();
-                    let corners = cut_off(&corners, |x| x - place.x);
-                    let corners = cut_off(&corners, |x| place.right() - x);
-                    for (index, (x, y)) in corners.iter().enumerate() {
-                        let (x, y) = (*x as f32, *y as f32);
-                        if index == 0 {
-                            path.move_to(x, y);
-                        } else {
-                            path.line_to(x, y);
-                        }
-                    }
-                    path.close();
-                    x += 2.0 * STRIPE;
-                }
-            }
-        }
-        self.fill_over(path.finish(), color);
     }
 
     fn icon_and_name(&mut self, labels: &mut Labels, app_id: &str, place: Rect, what: &Content) {
@@ -893,17 +893,17 @@ impl Canvas {
     }
 
     /// What is behind each of the things in the corner.
-    fn corner_piece(&mut self, labels: &Labels, place: Rect, color: Color, shown: f64) {
+    fn corner_piece(&mut self, place: Rect, color: Color, shown: f64) {
         let corners = [CORNERS.0; 4];
         let shape = Shape { place, corners };
-        self.fill_glass(shape, None, color, (labels.is_blurred, 0.0, shown));
+        self.fill_shape(shape, None, color, shown);
     }
 
     /// The same with a light while a finger is on it.
     fn corner_button(&mut self, labels: &Labels, place: Rect, is_pressed: bool, shown: f64) {
         let light = if is_pressed { 0.3 } else { 0.0 };
         let color = mix(labels.colors.piece, labels.colors.text, light);
-        self.corner_piece(labels, place, color, shown);
+        self.corner_piece(place, color, shown);
     }
 
     fn tray_button(
@@ -974,16 +974,16 @@ impl Canvas {
     }
 
     fn keys_button(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
-        self.corner_piece(labels, place, labels.colors.piece, shown);
+        self.corner_piece(place, labels.colors.piece, shown);
         let color = labels.colors.text;
-        if let Some(symbol) = labels.symbol(radios::KEYBOARD, KEYS, color, self.scale) {
+        if let Some(symbol) = labels.symbol(KEYBOARD, KEYS, color, self.scale) {
             let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
             self.put(&symbol, middle, None, shown);
         }
     }
 
     fn clock(&mut self, labels: &mut Labels, place: Rect, now: &Now, shown: f64) {
-        self.corner_piece(labels, place, labels.colors.piece, shown);
+        self.corner_piece(place, labels.colors.piece, shown);
         let middle = place.y + place.h / 2.0;
         // The time ends at the same place whatever it is, and the battery stays beside it.
         let room = labels.time_width(now, self.scale);
@@ -1018,7 +1018,7 @@ impl Canvas {
         let colors = labels.colors;
         let corners = [place.h / 2.0; 4];
         let shape = Shape { place, corners };
-        self.fill_glass(shape, None, colors.piece, (labels.is_blurred, 0.0, shown));
+        self.fill_shape(shape, None, colors.piece, shown);
         self.magnifier(
             (place.x + 26.0, place.y + place.h / 2.0),
             shown,
@@ -1136,8 +1136,7 @@ impl Canvas {
             place: at.picture,
             corners: [PICTURE_CORNER, PICTURE_CORNER, 4.0, 4.0],
         };
-        let look_of = (labels.is_blurred, 0.0, 1.0);
-        self.fill_glass(shape, Some(hole), colors.piece, look_of);
+        self.fill_shape(shape, Some(hole), colors.piece, 1.0);
         let middle = at.close.y + at.close.h / 2.0;
         let x = at.card.x + RIM + ENDS / 2.0;
         if let Some(icon) = labels.icon(&window.app_id, ICON_FOOT, self.scale, false) {
@@ -1186,39 +1185,11 @@ fn corner(look: &Look) -> f64 {
     small + (CORNERS.2 - small) * look.open
 }
 
-/// Corners from the top left on, clockwise.
-/// The part of a shape without holes or dents where `inside` is positive, which depends on how far
-/// to the right a point is.
-fn cut_off(corners: &[(f64, f64)], inside: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
-    let mut left = Vec::new();
-    for (index, a) in corners.iter().enumerate() {
-        let b = corners[(index + 1) % corners.len()];
-        let (from, to) = (inside(a.0), inside(b.0));
-        if from >= 0.0 {
-            left.push(*a);
-        }
-        if (from < 0.0) != (to < 0.0) {
-            let part = from / (from - to);
-            left.push((a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part));
-        }
-    }
-    left
-}
-
 #[cfg(test)]
 mod tests {
     use tapui::{clock::Battery, labels::cut};
 
     use super::*;
-
-    #[test]
-    fn what_is_cut_off_ends_at_the_line() {
-        let square = [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)];
-        let right = [(1.0, 4.0), (4.0, 4.0), (4.0, 0.0), (1.0, 0.0)];
-        assert_eq!(cut_off(&square, |x| x - 1.0), right);
-        assert_eq!(cut_off(&square, |x| x + 1.0), square);
-        assert_eq!(cut_off(&square, |x| x - 5.0), []);
-    }
 
     fn labels() -> Labels {
         Labels::new(&Config::default(), &Library::of(Vec::new()))

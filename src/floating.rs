@@ -587,7 +587,6 @@ impl App {
     pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         if self.monitor.floats.drag.is_some()
             || self.lock.is_locked()
-            || self.is_on_pip(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;

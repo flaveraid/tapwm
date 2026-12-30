@@ -9,19 +9,17 @@ use wayland_client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
+    zwp_text_input_v3::{self, ZwpTextInputV3},
 };
 
 use super::State;
 use crate::{
-    backend::PairPin,
     clock,
     finder::{Act, Finder, Key, Open},
-    home::{ButtonAction, Home, Pin},
+    home::Home,
     launch,
     map::Window,
-    page::{self, Page},
-    panel::Panel,
+    page::Page,
     view::{Part, View},
 };
 
@@ -29,24 +27,12 @@ pub(super) fn is_page(part: Part) -> bool {
     matches!(part, Part::New | Part::Finder)
 }
 
-/// How long two apps have to show their windows.
-const PAIR_WAIT: Duration = Duration::from_secs(20);
-
-/// Two apps that were started, to share a page.
-pub(super) struct Pairing {
-    view: u32,
-    apps: [App; 2],
-    /// The windows that were there before.
-    known: Vec<u32>,
-    until: Duration,
-}
-
 /// What tells the program that something was typed.
 #[derive(Default)]
 pub(super) struct Typing {
     keyboard: Option<WlKeyboard>,
     text: Option<ZwpTextInputV3>,
-    /// The list or panel that has the keyboard.
+    /// The list that has the keyboard.
     pub(super) focus: Option<(u32, Part)>,
     /// What an input method has for it.
     draft: String,
@@ -57,8 +43,9 @@ pub(super) struct Typing {
 
 impl State {
     pub(super) fn page(&mut self, view: u32, part: Part) -> Option<&mut Page> {
-        let mut pages = self.pages.iter_mut();
-        pages.find(|page| page.view == view && page.part() == part)
+        self.pages
+            .iter_mut()
+            .find(|page| page.view == view && page.part() == part)
     }
 
     /// Open the search over the windows, or close it.
@@ -86,7 +73,7 @@ impl State {
 
     pub(super) fn show_keys(&mut self, view: u32) {
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
-            if view.capabilities().show_keys && !view.strip.keyboard {
+            if !view.strip.keyboard {
                 view.show_keys(true);
                 self.typing.showed_keys = true;
             }
@@ -110,15 +97,16 @@ impl State {
             // An update can come with another icon.
             self.labels.forget_listed();
         }
-        let apps = self.apps.as_ref().map(|(_, apps)| apps.clone());
-        apps.unwrap_or_default()
+        self.apps
+            .as_ref()
+            .map(|(_, apps)| apps.clone())
+            .unwrap_or_default()
     }
 
     fn add_page(&mut self, view: u32, is_over: bool, qh: &QueueHandle<Self>) {
         let apps = self.installed();
         let finder = Finder::new(apps.clone(), self.recent.ids.clone(), is_over);
-        let home = (!is_over)
-            .then(|| Home::new(apps, self.pins.all.clone(), self.home_store.layout.clone()));
+        let home = (!is_over).then(|| Home::new(apps, self.pins.all.clone()));
         if let Some(view) = self.views.iter().find(|known| known.id == view) {
             let screen = (view.id, &view.output, view.scale);
             let page = Page::new(screen, (finder, home), &self.globals, qh);
@@ -160,9 +148,8 @@ impl State {
 
     // ---- Keys ----
 
-    /// Whether there is a field to type in.
     fn has_field(&self) -> bool {
-        !self.pages.is_empty() || self.panel.as_ref().is_some_and(Panel::types)
+        !self.pages.is_empty()
     }
 
     pub(super) fn stop_listening_if_idle(&mut self) {
@@ -196,10 +183,7 @@ impl State {
     }
 
     fn typed(&mut self, key: Key, qh: &QueueHandle<Self>) {
-        if let Some((_, Part::Panel)) = self.typing.focus {
-            let now = self.now();
-            self.on_panel(Part::Panel, now, qh, |plan| plan.key(key));
-        } else if let Some((view, part)) = self.typing.focus {
+        if let Some((view, part)) = self.typing.focus {
             self.on_page(view, part, qh, |page| page.key(key));
         }
     }
@@ -243,7 +227,6 @@ impl State {
         } else {
             windows.collect()
         };
-        let open = |app: &App| windows.iter().any(|window| app.is_called(&window.app_id));
         for page in &mut self.pages {
             let Some(view) = self.views.iter().find(|view| view.id == page.view) else {
                 continue;
@@ -260,14 +243,8 @@ impl State {
             is_new |= finder.is_dense != is_dense || finder.now != time;
             (finder.is_dense, finder.now) = (is_dense, time);
             if let Some(home) = &mut page.home {
-                let recents = recents(&home.apps, &self.recent, open);
-                is_new |= home.set_recents(recents);
                 is_new |= home.set_pins(&self.pins.all) | home.wait(now);
-                is_new |= home.set_layout(&self.home_store.layout);
-                is_new |= home.set_weather(self.weather.state.clone());
-                is_new |= home.set_room((view.screen().0, view.strip.height - page::BELOW));
-                is_new |= home.now != page.finder.now;
-                home.now.clone_from(&page.finder.now);
+                is_new |= home.set_room((view.screen().0, view.strip.height - crate::page::BELOW));
             }
             page.card.needs_draw |= is_new || page.scale != view.scale;
             page.scale = view.scale;
@@ -299,7 +276,6 @@ impl State {
         };
         let acts = what(page);
         page.card.needs_draw |= !acts.is_empty();
-        let now = self.now();
         for act in acts {
             match act {
                 Act::Redraw => {}
@@ -307,70 +283,10 @@ impl State {
                     let page = self.page(view, part);
                     let app = page.and_then(|page| page.finder.apps.get(app).cloned());
                     let Some(app) = app else { continue };
-                    self.pairing = None;
                     self.start_app(&app);
                     self.leave_page(view, part);
                 }
-                Act::Pair(apps) => {
-                    let page = self.page(view, part);
-                    let all = page.map(|page| page.finder.apps.clone());
-                    let app = |index: usize| all.as_ref()?.get(index).cloned();
-                    if let [Some(first), Some(second)] = apps.map(app) {
-                        self.start_pair(view, [first, second]);
-                    }
-                    self.leave_page(view, part);
-                }
-                Act::Pins(pins) => self.set_pins(pins),
-                Act::Layout(layout) => {
-                    self.home_store.set(layout);
-                    let latest = self.home_store.layout.clone();
-                    for page in &mut self.pages {
-                        if let Some(home) = &mut page.home {
-                            if home.set_layout(&latest) {
-                                page.card.needs_draw = true;
-                            }
-                        }
-                    }
-                }
-                Act::RefreshWeather => self.weather.refresh_now(),
-                Act::Button(action) => match action {
-                    ButtonAction::Settings => super::panel::start(&self.sources.settings, &[]),
-                    ButtonAction::ControlPanel => {
-                        self.toggle_panel(view, super::panel::Opener::Command, now, qh);
-                    }
-                    ButtonAction::PowerMenu => self.toggle_power_menu(view, now, qh),
-                    ButtonAction::Lock => {
-                        if let Some(v) = self.view(view) {
-                            v.lock();
-                        }
-                    }
-                    ButtonAction::Keyboard => {
-                        let shown = self
-                            .views
-                            .iter()
-                            .find(|v| v.id == view)
-                            .is_some_and(|v| v.strip.keyboard);
-                        if let Some(v) = self.views.iter().find(|v| v.id == view) {
-                            v.show_keys(!shown);
-                        }
-                    }
-                    ButtonAction::RotationLock => {
-                        if let Some(v) = self.view(view) {
-                            v.toggle_rotation_lock();
-                        }
-                    }
-                    ButtonAction::Browser => super::panel::start(&self.sources.browser, &[]),
-                    ButtonAction::Edit => {}
-                    ButtonAction::Command { command, .. } => {
-                        let app = App {
-                            command: vec!["/bin/sh".into(), "-c".into(), command],
-                            ..App::default()
-                        };
-                        if let Err(err) = launch::start(&app, "") {
-                            eprintln!("tap-shell: could not run Home button command: {err}");
-                        }
-                    }
-                },
+                Act::Pins(pins) => self.pins.set(pins),
                 Act::Search => {
                     if let Some(page) = self.page(view, part) {
                         page.search();
@@ -403,133 +319,6 @@ impl State {
         self.recent.add(&app.id, clock::seconds());
     }
 
-    /// Have two apps next to each other. Those that have a window already move there.
-    fn start_pair(&mut self, view: u32, apps: [App; 2]) {
-        let Some(on) = self.views.iter().find(|known| known.id == view) else {
-            return;
-        };
-        let windows = &on.strip.windows;
-        let missing = apps.iter().filter(|app| {
-            let mut windows = windows.iter();
-            !windows.any(|window| app.is_called(&window.app_id))
-        });
-        let missing: Vec<App> = missing.cloned().collect();
-        self.pairing = Some(Pairing {
-            view,
-            known: windows.iter().map(|window| window.id).collect(),
-            until: self.now() + PAIR_WAIT,
-            apps,
-        });
-        for app in missing {
-            self.start_app(&app);
-        }
-        self.pair_windows();
-    }
-
-    /// Put both next to each other once they are there.
-    fn pair_windows(&mut self) {
-        let now = self.now();
-        let Some(pairing) = self.pairing.take_if(|pairing| now < pairing.until) else {
-            self.pairing = None;
-            return;
-        };
-        let Some(view) = self.views.iter().find(|view| view.id == pairing.view) else {
-            return;
-        };
-        let windows = &view.strip.windows;
-        let own = |app: &App| {
-            let mut own = windows.iter().filter(|w| app.is_called(&w.app_id));
-            // The newest has the highest number, and the active one is what people mean.
-            let active = own.clone().find(|w| w.id == view.strip.active);
-            active.or_else(|| own.by_ref().max_by_key(|w| w.id))
-        };
-        // Some apps give their windows a name that nobody else knows.
-        let all = self.apps.as_ref().map(|(_, apps)| apps.clone());
-        let stranger = || {
-            let is_known = |id: &str| {
-                all.iter()
-                    .flat_map(|all| all.iter())
-                    .any(|a| a.is_called(id))
-            };
-            let mut new = windows.iter().filter(|w| !pairing.known.contains(&w.id));
-            new.find(|w| !is_known(&w.app_id))
-        };
-        let both = match [own(&pairing.apps[0]), own(&pairing.apps[1])] {
-            [Some(first), None] => stranger().map(|second| (first.id, second.id)),
-            [None, Some(second)] => stranger().map(|first| (first.id, second.id)),
-            [first, second] => first.zip(second).map(|(a, b)| (a.id, b.id)),
-        };
-        match both {
-            Some((first, second)) => view.pair(first, second),
-            None => self.pairing = Some(pairing),
-        }
-    }
-
-    /// Pin a window and the one that shares its page.
-    pub(super) fn pin_pair(&mut self, view: u32, window: u32) {
-        let view = self
-            .views
-            .iter()
-            .find(|known| known.id == view && known.capabilities().pair_pins);
-        let both = view.and_then(|view| view.beside(window));
-        if let Some(both) = both.map(|both| both.map(|window| window.id)) {
-            self.set_pinned(both, true);
-        }
-    }
-
-    /// Pin two windows as a pair, or unpin them.
-    pub(super) fn set_pinned(&mut self, both: [u32; 2], pinned: bool) {
-        let apps = self.installed();
-        let windows = || self.views.iter().flat_map(|view| &view.strip.windows);
-        let app_id = |id| windows().find(|window| window.id == id).map(|w| &*w.app_id);
-        let [Some(first), Some(second)] = both.map(app_id) else {
-            return;
-        };
-        let Some(pin) = pair_of(&apps, [first, second]) else {
-            return eprintln!("tap-shell: these windows are not from apps that can be pinned");
-        };
-        let mut pins = self.pins.all.to_vec();
-        pins.retain(|known| *known != pin);
-        if !pinned {
-            self.set_pins(pins);
-        } else if pins.len() == self.pins.all.len() {
-            pins.push(pin);
-            self.set_pins(pins);
-        }
-    }
-
-    fn set_pins(&mut self, pins: Vec<Pin>) {
-        self.pins.set(pins);
-        self.tell_pair_pins();
-    }
-
-    /// Tell the overviews that are open which pairs are pinned.
-    pub(super) fn tell_pair_pins(&mut self) {
-        let pairs = self
-            .views
-            .iter()
-            .filter(|view| view.in_overview && view.capabilities().pair_pins);
-        if pairs.flat_map(View::pairs).next().is_none() {
-            // Looking for apps takes a while.
-            return;
-        }
-        let apps = self.installed();
-        for view in self
-            .views
-            .iter()
-            .filter(|view| view.in_overview && view.capabilities().pair_pins)
-        {
-            for both in view.pairs() {
-                let pin = match pair_of(&apps, both.map(|window| &*window.app_id)) {
-                    Some(pin) if self.pins.all.contains(&pin) => PairPin::Pinned,
-                    Some(_) => PairPin::Unpinned,
-                    None => PairPin::Unavailable,
-                };
-                view.tell_pair_pin(both.map(|window| window.id), pin);
-            }
-        }
-    }
-
     /// The windows of a screen are new. `before` has those that it had.
     pub(super) fn windows_changed(&mut self, before: &[Window]) {
         let all = || self.views.iter().flat_map(|view| &view.strip.windows);
@@ -542,14 +331,10 @@ impl State {
             }
         }
         for app_id in closed {
-            // Known by the name of its file, if someone has looked at the apps before.
             let apps = self.apps.as_ref().map(|(_, apps)| apps);
             let app = apps.and_then(|apps| apps.iter().find(|app| app.is_called(&app_id)));
             let id = app.map_or(app_id, |app| app.id.clone());
             self.recent.add(&id, clock::seconds());
-        }
-        if self.pairing.is_some() {
-            self.pair_windows();
         }
     }
 
@@ -566,13 +351,6 @@ impl State {
             }
         }
     }
-}
-
-/// What to pin for windows with these app IDs, if both apps are installed.
-fn pair_of(apps: &[App], app_ids: [&str; 2]) -> Option<Pin> {
-    let app = |app_id: &str| apps.iter().find(|app| app.is_called(app_id));
-    let [first, second] = app_ids.map(app);
-    Some(Pin::Pair([first?.id.clone(), second?.id.clone()]))
 }
 
 impl Dispatch<WlKeyboard, ()> for State {
@@ -592,8 +370,7 @@ impl Dispatch<WlKeyboard, ()> for State {
                 size,
             } => state.keys.set_keymap(fd, size),
             wl_keyboard::Event::Enter { surface, .. } => {
-                let can_type = |part: Part| is_page(part) || part == Part::Panel;
-                state.typing.focus = state.find(&surface).filter(|(_, part)| can_type(*part));
+                state.typing.focus = state.find(&surface).filter(|(_, part)| is_page(*part));
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.typing.focus = None;
@@ -638,13 +415,6 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
         match event {
             zwp_text_input_v3::Event::Enter { surface } => {
                 let on = state.find(&surface);
-                if let Some((_, Part::Panel)) = on {
-                    text.enable();
-                    // Nobody should remember or suggest passwords.
-                    let hint = ContentHint::SensitiveData | ContentHint::HiddenText;
-                    text.set_content_type(hint, ContentPurpose::Password);
-                    return text.commit();
-                }
                 let Some(page) = on.and_then(|(view, part)| state.page(view, part)) else {
                     return;
                 };
@@ -695,26 +465,6 @@ impl State {
             }
         }
     }
-}
-
-/// The apps for Recents, and when they were last used. Those with a window are on the bar.
-fn recents(
-    apps: &[App],
-    recent: &launch::Recent,
-    open: impl Fn(&App) -> bool,
-) -> Vec<(usize, String)> {
-    let mut found: Vec<(usize, String)> = Vec::new();
-    for id in &recent.ids {
-        let app = apps.iter().position(|app| app.is_called(id));
-        let Some(app) = app.filter(|app| !open(&apps[*app])) else {
-            continue;
-        };
-        if !found.iter().any(|(known, _)| *known == app) {
-            let time = recent.time_of(id).map(clock::ago);
-            found.push((app, time.unwrap_or_default()));
-        }
-    }
-    found
 }
 
 wayland_client::delegate_noop!(State: ZwpTextInputManagerV3);

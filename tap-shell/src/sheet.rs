@@ -22,8 +22,6 @@ pub enum Action {
     Into(i32),
     Back,
     CloseWindow,
-    /// Pin this window and the one beside it.
-    PinPair,
     /// Put the tray icon on the bar, or take it away from there.
     PinTray,
 }
@@ -44,8 +42,6 @@ pub enum Act {
     /// The app may have to fill this part of the menu first.
     Prepare(i32),
     CloseWindow,
-    /// Pin this window and the one beside it.
-    PinPair,
     PinTray,
     /// It shows something else now, perhaps with another size.
     Changed,
@@ -69,8 +65,6 @@ pub struct Sheet {
     mouse: bool,
     /// There is a window to close.
     has_window: bool,
-    /// It shares its page with another one, and there is a Home to pin them to.
-    has_pair: bool,
     /// Whether the tray icon is on the bar, if there is one.
     tray: Option<bool>,
     /// The most that fits on the screen.
@@ -92,11 +86,6 @@ impl Sheet {
         };
         sheet.set_entries(entries);
         sheet
-    }
-
-    pub fn offer_pair(&mut self) {
-        self.has_pair = true;
-        self.arrange();
     }
 
     /// `is_pinned` is whether the tray icon is on the bar already.
@@ -159,7 +148,6 @@ impl Sheet {
                     };
                     (label, Action::PinTray)
                 }),
-                (self.has_window && self.has_pair).then_some(("Pin pair to Home", Action::PinPair)),
                 self.has_window
                     .then_some(("Close window", Action::CloseWindow)),
             ];
@@ -266,7 +254,6 @@ impl Sheet {
         match action {
             Action::Choose(id) => return Some(Act::Choose(id)),
             Action::CloseWindow => return Some(Act::CloseWindow),
-            Action::PinPair => return Some(Act::PinPair),
             Action::PinTray => return Some(Act::PinTray),
             Action::Into(id) => self.path.push(id),
             Action::Back => {
@@ -324,13 +311,10 @@ mod tests {
         let mut sheet = Sheet::new(Vec::new(), true, true, 500.0);
         assert_eq!(sheet.rows.len(), 1);
         assert_eq!(tap(&mut sheet, 0), Some(Act::CloseWindow));
-        sheet.offer_pair();
-        assert_eq!(tap(&mut sheet, 0), Some(Act::PinPair));
-        assert_eq!(tap(&mut sheet, 1), Some(Act::CloseWindow));
         sheet.offer_tray(true);
         assert_eq!(sheet.rows[0].label, "Unpin tray icon from bar");
         assert_eq!(tap(&mut sheet, 0), Some(Act::PinTray));
-        assert_eq!(tap(&mut sheet, 2), Some(Act::CloseWindow));
+        assert_eq!(tap(&mut sheet, 1), Some(Act::CloseWindow));
 
         // An app without a window or a menu has only this.
         let mut sheet = Sheet::new(Vec::new(), false, true, 500.0);

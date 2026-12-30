@@ -20,11 +20,10 @@ Split pairs move together. Dialogs move with their window; floating windows over
 |---|---|
 | Pair with next | [Split the screen](windows.md#split-view) with the next window |
 | Split apart | Give each window its own screen |
-| Pin pair, Unpin pair | Add the pair to [Home](home.md#groups-and-pairs), or remove it. Requires tap-shell |
 
 ## Settings
 
-[Settings](settings-app.md) > **Windows**, or:
+In `~/.config/tapwm/config.toml`:
 
 ```toml
 [overview]
@@ -34,5 +33,4 @@ icon-size = 24
 text-size = 14
 icon-theme = ""      # default: the GTK icon theme
 buttons = true
-blur = false         # blur the wallpaper; uses more graphics power
 ```

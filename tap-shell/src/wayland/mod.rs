@@ -1,4 +1,4 @@
-//! The connection to the compositor: a bar for each screen, fingers and the mouse, and waiting
+//! The connection to tapwm: a bar for each screen, fingers and the mouse, and waiting
 //! for whatever comes next.
 
 use std::{
@@ -25,16 +25,10 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_shm::WlShm,
         wl_shm_pool::WlShmPool,
-        wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
         wl_touch::{self, WlTouch},
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
-};
-use wayland_protocols::ext::background_effect::v1::client::{
-    ext_background_effect_manager_v1::{self, Capability, ExtBackgroundEffectManagerV1},
-    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::wp::{
     text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
@@ -46,28 +40,22 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    airplane,
-    backend::{BarBackend, Capabilities},
     bubble::Bubble,
     bus,
     clock::Clock,
     config::{Colors, Config, Theme},
     draw::Labels,
-    home::{HomeStore, Pins},
+    home::Pins,
     keys::Keys,
     launch::Recent,
-    map::{Strip, Window},
-    memory,
+    map::Window,
     notices::{Board, Notices},
     page::Page,
-    panel::{Panel, Pick, Plan, WasOn},
+    panel::{Panel, Plan},
     popup::Anchor,
-    progress::{Reports, Tasks},
-    radios::{Around, Radios},
     system::{Levels, Sources, System},
     tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
-    weather,
 };
 
 /// The fonts are forgotten after nothing happened for this long.
@@ -78,17 +66,14 @@ const MENU_WAIT: Duration = Duration::from_millis(700);
 /// What the compositor offers.
 pub struct Globals {
     pub compositor: WlCompositor,
-    pub subcompositor: WlSubcompositor,
     pub shm: WlShm,
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
-    /// Blurs what is behind something.
-    pub effects: Option<ExtBackgroundEffectManagerV1>,
 }
 
 pub struct State {
     globals: Globals,
-    bar_backend: Backend,
+    bar_backend: TapwmBackend,
     seat: WlSeat,
     /// A keyboard, real or not.
     has_keys: bool,
@@ -103,8 +88,6 @@ pub struct State {
     mouse_at: (f64, f64),
     clock: Option<Clock>,
     tray: Option<Tray>,
-    /// The display of X11 apps, once there are some.
-    x11: Option<String>,
     items: Vec<Item>,
     /// Those on the bar.
     tray_pins: tray::Pins,
@@ -115,38 +98,22 @@ pub struct State {
     notices: Option<Notices>,
     board: Board,
     bubble: Option<Bubble>,
-    reports: Option<Reports>,
-    tasks: Tasks,
     pages: Vec<Page>,
     apps: Option<Installed>,
     recent: Recent,
-    /// Pinned apps/pairs/groups, Home widget layout, All apps groups, and weather state.
+    /// App IDs pinned to Home.
     pins: Pins,
-    home_store: HomeStore,
-    weather: weather::Fetcher,
-    /// Two apps that are to share a page as soon as both have a window.
-    pairing: Option<Pairing>,
     keys: Keys,
     typing: Typing,
     /// Only there along with the panel.
     system: Option<System>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
-    /// The monitor that the slider was for.
-    pick: Pick,
-    /// What airplane mode turned off, while it is on.
-    airplane: Option<WasOn>,
-    /// The same for networks and devices.
-    radios: Option<Radios>,
-    around: Around,
-    known_radios: bool,
     sources: Sources,
     config: Config,
     /// Whether the desktop portal prefers a light color scheme (dark when unknown).
     desktop_is_light: bool,
     theme_inbox: Option<bus::Inbox<bool>>,
-    /// tapwm can blur what is behind something.
-    has_blur: bool,
     labels: Labels,
     /// When the labels were last needed.
     busy: Duration,
@@ -226,9 +193,6 @@ pub fn run(
         |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
     let globals = Globals {
         compositor: list.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?,
-        subcompositor: list
-            .bind(&qh, 1..=1, ())
-            .map_err(missing("surfaces on others"))?,
         shm: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("shared memory"))?,
@@ -238,10 +202,9 @@ pub fn run(
         viewporter: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("the viewporter protocol"))?,
-        effects: list.bind(&qh, 1..=1, ()).ok(),
     };
     let seat: WlSeat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
-    let bar_backend = Backend::bind(&list, seat.clone(), &qh);
+    let bar_backend = TapwmBackend::bind(&list, &qh).map_err(missing("the tapwm bar protocol"))?;
     let mut state = State {
         globals,
         bar_backend,
@@ -257,7 +220,6 @@ pub fn run(
         mouse_at: (0.0, 0.0),
         clock: None,
         tray: None,
-        x11: None,
         items: Vec::new(),
         tray_pins: tray::Pins::load(sources.tray.clone()),
         waiting: None,
@@ -266,30 +228,19 @@ pub fn run(
         notices: None,
         board: Board::default(),
         bubble: None,
-        reports: None,
-        tasks: Tasks::default(),
         pages: Vec::new(),
         apps: None,
         recent: Recent::load(sources.recent.clone()),
         pins: Pins::load(sources.pinned.clone()),
-        home_store: HomeStore::load(sources.home.clone()),
-        weather: weather::Fetcher::default(),
-        pairing: None,
         keys: Keys::default(),
         typing: Typing::default(),
         system: None,
         levels: None,
-        radios: None,
-        around: Around::default(),
-        pick: Pick::default(),
-        airplane: airplane::load(sources.airplane.as_deref()),
-        known_radios: false,
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
         desktop_is_light: false,
         theme_inbox: start_theme_watch(),
-        has_blur: false,
         busy: Duration::ZERO,
         is_untidy: false,
         started: Instant::now(),
@@ -298,16 +249,6 @@ pub fn run(
         state.tray = Tray::start(state.sources.session_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: there are no tray icons: {err}"))
             .ok();
-        if !state.bar_backend.capabilities().lazy_x11 {
-            let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty());
-            if let Some(display) = display {
-                state.x11 = Some(display.clone());
-                let text = state.active_colors().text;
-                if let Some(tray) = &mut state.tray {
-                    tray.set_x11(Some(display), text);
-                }
-            }
-        }
     }
     if state.config.notifications {
         let sources = &state.sources;
@@ -315,7 +256,6 @@ pub fn run(
             .inspect_err(|err| eprintln!("tap-shell: there are no notifications: {err}"))
             .ok();
     }
-    state.start_progress();
     let outputs = list.contents().clone_list();
     for global in outputs {
         if global.interface == WlOutput::interface().name {
@@ -324,27 +264,21 @@ pub fn run(
     }
 
     loop {
-        let pass = tap_profile::pass();
-        let events = tap_profile::span("events");
         queue.dispatch_pending(&mut state)?;
-        drop(events);
         if files.as_ref().is_some_and(Files::changed) {
-            state.reload(files.as_ref().map(|files| files.path.as_path()), &qh);
+            state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
         state.update_theme();
         let now = state.now();
         state.update_clock();
-        state.update_weather(now);
         state.update_tray(now, &qh)?;
         state.update_notes(now, &qh)?;
-        state.update_progress();
         state.update_panel(now, &qh)?;
         state.repeat_keys(now, &qh);
         state.update_pages(now, &qh)?;
         for view in &mut state.views {
             view.wait(now, &state.config);
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
-            view.update_wallpaper(&state.globals, &qh)?;
         }
         let timeout = state.rest(now);
         let mut waiting = Vec::new();
@@ -360,23 +294,13 @@ pub fn run(
         if let Some(notices) = &state.notices {
             waiting.push(notices.as_fd());
         }
-        if let Some(reports) = &state.reports {
-            waiting.push(reports.as_fd());
-        }
         if let Some(system) = &state.system {
             waiting.push(system.as_fd());
-        }
-        if let Some(radios) = &state.radios {
-            waiting.push(radios.as_fd());
-        }
-        if let Some(fd) = state.weather.fd() {
-            waiting.push(fd);
         }
         if let Some(inbox) = &state.theme_inbox {
             waiting.push(inbox.as_fd());
         }
-        waiting.extend(state.views.iter().filter_map(View::wallpaper_fd));
-        tapdraw::wayland::poll_queue(&mut queue, &waiting, timeout, || drop(pass))?;
+        tapdraw::wayland::poll_queue(&mut queue, &waiting, timeout, || {})?;
     }
 }
 
@@ -400,117 +324,11 @@ fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &
 mod notes;
 mod pages;
 mod panel;
-mod progress;
-mod standard;
 mod tapwm;
 
-use pages::{is_page, Pairing, Typing};
-use standard::StandardBackend;
+use pages::{is_page, Typing};
 use tapwm::TapwmBackend;
-
-enum Backend {
-    Tapwm(TapwmBackend),
-    Standard(Box<StandardBackend>),
-}
-
-impl Backend {
-    fn bind(
-        list: &wayland_client::globals::GlobalList,
-        seat: WlSeat,
-        qh: &QueueHandle<State>,
-    ) -> Self {
-        match TapwmBackend::bind(list, qh) {
-            Ok(tapwm) => Self::Tapwm(tapwm),
-            Err(_) => Self::Standard(Box::new(StandardBackend::bind(list, seat, qh))),
-        }
-    }
-
-    fn capabilities(&self) -> Capabilities {
-        match self {
-            Self::Tapwm(_) => TapwmBackend::capabilities(),
-            Self::Standard(standard) => standard.capabilities(),
-        }
-    }
-
-    fn create_bar(
-        &self,
-        surface: &WlSurface,
-        id: u32,
-        qh: &QueueHandle<State>,
-    ) -> Box<dyn BarBackend> {
-        match self {
-            Self::Tapwm(tapwm) => tapwm.create_bar(surface, id, qh),
-            Self::Standard(standard) => standard.create_bar(surface),
-        }
-    }
-
-    fn add_output(&mut self, id: u32, output: &WlOutput, qh: &QueueHandle<State>) {
-        if let Self::Standard(standard) = self {
-            standard.add_output(id, output, qh);
-        }
-    }
-
-    fn remove_output(&mut self, id: u32) {
-        match self {
-            Self::Tapwm(tapwm) => tapwm.remove_output(id),
-            Self::Standard(standard) => standard.remove_output(id),
-        }
-    }
-
-    fn output_scale(&mut self, id: u32, scale: u32) {
-        if let Self::Standard(standard) = self {
-            standard.set_scale(id, scale);
-        }
-    }
-
-    fn output_mode(&mut self, id: u32, width: i32, height: i32) {
-        if let Self::Standard(standard) = self {
-            standard.set_mode(id, width, height);
-        }
-    }
-
-    fn output_transform(&mut self, id: u32, transform: wl_output::Transform) {
-        if let Self::Standard(standard) = self {
-            standard.set_transform(id, transform);
-        }
-    }
-
-    fn build_strip(
-        &self,
-        view_id: u32,
-        output: &WlOutput,
-        fallback_width: f64,
-        keyboard: bool,
-    ) -> Option<Strip> {
-        match self {
-            Self::Tapwm(_) => None,
-            Self::Standard(standard) => {
-                Some(standard.build_strip(view_id, output, fallback_width, keyboard))
-            }
-        }
-    }
-
-    fn is_urgent(&self, window_id: u32) -> bool {
-        match self {
-            Self::Tapwm(_) => false,
-            Self::Standard(standard) => standard.is_urgent(window_id),
-        }
-    }
-
-    fn panel_dropped(&mut self) {
-        if let Self::Tapwm(tapwm) = self {
-            tapwm.panel_dropped();
-        }
-    }
-}
-
-/// `~/` is the home folder.
-fn expand_home(path: &str) -> String {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest).to_string_lossy().into_owned(),
-        _ => path.to_string(),
-    }
-}
+pub(crate) use tapwm::TapwmBar;
 
 fn is_panel(part: Part) -> bool {
     matches!(part, Part::Panel | Part::PanelCover)
@@ -521,81 +339,13 @@ impl State {
         self.started.elapsed()
     }
 
-    fn sync_views(&mut self) {
-        let keyboard = self.has_keys;
-        let mut polled = false;
-        let mut updates: Vec<(u32, Strip, Vec<Window>)> = Vec::new();
-        for view in &self.views {
-            let Some(strip) =
-                self.bar_backend
-                    .build_strip(view.id, &view.output, view.screen().0, keyboard)
-            else {
-                return;
-            };
-            polled = true;
-            let unchanged = strip.windows.len() == view.strip.windows.len()
-                && strip.windows.iter().zip(&view.strip.windows).all(|(a, b)| {
-                    (a.id, a.page, &a.app_id, &a.title) == (b.id, b.page, &b.app_id, &b.title)
-                })
-                && strip.focus == view.strip.focus
-                && strip.active == view.strip.active
-                && strip.page_width == view.strip.page_width
-                && strip.height == view.strip.height
-                && strip.below == view.strip.below
-                && strip.keyboard == view.strip.keyboard;
-            if !unchanged {
-                updates.push((view.id, strip, view.strip.windows.clone()));
-            }
-        }
-        if !polled {
-            return;
-        }
-        if !updates.is_empty() {
-            let mut all_before = Vec::new();
-            for (id, mut strip, before) in updates {
-                all_before.extend(before);
-                if let Some(view) = self.view(id) {
-                    let position = strip.position;
-                    let windows = std::mem::take(&mut strip.windows);
-                    for window in windows {
-                        view.window_listed(window);
-                    }
-                    view.strip_changed(strip);
-                    view.moved(position);
-                }
-            }
-            self.windows_changed(&all_before);
-            if self.pages.is_empty() {
-                let strips = self.views.iter().map(|view| &view.strip);
-                self.labels.keep(strips);
-            }
-        }
-        self.mark_windows();
-    }
-
-    fn apply_wallpaper(&mut self, qh: &QueueHandle<Self>) {
-        if self.bar_backend.capabilities().wallpaper_handoff {
-            return;
-        }
-        let path = expand_home(&self.config.wallpaper);
-        for view in &mut self.views {
-            view.set_wallpaper(&path, &self.globals, qh);
-        }
-    }
-
     fn add_output(&mut self, registry: &WlRegistry, id: u32, version: u32, qh: &QueueHandle<Self>) {
         let output: WlOutput = registry.bind(id, version.min(4), qh, id);
-        let output_for_backend = output.clone();
         let backend = &self.bar_backend;
-        let mut view = View::new(id, output, &self.globals, qh, |surface| {
+        let view = View::new(id, output, &self.globals, qh, |surface| {
             backend.create_bar(surface, id, qh)
         });
-        if !self.bar_backend.capabilities().wallpaper_handoff && !self.config.wallpaper.is_empty() {
-            view.set_wallpaper(&expand_home(&self.config.wallpaper), &self.globals, qh);
-        }
         self.views.push(view);
-        self.bar_backend.add_output(id, &output_for_backend, qh);
-        self.sync_views();
     }
 
     fn view(&mut self, id: u32) -> Option<&mut View> {
@@ -618,19 +368,12 @@ impl State {
         }
     }
 
-    fn reload(&mut self, path: Option<&Path>, qh: &QueueHandle<Self>) {
+    fn reload(&mut self, path: Option<&Path>) {
         let config = load(path);
         if config == self.config {
             return;
         }
-        let previous = std::mem::replace(&mut self.config, config);
-        if self.config.progress != previous.progress {
-            self.start_progress();
-            self.mark_windows();
-        }
-        if self.config.wallpaper != previous.wallpaper {
-            self.apply_wallpaper(qh);
-        }
+        self.config = config;
         self.clock = None;
         self.restyle();
     }
@@ -659,7 +402,6 @@ impl State {
     /// Paint everything anew.
     fn restyle(&mut self) {
         self.labels = Labels::with_colors(&self.config, self.active_colors(), &self.sources.apps);
-        self.labels.is_blurred = self.has_blur && self.config.blur;
         for view in &mut self.views {
             view.restyle();
         }
@@ -675,9 +417,7 @@ impl State {
     fn update_clock(&mut self) {
         let config = &self.config;
         let is_shown = |view: &View| config.has_clock(view.is_desktop(config));
-        let is_on_page = self.pages.iter().any(|page| {
-            !page.finder.is_over && page.home.as_ref().is_some_and(|h| h.layout.has_clock())
-        });
+        let is_on_page = self.pages.iter().any(|page| !page.finder.is_over);
         if self.panel.is_none() && !is_on_page && !self.views.iter().any(is_shown) {
             self.clock = None;
         } else if self.clock.is_none() {
@@ -691,28 +431,6 @@ impl State {
             let now = self.clock.as_ref().filter(|_| is_shown(view));
             view.set_now(now.map(|clock| clock.now.clone()));
         }
-    }
-
-    fn has_weather_widget(&self) -> bool {
-        self.home_store.layout.has_weather()
-            && self
-                .pages
-                .iter()
-                .any(|page| !page.finder.is_over && page.home.is_some())
-    }
-
-    /// Fetch and update weather while a Weather widget is active on Home.
-    fn update_weather(&mut self, now: Duration) {
-        if !self.has_weather_widget() {
-            self.weather.stop();
-            return;
-        }
-        self.weather.update(
-            now,
-            self.sources.weather.as_deref(),
-            &self.config.weather_location,
-            self.config.weather_unit,
-        );
     }
 
     /// Take what is new in the tray, and do what the bars want from it.
@@ -745,10 +463,6 @@ impl State {
                 }
                 Ask::Panel => {
                     self.toggle_panel(view, panel::Opener::Clock, now, qh);
-                    continue;
-                }
-                Ask::PinPair(window) => {
-                    self.pin_pair(view, window);
                     continue;
                 }
                 Ask::TrayMenu(key, anchor) => {
@@ -847,9 +561,8 @@ impl State {
             .iter()
             .find(|item| Some(&item.key) == key.as_ref());
         let is_pinned = item.map(|item| self.tray_pins.has(item));
-        let offers = (self.config.search, is_pinned);
         view.map_or(Ok(()), |view| {
-            view.open_popup(to, key, entries, offers, &self.globals, qh)
+            view.open_popup(to, key, entries, is_pinned, &self.globals, qh)
         })
     }
 
@@ -884,19 +597,13 @@ impl State {
 
     /// Show on the bars what is new about the apps of the windows.
     fn mark_windows(&mut self) {
-        let windows: Vec<_> = self.views.iter().flat_map(|v| v.strip.in_use()).collect();
-        self.tasks.settle(&windows);
         for view in &mut self.views {
             view.set_tray(self.tray_pins.shown(&self.items));
             view.mark_windows(|window| {
                 let own = || items_of(&self.items, window);
                 let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
-                let urgent = self.bar_backend.is_urgent(window.id);
-                let is_wanted = urgent
-                    || own().any(wants)
-                    || self.board.has_new(window)
-                    || self.tasks.has_ended(window.id);
-                (own().next().is_some(), is_wanted, self.tasks.of(window.id))
+                let is_wanted = own().any(wants) || self.board.has_new(window);
+                (own().next().is_some(), is_wanted)
             });
         }
     }
@@ -912,9 +619,6 @@ impl State {
         deadlines.extend(self.bubble.as_ref().and_then(Bubble::deadline));
         deadlines.extend(self.keys.deadline());
         deadlines.extend(self.pages.iter().filter_map(Page::deadline));
-        if self.has_weather_widget() {
-            deadlines.extend(self.weather.deadline());
-        }
         let is_page_new = |page: &Page| page.card.needs_draw || page.is_moving();
         let is_over =
             self.panel.is_some() || self.bubble.is_some() || self.pages.iter().any(is_page_new);
@@ -928,8 +632,7 @@ impl State {
             if now >= rest {
                 self.is_untidy = false;
                 self.labels.rest(&self.tray_pins.shown(&self.items));
-                self.pages.iter_mut().for_each(|page| page.rest());
-                memory::give_back();
+                self.pages.iter_mut().for_each(Page::rest);
             } else {
                 deadlines.push(rest);
             }
@@ -1202,8 +905,7 @@ impl Dispatch<WlPointer, ()> for State {
                     return;
                 };
                 if is_page(part) {
-                    let pos = state.mouse_at;
-                    return state.on_page(view, part, qh, |page| page.wheel(value, pos));
+                    return state.on_page(view, part, qh, |page| page.wheel(value));
                 }
                 match (part, state.view(view)) {
                     (Part::Bar, Some(view)) => view.wheel(value, now),
@@ -1256,7 +958,6 @@ impl Dispatch<WlSeat, ()> for State {
         } else {
             state.stop_listening();
         }
-        state.sync_views();
     }
 }
 
@@ -1291,7 +992,6 @@ impl Dispatch<ZwlrLayerSurfaceV1, (u32, Part)> for State {
             }
             zwlr_layer_surface_v1::Event::Closed => match (part, state.view(*id)) {
                 (Part::Bar, _) => state.remove_view(*id),
-                (Part::Wallpaper, Some(view)) => view.drop_wallpaper(),
                 (Part::Panel | Part::PanelCover, _) => state.drop_panel(),
                 (Part::Bubble, _) => state.drop_bubble(),
                 (Part::Finder, _) => state.drop_search(),
@@ -1313,33 +1013,11 @@ impl Dispatch<WlOutput, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        match event {
-            wl_output::Event::Scale { factor } => {
-                let scale = factor.max(1) as u32;
-                if let Some(view) = state.view(*id) {
-                    view.set_scale(scale);
-                }
-                state.bar_backend.output_scale(*id, scale);
-                state.sync_views();
+        if let wl_output::Event::Scale { factor } = event {
+            let scale = factor.max(1) as u32;
+            if let Some(view) = state.view(*id) {
+                view.set_scale(scale);
             }
-            wl_output::Event::Mode {
-                flags: WEnum::Value(flags),
-                width,
-                height,
-                ..
-            } if flags.contains(wl_output::Mode::Current) => {
-                state.bar_backend.output_mode(*id, width, height);
-                state.sync_views();
-            }
-            wl_output::Event::Geometry {
-                transform: WEnum::Value(transform),
-                ..
-            } => {
-                state.bar_backend.output_transform(*id, transform);
-                state.sync_views();
-            }
-            wl_output::Event::Done => state.sync_views(),
-            _ => {}
         }
     }
 }
@@ -1417,27 +1095,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     }
 }
 
-impl Dispatch<ExtBackgroundEffectManagerV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        _: &ExtBackgroundEffectManagerV1,
-        event: ext_background_effect_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
-            state.has_blur = matches!(flags, WEnum::Value(can) if can.contains(Capability::Blur));
-            state.restyle();
-        }
-    }
-}
-
-delegate_noop!(State: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
-delegate_noop!(State: WlSubcompositor);
-delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlSurface);

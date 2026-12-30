@@ -1,4 +1,4 @@
-//! Draws the list of apps and windows with its search field.
+//! Draws the list of apps and windows with its search field directly onto the canvas.
 
 use std::time::{Duration, Instant};
 
@@ -6,7 +6,6 @@ use tapdraw::tiny_skia::PathBuilder;
 
 use super::{add_rounded, behind, ink, mix, Canvas, Labels, Style, BETWEEN, HIGHLIGHT};
 use crate::{
-    bands::Row,
     config::Color,
     finder::{Finder, Found, Places, Thing},
     map::Rect,
@@ -24,39 +23,26 @@ const FRAME: &str = "M4 6h16v12H4zM4 10h16";
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
 
 impl Canvas {
-    /// Draw found things on a canvas that begins `top` down their list. `patience` is how long
-    /// new icons may take. Returns whether that was enough.
-    pub fn found_rows(
-        &mut self,
-        labels: &mut Labels,
-        finder: &Finder,
-        (rows, top): (&[Row<Found>], f64),
-        patience: &mut Option<Duration>,
-    ) -> bool {
-        let colors = labels.colors;
-        for row in rows {
-            let place = Rect {
-                y: row.place.y - top,
-                ..row.place
-            };
-            let color = if row.is_lit {
-                mix(colors.piece, colors.active, CHOSEN)
-            } else {
-                colors.piece
-            };
-            self.block(place, [place.h * 0.28; 4], color);
-            self.found(labels, finder, row.what, place, patience);
-        }
-        patience.is_some()
-    }
-
-    /// Draw it on the whole canvas, without what is on the list.
-    pub fn finder(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) {
+    /// Draw the finder and its scrolled results directly on the canvas.
+    /// Returns whether all visible icons finished painting within `PATIENCE`.
+    pub fn finder(&mut self, labels: &mut Labels, finder: &Finder, places: &Places) -> bool {
         let colors = labels.colors;
         let card = finder.is_over.then(|| behind(labels));
         if let Some(color) = card {
             self.block(places.list, [0.0; 4], color);
         }
+        let mut patience = Some(PATIENCE);
+        for (found, place) in &places.found {
+            let color = if finder.is_lit(*found) {
+                mix(colors.piece, colors.active, CHOSEN)
+            } else {
+                colors.piece
+            };
+            self.block(*place, [place.h * 0.28; 4], color);
+            self.found(labels, finder, *found, *place, &mut patience);
+        }
+        // Clip scrolled rows that extend past the top or bottom of `places.list`.
+        self.clip_vertical(places.list);
         if let Some(color) = card {
             let mut path = PathBuilder::new();
             add_rounded(&mut path, places.card, [CARD_CORNER; 4]);
@@ -71,7 +57,7 @@ impl Canvas {
             };
             let (_, time) = labels.steady(&now.time, (size, 500), self.scale);
             let date = width(labels, &now.date, (17, 500));
-            // On something of its own, because the wallpaper can have any color.
+            // On something of its own, because the background can have any color.
             let block = Rect {
                 w: (time + date + 58.0).min(place.w),
                 h: place.h - 16.0,
@@ -90,6 +76,7 @@ impl Canvas {
             self.write(labels, (&now.date, (17, 500)), (left, lower), 0.8);
         }
         self.field(labels, finder, places);
+        patience.is_some()
     }
 
     /// The icon and the name of an app, or the title of a window. `patience` is how long to
@@ -166,7 +153,7 @@ impl Canvas {
     }
 
     /// Where the next letter goes.
-    pub(super) fn caret(&mut self, color: Color, (x, middle): (f64, f64)) {
+    fn caret(&mut self, color: Color, (x, middle): (f64, f64)) {
         let caret = Rect {
             x,
             y: middle - 12.0,

@@ -26,9 +26,7 @@ BuildRequires:  cargo-rpm-macros >= 25
 BuildRequires:  default-fonts-core-sans
 # And some talk to apps with a tray icon
 BuildRequires:  dbus-daemon
-BuildRequires:  xorg-x11-server-Xvfb
 BuildRequires:  gcc
-BuildRequires:  pam-devel
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
 BuildRequires:  pkgconfig(egl)
@@ -54,7 +52,6 @@ Requires:       /usr/bin/dbus-update-activation-environment
 
 # The programs in the default settings. tapwm runs without them.
 Recommends:     tapboard
-Recommends:     tap-settings
 Recommends:     foot
 Recommends:     fuzzel
 Recommends:     swaylock
@@ -85,39 +82,17 @@ tapboard is an on-screen keyboard for Wayland compositors that have the
 layer-shell and virtual-keyboard protocols, such as tapwm and Sway.
 
 %package -n tap-shell
-Summary:        Gesture bar and lock screen for tapwm
+Summary:        Gesture bar for tapwm
 # They talk in a way that can change with each version
 Requires:       tapwm%{?_isa} = %{version}-%{release}
-# For /etc/pam.d/login, which is how tap-lock checks passwords
-Requires:       pam
-Requires:       util-linux
 # The names on the bar
 Recommends:     default-fonts-core-sans
-# Opens the pages of networks to sign in on
-Recommends:     xdg-utils
-# Volume, and the brightness of external monitors, in the panel
+# Volume in the panel
 Recommends:     wireplumber
-Recommends:     ddcutil
 
 %description -n tap-shell
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the
-windows, to slide along, and shows previews of them. tap-lock is a lock screen
-with the same look. tap-progress shows on the bar how far programs in a terminal
-are.
-
-%package -n tap-settings
-Summary:        Settings app for tapwm
-# It knows the settings of this version
-Requires:       tapwm%{?_isa} = %{version}-%{release}
-Recommends:     default-fonts-core-sans
-# Opens the installation guide
-Recommends:     xdg-utils
-# Shows the wallpaper that is chosen in it
-Recommends:     tap-shell
-
-%description -n tap-settings
-tap-settings changes the settings of tapwm, tap-shell and tapboard, and the
-wallpaper. It is made for touch.
+windows, to slide along, and shows previews of them.
 
 %prep
 %autosetup -a1
@@ -131,14 +106,10 @@ sed -i 's|/usr/bin/|%{_bindir}/|' assets/tapwm.desktop
 %{cargo_vendor_manifest}
 
 %install
-install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell target/rpm/tap-settings target/rpm/tap-lock target/rpm/tap-progress target/rpm/tap-profile assets/tapwm-session -t %{buildroot}%{_bindir}
+install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
-install -Dpm644 assets/tap-settings.desktop -t %{buildroot}%{_datadir}/applications
-install -Dpm644 assets/tap-settings.svg -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
-install -Dpm644 tap-lock/assets/pam.conf %{buildroot}%{_sysconfdir}/pam.d/tap-lock
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
-# programs.toml is not in /etc/tapwm because it would turn the limits on
-install -Dpm644 assets/wallpaper.jpg assets/programs.toml -t %{buildroot}%{_datadir}/tapwm
+install -Dpm644 assets/wallpaper.jpg -t %{buildroot}%{_datadir}/tapwm
 install -Dpm644 assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml tapboard/assets/matugen/tapboard.toml -t %{buildroot}%{_datadir}/tapwm/matugen
 
 %check
@@ -151,7 +122,6 @@ export CARGO_PROFILE_RPM_LTO=off
 %doc README.md docs
 %{_bindir}/tapwm
 %{_bindir}/tapwm-session
-%{_bindir}/tap-profile
 %{_datadir}/tapwm/
 %{_datadir}/wayland-sessions/tapwm.desktop
 %dir %{_datadir}/xdg-desktop-portal
@@ -167,12 +137,3 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tap-shell
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %{_bindir}/tap-shell
-%{_bindir}/tap-lock
-%{_bindir}/tap-progress
-%config(noreplace) %{_sysconfdir}/pam.d/tap-lock
-
-%files -n tap-settings
-%license LICENSE LICENSE.dependencies cargo-vendor.txt
-%{_bindir}/tap-settings
-%{_datadir}/applications/tap-settings.desktop
-%{_datadir}/icons/hicolor/scalable/apps/tap-settings.svg

@@ -52,7 +52,7 @@ fn symbol(name: &str) -> Option<&'static str> {
         "Select all" => "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
         "Find" => "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
         "Save" => "M4 4h12l4 4v12H4zM8 4v5h7V4M8 20v-6h8v6",
-        "New tab" => crate::draw::PLUS,
+        "New tab" => "M12 5v14M5 12h14",
         "Close tab" => tapui::labels::CROSS,
         _ => return None,
     })

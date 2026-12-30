@@ -11,7 +11,7 @@ use tapdraw::App;
 
 pub use tapui::{keys::Key, text::plain};
 
-use crate::{bands::Row, clock::Now, home::Pin, map::Rect};
+use crate::{clock::Now, map::Rect};
 
 /// The list is no wider than this.
 const WIDEST: f64 = 960.0;
@@ -77,16 +77,8 @@ pub enum Act {
     Redraw,
     Start(usize),
     Window(u32),
-    /// Two apps, side by side.
-    Pair([usize; 2]),
     /// Something else is pinned now.
-    Pins(Vec<Pin>),
-    /// Home widget layout or All apps groups changed.
-    Layout(crate::home::Layout),
-    /// Trigger an immediate weather fetch.
-    RefreshWeather,
-    /// Run a Home button widget action.
-    Button(crate::home::ButtonAction),
+    Pins(Vec<String>),
     /// Look for an app by its name.
     Search,
     /// The field was touched, so there has to be something to type with.
@@ -141,8 +133,6 @@ pub struct Finder {
     /// What was started before, the last one first.
     recent: Vec<String>,
     windows: Vec<Open>,
-    /// Changes along with these.
-    version: u64,
     pub now: Option<Now>,
     /// It is over the windows, instead of on Home.
     pub is_over: bool,
@@ -255,7 +245,6 @@ impl Finder {
         let is_new = windows != self.windows;
         if is_new {
             self.windows = windows;
-            self.version += 1;
             self.find();
         }
         is_new
@@ -427,34 +416,8 @@ impl Finder {
         }
     }
 
-    /// Everything on the list.
-    pub fn rows(&self, places: &Places) -> Vec<Row<Found>> {
-        let found = self.found.iter().enumerate();
-        let rows = found.map(|(index, found)| Row {
-            what: *found,
-            place: self.cell(index, places.list.w),
-            is_lit: self.is_lit(*found),
-        });
-        rows.collect()
-    }
-
     pub fn is_touched(&self) -> bool {
         self.finger.is_some()
-    }
-
-    /// How far the list has moved.
-    pub fn scroll(&self) -> f64 {
-        self.scroll.min(self.most())
-    }
-
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
-    /// Whether the list moves or is about to.
-    pub fn moves(&self) -> bool {
-        let grab = self.finger.as_ref().map(|finger| finger.grab);
-        self.is_coasting() || matches!(grab, Some(Grab::Scroll(_)))
     }
 
     fn thing_at(&self, pos: (f64, f64)) -> Option<Thing> {

@@ -8,7 +8,7 @@ themes. To use another one, set `on-screen-keyboard`.
 
 ## When it shows
 
-While no physical keyboard is attached. Change it in [Settings](settings-app.md) > **Typing**, or:
+While no physical keyboard is attached. Set it in `~/.config/tapwm/config.toml`:
 
 ```toml
 on-screen-keyboard-auto = "tap"

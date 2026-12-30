@@ -202,6 +202,7 @@ impl Touch {
     }
 
     /// The page that a finger selects while the previews are open.
+    #[cfg(test)]
     pub fn selected(&self) -> Option<f64> {
         let hold = self.hold.filter(|hold| hold.slide.is_some());
         let finger = self

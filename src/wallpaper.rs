@@ -9,7 +9,7 @@ use std::{
 
 use tracing::warn;
 
-use crate::{bar::ON_BAR, config::Config, state::App};
+use crate::{config::Config, state::App};
 
 /// The old picture stays this long, until the new one shows.
 const OVERLAP: Duration = Duration::from_secs(3);
@@ -21,15 +21,6 @@ pub struct Wallpaper {
     /// The file and the program that the settings named last.
     shown: (String, String),
     child: Option<Child>,
-    /// The file for a connected bar client to show, or empty.
-    for_bar: String,
-}
-
-impl Wallpaper {
-    /// The file that the bar has to show, or empty for none.
-    pub fn for_bar(&self) -> &str {
-        &self.for_bar
-    }
 }
 
 impl Drop for Wallpaper {
@@ -58,7 +49,7 @@ fn problem(config: &Config, has_program: impl FnOnce(&str) -> bool) -> Option<St
         Some(format!("wallpaper: there is no file {path}"))
     } else {
         program
-            .filter(|program| *program != ON_BAR && !has_program(program))
+            .filter(|program| !has_program(program))
             .map(|program| format!("wallpaper needs {program}, which is not installed"))
     }
 }
@@ -84,10 +75,8 @@ impl App {
         }
         let file = Some(expand(path)).filter(|file| file.is_file());
         let mut new = None;
-        let mut for_bar = String::new();
-        match file {
-            Some(file) if program == ON_BAR => for_bar = file.to_string_lossy().into_owned(),
-            Some(file) if !program.is_empty() => {
+        if let Some(file) = file {
+            if !program.is_empty() {
                 // The name of the file comes as a word of its own, so that any will do.
                 let mut command = self.shell(&format!("exec {program} \"$1\""));
                 new = command
@@ -97,7 +86,6 @@ impl App {
                     .inspect_err(|err| warn!(%err, "could not start {program}"))
                     .ok();
             }
-            _ => {}
         }
         let delay = if new.is_some() {
             OVERLAP
@@ -105,7 +93,6 @@ impl App {
             Duration::ZERO
         };
         self.wallpaper.shown = (path.clone(), program.clone());
-        self.wallpaper.for_bar = for_bar;
         if let Some(mut old) = std::mem::replace(&mut self.wallpaper.child, new) {
             thread::spawn(move || {
                 thread::sleep(delay);
@@ -137,9 +124,6 @@ mod tests {
         let message = problem(&config, |program| program != "other").unwrap();
         assert!(message.contains("other"), "{message}");
         assert_eq!(problem(&config, |program| program == "other"), None);
-        assert_eq!(Config::default().wallpaper_program, ON_BAR);
-        let bar_text = format!("wallpaper = '{file}'\nwallpaper-program = '{ON_BAR}'");
-        let (bar_config, _) = Config::parse(&bar_text);
-        assert_eq!(problem(&bar_config, |_| false), None);
+        assert_eq!(Config::default().wallpaper_program, "");
     }
 }

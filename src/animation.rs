@@ -209,7 +209,6 @@ pub struct Animations {
     panel_open: Animation,
     panel_close: Animation,
     on_screen_keyboard: Animation,
-    rotation: Animation,
 }
 
 /// Everything that can be animated.
@@ -223,7 +222,6 @@ pub enum Kind {
     PanelOpen,
     PanelClose,
     OnScreenKeyboard,
-    Rotation,
 }
 
 impl Animations {
@@ -237,7 +235,6 @@ impl Animations {
             Kind::PanelOpen => &self.panel_open,
             Kind::PanelClose => &self.panel_close,
             Kind::OnScreenKeyboard => &self.on_screen_keyboard,
-            Kind::Rotation => &self.rotation,
         };
         Some(animation).filter(|animation| self.enabled && animation.enabled)
     }
@@ -292,7 +289,6 @@ pub struct RawAnimations {
     panel_open: Option<RawAnimation>,
     panel_close: Option<RawAnimation>,
     on_screen_keyboard: Option<RawAnimation>,
-    rotation: Option<RawAnimation>,
 }
 
 impl Animations {
@@ -344,7 +340,6 @@ impl Animations {
                 &mut self.on_screen_keyboard,
                 raw.on_screen_keyboard,
             ),
-            ("rotation", Kind::Rotation, &mut self.rotation, raw.rotation),
         ];
         for (name, kind, animation, raw) in all {
             let Some(raw) = raw else { continue };

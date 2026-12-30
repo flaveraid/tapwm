@@ -3,7 +3,7 @@
 tapwm keeps privileged features from sandboxed apps. No security expert has reviewed it. **Do not rely on it for
 anything important.**
 
-| | Flatpak | Other programs, without [limits](limits.md) |
+| | Flatpak | Other programs |
 |---|---|---|
 | Show windows, and get touches and keys meant for them | Yes | Yes |
 | Copy, and paste into its active window | Yes | Yes |
@@ -32,8 +32,7 @@ screen.
 
 ## Not protected
 
-- **Installed programs:** can read and change your files, and replace the lock screen or tapwm. [Limits](limits.md)
-  make this harder, not impossible.
+- **Installed programs:** can read and change your files, and replace the lock screen or tapwm.
 - **X11 apps:** can see each other's input and contents, including Flatpak apps with X11 permission. They cannot see
   Wayland windows.
 - **Flatpak permissions:** access to the home folder includes your settings. Check with

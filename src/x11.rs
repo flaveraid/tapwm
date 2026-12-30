@@ -4,8 +4,8 @@
 //! connects. Its windows are normal Wayland windows to tapwm.
 
 use std::{
-    fs::{self, DirBuilder, OpenOptions, Permissions},
-    io::{self, ErrorKind, Write},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions},
+    io::{self, ErrorKind, Read, Write},
     os::{
         fd::OwnedFd,
         unix::{
@@ -16,19 +16,20 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Child,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use smithay::reexports::{
     calloop::{
-        channel::{self, Event, Sender},
         generic::Generic,
         timer::{TimeoutAction, Timer},
         Interest, Mode, PostAction, RegistrationToken,
     },
     rustix::{
-        fs::Mode as FileMode,
-        process::{geteuid, getpid, test_kill_process, umask, Pid},
+        fs::OFlags,
+        io::Errno,
+        process::{geteuid, getpid, kill_process_group, test_kill_process, Pid, Signal},
     },
 };
 use tracing::{debug, info, warn};
@@ -37,18 +38,48 @@ use crate::state::App;
 
 const DISPLAYS: std::ops::Range<u32> = 0..33;
 
-/// It did not work if it ends within this time. Then the same time passes before the next
-/// attempt.
+/// It did not work if it ends within this time. Then we wait before retrying.
 const SHORT: Duration = Duration::from_secs(5);
 const ATTEMPTS: u32 = 3;
+const MAX_COOLDOWN: Duration = Duration::from_secs(60);
+const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 pub struct X11 {
+    // Dropped before `display` so xwayland-satellite exits before the socket is removed.
+    child: Option<Child>,
     display: Option<Display>,
     waiting: Option<RegistrationToken>,
-    ended: Option<Sender<()>>,
+    check: Option<RegistrationToken>,
+    retry: Option<RegistrationToken>,
     started: Option<Instant>,
     failures: u32,
+}
+
+impl Drop for X11 {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            stop_child(&mut child);
+        }
+    }
+}
+
+fn stop_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(None)) {
+        let pgid = Pid::from_child(child);
+        let _ = kill_process_group(pgid, Signal::TERM);
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        let _ = kill_process_group(pgid, Signal::KILL);
+    }
+    let _ = child.wait();
 }
 
 impl X11 {
@@ -96,18 +127,13 @@ impl Display {
             let socket = sockets.join(format!("X{number}"));
             // Left over, as nobody has the lock. It can still belong to someone else.
             let _ = fs::remove_file(&socket);
-            // X11 apps can watch each other type, so keep other users out from the start.
-            let old = umask(FileMode::RWXG | FileMode::RWXO);
-            let bound = UnixListener::bind(&socket);
-            umask(old);
-            let listener = match bound {
+            let listener = match bind_private(&sockets, &socket, number) {
                 Ok(listener) => listener,
                 Err(err) => {
                     debug!(?socket, %err, "skipping an X11 display");
                     continue;
                 }
             };
-            fs::set_permissions(&socket, Permissions::from_mode(0o700))?;
             return Ok(Self {
                 number,
                 listener,
@@ -117,6 +143,38 @@ impl Display {
         }
         Err(io::Error::other("all X11 displays are taken"))
     }
+}
+
+/// Bind in a private staging directory and rename atomically so the socket is never
+/// accessible to other users, without touching the process-global umask.
+fn bind_private(sockets: &Path, socket: &Path, number: u32) -> io::Result<UnixListener> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let stage = sockets.join(format!(
+        ".tapwm-X{number}-{}-{seq}",
+        getpid().as_raw_nonzero()
+    ));
+    DirBuilder::new().mode(0o700).create(&stage)?;
+    struct CleanDir(PathBuf);
+    impl Drop for CleanDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _dir = CleanDir(stage.clone());
+    fs::set_permissions(&stage, Permissions::from_mode(0o700))?;
+    let staged = stage.join("sock");
+    struct CleanSock(PathBuf);
+    impl Drop for CleanSock {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _sock = CleanSock(staged.clone());
+    let listener = UnixListener::bind(&staged)?;
+    fs::set_permissions(&staged, Permissions::from_mode(0o700))?;
+    fs::rename(&staged, socket)?;
+    Ok(listener)
 }
 
 /// Whoever owns the directory, or may rename what is in it, could put a socket of their own in
@@ -135,7 +193,13 @@ fn check_owner(sockets: &Path) -> io::Result<()> {
 }
 
 #[derive(Debug)]
-struct LockFile(PathBuf);
+struct LockFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+    // Keep the inode alive until drop checks `(dev, ino)` so it cannot be reused.
+    _file: File,
+}
 
 impl LockFile {
     /// Returns `None` if another program has it.
@@ -144,15 +208,26 @@ impl LockFile {
             let mut options = OpenOptions::new();
             match options.write(true).create_new(true).mode(0o444).open(&path) {
                 Ok(mut file) => {
-                    let lock = Self(path);
+                    let meta = file.metadata()?;
+                    let (dev, ino) = (meta.dev(), meta.ino());
                     // Ten characters and a line break, as X servers expect.
-                    writeln!(file, "{:>10}", getpid().as_raw_nonzero())?;
+                    let written = writeln!(file, "{:>10}", getpid().as_raw_nonzero());
+                    let lock = Self {
+                        path,
+                        dev,
+                        ino,
+                        _file: file,
+                    };
+                    written?;
                     return Ok(Some(lock));
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
             }
-            if !is_stale(&path) || fs::remove_file(&path).is_err() {
+            let Some((dev, ino)) = stale_lock(&path) else {
+                break;
+            };
+            if !remove_if_same(&path, dev, ino) {
                 break;
             }
         }
@@ -162,19 +237,50 @@ impl LockFile {
 
 impl Drop for LockFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = remove_if_same(&self.path, self.dev, self.ino);
     }
 }
 
-/// Whether the program that left this lock is gone.
-fn is_stale(lock: &Path) -> bool {
-    let owner = fs::read_to_string(lock).ok();
-    let owner = owner.and_then(|text| text.trim().parse().ok());
-    let Some(owner) = owner.filter(|pid| *pid > 0).and_then(Pid::from_raw) else {
+fn remove_if_same(path: &Path, dev: u64, ino: u64) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    // Not allowed to signal it means that it exists.
-    test_kill_process(owner) == Err(smithay::reexports::rustix::io::Errno::SRCH)
+    if !meta.is_file() || meta.dev() != dev || meta.ino() != ino {
+        return false;
+    }
+    fs::remove_file(path).is_ok()
+}
+
+/// Returns the lockfile's `(dev, ino)` if its owner process is gone and it is safe to clear.
+fn stale_lock(lock: &Path) -> Option<(u64, u64)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(lock)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(64).read_to_string(&mut text).ok()?;
+    let owner: i32 = text.trim().parse().ok()?;
+    let owner = Pid::from_raw(owner).filter(|_| owner > 0)?;
+    if owner == getpid() {
+        return None;
+    }
+    // Only treat the lock as stale when the kernel reports no such process.
+    // On PID reuse (Ok or EPERM), keep the display skipped rather than removing a live lock.
+    (test_kill_process(owner) == Err(Errno::SRCH)).then_some((meta.dev(), meta.ino()))
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    if failures < ATTEMPTS {
+        SHORT
+    } else {
+        let shift = (failures - ATTEMPTS + 1).min(4);
+        (SHORT * (1 << shift)).min(MAX_COOLDOWN)
+    }
 }
 
 /// Get ready for X11 apps. Has to run before the first program starts, so that it learns
@@ -195,14 +301,6 @@ pub fn listen(app: &mut App, root: &Path) {
 
 fn try_listen(app: &mut App, root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let display = Display::claim(root)?;
-    let (sender, ends) = channel::channel();
-    app.loop_handle
-        .insert_source(ends, |event, _, app| {
-            if let Event::Msg(()) = event {
-                app.x11_ended();
-            }
-        })
-        .map_err(|err| err.error)?;
     let listener = display.listener.try_clone()?;
     let source = Generic::new(listener, Interest::READ, Mode::Level);
     let waiting = app
@@ -215,7 +313,6 @@ fn try_listen(app: &mut App, root: &Path) -> Result<(), Box<dyn std::error::Erro
         .map_err(|err| err.error)?;
     app.x11.display = Some(display);
     app.x11.waiting = Some(waiting);
-    app.x11.ended = Some(sender);
     let name = app.x11.display().unwrap_or_default();
     info!("X11 apps can use display {name}");
     Ok(())
@@ -224,20 +321,44 @@ fn try_listen(app: &mut App, root: &Path) -> Result<(), Box<dyn std::error::Erro
 impl App {
     fn start_x11(&mut self) {
         self.x11.started = Some(Instant::now());
+        if let Some(retry) = self.x11.retry.take() {
+            self.loop_handle.remove(retry);
+        }
         match self.spawn_x11() {
-            Ok(mut child) => {
+            Ok(child) => {
                 info!("started {} for an X11 app", self.config.x11_command);
-                let ended = self.x11.ended.clone();
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                    // Fails only while tapwm ends.
-                    ended.map(|ended| ended.send(()))
-                });
+                self.x11.child = Some(child);
+                self.check_x11_soon();
             }
             Err(err) => {
                 warn!("could not start {}: {err}", self.config.x11_command);
                 self.x11_ended();
             }
+        }
+    }
+
+    fn check_x11_soon(&mut self) {
+        if let Some(check) = self.x11.check.take() {
+            self.loop_handle.remove(check);
+        }
+        let timer = Timer::from_duration(CHECK_INTERVAL);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            let exited = app
+                .x11
+                .child
+                .as_mut()
+                .is_none_or(|child| !matches!(child.try_wait(), Ok(None)));
+            if exited {
+                app.x11.check = None;
+                app.x11_ended();
+                TimeoutAction::Drop
+            } else {
+                TimeoutAction::ToDuration(CHECK_INTERVAL)
+            }
+        });
+        match timer {
+            Ok(token) => self.x11.check = Some(token),
+            Err(err) => warn!(%err, "could not watch xwayland-satellite"),
         }
     }
 
@@ -258,8 +379,12 @@ impl App {
             .spawn()
     }
 
-    /// Wait for the next app, unless it keeps failing.
+    /// Wait for the next app, backing off when it keeps ending immediately.
     fn x11_ended(&mut self) {
+        self.x11.child = None;
+        if let Some(check) = self.x11.check.take() {
+            self.loop_handle.remove(check);
+        }
         let short = self
             .x11
             .started
@@ -270,26 +395,28 @@ impl App {
             self.wait_for_x11();
             return;
         }
-        self.x11.failures += 1;
+        self.x11.failures = self.x11.failures.saturating_add(1);
+        let delay = retry_delay(self.x11.failures);
         if self.x11.failures >= ATTEMPTS {
             warn!(
-                "{} keeps ending at once, so X11 apps do not work. It has to be version 0.7 \
+                ?delay,
+                "{} keeps ending at once; backing off before retrying. It has to be version 0.7 \
                  or newer, and needs Xwayland",
                 self.config.x11_command
             );
-            // Apps would wait forever for an answer.
-            if let Some(waiting) = std::mem::take(&mut self.x11).waiting {
-                self.loop_handle.remove(waiting);
-            }
-            return;
         }
-        let timer = Timer::from_duration(SHORT);
+        if let Some(retry) = self.x11.retry.take() {
+            self.loop_handle.remove(retry);
+        }
+        let timer = Timer::from_duration(delay);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.x11.retry = None;
             app.wait_for_x11();
             TimeoutAction::Drop
         });
-        if let Err(err) = timer {
-            warn!(%err, "X11 apps do not work any more");
+        match timer {
+            Ok(token) => self.x11.retry = Some(token),
+            Err(err) => warn!(%err, "X11 apps do not work any more"),
         }
     }
 
@@ -312,6 +439,10 @@ mod tests {
         let first = Display::claim(root.path()).unwrap();
         let second = Display::claim(root.path()).unwrap();
         assert_eq!((first.number, second.number), (0, 1));
+        assert_eq!(
+            fs::symlink_metadata(&first.socket).unwrap().mode() & 0o777,
+            0o700
+        );
         assert_eq!(
             fs::read_to_string(root.path().join(".X0-lock")).unwrap(),
             format!("{:>10}\n", std::process::id())
@@ -351,5 +482,41 @@ mod tests {
         let first = Display::claim(root.path()).unwrap();
         let second = Display::claim(root.path()).unwrap();
         assert_eq!((first.number, second.number), (0, 2));
+    }
+
+    #[test]
+    fn lock_drop_keeps_a_replaced_lockfile() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".X0-lock");
+        let lock = LockFile::create(path.clone()).unwrap().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "other").unwrap();
+        drop(lock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other");
+    }
+
+    #[test]
+    fn failures_back_off_instead_of_disabling_forever() {
+        assert_eq!(retry_delay(1), Duration::from_secs(5));
+        assert_eq!(retry_delay(2), Duration::from_secs(5));
+        assert_eq!(retry_delay(3), Duration::from_secs(10));
+        assert_eq!(retry_delay(4), Duration::from_secs(20));
+        assert_eq!(retry_delay(5), Duration::from_secs(40));
+        assert_eq!(retry_delay(6), MAX_COOLDOWN);
+        assert_eq!(retry_delay(100), MAX_COOLDOWN);
+    }
+
+    #[test]
+    fn drop_stops_and_reaps_child() {
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_child(&child);
+        let mut x11 = X11::default();
+        x11.child = Some(child);
+        drop(x11);
+        assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
     }
 }

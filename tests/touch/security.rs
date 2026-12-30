@@ -141,27 +141,31 @@ fn nothing_shows_after_sleep_when_the_lock_program_is_stuck() {
 }
 
 #[test]
-fn sleep_does_not_lock_forever_without_a_lock_program() {
+fn screen_stays_locked_without_a_lock_program() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "lock-command = '/nowhere/lock'").unwrap();
     let mut rig = Rig::new(1);
     rig.app.watch_config(path);
     rig.app.lock.fallback = "/nowhere/swaylock".into();
-    let _red = rig.open(RED);
+    let red = rig.open(RED);
     rig.app.lock_now();
     rig.settle();
+    assert!(rig.app.lock.is_locked() && rig.app.lock.is_covered());
     assert!(rig.all(BACKGROUND));
-    rig.until("the screen to unlock", |rig| rig.all(RED));
-
-    // Once one has worked, the screen stays locked no matter what.
-    let mut locker = lock(&mut rig);
-    locker.kill();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_secs(3) {
         rig.settle();
-        assert!(!rig.all(RED));
+        assert!(rig.app.lock.is_locked() && rig.app.lock.is_covered());
+        assert!(rig.all(BACKGROUND));
     }
+    assert!(!red.focused());
+
+    // Once a lock program works, it can unlock normally.
+    let locker = lock(&mut rig);
+    rig.until("the lock screen", |rig| rig.all(BLUE));
+    unlock(&locker);
+    rig.until("the window", |rig| rig.all(RED));
 }
 
 #[test]
@@ -211,102 +215,6 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     rig.app.toggle_on_screen_keyboard();
     rig.until("the keyboard to go", |rig| rig.all(BLUE));
     assert_eq!(locker.size(), (WIDTH, HEIGHT));
-}
-
-#[test]
-fn tap_lock_brings_a_keyboard_and_unlocks_with_the_password() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, own_tapboard()).unwrap();
-    let mut rig = Rig::new(1);
-    rig.app.watch_config(path);
-    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
-    let red = rig.open(RED);
-    rig.app.toggle_on_screen_keyboard();
-    rig.until("the keyboard", shows_tapboard);
-
-    let (thread, tried) = start_tap_lock(&rig);
-    rig.until("the lock", |rig| rig.app.lock.is_locked());
-    // The wallpaper shines through, and the keyboard makes way for the clock.
-    let is_wallpaper = |color: u32| {
-        let [_, red, green, blue] = color.to_be_bytes();
-        color != BLUE && blue > red.max(green).saturating_add(30)
-    };
-    rig.until("the wallpaper", |rig| {
-        rig.app.lock.is_covered() && is_wallpaper(rig.color_at(5, 200))
-    });
-    // Not at the corners, which are round, so that the wallpaper shows there before.
-    rig.until("the keyboard to go", |rig| {
-        is_wallpaper(rig.color_at(300, 398))
-    });
-    rig.settle();
-    assert!(rig.pixels().iter().all(|color| *color != RED));
-
-    // A swipe up opens it.
-    rig.down(0, 300.0, 350.0);
-    for step in 1..=10 {
-        rig.motion(0, 300.0, 350.0 - 12.0 * f64::from(step));
-    }
-    assert!(!shows_tapboard(&mut rig));
-    rig.up(0);
-    rig.until("the keyboard for the password", shows_tapboard);
-    rig.settle();
-    let config = tapboard::config::Config {
-        height: 200,
-        ..Default::default()
-    };
-    let tap = |rig: &mut Rig, name| {
-        let (x, y) = key(&config, name);
-        rig.down(0, x, y);
-        rig.up(0);
-        rig.settle();
-    };
-    tap(&mut rig, "a");
-    tap(&mut rig, "enter");
-    rig.until("the first try", |_| *tried.lock().unwrap() == ["a"]);
-    rig.settle();
-    assert!(rig.app.lock.is_locked() && !red.focused());
-
-    tap(&mut rig, "a");
-    tap(&mut rig, "b");
-    // The button at the right end of the field.
-    rig.down(0, 450.0, 82.0);
-    rig.up(0);
-    rig.until("the screen to unlock", |rig| !rig.app.lock.is_locked());
-    assert_eq!(*tried.lock().unwrap(), ["a", "ab"]);
-    rig.until("the window", |rig| rig.color_at(300, 20) == RED);
-    // It was there before.
-    rig.settle();
-    assert!(shows_tapboard(&mut rig));
-    rig.until("the program to end", |_| thread.is_finished());
-    assert!(thread.join().unwrap());
-}
-
-#[test]
-fn only_the_wallpaper_shows_behind_a_lock_screen() {
-    let mut rig = Rig::new(1);
-    let _wallpaper = Client::start_as(&rig.app, BLUE, Kind::Wallpaper);
-    rig.until("the wallpaper", |rig| rig.all(BLUE));
-    // Such as the files on a desktop.
-    let _files = Client::start_as(&rig.app, GREEN, Kind::Wallpaper);
-    rig.until("the files", |rig| rig.all(GREEN));
-    let mut locker = Client::start_as(&rig.app, 0, Kind::Locker);
-    rig.until("the lock", |_| locker.events() == ["locked"]);
-    let (thread, _) = start_tap_lock(&rig);
-    // There can only be one.
-    rig.until("the refusal", |_| thread.is_finished());
-    assert!(!thread.join().unwrap());
-
-    // Without a lock screen there is nothing.
-    locker.kill();
-    rig.until("an empty screen", |rig| rig.all(BACKGROUND));
-    let _ = start_tap_lock(&rig);
-    rig.until("the wallpaper to shine through", |rig| {
-        let color = rig.color_at(5, 200);
-        let [_, _, green, blue] = color.to_be_bytes();
-        assert_ne!(color, GREEN);
-        blue > green.saturating_add(30)
-    });
 }
 
 /// What a program is offered: the number, name and version of each protocol.
@@ -413,13 +321,11 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "ext_session_lock_manager_v1",
             "ext_workspace_manager_v1",
             "tapwm_bar_manager_v1",
-            "tapwm_lock_v1",
             "wp_security_context_manager_v1",
             "zwlr_data_control_manager_v1",
             "zwlr_foreign_toplevel_manager_v1",
             "zwlr_gamma_control_manager_v1",
             "zwlr_layer_shell_v1",
-            "zwlr_output_manager_v1",
             "zwlr_output_power_manager_v1",
             "zwlr_screencopy_manager_v1",
             "zwp_input_method_manager_v2",
@@ -431,7 +337,6 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
     assert_eq!(
         names,
         [
-            "ext_background_effect_manager_v1",
             "ext_idle_notifier_v1",
             "wl_compositor",
             "wl_data_device_manager",
@@ -445,7 +350,6 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "xdg_activation_v1",
             "xdg_wm_base",
             "xdg_wm_dialog_v1",
-            "xx_pip_shell_v1",
             "zwp_idle_inhibit_manager_v1",
             "zwp_primary_selection_device_manager_v1",
             "zwp_text_input_manager_v3",
@@ -563,96 +467,4 @@ fn nothing_gets_between_the_keyboard_and_the_lock_screen() {
     press(&mut rig);
     rig.until("the keys", |_| locker.log.lock().unwrap().keys.len() == 2);
     assert_eq!(*stolen.lock().unwrap(), 2);
-}
-
-#[test]
-fn programs_get_only_the_features_in_the_list() {
-    let mut rig = Rig::new(1);
-    let own = runtime_dir().join(&rig.app.socket_name);
-    let names = |rig: &mut Rig, stream| {
-        let (offers, _) = with_offers(rig, stream, |_, _, offers| offers.0);
-        offers.into_iter().map(|offer| offer.1).collect::<Vec<_>>()
-    };
-    let connect = || UnixStream::connect(&own).unwrap();
-    let all = names(&mut rig, connect());
-    // The list does not mention the program that runs these tests.
-    rig.app.limits = Limits::parse("").0;
-    let few = names(&mut rig, connect());
-    assert!(few.contains(&"wp_security_context_manager_v1".into()));
-
-    let mut left: Vec<_> = all.iter().filter(|name| !few.contains(name)).collect();
-    let layers = "zwlr_layer_shell_v1";
-    for (feature, expected) in [
-        (Feature::Panels, &[layers][..]),
-        (
-            Feature::Windows,
-            &[
-                "ext_foreign_toplevel_list_v1",
-                "ext_workspace_manager_v1",
-                "zwlr_foreign_toplevel_manager_v1",
-            ],
-        ),
-        (
-            Feature::Screenshots,
-            &[
-                "ext_foreign_toplevel_image_capture_source_manager_v1",
-                "ext_image_copy_capture_manager_v1",
-                "ext_output_image_capture_source_manager_v1",
-                "zwlr_screencopy_manager_v1",
-            ],
-        ),
-        (
-            Feature::Clipboard,
-            &[
-                "ext_data_control_manager_v1",
-                "zwlr_data_control_manager_v1",
-            ],
-        ),
-        (Feature::Typing, &["zwp_virtual_keyboard_manager_v1"]),
-        (Feature::InputMethod, &["zwp_input_method_manager_v2"]),
-        (
-            Feature::Lock,
-            &["ext_session_lock_manager_v1", "tapwm_lock_v1"],
-        ),
-        (
-            Feature::Display,
-            &[
-                "zwlr_gamma_control_manager_v1",
-                "zwlr_output_manager_v1",
-                "zwlr_output_power_manager_v1",
-            ],
-        ),
-    ] {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let state = Connected::new(Access::Only(vec![feature]));
-        rig.app.add_client(theirs, Arc::new(state));
-        let mut more = names(&mut rig, ours);
-        more.retain(|name| !few.contains(name));
-        more.sort_unstable();
-        assert_eq!(more, expected);
-        left.retain(|name| !more.contains(name));
-    }
-    // A bar that moves windows needs two of them.
-    assert_eq!(left, ["tapwm_bar_manager_v1"]);
-    let (ours, theirs) = UnixStream::pair().unwrap();
-    let both = Access::Only(vec![Feature::Panels, Feature::Windows]);
-    rig.app.add_client(theirs, Arc::new(Connected::new(both)));
-    assert!(names(&mut rig, ours).contains(left[0]));
-}
-
-#[test]
-fn without_a_program_that_may_lock_the_screen_unlocks_again() {
-    let mut rig = Rig::new(1);
-    // They can be installed where this runs.
-    let deny = |name| {
-        let dirs = ["/usr/bin", "/usr/local/bin"];
-        dirs.map(|dir| format!("[[program]]\npath = '{dir}/{name}'\nmay = []\n"))
-    };
-    let list = ["swaylock", "tap-lock"].map(deny).concat().concat();
-    rig.app.limits = Limits::parse(&list).0;
-    rig.app.config.lock_command = "true".into();
-    rig.app.lock.fallback = "true".into();
-    rig.app.lock_now();
-    assert!(rig.app.lock.is_locked());
-    rig.until("unlocking", |rig| !rig.app.lock.is_locked());
 }

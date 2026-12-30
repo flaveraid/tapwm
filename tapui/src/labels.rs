@@ -57,8 +57,6 @@ pub struct Labels {
     /// It has painted something since `rest`.
     is_awake: bool,
     pub colors: Colors,
-    /// tapwm blurs what is behind see-through surfaces.
-    pub is_blurred: bool,
     /// The parts of the clock on the bar, and the shortcuts, so that a new minute or another app
     /// does not need any fonts.
     marks: HashMap<LabelKey, Option<Label>>,
@@ -98,7 +96,6 @@ impl Labels {
             painter: None,
             is_awake: false,
             colors,
-            is_blurred: false,
             marks: HashMap::new(),
             digits: HashMap::new(),
             widths: HashMap::new(),

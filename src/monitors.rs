@@ -33,13 +33,11 @@ use tracing::{info, warn};
 use crate::{
     bar::Bar,
     config,
-    drift::Drift,
     floating::{Float, Floats},
     input::Holder,
     lock::LockScreen,
     overview::Overview,
     panels::Panels,
-    pip::Pips,
     render::Separator,
     rotation::Rotation,
     state::App,
@@ -124,11 +122,9 @@ pub struct Monitor {
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
-    pub pips: Pips,
     pub overview: Overview<Window>,
     pub panels: Panels,
     pub bar: Bar,
-    pub drift: Drift,
     pub separator: Separator,
     pub separator_drag: Option<(Holder, f64)>,
     pub rotation: Rotation,
@@ -151,10 +147,12 @@ pub struct Screenful {
     floats: Vec<Float>,
 }
 
+struct MonitorSerial(String);
+
 /// The windows that a monitor had when it was unplugged, from left to right.
 #[derive(Debug)]
 pub struct Away {
-    name: String,
+    key: String,
     windows: Vec<Window>,
 }
 
@@ -170,11 +168,9 @@ impl Monitor {
             usable: Rectangle::from_size((1, 1).into()),
             strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),
-            pips: Pips::default(),
             overview: Overview::new(),
             panels: Panels::default(),
             bar: Bar::default(),
-            drift: Drift::default(),
             separator: Separator::default(),
             separator_drag: None,
             rotation: Rotation::default(),
@@ -315,9 +311,6 @@ impl App {
         if let Some(window) = window {
             return Some((self.monitor_of(window)?, Some(window.clone())));
         }
-        if let Some(monitor) = self.monitor_of_pip(&root) {
-            return Some((monitor, None));
-        }
         let on_layer = |output: &Output| {
             let map = layer_map_for_output(output);
             let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL);
@@ -410,6 +403,17 @@ impl App {
         physical: PhysicalProperties,
         mode: Mode,
     ) -> MonitorId {
+        self.add_output_with_serial(name, physical, mode, None)
+    }
+
+    /// Announce a screen with an optional EDID serial number for restoring unplugged windows.
+    pub fn add_output_with_serial(
+        &mut self,
+        name: String,
+        physical: PhysicalProperties,
+        mode: Mode,
+        serial: Option<String>,
+    ) -> MonitorId {
         let is_first = self.monitor.output.is_none();
         let scale = if is_first {
             let scale = self.options.scale.or(self.config.scale);
@@ -420,6 +424,11 @@ impl App {
         };
         info!(%name, model = physical.model, size = ?mode.size, ?scale, "using output");
         let output = Output::new(name, physical);
+        if let Some(serial) = serial.filter(|s| !s.is_empty()) {
+            output
+                .user_data()
+                .insert_if_missing_threadsafe(|| MonitorSerial(serial));
+        }
         output.set_preferred(mode);
         let corner = Some((0, 0).into());
         output.change_current_state(Some(mode), None, Some(scale), corner);
@@ -451,7 +460,7 @@ impl App {
 
     /// Give a monitor a strip of its own, with the windows that it had before.
     fn add_monitor(&mut self, id: MonitorId, output: Output) {
-        let name = monitor_name(&output);
+        let key = monitor_key(&output);
         self.parked.push(Monitor {
             global: Some(output.create_global::<App>(&self.display)),
             output: Some(output),
@@ -462,7 +471,7 @@ impl App {
             app.set_timings();
             app.output_resized();
         });
-        let away = self.away.iter().position(|away| away.name == name);
+        let away = self.away.iter().position(|away| away.key == key);
         let Some(away) = away.map(|index| self.away.swap_remove(index)) else {
             return;
         };
@@ -511,7 +520,7 @@ impl App {
             self.tablet = rest;
         }
         let now = self.now();
-        let (screenfuls, focused, pips) = self.on(id, |app| {
+        let (screenfuls, focused) = self.on(id, |app| {
             app.monitor.overview.end();
             let focused = app.focused_window().cloned();
             let mut screenfuls = Vec::new();
@@ -524,7 +533,7 @@ impl App {
                 };
                 screenfuls.push(screenful);
             }
-            (screenfuls, focused, app.take_pips())
+            (screenfuls, focused)
         })?;
         let was_in_use = self.in_use == id;
         if was_in_use {
@@ -541,7 +550,6 @@ impl App {
                     app.monitor.strip.focus(&window, now);
                 }
             }
-            app.put_pips(pips);
         });
         self.switch_to(self.in_use);
 
@@ -570,9 +578,9 @@ impl App {
             map.unmap_layer(&layer);
         }
         drop(map);
-        let name = monitor_name(&output);
-        self.away.retain(|away| away.name != name);
-        self.away.push(Away { name, windows });
+        let key = monitor_key(&output);
+        self.away.retain(|away| away.key != key);
+        self.away.push(Away { key, windows });
         Some(output)
     }
 
@@ -645,8 +653,12 @@ impl App {
                     let output = app.monitor.output.as_ref()?;
                     let mode = output.current_mode()?;
                     let physical = output.physical_properties().size;
-                    let scale = new.scale;
-                    app.set_scale(scale.unwrap_or_else(|| monitor_scale(physical, mode.size)));
+                    let next = new
+                        .scale
+                        .unwrap_or_else(|| monitor_scale(physical, mode.size));
+                    output.change_current_state(None, None, Some(exact(next)), None);
+                    app.output_resized();
+                    app.scale_changed();
                     Some(())
                 });
             }
@@ -842,19 +854,6 @@ impl App {
             self.report("There is no other monitor");
             return;
         };
-        if let (Some(surface), false) =
-            (self.focused_pip().cloned(), self.monitor.overview.is_open())
-        {
-            let pip = self.take_pip(&surface);
-            self.on(next, |app| {
-                app.put_pips(pip.into_iter().collect());
-                app.focus_touched_pip(&surface);
-            });
-            self.report_move(next);
-            self.focused_layer = None;
-            self.use_monitor(next);
-            return;
-        }
         let Some(window) = self.focused_window().cloned() else {
             return;
         };
@@ -894,6 +893,19 @@ pub fn monitor_name(output: &Output) -> String {
         output.name()
     } else {
         model
+    }
+}
+
+/// Identity key for restoring unplugged monitor windows without colliding on shared model names.
+fn monitor_key(output: &Output) -> String {
+    let connector = output.name();
+    let serial = output
+        .user_data()
+        .get::<MonitorSerial>()
+        .filter(|serial| !serial.0.is_empty());
+    match serial {
+        Some(serial) => format!("{connector}:{}", serial.0),
+        None => connector,
     }
 }
 
@@ -987,5 +999,35 @@ mod tests {
             };
             assert!(monitor.contains(Point::from(step)), "{side:?}");
         }
+    }
+
+    #[test]
+    fn identical_monitors_get_distinct_away_keys() {
+        let make = |connector: &str, serial: Option<&str>| {
+            let output = Output::new(
+                connector.into(),
+                PhysicalProperties {
+                    size: (600, 340).into(),
+                    subpixel: smithay::output::Subpixel::Unknown,
+                    make: "Dell".into(),
+                    model: "DELL U2720Q".into(),
+                },
+            );
+            if let Some(serial) = serial {
+                output
+                    .user_data()
+                    .insert_if_missing_threadsafe(|| MonitorSerial(serial.into()));
+            }
+            output
+        };
+        let a = make("DP-1", None);
+        let b = make("DP-2", None);
+        assert_ne!(monitor_key(&a), monitor_key(&b));
+        assert_eq!(monitor_key(&a), "DP-1");
+
+        let s1 = make("DP-1", Some("SN-1"));
+        let s2 = make("DP-1", Some("SN-2"));
+        assert_ne!(monitor_key(&s1), monitor_key(&s2));
+        assert_eq!(monitor_key(&s1), "DP-1:SN-1");
     }
 }

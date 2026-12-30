@@ -73,18 +73,6 @@ pub enum ShortcutLabels {
     Icons,
 }
 
-/// Temperature unit for the Home weather widget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-pub enum WeatherUnit {
-    #[default]
-    #[serde(rename = "auto")]
-    Auto,
-    #[serde(rename = "c")]
-    Celsius,
-    #[serde(rename = "f")]
-    Fahrenheit,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub start_anywhere: bool,
@@ -92,7 +80,6 @@ pub struct Config {
     pub mode: Mode,
     pub icons: Icons,
     pub icon_theme: String,
-    pub blur: bool,
     pub clock: bool,
     pub tablet_clock: bool,
     pub keyboard_button: bool,
@@ -103,13 +90,8 @@ pub struct Config {
     pub hours: Hours,
     pub tray: bool,
     pub notifications: bool,
-    pub progress: bool,
     pub search: bool,
     pub terminal: String,
-    pub weather_location: String,
-    pub weather_unit: WeatherUnit,
-    /// Picture to show behind windows when the compositor does not hand one off.
-    pub wallpaper: String,
     pub theme: Theme,
     pub colors: Colors,
     pub light_colors: Colors,
@@ -123,7 +105,6 @@ struct File {
     mode: Option<Mode>,
     icons: Option<Icons>,
     icon_theme: Option<String>,
-    blur: Option<bool>,
     clock: Option<bool>,
     tablet_clock: Option<bool>,
     keyboard_button: Option<bool>,
@@ -133,12 +114,8 @@ struct File {
     hours: Option<Hours>,
     tray: Option<bool>,
     notifications: Option<bool>,
-    progress: Option<bool>,
     search: Option<bool>,
     terminal: Option<String>,
-    weather_location: Option<String>,
-    weather_unit: Option<WeatherUnit>,
-    wallpaper: Option<String>,
     theme: Option<Theme>,
     colors: RawColors,
     light_colors: RawColors,
@@ -178,7 +155,6 @@ impl Default for Config {
             mode: Mode::Auto,
             icons: Icons::Color,
             icon_theme: String::new(),
-            blur: false,
             clock: true,
             tablet_clock: false,
             keyboard_button: true,
@@ -188,12 +164,8 @@ impl Default for Config {
             hours: Hours::Auto,
             tray: true,
             notifications: true,
-            progress: true,
             search: true,
             terminal: String::new(),
-            weather_location: String::new(),
-            weather_unit: WeatherUnit::Auto,
-            wallpaper: String::new(),
             theme: Theme::Auto,
             colors: empty_colors,
             light_colors: empty_colors,
@@ -283,7 +255,6 @@ impl Config {
         self.short_slides = file.short_slides.unwrap_or(self.short_slides);
         self.mode = file.mode.unwrap_or(self.mode);
         self.icons = file.icons.unwrap_or(self.icons);
-        self.blur = file.blur.unwrap_or(self.blur);
         self.clock = file.clock.unwrap_or(self.clock);
         self.tablet_clock = file.tablet_clock.unwrap_or(self.tablet_clock);
         self.keyboard_button = file.keyboard_button.unwrap_or(self.keyboard_button);
@@ -292,21 +263,13 @@ impl Config {
         self.hours = file.hours.unwrap_or(self.hours);
         self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);
-        self.progress = file.progress.unwrap_or(self.progress);
         self.search = file.search.unwrap_or(self.search);
-        self.weather_unit = file.weather_unit.unwrap_or(self.weather_unit);
         self.theme = file.theme.unwrap_or(self.theme);
         if let Some(shortcuts) = file.shortcuts {
             self.shortcuts = shortcuts;
         }
         if let Some(terminal) = file.terminal {
             self.terminal = terminal;
-        }
-        if let Some(location) = file.weather_location {
-            self.weather_location = location;
-        }
-        if let Some(wallpaper) = file.wallpaper {
-            self.wallpaper = wallpaper;
         }
         if let Some(theme) = file.icon_theme {
             self.icon_theme = theme;
@@ -362,7 +325,7 @@ mod tests {
 
     #[test]
     fn files_go_on_top_of_the_defaults() {
-        let settings = "short-slides = false\nmode = 'desktop'\ntheme = 'light'\nweather-location = 'Seattle'\nweather-unit = 'f'\nwallpaper = '/tmp/bg.png'\n[colors]\ntext = '#010203'\n[light-colors]\ntext = '#040506'";
+        let settings = "short-slides = false\nmode = 'desktop'\ntheme = 'light'\n[colors]\ntext = '#010203'\n[light-colors]\ntext = '#040506'";
         let (config, problems) = Config::parse(
             settings,
             "[colors]\npiece = '#0a0b0c'\n[light-colors]\npiece = '#0d0e0f'",
@@ -371,13 +334,7 @@ mod tests {
         assert!(config.start_anywhere && !config.short_slides);
         assert_eq!(config.mode, Mode::Desktop);
         assert_eq!(config.theme, Theme::Light);
-        assert_eq!(config.weather_location, "Seattle");
-        assert_eq!(config.weather_unit, WeatherUnit::Fahrenheit);
-        assert_eq!(Config::default().weather_location, "");
-        assert_eq!(Config::default().weather_unit, WeatherUnit::Auto);
         assert_eq!(Config::default().theme, Theme::Auto);
-        assert_eq!(config.wallpaper, "/tmp/bg.png");
-        assert_eq!(Config::default().wallpaper, "");
         assert_eq!(
             (config.colors.text, config.colors.piece),
             ([1, 2, 3], [10, 11, 12])

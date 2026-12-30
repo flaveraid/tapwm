@@ -296,7 +296,6 @@ pub fn run(
         let holds = state.holds.iter().map(|(_, until)| *until);
         let next = holds.chain(state.writing.until).min();
         dispatch(&mut queue, &mut state, next)?;
-        let _pass = tap_profile::pass();
         state.open_menus();
         state.forget_field();
         state.draw(&qh)?;
@@ -335,7 +334,6 @@ fn dispatch(
     }
     let timeout = until.map(|until| until.saturating_duration_since(Instant::now()));
     if poll_queue(queue, &[], timeout, || {})? {
-        let _span = tap_profile::span("events");
         queue.dispatch_pending(state)?;
     }
     Ok(())
@@ -697,7 +695,6 @@ impl State {
             return Ok(());
         };
         self.needs_draw = false;
-        let _span = tap_profile::span("keyboard");
         let damage = self
             .canvas
             .draw(&self.board, size, scale, self.started.elapsed());

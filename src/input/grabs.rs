@@ -138,7 +138,6 @@ impl App {
         if self.monitor.separator_drag.is_some()
             || self.lock.is_locked()
             || !self.monitor.usable.to_f64().contains(pos)
-            || self.is_on_pip(pos)
             || self.is_on_float(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {

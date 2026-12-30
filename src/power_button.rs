@@ -11,7 +11,10 @@ use std::{
 
 use rustix::time::{clock_gettime, ClockId, Timespec};
 use tracing::{debug, warn};
-use zbus::blocking::Proxy;
+use zbus::{
+    blocking::{connection, proxy, Connection, Proxy},
+    proxy::CacheProperties,
+};
 
 use crate::state::App;
 
@@ -27,9 +30,20 @@ const WAKE_TIME: Duration = Duration::from_secs(2);
 /// Being asleep for less than this does not count. The clocks are not read at the same moment.
 const SHORTEST_SLEEP: Duration = Duration::from_millis(300);
 
+/// Which D-Bus connection logind lives on.
+#[derive(Debug, Clone)]
+pub enum Bus {
+    System,
+    Address(String),
+}
+
 #[derive(Debug, Default)]
 pub struct Power {
-    /// `None` without logind, or if it did not leave the button to tapwm.
+    /// Proxy to logind, independent of whether power-button inhibit succeeded.
+    manager: Option<Proxy<'static>>,
+    /// Configured bus target for opening logind directly when no proxy is cached yet.
+    bus: Option<Bus>,
+    /// logind ignores the power button as long as this inhibit handle is open.
     logind: Option<Logind>,
     /// When it was pressed, unless that press has done its work.
     pressed: Option<Instant>,
@@ -40,7 +54,7 @@ pub struct Power {
     slept: Option<Duration>,
 }
 
-/// What it takes to put the tablet to sleep or power it off.
+/// Power-button inhibitor handle held while tapwm manages the button.
 #[derive(Debug)]
 pub struct Logind {
     manager: Proxy<'static>,
@@ -63,22 +77,40 @@ impl Logind {
             _button: button.into(),
         })
     }
+}
 
-    /// Does not wait for the answer.
-    fn call(&self, method: &'static str) {
-        let manager = self.manager.clone();
-        std::thread::spawn(move || {
-            // Asking for a password would not work on the lock screen.
-            let may_ask = false;
-            if let Err(err) = manager.call::<_, _, ()>(method, &(may_ask,)) {
-                warn!(%err, "{method} did not work");
-            }
-        });
+fn call_manager(manager: Proxy<'static>, method: &'static str) {
+    // Asking for a password would not work on the lock screen.
+    let may_ask = false;
+    if let Err(err) = manager.call::<_, _, ()>(method, &(may_ask,)) {
+        warn!(%err, "{method} did not work");
     }
 }
 
+fn connect_manager(bus: &Bus) -> zbus::Result<Proxy<'static>> {
+    let conn = match bus {
+        Bus::System => Connection::system()?,
+        Bus::Address(address) => connection::Builder::address(address.as_str())?.build()?,
+    };
+    proxy::Builder::new(&conn)
+        .destination("org.freedesktop.login1")?
+        .path("/org/freedesktop/login1")?
+        .interface("org.freedesktop.login1.Manager")?
+        .cache_properties(CacheProperties::No)
+        .build()
+}
+
 impl Power {
+    pub fn set_bus(&mut self, bus: Bus) {
+        self.bus = Some(bus);
+    }
+
+    pub fn set_manager(&mut self, manager: Proxy<'static>) {
+        self.manager = Some(manager);
+    }
+
     pub fn set_logind(&mut self, logind: Logind) {
+        self.manager = Some(logind.manager.clone());
         self.logind = Some(logind);
     }
 
@@ -157,11 +189,18 @@ impl App {
     }
 
     pub fn ask_logind(&self, method: &'static str) {
-        match &self.power.logind {
-            Some(logind) => logind.call(method),
-            // Whatever else looks after the power button does its own thing.
-            None => warn!("{method} needs systemd-logind or elogind, which are not there"),
+        if let Some(manager) = self.power.manager.clone() {
+            std::thread::spawn(move || call_manager(manager, method));
+            return;
         }
+        if let Some(bus) = self.power.bus.clone() {
+            std::thread::spawn(move || match connect_manager(&bus) {
+                Ok(manager) => call_manager(manager, method),
+                Err(err) => warn!(%err, "{method} could not reach logind"),
+            });
+            return;
+        }
+        warn!("{method} needs systemd-logind or elogind, which are not there");
     }
 }
 

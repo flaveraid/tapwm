@@ -25,7 +25,6 @@ use crate::{
     monitors::MonitorId,
     render::{self, PointerIn},
     state::{virtual_output, App},
-    timing::Timed,
 };
 
 pub struct Headless {
@@ -114,11 +113,9 @@ impl Headless {
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
         let screen = screen(&mut self.screens, app.monitor.id)?;
         let renderer = &mut self.renderer;
-        renderer.timed("frame", |renderer| {
-            let pictures = &mut screen.pictures;
-            let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
-            screen.show(renderer, &elements, app.colors.background)
-        })?;
+        let pictures = &mut screen.pictures;
+        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+        screen.show(renderer, &elements, app.colors.background)?;
         app.wait_one_frame(app.monitor.id);
         Ok(true)
     }

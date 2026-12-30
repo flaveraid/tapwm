@@ -224,7 +224,6 @@ impl App {
             "Keyboard detached"
         });
         if attached {
-            self.keys_on_lock_screen(false);
             self.hide_on_screen_keyboard();
             self.spawn_unless_empty(&self.config.keyboard_attached);
         } else {
@@ -249,7 +248,7 @@ impl App {
             ShowKeys::Tap => has_field && self.is_on_screen_keyboard_wanted(),
             ShowKeys::Never => false,
         };
-        if self.keys_on_lock_screen(shown) {
+        if shown {
             if auto == ShowKeys::Auto {
                 self.show_keys_by_request();
             } else {

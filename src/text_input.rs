@@ -367,10 +367,7 @@ impl App {
         let is_called_for =
             was_tapped || is_new && self.config.on_screen_keyboard_auto == ShowKeys::Focus;
         let has_field = if self.lock.is_locked() {
-            if self.lock.keys.is_some() {
-                return;
-            }
-            // Other lock screens do not say so, but have nothing else to tap.
+            // Lock screens have nothing else to tap.
             was_tapped || self.is_on_screen_keyboard_wanted()
         } else {
             self.text_fields.is_active()

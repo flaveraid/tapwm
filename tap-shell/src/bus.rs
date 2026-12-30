@@ -83,18 +83,10 @@ pub fn channel<T>() -> std::io::Result<(Outbox<T>, Inbox<T>)> {
     Ok((outbox, Inbox { updates, news }))
 }
 
-/// Which D-Bus to use. An address takes the place of the usual one.
-#[derive(Debug, Clone, Copy)]
-pub enum Which<'a> {
-    Session(Option<&'a str>),
-    /// Calls on this one have no limit of their own for how long they take.
-    System(Option<&'a str>),
-}
-
-/// Use D-Bus until `work` is done. `what` is missing without it.
+/// Use the session D-Bus until `work` is done. `what` is missing without it.
 pub fn start<T, F>(
     what: &'static str,
-    which: Which,
+    address: Option<&str>,
     work: impl FnOnce(Connection, Outbox<T>) -> F + Send + 'static,
 ) -> Result<Inbox<T>, Box<dyn Error>>
 where
@@ -102,23 +94,18 @@ where
     F: Future<Output = zbus::Result<()>>,
 {
     let (outbox, inbox) = channel()?;
-    let (is_system, address) = match which {
-        Which::Session(address) => (false, address),
-        Which::System(address) => (true, address),
-    };
     let address = address.map(str::to_string);
     let run = move || async move {
         let builder = match address.as_deref() {
             Some(address) => Builder::address(address)?,
-            None if is_system => Builder::system()?,
             None => Builder::session()?,
         };
         // Everything runs in this thread, so there is no need for another.
-        let mut builder = builder.internal_executor(false);
-        if !is_system {
-            builder = builder.method_timeout(PATIENCE);
-        }
-        let connection = builder.build().await?;
+        let connection = builder
+            .internal_executor(false)
+            .method_timeout(PATIENCE)
+            .build()
+            .await?;
         let executor = connection.clone();
         let tick = async {
             loop {
@@ -178,18 +165,6 @@ pub async fn within<T>(time: Duration, task: impl Future<Output = T>) -> Option<
         Either::Left((result, _)) => Some(result),
         Either::Right(_) => None,
     }
-}
-
-/// Run a D-Bus call with a timeout, returning `TimedOut` if it takes too long.
-pub async fn within_zbus<T>(
-    patience: Duration,
-    call: impl Future<Output = zbus::Result<T>>,
-) -> zbus::Result<T> {
-    within(patience, call).await.unwrap_or_else(|| {
-        Err(zbus::Error::InputOutput(
-            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
-        ))
-    })
 }
 
 /// Whether `name` currently has an owner on D-Bus (without activating it).

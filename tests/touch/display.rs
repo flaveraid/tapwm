@@ -28,47 +28,6 @@ fn first_touch_only_turns_the_screen_on() {
 }
 
 #[test]
-fn display_settings_can_change_scale_and_rotation() {
-    use wl_output::Transform;
-    let mut rig = Rig::new(1);
-    let red = rig.open(RED);
-    let shell = Client::start_as(&rig.app, 0, Kind::Shell);
-    rig.until("the scale", |_| shell.events() == ["scale 1", "Normal"]);
-    let configure = |scale: f64, transform: Transform| {
-        shell.run(move |state, qh| {
-            let settings = state.shell.settings.as_ref().unwrap();
-            let configuration = settings.create_configuration(state.shell.serial, qh, ());
-            let head = configuration.enable_head(state.shell.head.as_ref().unwrap(), qh, ());
-            head.set_scale(scale);
-            head.set_transform(transform);
-            configuration.apply();
-        });
-    };
-    configure(2.0, Transform::Normal);
-    rig.until("the new scale", |rig| {
-        // Drawing without a graphics chip blurs the edges of enlarged windows.
-        red.size() == (WIDTH / 2, HEIGHT / 2)
-            && rig.color_at(300, 200) == RED
-            && shell.events().len() == 5
-    });
-    assert!(shell.events().contains(&"scale 2".into()));
-    assert!(shell.events().contains(&"Succeeded".into()));
-    for (scale, transform) in [(1.0, Transform::Flipped), (100.0, Transform::Normal)] {
-        let before = shell.events().len();
-        configure(scale, transform);
-        rig.until("the refusal", |_| shell.events().len() > before);
-        assert_eq!(shell.events().last().unwrap(), "Failed");
-    }
-    assert_eq!(red.size(), (WIDTH / 2, HEIGHT / 2));
-    configure(2.0, Transform::_90);
-    rig.until("the turned window", |rig| {
-        red.size() == (HEIGHT / 2, WIDTH / 2)
-            && rig.color_at(300, 200) == RED
-            && shell.events().contains(&"_90".into())
-    });
-}
-
-#[test]
 fn screen_turns_with_the_tablet() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
@@ -194,7 +153,7 @@ fn repaint(client: &Client, color: u32) {
     });
 }
 
-/// What a client noted about pictures. It also hears about the display settings.
+/// What a client noted about pictures.
 fn picture_events(client: &Client) -> Vec<String> {
     let kinds = ["asked", "changed", "picture", "record", "failed"];
     let about_pictures = |event: &String| kinds.iter().any(|kind| event.starts_with(kind));
@@ -513,39 +472,6 @@ fn clipboard_managers_see_what_is_copied() {
     rig.until("the copy", |_| {
         manager.events().contains(&"copied text/plain".into())
     });
-}
-
-#[test]
-fn old_picture_fades_when_the_screen_turns() {
-    for scale in [1.0, 1.5, 2.0] {
-        let mut rig = Rig::new(1);
-        let _red = rig.open(RED);
-        let output = rig.app.monitor.output.clone().unwrap();
-        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
-        rig.app.output_resized();
-        let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);
-        rig.until("the panel", |rig| rig.color_at(300, 10) == GREEN);
-        rig.settle();
-        rig.animate("[animations.rotation]\nduration = 400\ncurve = 'linear'");
-        let before = rig.pixels();
-        rig.app.tablet_turned("left-up");
-        rig.step();
-        // It has not turned along.
-        assert!(rig.pixels() == before);
-        rig.until("the new picture to shine through", |rig| {
-            let [red, green, _] = mix(rig.color_at(20, 200));
-            red > 10 && green > 10
-        });
-        rig.until("the new picture", |rig| {
-            (rig.color_at(20, 200), rig.color_at(300, 200)) == (GREEN, RED)
-        });
-
-        // Nothing of it may be left on the lock screen.
-        rig.app.tablet_turned("normal");
-        rig.step();
-        let _locker = lock(&mut rig);
-        assert_eq!(rig.color_at(300, 200), BLUE);
-    }
 }
 
 /// Whether a dot is around this point. Its middle is see-through and its rim is not.

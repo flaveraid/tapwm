@@ -2,7 +2,6 @@
 //! fingers, then checks what is on screen and what the clients were told.
 
 use std::{
-    collections::HashMap,
     net::Shutdown,
     os::{
         fd::AsFd,
@@ -27,7 +26,6 @@ use smithay::{
         pointer::{AxisFrame, RelativeMotionEvent},
         SeatHandler,
     },
-    output::Scale,
     reexports::calloop::EventLoop,
     utils::{Serial, SERIAL_COUNTER},
     wayland::seat::WaylandFocus,
@@ -36,11 +34,9 @@ use tapwm::{
     backend::{self, Backend},
     config::{ActionKind, Command, Config},
     input::Shortcut,
-    limits::{Access, Feature, Limits},
     monitors::MonitorId,
     overview_buttons::{Button, Shown},
     shortcuts::{Outcome, Target},
-    state::ClientState as Connected,
     App, Options,
 };
 use wayland_client::{
@@ -50,10 +46,6 @@ use wayland_client::{
         wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, QueueHandle, WEnum,
-};
-use wayland_protocols::ext::background_effect::v1::client::{
-    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
-    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -125,13 +117,6 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
 };
-use wayland_protocols_wlr::output_management::v1::client::{
-    zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1,
-    zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
-    zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
-    zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
-    zwlr_output_mode_v1::ZwlrOutputModeV1,
-};
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
     zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
@@ -143,28 +128,6 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 
 #[path = "../../tap-shell/tests/pretend/mod.rs"]
 mod pretend;
-
-/// Generated from the same description as the side of the compositor.
-mod pip {
-    #![allow(missing_docs, non_camel_case_types, non_upper_case_globals)]
-    #![allow(unused, unsafe_code, clippy::all)]
-
-    use wayland_client::{self, protocol::*};
-    use wayland_protocols::xdg::shell::client::*;
-
-    pub mod __interfaces {
-        use wayland_client::protocol::__interfaces::*;
-        use wayland_protocols::xdg::shell::client::__interfaces::*;
-        wayland_scanner::generate_interfaces!("protocols/xx-pip-v1.xml");
-    }
-    use self::__interfaces::*;
-
-    wayland_scanner::generate_client_code!("protocols/xx-pip-v1.xml");
-}
-use pip::{
-    xx_pip_shell_v1::XxPipShellV1,
-    xx_pip_v1::{self, ResizeEdge, XxPipV1},
-};
 
 const WIDTH: i32 = 600;
 const HEIGHT: i32 = 400;
@@ -211,8 +174,6 @@ enum Kind {
     AskingWriter,
     /// A window that chooses its own size.
     Dialog(Dialog),
-    /// A picture-in-picture window, 200 by 100 pixels unless it is told otherwise.
-    Pip,
     /// Shows 100 by 30 pixels of suggestions for a text field, and takes its keys. It has
     /// no use for Enter, so it types that itself.
     InputMethod,
@@ -224,17 +185,10 @@ enum Kind {
     Keys,
     /// 40 pixels high at the top, windows make room for it.
     Panel,
-    /// 100 pixels high at the top, and does not show itself, only what is behind it. That is
-    /// blurred from 100 to 500 pixels from the left.
-    Glass,
     /// The same, but takes a while to draw.
     SlowPanel,
     /// Fills the screen, below everything.
     Wallpaper,
-    /// 100 pixels high at the bottom, between the wallpaper and the windows.
-    Widget,
-    /// Like the wallpaper, but takes no touches, and its right half is green.
-    Picture,
     /// No surface, only lists windows.
     Taskbar,
     /// Locks the screen.
@@ -298,14 +252,11 @@ struct ClientState {
     activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
-    pip_shell: Option<XxPipShellV1>,
-    pip: Option<XxPipV1>,
     /// Of the last finger that landed.
     touch_serial: u32,
     importer: Option<ZxdgImporterV1>,
     surface: Option<wl_surface::WlSurface>,
     layer: Option<ZwlrLayerSurfaceV1>,
-    effects: Option<ExtBackgroundEffectManagerV1>,
     shell: Shell,
 }
 
@@ -313,9 +264,6 @@ struct ClientState {
 #[derive(Default)]
 struct Shell {
     power: Option<ZwlrOutputPowerManagerV1>,
-    settings: Option<ZwlrOutputManagerV1>,
-    head: Option<ZwlrOutputHeadV1>,
-    serial: u32,
     clipboard: Option<ExtDataControlManagerV1>,
     screenshots: Option<ZwlrScreencopyManagerV1>,
     /// Only take pictures when something changed.
@@ -428,13 +376,10 @@ fn run_client(
         activation: None,
         exporter: None,
         toplevel: None,
-        pip_shell: None,
-        pip: None,
         touch_serial: 0,
         importer: None,
         surface: None,
         layer: None,
-        effects: None,
         shell: Shell::default(),
     };
     queue.roundtrip(&mut state).unwrap();
@@ -452,15 +397,6 @@ fn run_client(
             state.lock_surfaces.push((lock_surface, surface));
         }
         state.lock = Some(lock);
-    } else if let Kind::Pip = kind {
-        let wm_base = state.wm_base.as_ref().unwrap();
-        // Another one, so that there is something to mix it up with.
-        let other = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
-        wm_base.get_xdg_surface(&other, &qh, ());
-        let pip = state.pip_shell.as_ref().unwrap().get_pip(&xdg, &qh, ());
-        pip.set_app_id("org.example.Video".into());
-        state.pip = Some(pip);
     } else if let Kind::InputMethod = kind {
         state.log.lock().unwrap().size = (100, 30);
     } else if let Kind::Window | Kind::Of(_) | Kind::Writer | Kind::AskingWriter | Kind::Dialog(_) =
@@ -492,11 +428,9 @@ fn run_client(
         state.toplevel = Some(toplevel);
     } else {
         let (layer, edge, height) = match kind {
-            Kind::Wallpaper | Kind::Picture => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
-            Kind::Widget => (Layer::Bottom, Anchor::Bottom, 100),
+            Kind::Wallpaper => (Layer::Background, Anchor::Top | Anchor::Bottom, 0),
             Kind::Launcher => (Layer::Overlay, Anchor::Bottom, 100),
             Kind::Keys => (Layer::Top, Anchor::Bottom, 120),
-            Kind::Glass => (Layer::Top, Anchor::Top, 100),
             _ => (Layer::Top, Anchor::Top, 40),
         };
         let shell = state.layer_shell.as_ref().unwrap();
@@ -505,22 +439,10 @@ fn run_client(
         layer.set_size(0, height);
         match kind {
             Kind::Launcher => layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive),
-            Kind::Wallpaper | Kind::Widget | Kind::Glass => layer.set_exclusive_zone(-1),
-            Kind::Picture => {
-                layer.set_exclusive_zone(-1);
-                let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
-                surface.set_input_region(Some(&region));
-            }
+            Kind::Wallpaper => layer.set_exclusive_zone(-1),
             _ => layer.set_exclusive_zone(height as i32),
         }
         state.layer = Some(layer);
-        if let Kind::Glass = kind {
-            let effects = state.effects.as_ref().unwrap();
-            let effect = effects.get_background_effect(&surface, &qh, ());
-            let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
-            region.add(100, -20, 400, 500);
-            effect.set_blur_region(Some(&region));
-        }
     }
     if !matches!(kind, Kind::Locker | Kind::InputMethod) {
         surface.commit();
@@ -570,14 +492,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
-            "xx_pip_shell_v1" => state.pip_shell = Some(registry.bind(name, 1, qh, ())),
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 1, qh, ())),
-            "ext_background_effect_manager_v1" if matches!(state.kind, Kind::Glass) => {
-                state.effects = Some(registry.bind(name, 1, qh, ()));
-            }
             "wl_output" => state.outputs.push(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => {
                 state.lock_manager = Some(registry.bind(name, 1, qh, ()));
@@ -615,9 +533,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             _ if !matches!(state.kind, Kind::Shell) => {}
             "zwlr_output_power_manager_v1" => {
                 state.shell.power = Some(registry.bind(name, 1, qh, ()));
-            }
-            "zwlr_output_manager_v1" => {
-                state.shell.settings = Some(registry.bind(name, 1, qh, ()));
             }
             "ext_data_control_manager_v1" => {
                 state.shell.clipboard = Some(registry.bind(name, 1, qh, ()));
@@ -732,21 +647,8 @@ impl ClientState {
         let (w, h) = state.log.lock().unwrap().size;
         let file = tempfile::tempfile().unwrap();
         // The renderer for tests can only fade what has an alpha channel.
-        let color = match state.kind {
-            Kind::Glass => 0,
-            _ => state.color | 0xff00_0000,
-        };
-        let is_green = |at: i32| matches!(state.kind, Kind::Picture) && at % w >= w / 2;
-        let pixels: Vec<u8> = (0..w * h)
-            .flat_map(|at| {
-                if is_green(at) {
-                    GREEN | 0xff00_0000
-                } else {
-                    color
-                }
-                .to_le_bytes()
-            })
-            .collect();
+        let color = state.color | 0xff00_0000;
+        let pixels: Vec<u8> = (0..w * h).flat_map(|_| color.to_le_bytes()).collect();
         std::io::Write::write_all(&mut &file, &pixels).unwrap();
         let pool = state
             .shm
@@ -783,33 +685,6 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
             }
             xdg_toplevel::Event::Close => log.events.push("close".into()),
             _ => {}
-        }
-    }
-}
-
-impl Dispatch<XxPipV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        pip: &XxPipV1,
-        event: xx_pip_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            xx_pip_v1::Event::ConfigureSize { width, height } => {
-                state.log.lock().unwrap().size = match (width, height) {
-                    (0, 0) => (200, 100),
-                    size => size,
-                };
-            }
-            xx_pip_v1::Event::ConfigureBounds { width, height } => {
-                state.note(format!("at most {width}x{height}"));
-            }
-            xx_pip_v1::Event::Closed => {
-                state.note("closed".into());
-                pip.destroy();
-            }
         }
     }
 }
@@ -1076,63 +951,6 @@ impl Dispatch<ZwlrOutputPowerV1, ()> for ClientState {
     }
 }
 
-impl Dispatch<ZwlrOutputManagerV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrOutputManagerV1,
-        event: zwlr_output_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_output_manager_v1::Event::Head { head } => state.shell.head = Some(head),
-            zwlr_output_manager_v1::Event::Done { serial } => state.shell.serial = serial,
-            _ => {}
-        }
-    }
-
-    event_created_child!(ClientState, ZwlrOutputManagerV1, [
-        zwlr_output_manager_v1::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ()),
-    ]);
-}
-
-impl Dispatch<ZwlrOutputHeadV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrOutputHeadV1,
-        event: zwlr_output_head_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwlr_output_head_v1::Event::Scale { scale } => state.note(format!("scale {scale}")),
-            zwlr_output_head_v1::Event::Transform {
-                transform: WEnum::Value(transform),
-            } => state.note(format!("{transform:?}")),
-            _ => {}
-        }
-    }
-
-    event_created_child!(ClientState, ZwlrOutputHeadV1, [
-        zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
-    ]);
-}
-
-impl Dispatch<ZwlrOutputConfigurationV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrOutputConfigurationV1,
-        event: zwlr_output_configuration_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        state.note(format!("{event:?}"));
-    }
-}
-
 impl Dispatch<ExtDataControlDeviceV1, ()> for ClientState {
     fn event(
         _: &mut Self,
@@ -1321,8 +1139,6 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for ClientState {
 
 delegate_noop!(ClientState: ignore ExtWorkspaceGroupHandleV1);
 delegate_noop!(ClientState: ZwlrOutputPowerManagerV1);
-delegate_noop!(ClientState: ZwlrOutputConfigurationHeadV1);
-delegate_noop!(ClientState: ignore ZwlrOutputModeV1);
 delegate_noop!(ClientState: ExtDataControlManagerV1);
 delegate_noop!(ClientState: ignore ExtDataControlSourceV1);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
@@ -1337,8 +1153,6 @@ delegate_noop!(ClientState: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(ClientState: ZwpVirtualKeyboardV1);
 delegate_noop!(ClientState: ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
-delegate_noop!(ClientState: ignore ExtBackgroundEffectManagerV1);
-delegate_noop!(ClientState: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: wl_compositor::WlCompositor);
 impl Dispatch<ZxdgExportedV2, ()> for ClientState {
@@ -1356,7 +1170,6 @@ impl Dispatch<ZxdgExportedV2, ()> for ClientState {
     }
 }
 
-delegate_noop!(ClientState: XxPipShellV1);
 delegate_noop!(ClientState: XdgWmDialogV1);
 delegate_noop!(ClientState: XdgDialogV1);
 delegate_noop!(ClientState: ZxdgExporterV2);
@@ -1467,7 +1280,6 @@ impl Rig {
             "panel-open",
             "panel-close",
             "on-screen-keyboard",
-            "rotation",
         ] {
             let table = format!("[animations.{name}]");
             match settings.split_once(&table) {
@@ -1894,33 +1706,6 @@ impl Rig {
         self.app.power_button(false);
         self.settle();
     }
-}
-
-/// The lock screen of tap-shell, with "ab" as the password. Returns the passwords that it had
-/// checked.
-fn start_tap_lock(rig: &Rig) -> (JoinHandle<bool>, Arc<Mutex<Vec<String>>>) {
-    use tap_lock::checker::{serve, Checker};
-    let tried = Arc::new(Mutex::new(Vec::new()));
-    let log = tried.clone();
-    let start = move || {
-        let log = log.clone();
-        let (own, other) = UnixStream::pair()?;
-        std::thread::spawn(move || {
-            serve(other, |password, _| {
-                let password = String::from_utf8_lossy(password).into_owned();
-                log.lock().unwrap().push(password.clone());
-                password == "ab"
-            })
-        });
-        Ok(own)
-    };
-    let stream = UnixStream::connect(runtime_dir().join(&rig.app.socket_name)).unwrap();
-    let thread = std::thread::spawn(move || {
-        let connection = Connection::from_socket(stream).unwrap();
-        let checker = Checker::new(Box::new(start)).unwrap();
-        tap_lock::run(&connection, None, checker).is_ok()
-    });
-    (thread, tried)
 }
 
 /// Opens the overview, and goes back from there.

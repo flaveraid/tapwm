@@ -121,7 +121,6 @@ impl Popup {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
-        let _span = tap_profile::span("menu");
         self.cover.draw(globals, qh)?;
         if !self.is_placed {
             self.is_placed = true;

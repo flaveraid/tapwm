@@ -363,8 +363,6 @@ pub struct Config {
     pub wallpaper: String,
     /// What shows it: "bar", or a command that takes the file.
     pub wallpaper_program: String,
-    /// Move it a little along with the windows.
-    pub moving_wallpaper: bool,
     /// Program that shows a keyboard for as long as it runs. May be empty.
     pub on_screen_keyboard: String,
     pub on_screen_keyboard_auto: ShowKeys,
@@ -425,9 +423,7 @@ struct File {
     keyboard_attached: Option<String>,
     keyboard_detached: Option<String>,
     wallpaper: Option<String>,
-    wallpaper_folder: Option<String>,
     wallpaper_program: Option<String>,
-    moving_wallpaper: Option<bool>,
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
@@ -516,7 +512,6 @@ impl Default for Config {
             startup: Vec::new(),
             wallpaper: String::new(),
             wallpaper_program: String::new(),
-            moving_wallpaper: false,
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: ShowKeys::Never,
             ignore_keyboards: Vec::new(),
@@ -588,11 +583,6 @@ impl Config {
         if let Some(rotate) = file.auto_rotate {
             self.auto_rotate = rotate;
         }
-        if let Some(moving) = file.moving_wallpaper {
-            self.moving_wallpaper = moving;
-        }
-        // Only tap-settings reads this setting.
-        let _ = file.wallpaper_folder;
         if let Some(lock) = file.lock_on_sleep {
             self.lock_on_sleep = lock;
         }

@@ -44,17 +44,11 @@ use smithay::{
         shell::wlr_layer::Layer,
     },
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use crate::{
-    config::Config,
-    layers::ABOVE,
-    limits::{may, Feature},
-    lock_keys::LockKeys,
-    lock_surface::LockSurfaces,
-    start::Purpose,
-    state::App,
-    watcher,
+    config::Config, layers::ABOVE, lock_surface::LockSurfaces, sandbox::is_trusted, start::Purpose,
+    state::App, watcher,
 };
 
 /// Keep showing the windows for up to this long while the lock program draws, to
@@ -63,6 +57,9 @@ const DRAWING_TIME: Duration = Duration::from_secs(1);
 
 /// How often to check that a lock program is there.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long to wait before retrying after both lock commands are missing.
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A lock program that has not locked the screen after this long is stuck.
 const STUCK_TIME: Duration = Duration::from_secs(5);
@@ -86,8 +83,6 @@ pub struct Lock {
     owner: Option<ExtSessionLockV1>,
     /// All lock screens, including those that are not used.
     pub surfaces: LockSurfaces,
-    /// Only if the owner says when it needs a keyboard.
-    pub keys: Option<LockKeys>,
     /// The last lock program that tapwm started. It may have gone to the
     /// background, so that it ended does not mean that it is gone.
     program: Option<Child>,
@@ -97,8 +92,8 @@ pub struct Lock {
     attempts: usize,
     /// How many of these were not installed.
     missing: usize,
-    /// A lock program has worked before.
-    works: bool,
+    /// Whether the missing lock program error was already logged for this lock cycle.
+    reported_missing: bool,
     /// Takes turns with the one from the settings if that does not lock the screen.
     /// May be empty.
     pub fallback: String,
@@ -131,20 +126,17 @@ impl LockScreen {
 impl Lock {
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
-            manager: SessionLockManagerState::new::<App, _>(display, |client| {
-                may(client, Feature::Lock)
-            }),
+            manager: SessionLockManagerState::new::<App, _>(display, is_trusted),
             locked: false,
             covered: false,
             confirmation: None,
             owner: None,
             surfaces: LockSurfaces::default(),
-            keys: None,
             program: None,
             started: Instant::now(),
             attempts: 0,
             missing: 0,
-            works: false,
+            reported_missing: false,
             fallback: Config::default().lock_command,
             check: None,
         }
@@ -175,6 +167,7 @@ impl App {
         }
         self.lock.attempts = 0;
         self.lock.missing = 0;
+        self.lock.reported_missing = false;
         self.try_lock_program();
     }
 
@@ -215,16 +208,25 @@ impl App {
             Ok((child, _)) => self.lock.program = Some(child),
             Err(err) => warn!(command, %err, "could not start the lock program"),
         }
-        self.check_lock_program_soon();
+        let delay = if self.lock.missing >= 2 {
+            RETRY_INTERVAL
+        } else {
+            CHECK_INTERVAL
+        };
+        self.check_lock_program_after(delay);
     }
 
     /// Look after the lock program. As long as the screen is locked and there is
     /// none, keep starting one.
     fn check_lock_program_soon(&mut self) {
+        self.check_lock_program_after(CHECK_INTERVAL);
+    }
+
+    fn check_lock_program_after(&mut self, delay: Duration) {
         if let Some(timer) = self.lock.check.take() {
             self.loop_handle.remove(timer);
         }
-        let timer = Timer::from_duration(CHECK_INTERVAL);
+        let timer = Timer::from_duration(delay);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
             app.lock.check = None;
             app.check_lock_program();
@@ -251,12 +253,10 @@ impl App {
             Some(Err(_)) | None => {}
         }
         self.lock.program = None;
-        let none = self.lock.missing >= 2 || !self.limits.allow_a_lock_program();
-        if self.lock.locked && !self.lock.works && none {
-            // Nobody could ever unlock it, and it was never protected before.
-            self.unlock_screen();
-            self.report("No lock program is installed and allowed, so the screen does not lock");
-            return;
+        if self.lock.locked && self.lock.missing >= 2 && !self.lock.reported_missing {
+            self.lock.reported_missing = true;
+            error!("no lock program is working; keeping the screen locked (switch VT to recover)");
+            self.report("No lock program is installed, keeping the screen locked");
         }
         if self.lock.locked || (self.lock.attempts == 1 && !self.lock.fallback.is_empty()) {
             self.try_lock_program();
@@ -299,7 +299,6 @@ impl App {
         if self.is_hidden() {
             if let Some(confirmation) = self.lock.confirmation.take() {
                 confirmation.lock();
-                self.lock.works = true;
                 self.report("Screen locked");
             }
         }
@@ -330,12 +329,13 @@ impl App {
         self.lock.locked = false;
         self.lock.covered = false;
         self.lock.owner = None;
+        self.lock.missing = 0;
+        self.lock.reported_missing = false;
         self.on_each(|app| app.monitor.lock_screen = LockScreen::default());
         if let Some(timer) = self.lock.check.take() {
             self.loop_handle.remove(timer);
         }
         self.redraw_all();
-        self.restore_keys();
         watcher::set_locked(false);
         self.report("Screen unlocked");
     }
@@ -480,6 +480,7 @@ impl SessionLockHandler for App {
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
         self.lock.attempts = 0;
         self.lock.missing = 0;
+        self.lock.reported_missing = false;
         self.lock.confirmation = Some(confirmation);
         if self.lock.locked {
             // This one takes over from a lock program that died, or from tapwm.
@@ -557,7 +558,6 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
         app.lock.owner = None;
         app.on_each(|app| app.monitor.lock_screen.surface = None);
         app.lock.confirmation = None;
-        app.restore_keys();
         app.cover();
         app.redraw_all();
         app.report("Lock program ended, starting it again");

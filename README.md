@@ -5,7 +5,7 @@ A touch-first scrolling Wayland compositor for Linux tablets, written in Rust wi
 
 - Each window fills the screen, on a strip that scrolls sideways.
 - Two windows can share the screen. Dialogs float.
-- Optional shell, on-screen keyboard, lock screen and settings app, all made for touch.
+- Optional shell and on-screen keyboard, made for touch.
 
 ## Install
 
@@ -46,16 +46,12 @@ Other distributions: [build from source](docs/install.md#from-source).
 **Keyboard:** [On-screen keyboard](docs/on-screen-keyboard.md) · [tapboard](tapboard/README.md) ·
 [Input methods](docs/input-methods.md)
 
-**Lock screen:** [Lock screen](docs/lock-screen.md)
+**Configuration:** [Config files](docs/config-files.md) · [Themes](docs/themes.md) · [Other programs](docs/programs.md)
 
-**Configuration:** [Settings app](docs/settings-app.md) · [Config files](docs/config-files.md) ·
-[Themes](docs/themes.md) · [Other programs](docs/programs.md)
-
-**Security:** [App permissions](docs/app-permissions.md) · [Program limits](docs/limits.md)
+**Security:** [App permissions](docs/app-permissions.md)
 
 **Project:** [Known issues](docs/known-issues.md) · [Roadmap](docs/roadmap.md) ·
-[Troubleshooting](docs/troubleshooting.md) · [Profiling](docs/profiling.md) ·
-[Development](docs/development.md) · [Packaging](docs/packaging.md)
+[Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Packaging](docs/packaging.md)
 
 ## License
 

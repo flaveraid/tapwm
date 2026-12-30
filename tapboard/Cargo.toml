@@ -12,7 +12,6 @@ publish.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 tap-keyboard.workspace = true
-tap-profile.workspace = true
 tapdraw = { workspace = true, features = ["wayland"] }
 toml.workspace = true
 wayland-client.workspace = true

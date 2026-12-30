@@ -8,8 +8,7 @@ use wayland_client::{
     QueueHandle,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer,
-    zwlr_layer_surface_v1::{Anchor as Edge, KeyboardInteractivity},
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor as Edge,
 };
 
 use crate::{
@@ -22,13 +21,8 @@ use crate::{
     wayland::{Globals, State},
 };
 
-pub use form::{Blank, Form};
-pub use pages::{device_state, network_state, Button, Page};
-pub use plan::{Act, Deed, Line, Pick, Place, Places, Plan, Status, Thing, WasOn};
+pub use plan::{Act, Deed, Line, Page, Place, Places, Plan, Status, Thing};
 
-mod choices;
-mod form;
-mod pages;
 mod plan;
 
 /// Space between the panel and the edge of the screen.
@@ -66,16 +60,9 @@ pub struct Panel {
     /// Until then it waits for what is on it.
     ready: Option<Duration>,
     ticked: Duration,
-    /// Whether networks and devices are looked for.
-    pub looks: (bool, bool),
-    /// It has the keyboard.
-    types: bool,
-    /// The height of the screen, if typing takes an on-screen keyboard.
-    pub height_with_keys: Option<f64>,
 }
 
 impl Panel {
-    /// `x` is where a finger pulls it down, or `None` for the clock.
     pub fn new(
         (view, output, scale): (u32, &WlOutput, u32),
         plan: Plan,
@@ -117,28 +104,7 @@ impl Panel {
             is_opening: false,
             ready: Some(now + PATIENCE),
             ticked: now,
-            looks: (false, false),
-            types: false,
-            height_with_keys: None,
         }
-    }
-
-    pub fn types(&self) -> bool {
-        self.types
-    }
-
-    /// Take the keyboard, or give it back.
-    pub fn set_types(&mut self, types: bool) {
-        self.types = types;
-        let keyboard = if types {
-            KeyboardInteractivity::Exclusive
-        } else {
-            KeyboardInteractivity::None
-        };
-        self.card.layer.set_keyboard_interactivity(keyboard);
-        self.card.go_on();
-        // An on-screen keyboard has to stay in reach.
-        self.cover.set_zone(if types { 0 } else { -1 });
     }
 
     pub fn part(&self, surface: &WlSurface) -> Option<Part> {
@@ -297,7 +263,6 @@ impl Panel {
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
-        let _span = tap_profile::span("panel");
         self.ready = self.ready.filter(|time| now < *time);
         let height = self.plan.places().height;
         let size = (self.plan.width(), height);
@@ -328,10 +293,7 @@ impl Panel {
         self.cover.set_shade(shade * self.out.now);
         self.cover.draw(globals, qh)?;
         let margins = if self.plan.is_corner() {
-            // At the top while it is typed in, as the on-screen keyboard takes the space below.
-            let screen = self.height_with_keys.filter(|_| self.types);
-            let bottom = screen.map_or(RESERVED, |screen| screen - height - 2.0 * EDGE);
-            [0, EDGE as i32, (bottom + EDGE).round() as i32, 0]
+            [0, EDGE as i32, (RESERVED + EDGE).round() as i32, 0]
         } else {
             let hidden = (1.0 - self.out.now) * (EDGE + height);
             [(EDGE - hidden).round() as i32, 0, 0, self.left as i32]

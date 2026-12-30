@@ -31,20 +31,12 @@ impl Bar {
             backlights: "/nowhere".into(),
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
-            connectors: "/nowhere".into(),
-            ddcutil: "/nowhere".into(),
-            settings: "/nowhere".into(),
-            browser: "/nowhere".into(),
-            downloads: None,
-            airplane: None,
             show_keys: None,
             tray: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
             pinned: None,
-            home: None,
-            weather: None,
         }
     }
 
@@ -652,63 +644,6 @@ fn windows_have_the_menu_of_their_tray_icon() {
 }
 
 #[test]
-fn a_piece_fills_with_the_progress_of_its_app() {
-    let bus = pretend::Bus::new();
-    let mut rig = Rig::new(1);
-    let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
-    let bar = Bar::with_tray(&mut rig, settings, Some(&bus));
-    let _red = rig.open(RED);
-    rig.wait(Duration::from_millis(800));
-    // Close to the top of the piece, where there is no name.
-    let row = |rig: &mut Rig| rig.row_at(HEIGHT - 5 - 34 + 3);
-    let plain = row(&mut rig);
-    // How many pixels differ, and the last of them.
-    let filled = |rig: &mut Rig| {
-        let now = row(rig);
-        let mut differ = (0..now.len()).filter(|x| now[*x] != plain[*x]);
-        (differ.clone().count(), differ.next_back().unwrap_or(0))
-    };
-    let app = bus.connect();
-    let tell = |progress: f64, is_visible: bool| {
-        let properties = HashMap::from([
-            ("progress", zbus::zvariant::Value::from(progress)),
-            ("progress-visible", is_visible.into()),
-        ]);
-        let body = ("application://example.desktop", properties);
-        let interface = "com.canonical.Unity.LauncherEntry";
-        let sent = app.emit_signal(None::<&str>, "/example", interface, "Update", &body);
-        zbus::block_on(sent).unwrap();
-    };
-    // It may not listen yet.
-    rig.until("some of it", |rig| {
-        tell(0.3, true);
-        filled(rig).0 > 20
-    });
-    let (some, end) = filled(&mut rig);
-    tell(0.6, true);
-    rig.until("more of it", |rig| filled(rig).0 > some * 3 / 2);
-    assert!(filled(&mut rig).1 > end);
-    tell(0.6, false);
-    rig.until("nothing", |rig| filled(rig).0 == 0);
-
-    // The settings can turn it off at once, and on again.
-    tell(0.6, true);
-    rig.until("it again", |rig| filled(rig).0 > some);
-    let path = bar._dir.path().join("config.toml");
-    let off = format!("tray = false\nnotifications = false\nsearch = false\n{settings}");
-    std::fs::write(&path, format!("{off}\nprogress = false")).unwrap();
-    rig.until("nothing", |rig| filled(rig).0 == 0);
-    std::fs::write(&path, off).unwrap();
-    rig.until("it again", |rig| {
-        tell(0.6, true);
-        filled(rig).0 > some
-    });
-    // An app that ends does not say that it is done.
-    drop(app);
-    rig.until("nothing", |rig| filled(rig).0 == 0);
-}
-
-#[test]
 fn tray_icons_can_be_pinned_to_the_bar() {
     let bus = pretend::Bus::new();
     let dir = tempfile::tempdir().unwrap();
@@ -777,7 +712,6 @@ fn clock(rig: &mut Rig) -> Vec<u32> {
 #[test]
 fn the_control_panel_comes_down_with_a_finger() {
     let bus = pretend::Bus::new();
-    let (radio, _services) = pretend::radio::Radio::start(&bus);
     let app = pretend::App::start(&bus);
     let dir = tempfile::tempdir().unwrap();
     let light = dir.path().join("panel");
@@ -820,12 +754,6 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.until_still();
     };
     open(&mut rig);
-    rig.tap((200.0, 182.0));
-    rig.until("Wi-Fi", |_| *radio.wifi.lock().unwrap());
-    rig.tap((400.0, 182.0));
-    rig.until("Bluetooth", |_| *radio.bluetooth.lock().unwrap());
-    rig.tap((200.0, 182.0));
-    rig.until("no Wi-Fi", |_| !*radio.wifi.lock().unwrap());
     let brightness = || std::fs::read_to_string(light.join("brightness")).unwrap();
     rig.down(0, 150.0, 118.0);
     rig.slide((150.0, 118.0), (510.0, 118.0));
@@ -833,24 +761,17 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.slide((510.0, 118.0), (300.0, 118.0));
     rig.up(0);
     rig.until("half of that", |_| brightness() == "25");
-    rig.tap((400.0, 252.0));
+    rig.tap((300.0, 182.0));
     rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
-    // Bluetooth is on, and Wi-Fi is not.
-    let airplane = (200.0, 252.0);
-    rig.tap(airplane);
-    rig.until("silence", |_| !*radio.bluetooth.lock().unwrap());
-    rig.tap(airplane);
-    rig.until("Bluetooth again", |_| *radio.bluetooth.lock().unwrap());
-    assert!(!*radio.wifi.lock().unwrap());
 
     // Its app has no window, so this is the place for its icon.
-    let icon = (121.0, 354.0);
+    let icon = (121.0, 284.0);
     rig.down(0, icon.0, icon.1);
     rig.wait(Duration::from_millis(800));
     rig.up(0);
-    // There is more room for the menu above it. "Pin tray icon to bar" is the last entry.
+    // There is more room above it; "Quit" is above "Pin tray icon to bar" and a line.
     rig.wait(Duration::from_millis(300));
-    rig.tap((icon.0, 326.0 - 6.0 - 8.0 - 46.0 - 9.0 - 23.0));
+    rig.tap((icon.0, 256.0 - 6.0 - 8.0 - 46.0 - 9.0 - 23.0));
     rig.until("the click", |_| app.events() == ["clicked 7"]);
     rig.until("nothing", |rig| rig.pixels() == bare);
     open(&mut rig);
@@ -905,7 +826,6 @@ fn the_control_panel_comes_down_with_a_finger() {
     open(&mut rig);
     rig.tap((20.0, 200.0));
     rig.until("nothing", |rig| rig.pixels() == bare);
-    assert!(!*radio.wifi.lock().unwrap());
 }
 
 #[test]
@@ -1086,8 +1006,6 @@ fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
         apps: tapdraw::Library::of(vec![dir.into()]),
         recent: Some(dir.join("recent")),
         pinned: Some(dir.join("pinned.toml")),
-        home: Some(dir.join("home.toml")),
-        weather: None,
         ..Bar::sources(None)
     }
 }
@@ -1098,9 +1016,8 @@ const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
 /// The second app in the list over the windows.
 const SECOND_APP: (f64, f64) = (300.0, 230.0);
 
-/// On Home, while nothing is pinned: the second app, the button to search, and where the fan
-/// starts.
-const SECOND_ON_HOME: (f64, f64) = (148.0, 250.0);
+/// On Home, while nothing is pinned: the second app and the button to search.
+const SECOND_ON_HOME: (f64, f64) = (154.0, 130.0);
 
 const TO_SEARCH: (f64, f64) = (480.0, 34.0);
 
@@ -1128,7 +1045,7 @@ fn the_empty_screen_has_apps_to_start() {
     rig.app.watch_config(config);
     let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
     let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
-    let has_list = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
+    let has_list = |rig: &mut Rig| rig.color_at(154, 130) != BACKGROUND;
     rig.until("the list", has_list);
     rig.wait(Duration::from_millis(200));
     rig.tap(SECOND_ON_HOME);
@@ -1202,11 +1119,11 @@ fn home_keeps_up_with_the_windows() {
             if rig.app.monitor.strip.position() == position {
                 continue;
             }
-            let row = rig.row_at(200);
+            let row = rig.row_at(130);
             let window = row.iter().rposition(|color| *color == RED);
             let home = row.iter().position(|c| *c != RED && *c != BACKGROUND);
             if let Some(window) = window.filter(|window| window + 40 < row.len()) {
-                // Its lists begin 12 pixels from the edge of its page.
+                // Its app grid begins 12 pixels from the edge of its page.
                 let gap = home.expect("Home to be there at once") - window;
                 assert!((11..=15).contains(&gap), "{gap} at {position}");
                 frames += 1;
@@ -1225,7 +1142,7 @@ fn home_makes_way_for_the_search() {
     let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
     let settings = format!("{ONLY_SEARCH}\nmode = 'desktop'\nclock = false");
     let _bar = Bar::with_sources(&mut rig, &settings, sources);
-    // Where the fan starts, or else the field.
+    // Where the search field appears below the app row.
     let below = |rig: &mut Rig| {
         let rows = rig.pixels();
         let from = (HEIGHT - 44 - 12 - 60) * WIDTH;
@@ -1257,117 +1174,6 @@ fn home_makes_way_for_the_search() {
     rig.until("the field", |rig| below(rig) != before);
     rig.press(1);
     rig.until("Home", |rig| below(rig) == before);
-}
-
-#[test]
-fn two_apps_open_side_by_side() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rig = Rig::new(1);
-    let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
-    let pinned = dir.path().join("pinned.toml");
-    std::fs::write(&pinned, "[[pin]]\npair = ['Alpha', 'Beta']\n").unwrap();
-    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
-    let is_home = |rig: &mut Rig| rig.color_at(300, 300) != BACKGROUND;
-    rig.until("Home", is_home);
-    rig.wait(Duration::from_millis(300));
-    rig.tap((100.0, 150.0));
-    rig.until_started(dir.path(), "Alpha");
-    rig.until_started(dir.path(), "Beta");
-    // Whichever is faster, the first one is on the left.
-    let _beta = Client::start_as(&rig.app, RED, Kind::Of("Beta"));
-    rig.until("Beta", |rig| rig.windows_at(100) == [RED]);
-    rig.wait(Duration::from_millis(200));
-    let alpha = Client::start_as(&rig.app, GREEN, Kind::Of("Alpha"));
-    let are_together = |rig: &mut Rig| {
-        !rig.app.is_moving()
-            && rig.windows_at(100) == [GREEN, RED]
-            && rig.app.monitor.strip.pages().len() == 1
-    };
-    rig.until("both", are_together);
-
-    // From Home, they only come back.
-    rig.wait(Duration::from_millis(300));
-    rig.command(Command::Action(ActionKind::FocusRight));
-    rig.command(Command::Action(ActionKind::FocusRight));
-    rig.until("Home", |rig| {
-        !rig.app.is_moving() && rig.windows_at(100).is_empty()
-    });
-    rig.wait(Duration::from_millis(300));
-    rig.tap((100.0, 150.0));
-    rig.until("both", are_together);
-    assert!(!dir.path().join("Alpha").exists() && !dir.path().join("Beta").exists());
-
-    // What was closed is in Recents, which also start it.
-    drop(alpha);
-    let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
-    rig.until("the note", |_| recent().starts_with("Alpha\t"));
-    rig.until("the other", |rig| rig.windows_at(100) == [RED]);
-    rig.command(Command::Action(ActionKind::FocusRight));
-    rig.until("Home", |rig| {
-        !rig.app.is_moving() && rig.windows_at(100).is_empty()
-    });
-    rig.wait(Duration::from_millis(300));
-    rig.tap((480.0, 140.0));
-    rig.until_started(dir.path(), "Alpha");
-
-    // The other one is there already, and this one gives its window a name of its own.
-    rig.wait(Duration::from_millis(300));
-    rig.tap((100.0, 150.0));
-    rig.until_started(dir.path(), "Alpha");
-    let _alpha = Client::start(&rig.app, GREEN);
-    rig.until("both", are_together);
-    assert!(!dir.path().join("Beta").exists());
-}
-
-#[test]
-fn pairs_can_be_pinned_in_the_overview() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rig = Rig::new(1);
-    let sources = some_apps(dir.path(), &["Alpha", "Beta"]);
-    let _bar = Bar::with_sources(&mut rig, ONLY_SEARCH, sources);
-    let pinned = || std::fs::read_to_string(dir.path().join("pinned.toml")).unwrap_or_default();
-    let mut windows = Vec::new();
-    for (color, kind) in [
-        (RED, Kind::Of("Alpha")),
-        (GREEN, Kind::Of("Beta")),
-        (BLUE, Kind::Window),
-    ] {
-        windows.push(Client::start_as(&rig.app, color, kind));
-        rig.until("the window", |rig| rig.windows_at(100) == [color]);
-    }
-    rig.command(Command::Action(ActionKind::Overview));
-    rig.app.monitor.overview.step(-2.0);
-    rig.app.monitor.needs_redraw = true;
-    rig.settle();
-    tap_button(&mut rig, Button::PairWithNext);
-    tap_button(&mut rig, Button::PinPair);
-    let pin = "[[pin]]\npair = [\"Alpha\", \"Beta\"]\n";
-    rig.until("the pin", |_| !pinned().is_empty());
-    assert_eq!(pinned(), pin);
-    // The button is for the opposite now.
-    tap_button(&mut rig, Button::UnpinPair);
-    rig.until("no pin", |_| !pinned().contains("Alpha"));
-    tap_button(&mut rig, Button::PinPair);
-    rig.until("the pin again", |_| pinned().contains("Alpha"));
-
-    // It is still pinned when the overview opens the next time.
-    rig.command(Command::Action(ActionKind::Overview));
-    rig.settle();
-    rig.command(Command::Action(ActionKind::Overview));
-    rig.until("the button", |rig| {
-        let mut buttons = rig.app.overview_buttons().into_iter();
-        buttons.any(|shown| shown.button == Button::UnpinPair)
-    });
-
-    // An app that is not installed cannot be pinned.
-    tap_button(&mut rig, Button::SplitApart);
-    rig.app.move_focus(1);
-    rig.settle();
-    tap_button(&mut rig, Button::PairWithNext);
-    rig.wait(Duration::from_millis(200));
-    let buttons = rig.app.overview_buttons();
-    assert_eq!(buttons.len(), 1);
-    assert_eq!(buttons[0].button, Button::SplitApart);
 }
 
 #[test]
@@ -1446,113 +1252,4 @@ fn each_monitor_has_its_own_bar() {
     rig.until("one picture", |rig| rig.windows_at(PREVIEWS) == [RED]);
     backend::headless::disconnect(&mut rig.app, monitor);
     rig.settle();
-}
-
-/// Everything that the settings app can write has to be fine for the program that reads it.
-#[test]
-fn the_settings_app_only_writes_what_the_programs_accept() {
-    use tap_settings::{
-        files::{Files, Val, Which},
-        gestures::{self, Doing},
-        pages::{Kind, FLOATING, ON_BAR, SETTINGS},
-        regions::Area,
-        shortcuts::{Button, Choice, For, KeysFor, Pad},
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let mut files = Files::new(dir.path());
-    let check = |files: &Files, what: &str| {
-        let text = |which| {
-            let path = files.dir(which).join("config.toml");
-            std::fs::read_to_string(path).unwrap_or_default()
-        };
-        let mut problems = Config::parse(&text(Which::Tapwm)).1;
-        problems.extend(tap_shell::config::Config::parse(&text(Which::Shell), "").1);
-        problems.extend(tapboard::config::Config::parse(&text(Which::Keyboard)).1);
-        assert_eq!(problems, Vec::<String>::new(), "{what}");
-    };
-    for setting in SETTINGS {
-        let values: Vec<Option<Val>> = match setting.kind {
-            Kind::Switch => [true, false].map(|on| Some(Val::Bool(on))).into(),
-            Kind::Slider { from, to, step, .. } => [from, from + step, to]
-                .map(|value| Some(Val::Number(value)))
-                .into(),
-            Kind::Choice(choices) => choices.iter().map(|(_, value)| value.val()).collect(),
-            Kind::Program(programs) => programs
-                .iter()
-                .map(|program| Some(Val::Text(program.command.into())))
-                .collect(),
-        };
-        for value in values {
-            files
-                .set(setting.which, setting.key, value.as_ref())
-                .unwrap();
-            check(&files, &format!("{}: {value:?}", setting.key));
-        }
-    }
-    files.add_region().unwrap();
-    let area = Area {
-        x: 33.3,
-        y: 0.0,
-        width: 66.7,
-        height: 5.0,
-    };
-    files.set_region("Region 1", area).unwrap();
-    files.rename_region("Region 1", "corner").unwrap();
-    let groups = gestures::groups(&[]);
-    let anywhere = groups.iter().flat_map(|group| &group.slots);
-    let slots = anywhere.map(|(_, slot)| slot.clone());
-    for slot in slots.chain(gestures::in_region("corner")) {
-        for (action, _) in slot.actions() {
-            files
-                .set_gesture(&slot, &Doing::Action(action.to_string()))
-                .unwrap();
-            check(&files, &format!("{slot:?}: {action}"));
-        }
-    }
-    // Every key of the pad, for a gesture, a pill and a shortcut with a name.
-    let corner = gestures::in_region("corner").next().unwrap();
-    let copy = For::App("emacs".into());
-    for button in Pad::new(KeysFor::New, "").buttons {
-        let Button::Key(key) = button else { continue };
-        let keys = format!("Ctrl+{key}");
-        let doing = Doing::Shortcut(keys.clone());
-        files.set_gesture(&corner, &doing).unwrap();
-        files.add_to_list(Which::Shell, ON_BAR, key).unwrap();
-        files.set_keys("Copy", &copy, Choice::Keys(keys)).unwrap();
-    }
-    for choice in [Choice::Nothing, Choice::Same] {
-        files.set_keys("Copy", &For::Terminals, choice).unwrap();
-        check(&files, "keys");
-    }
-    let floating = |files: &Files| {
-        let text = std::fs::read_to_string(files.dir(Which::Tapwm).join("config.toml"));
-        Config::parse(&text.unwrap()).0.floating_apps
-    };
-    files
-        .add_to_list(FLOATING.which, FLOATING.key, "maps")
-        .unwrap();
-    assert_eq!(floating(&files), ["maps"]);
-    files.remove_region("corner").unwrap();
-    check(&files, "no region");
-    files.add_to_list(Which::Tapwm, "startup", "mako").unwrap();
-    let picture = Val::Text("/a.jpg".into());
-    files
-        .set(Which::Tapwm, "wallpaper", Some(&picture))
-        .unwrap();
-    check(&files, "the rest");
-    assert_eq!(
-        include_str!("../../tap-settings/assets/config.toml"),
-        include_str!("../../assets/config.toml"),
-        "tap-settings/assets/config.toml is out of date with assets/config.toml"
-    );
-    assert_eq!(
-        include_str!("../../tap-settings/assets/matugen/tapwm.toml"),
-        include_str!("../../assets/matugen/tapwm.toml"),
-        "tap-settings/assets/matugen/tapwm.toml is out of date with assets/matugen/tapwm.toml"
-    );
-    assert_eq!(
-        include_str!("../../tap-settings/assets/matugen/tapboard.toml"),
-        include_str!("../../tapboard/assets/matugen/tapboard.toml"),
-        "tap-settings/assets/matugen/tapboard.toml is out of date with tapboard/assets/matugen/tapboard.toml"
-    );
 }

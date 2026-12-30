@@ -1,6 +1,6 @@
 # Power
 
-Set these in [Settings](settings-app.md) > **Power** and **Locking**, or in `~/.config/tapwm/config.toml`.
+Set these in `~/.config/tapwm/config.toml`.
 Sleep and power off require systemd-logind or elogind.
 
 ## Power button
@@ -11,7 +11,7 @@ power-button = "sleep"
 
 | Value | Short press |
 |---|---|
-| `"sleep"` | Sleep. [Locks first](lock-screen.md#sleep-and-cover) |
+| `"sleep"` | Sleep. Locks first |
 | `"power-menu"` | [Power menu](control-panel.md#power-menu) of tap-shell; otherwise (or on the lock screen) sleep |
 | `"lock"` | Lock |
 | `"screen-off"` | Turn off the screen **without locking** |
@@ -40,5 +40,5 @@ sleep-after = 15        # locks first
 
 ## Power profiles
 
-Power saver, Balanced and Performance require power-profiles-daemon or TuneD. Change them in Settings > **Power** or
-the [control panel](control-panel.md).
+Power saver, Balanced and Performance require power-profiles-daemon or TuneD. Change them in the
+[control panel](control-panel.md).

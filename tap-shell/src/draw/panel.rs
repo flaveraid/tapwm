@@ -1,92 +1,82 @@
-//! Draws the control panel.
+//! Draws the control panel and power page.
 
-use super::{
-    behind, mix,
-    radios::{speaker_symbol, BARS, KEYBOARD, MISSING, MONITOR, MONITORS, POWER, TABLET},
-    Canvas, Labels, Style, BETWEEN, HIGHLIGHT, INNER_CORNER, NORMAL,
-};
+use super::{behind, mix, Canvas, Labels, Shape, Style, BETWEEN, HIGHLIGHT, KEYBOARD, NORMAL};
 use crate::{
     backend::ShowKeys,
     config::Color,
-    glass::Shape,
     map::Rect,
-    panel::{Line, Pick, Places, Plan, Thing},
+    panel::{Deed, Line, Places, Plan, Thing},
     profiles::Profile,
-    radios::Link,
 };
 
 const SUN: &str =
     "M12 8a4 4 0 100 8 4 4 0 000-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M19 \
      5l-1 1M6 18l-1 1";
-pub(super) const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
-pub(super) const MICROPHONE: &str =
+const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
+const MICROPHONE: &str =
     "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7";
-pub(super) const WIFI: &str =
-    "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
-pub(super) const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
 const TURN: &str = "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5";
-pub(super) const ONWARD: &str = "M9 5l7 7-7 7";
-const GEAR: &str =
-    "M12 9a3 3 0 100 6 3 3 0 000-6M10.5 3h3l.5 2.6 2 1.2 2.5-.9 1.5 2.6-2 1.7v2.4l2 1.7-1.5 2.6\
-     -2.5-.9-2 1.2-.5 2.6h-3l-.5-2.6-2-1.2-2.5.9L4 14.3l2-1.7v-2.4L4 8.5l1.5-2.6 2.5.9 2-1.2z";
-const PLANE: &str =
-    "M12 2.5c1 0 1.5 1 1.5 2.5v4.5l7.5 4.5v2l-7.5-2.3V18l2.5 2v1.5L12 20.5 8 21.5V20\
-     l2.5-2v-4.3L3 16v-2l7.5-4.5V5c0-1.5.5-2.5 1.5-2.5z";
 const LEAF: &str = "M5 19c0-9 5-14 15-14 0 10-5 14-12 14-1 0-2 0-3-1M4 21c2-5 5-8 10-10";
 const GAUGE: &str = "M5 18a9 9 0 1114 0M12 14l4-5";
 const BELL: &str = "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4M4 4l16 16";
+const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3";
+const MOON: &str = "M20 14A8.5 8.5 0 0110 4a8.5 8.5 0 1010 10z";
+const LEAVE: &str = "M10 4H5v16h5M9 12h11M16 8l4 4-4 4";
+const AGAIN: &str = "M20 12a8 8 0 11-2.4-5.7L20 8.5M20 4v4.5h-4.5";
+const POWER: &str = "M12 3v9M6.5 6.5a8 8 0 1011 0";
 
-pub(super) const SMALL: Style = (13, 500);
-/// How much less secondary text stands out.
-pub(super) const DIM: f64 = 0.7;
-/// A slider is filled at least this far, in its own heights, so that its symbol is on it.
+const TITLE: Style = (18, 600);
+const SMALL: Style = (13, 500);
+const DIM: f64 = 0.7;
 const LEAST: f64 = 1.16;
-pub(super) const SYMBOL: f64 = 22.0;
-/// How strongly a switch that is on has the color of the active window.
-pub(super) const ON: f64 = 0.32;
+const SYMBOL: f64 = 22.0;
+const ON: f64 = 0.32;
 
-/// Whether each end of a switch is one, or goes on in another part of it.
-type Ends = [bool; 2];
-const WHOLE: Ends = [true, true];
-const SPLIT_START: Ends = [true, false];
-const SPLIT_END: Ends = [false, true];
+fn deed_label(deed: Deed) -> (&'static str, &'static str) {
+    match deed {
+        Deed::Lock => ("Lock", LOCK),
+        Deed::Sleep => ("Sleep", MOON),
+        Deed::LogOut => ("Log out", LEAVE),
+        Deed::Reboot => ("Reboot", AGAIN),
+        Deed::PowerOff => ("Power off", POWER),
+    }
+}
+
+fn middle(place: Rect) -> (f64, f64) {
+    (place.x + place.w / 2.0, place.y + place.h / 2.0)
+}
 
 impl Canvas {
     /// Draw the panel, which has the whole canvas.
     pub fn panel(&mut self, labels: &mut Labels, plan: &Plan, places: &Places) {
         let colors = labels.colors;
         let sizes = plan.sizes();
-        let whole = Rect {
-            w: plan.width(),
-            h: places.height,
-            ..Rect::default()
-        };
-        let behind = behind(labels);
         let whole = Shape {
-            place: whole,
+            place: Rect {
+                w: plan.width(),
+                h: places.height,
+                ..Rect::default()
+            },
             corners: [sizes.corner; 4],
         };
-        let look = (labels.is_blurred, 0.0, 1.0);
+        let behind = behind(labels);
         let list = Shape {
             place: places.list,
             corners: [0.0; 4],
         };
-        let mut hole = None;
         let is_home = places.title.w == 0.0;
+        let mut hole = None;
         let notes = plan.status.notes.as_ref().filter(|_| is_home);
         if let Some(lines) = notes.filter(|lines| !lines.is_empty()) {
-            self.fill_glass(list, None, behind, look);
+            self.fill_shape(list, None, behind, 1.0);
             self.list(labels, plan, places, lines, behind);
             hole = Some(list);
-        } else if places.list.h > 0.0 {
-            self.fill_glass(list, None, behind, look);
-            self.radio_list(labels, plan, places, behind);
-            hole = Some(list);
         }
-        // This also covers what sticks out of the list.
-        self.fill_glass(whole, hole, behind, look);
+        // Covers anything that scrolled past the edges of the list.
+        self.fill_shape(whole, hole, behind, 1.0);
+
         if !is_home {
-            self.radio_page(labels, plan, places, behind);
+            self.power_page(labels, plan, places, behind);
         } else {
             self.header(labels, plan, places.header);
         }
@@ -104,122 +94,50 @@ impl Canvas {
             self.write(labels, (text, SMALL), at, DIM);
         }
         let lit = plan.lit();
-        let around = &plan.status.around;
-        let has = |thing| places.things.iter().any(|(known, _)| *known == thing);
         for (thing, place) in &places.things {
             let is_lit = lit == Some(*thing);
             match thing {
                 Thing::Brightness => {
-                    let whole = !has(Thing::BrightnessMore);
-                    self.slider(labels, (*place, whole), plan.brightness(), SUN);
+                    self.slider(labels, *place, plan.status.levels.brightness, SUN);
                 }
                 Thing::Volume => {
-                    let whole = !has(Thing::VolumeMore);
-                    self.slider(labels, (*place, whole), plan.status.levels.volume, SPEAKER);
+                    self.slider(labels, *place, plan.status.levels.volume, SPEAKER);
                 }
                 Thing::Input => {
-                    let whole = !has(Thing::InputMore);
-                    self.slider(
-                        labels,
-                        (*place, whole),
-                        plan.status.levels.input,
-                        MICROPHONE,
-                    );
+                    self.slider(labels, *place, plan.status.levels.input, MICROPHONE);
                 }
-                Thing::InputMore => self.slider_end(labels, *place, MICROPHONE, is_lit),
-                Thing::BrightnessMore => {
-                    let symbol = match plan.pick() {
-                        Some(Pick::Monitor(_)) => MONITOR,
-                        Some(Pick::All) => MONITORS,
-                        _ => TABLET,
-                    };
-                    self.slider_end(labels, *place, symbol, is_lit);
-                }
-                Thing::VolumeMore => {
-                    let levels = &plan.status.levels;
-                    let own = levels
-                        .speakers
-                        .iter()
-                        .find(|it| Some(it.id) == levels.speaker);
-                    let symbol = own.map_or(SPEAKER, |own| speaker_symbol(&own.name));
-                    self.slider_end(labels, *place, symbol, is_lit);
-                }
-                Thing::Settings | Thing::PowerMenu => {
+                Thing::PowerMenu => {
                     let light = if is_lit { HIGHLIGHT } else { 0.0 };
                     let color = mix(colors.piece, colors.text, light);
                     self.block(*place, [place.h / 2.0; 4], color);
-                    let symbol = if *thing == Thing::Settings {
-                        GEAR
-                    } else {
-                        POWER
-                    };
-                    let at = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-                    let symbol = labels.symbol(symbol, SYMBOL * 0.9, colors.text, self.scale);
+                    let symbol = labels.symbol(POWER, SYMBOL * 0.9, colors.text, self.scale);
                     if let Some(symbol) = symbol {
-                        self.put(&symbol, at, None, 1.0);
+                        self.put(&symbol, middle(*place), None, 1.0);
                     }
-                }
-                Thing::Wifi => {
-                    let on = around.wifi.on == Some(true);
-                    let names = around.wifi.networks.iter();
-                    let name = names.filter(|network| network.link == Link::On);
-                    let name = name.map(|network| network.name.as_str()).next();
-                    let what = (name.filter(|_| on).unwrap_or("Wi-Fi"), WIFI);
-                    self.switch(labels, (*place, SPLIT_START), what, on, is_lit);
-                }
-                Thing::Bluetooth => {
-                    let on = around.bluetooth.on == Some(true);
-                    let names = around.bluetooth.devices.iter();
-                    let name = names.filter(|device| device.link == Link::On);
-                    let name = name.map(|device| device.name.as_str()).next();
-                    let what = (name.filter(|_| on).unwrap_or("Bluetooth"), BLUETOOTH);
-                    self.switch(labels, (*place, SPLIT_START), what, on, is_lit);
-                }
-                Thing::Mobile => {
-                    let on = around.mobile.on == Some(true);
-                    let sim = around.mobile.connected().filter(|_| on);
-                    let name = sim.map_or("Mobile data", |sim| sim.name.as_str());
-                    // All of them as well if the modem does not say how strong the signal is.
-                    let signal = sim.and(around.mobile.signal).unwrap_or(3);
-                    let what = (name, BARS[usize::from(signal.min(3))]);
-                    self.switch(labels, (*place, SPLIT_START), what, on, is_lit);
-                    self.sign(labels, BARS[3], switch_symbol(*place), MISSING);
-                }
-                Thing::Airplane => {
-                    let on = plan.status.airplane.is_some();
-                    let what = ("Airplane mode", PLANE);
-                    self.switch(labels, (*place, WHOLE), what, on, is_lit);
-                }
-                Thing::WifiMore | Thing::BluetoothMore | Thing::MobileMore => {
-                    let on = match thing {
-                        Thing::WifiMore => around.wifi.on,
-                        Thing::BluetoothMore => around.bluetooth.on,
-                        _ => around.mobile.on,
-                    };
-                    let corners = (*place, SPLIT_END);
-                    self.switch(labels, corners, ("", ONWARD), on == Some(true), is_lit);
                 }
                 Thing::Rotation => {
                     let on = plan.status.rotation_locked;
-                    self.switch(labels, (*place, WHOLE), ("Rotation lock", TURN), on, is_lit);
+                    self.switch(labels, *place, ("Rotation lock", TURN), on, is_lit);
                 }
                 Thing::ShowKeys => {
                     let on = plan.status.show_keys != Some(ShowKeys::Never);
-                    let what = ("Auto keyboard", KEYBOARD);
-                    self.switch(labels, (*place, WHOLE), what, on, is_lit);
+                    self.switch(labels, *place, ("Auto keyboard", KEYBOARD), on, is_lit);
                 }
                 Thing::Profile => {
-                    let profiles = plan.status.levels.profiles.as_ref();
-                    let active = profiles.and_then(|profiles| profiles.active);
+                    let active = plan
+                        .status
+                        .levels
+                        .profiles
+                        .as_ref()
+                        .and_then(|profiles| profiles.active);
                     let symbol = match active {
                         Some(Profile::PowerSaver) => LEAF,
                         Some(Profile::Performance) => tapui::labels::LIGHTNING,
                         _ => GAUGE,
                     };
                     let name = active.map_or("Power profile", Profile::title);
-                    // As usual, or not.
                     let on = active.is_some_and(|active| active != Profile::Balanced);
-                    self.switch(labels, (*place, WHOLE), (name, symbol), on, is_lit);
+                    self.switch(labels, *place, (name, symbol), on, is_lit);
                 }
                 Thing::App(index) => {
                     let item = &plan.status.running[*index];
@@ -231,13 +149,7 @@ impl Canvas {
                 }
                 Thing::Quiet => {
                     let on = plan.status.is_quiet;
-                    self.switch(
-                        labels,
-                        (*place, WHOLE),
-                        ("Do not disturb", BELL),
-                        on,
-                        is_lit,
-                    );
+                    self.switch(labels, *place, ("Do not disturb", BELL), on, is_lit);
                 }
                 Thing::Clear => {
                     if is_lit {
@@ -246,30 +158,9 @@ impl Canvas {
                     }
                     let label = labels.text("Clear all", SMALL, colors.text, self.scale);
                     if let Some(label) = label {
-                        let at = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-                        self.put(&label.picture, at, None, 1.0);
+                        self.put(&label.picture, middle(*place), None, 1.0);
                     }
                 }
-                Thing::Note(_)
-                | Thing::Back
-                | Thing::Power
-                | Thing::Network(_)
-                | Thing::NetworkMore(_)
-                | Thing::Hidden
-                | Thing::Check
-                | Thing::Method
-                | Thing::Certificate(_)
-                | Thing::Device(_)
-                | Thing::DeviceMore(_)
-                | Thing::Monitor(_)
-                | Thing::Speaker(_)
-                | Thing::Microphone(_)
-                | Thing::Sim(_)
-                | Thing::Roaming
-                | Thing::Deed(_)
-                | Thing::Field(_)
-                | Thing::Eye
-                | Thing::Button(_) => {}
                 Thing::Grip => {
                     let grip = Rect {
                         x: place.w / 2.0 - 18.0,
@@ -279,6 +170,75 @@ impl Canvas {
                     };
                     self.block(grip, [2.0; 4], mix(behind, colors.text, 0.4));
                 }
+                Thing::Note(_) | Thing::Back | Thing::Deed(_) => {}
+            }
+        }
+    }
+
+    fn power_page(&mut self, labels: &mut Labels, plan: &Plan, places: &Places, behind: Color) {
+        let colors = labels.colors;
+        let lit = plan.lit();
+        for (thing, place) in &places.things {
+            let is_lit = lit == Some(*thing);
+            match thing {
+                Thing::Back => {
+                    if is_lit {
+                        let light = mix(behind, colors.text, 2.0 * HIGHLIGHT);
+                        self.block(*place, [place.h / 2.0; 4], light);
+                    }
+                    self.sign(labels, tapui::labels::BACK, middle(*place));
+                }
+                Thing::Deed(what) => self.deed(labels, plan, *what, *place, behind),
+                _ => {}
+            }
+        }
+        let title = (places.title.x, places.title.y + places.title.h / 2.0);
+        self.write_within(labels, ("Power", TITLE), title, places.title.w);
+    }
+
+    fn deed(&mut self, labels: &mut Labels, plan: &Plan, what: Deed, place: Rect, behind: Color) {
+        let colors = labels.colors;
+        let is_lit = plan.lit() == Some(Thing::Deed(what));
+        let inner = Rect {
+            y: place.y + 2.0,
+            h: place.h - 4.0,
+            ..place
+        };
+        let corner = inner.h * 0.35;
+        let mut state = "";
+        if what.takes_a_hold() {
+            state = "Press and hold";
+            self.block(inner, [corner; 4], mix(behind, colors.piece, 0.8));
+            if let Some((_, part)) = plan.held_for.filter(|(held, _)| *held == what) {
+                let filled = Rect {
+                    w: (inner.w * part).max(2.0 * corner),
+                    ..inner
+                };
+                self.block(filled, [corner; 4], mix(colors.piece, colors.active, ON));
+            }
+        } else if is_lit {
+            self.block(inner, [corner; 4], mix(behind, colors.text, HIGHLIGHT));
+        }
+        let (name, symbol) = deed_label(what);
+        let at = (place.x + 24.0, place.y + place.h / 2.0);
+        self.sign(labels, symbol, at);
+        let left = place.x + 48.0;
+        let room = place.w - 58.0;
+        let mid = place.y + place.h / 2.0;
+        if state.is_empty() {
+            self.write_within(labels, (name, NORMAL), (left, mid), room);
+        } else {
+            let apart = place.h * 0.17;
+            self.write_within(labels, (name, NORMAL), (left, mid - apart), room);
+            if let Some((_, label)) =
+                labels.text_within(state, SMALL, colors.text, (room, self.scale))
+            {
+                self.put(
+                    &label.picture,
+                    (left + label.width / 2.0, mid + apart),
+                    None,
+                    DIM,
+                );
             }
         }
     }
@@ -332,22 +292,19 @@ impl Canvas {
     fn slider(
         &mut self,
         labels: &mut Labels,
-        (place, whole): (Rect, bool),
+        place: Rect,
         level: Option<f64>,
         symbol: &'static str,
     ) {
         let colors = labels.colors;
         let corner = place.h * 0.375;
-        let last = if whole { corner } else { INNER_CORNER };
-        self.block(place, [corner, last, last, corner], colors.piece);
+        self.block(place, [corner; 4], colors.piece);
         let least = LEAST * place.h;
         let filled = Rect {
             w: (level.unwrap_or_default() * place.w).max(least),
             ..place
         };
-        // It gets round there where it reaches the end.
         let end = corner.min(place.h / 6.0 + (filled.w - place.w + corner).max(0.0));
-        let end = if whole { end } else { end.min(place.h / 6.0) };
         self.block(filled, [corner, end, end, corner], colors.active);
         let at = (place.x + least / 2.0, place.y + place.h / 2.0);
         if let Some(symbol) = labels.symbol(symbol, SYMBOL, colors.active_text, self.scale) {
@@ -355,65 +312,53 @@ impl Canvas {
         }
     }
 
-    /// What a slider is for, and a way to change that.
-    fn slider_end(&mut self, labels: &mut Labels, place: Rect, symbol: &'static str, lit: bool) {
-        let colors = labels.colors;
-        let light = if lit { HIGHLIGHT } else { 0.0 };
-        let corner = place.h * 0.375;
-        let color = mix(colors.piece, colors.text, light);
-        self.block(place, [INNER_CORNER, corner, corner, INNER_CORNER], color);
-        let (x, y) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-        let parts = [(symbol, -10.0, SYMBOL * 0.9), (ONWARD, 14.0, SYMBOL * 0.7)];
-        for (symbol, way, size) in parts {
-            if let Some(symbol) = labels.symbol(symbol, size, colors.text, self.scale) {
-                self.put(&symbol, (x + way, y), None, 0.9);
-            }
-        }
-    }
-
     fn switch(
         &mut self,
         labels: &mut Labels,
-        (place, ends): (Rect, Ends),
+        place: Rect,
         (name, symbol): (&str, &'static str),
         on: bool,
         lit: bool,
     ) {
         let colors = labels.colors;
-        let on = if on { ON } else { 0.0 };
-        let mut color = mix(colors.piece, colors.active, on);
+        let on_part = if on { ON } else { 0.0 };
+        let mut color = mix(colors.piece, colors.active, on_part);
         if lit {
             color = mix(color, colors.text, HIGHLIGHT);
         }
-        // Rounder while it is on.
-        let corner = place.h * if on > 0.0 { 0.5 } else { 0.3 };
-        let corner = |is_end: bool| if is_end { corner } else { INNER_CORNER };
-        let [left, right] = ends.map(corner);
-        self.block(place, [left, right, right, left], color);
-        let middle = place.y + place.h / 2.0;
-        if name.is_empty() {
-            let at = (place.x + place.w / 2.0, middle);
-            if let Some(symbol) = labels.symbol(symbol, SYMBOL * 0.8, colors.text, self.scale) {
-                self.put(&symbol, at, None, 0.8);
-            }
-            return;
-        }
-        let at = switch_symbol(place);
-        self.sign(labels, symbol, at, 1.0);
+        let corner = place.h * if on { 0.5 } else { 0.3 };
+        self.block(place, [corner; 4], color);
+        let at = (
+            place.x + place.h * 0.32 + SYMBOL / 2.0,
+            place.y + place.h / 2.0,
+        );
+        self.sign(labels, symbol, at);
         let left = at.0 + SYMBOL / 2.0 + BETWEEN + 2.0;
         self.write_within(
             labels,
             (name, NORMAL),
-            (left, middle),
+            (left, at.1),
             place.right() - left - 6.0,
         );
     }
-}
 
-/// Where the symbol of a switch with a name goes.
-fn switch_symbol(place: Rect) -> (f64, f64) {
-    (
-        place.x + place.h * 0.32 + SYMBOL / 2.0,
-        place.y + place.h / 2.0,
-    )
+    fn sign(&mut self, labels: &mut Labels, symbol: &'static str, at: (f64, f64)) {
+        let color = labels.colors.text;
+        if let Some(symbol) = labels.symbol(symbol, SYMBOL, color, self.scale) {
+            self.put(&symbol, at, None, 1.0);
+        }
+    }
+
+    fn write_within(
+        &mut self,
+        labels: &mut Labels,
+        (text, style): (&str, Style),
+        (x, y): (f64, f64),
+        room: f64,
+    ) {
+        let color = labels.colors.text;
+        if let Some((_, label)) = labels.text_within(text, style, color, (room, self.scale)) {
+            self.put(&label.picture, (x + label.width / 2.0, y), None, 1.0);
+        }
+    }
 }

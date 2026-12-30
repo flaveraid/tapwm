@@ -142,77 +142,6 @@ fn background_program_draws_behind_the_windows() {
     });
 }
 
-#[test]
-fn the_wallpaper_moves_a_little_with_the_windows() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, "").unwrap();
-    let mut rig = Rig::new(1);
-    rig.app.watch_config(path.clone());
-    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
-    // Where its left half ends.
-    let half = |rig: &mut Rig| {
-        let row = rig.row_at(200);
-        row.iter().filter(|color| **color == BLUE).count() as i32
-    };
-    // It is a quarter wider than the screen.
-    let wide = WIDTH * 5 / 4;
-    rig.until("the picture", |rig| half(rig) == wide / 2);
-    assert_eq!(picture.size(), (wide, HEIGHT));
-
-    let _red = rig.open(RED);
-    let _white = rig.open(0xff_ffff);
-    rig.three_finger_drag(-300.0);
-    rig.lift();
-    rig.until("the empty page", |rig| {
-        rig.row_at(200).iter().all(|c| [BLUE, GREEN].contains(c))
-    });
-    rig.settle();
-    let moved = half(&mut rig);
-    assert!((wide / 2 - 100..wide / 2 - 40).contains(&moved), "{moved}");
-    // It does not cost anything once it is there.
-    assert!(!rig.app.is_moving());
-
-    // It stays there behind the lock screen, which makes it darker.
-    let (thread, _) = start_tap_lock(&rig);
-    rig.until("the lock screen", |rig| {
-        rig.app.lock.is_covered() && rig.color_at(5, 200) != BLUE
-    });
-    // Above the clock of the lock screen, whose digits change.
-    let row = rig.row_at(5);
-    let is_blue = |color: &u32| (color & 0xff) > (color >> 8 & 0xff);
-    assert!(is_blue(&row[moved as usize - 5]) && !is_blue(&row[moved as usize + 5]));
-    drop(thread);
-}
-
-#[test]
-fn the_wallpaper_can_stay_where_it_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, "moving-wallpaper = false").unwrap();
-    let mut rig = Rig::new(1);
-    rig.app.watch_config(path.clone());
-    let picture = Client::start_as(&rig.app, BLUE, Kind::Picture);
-    let whole = |rig: &mut Rig| {
-        let row = rig.row_at(200);
-        let middle = WIDTH as usize / 2;
-        picture.size() == (WIDTH, HEIGHT) && row[middle - 1] == BLUE && row[middle] == GREEN
-    };
-    rig.until("the picture", whole);
-
-    std::fs::write(&path, "moving-wallpaper = true").unwrap();
-    rig.until("a wider one", |_| picture.size().0 > WIDTH);
-    std::fs::write(&path, "moving-wallpaper = false").unwrap();
-    rig.until("the picture as before", whole);
-
-    // What takes touches stays within reach.
-    std::fs::write(&path, "moving-wallpaper = true").unwrap();
-    rig.until("a wider one again", |_| picture.size().0 > WIDTH);
-    let files = Client::start_as(&rig.app, RED, Kind::Wallpaper);
-    rig.until("the files on the desktop", |rig| rig.all(RED));
-    assert_eq!(files.size(), (WIDTH, HEIGHT));
-}
-
 /// Settings where the gestures under test leave a file behind.
 fn config_file(dir: &Path, name: &str, gesture: &str) -> PathBuf {
     let path = dir.join("config.toml");
@@ -828,51 +757,6 @@ fn split_windows_slide_apart_without_a_hole() {
         assert!(places.iter().filter(|p| between(p)).count() > 3);
         assert_eq!(*places.last().unwrap(), if wanted == 299 { 299 } else { 0 });
     }
-}
-
-#[test]
-fn what_is_behind_glass_is_blurred() {
-    let mut rig = Rig::new(1);
-    let _red = rig.open(RED);
-    let mut green = rig.open(GREEN);
-    rig.command(Command::Action(ActionKind::Split));
-    let is_split = |rig: &mut Rig, y: i32| {
-        let row = rig.row_at(y);
-        row[..290].iter().all(|c| *c == RED) && row[310..].iter().all(|c| *c == GREEN)
-    };
-    rig.until("two windows", |rig| is_split(rig, 50));
-    rig.settle();
-    let sharp = rig.pixels();
-
-    let mut glass = Client::start_as(&rig.app, 0, Kind::Glass);
-    let is_mixed = |color: u32| {
-        let [red, green, _] = mix(color);
-        red > 20 && green > 20
-    };
-    rig.until("a blur", |rig| is_mixed(rig.color_at(285, 50)));
-    let row = rig.row_at(50);
-    assert!(is_mixed(row[315]));
-    // One color goes over into the other. The renderer for tests darkens the edges.
-    let greens: Vec<_> = row[180..420].iter().map(|c| mix(*c)[1]).collect();
-    assert!(greens.is_sorted(), "{greens:?}");
-    // It is only blurred where it is meant to be.
-    let blurred = rig.pixels();
-    let is_glass = |x: i32, y: i32| (100..500).contains(&x) && y < 100;
-    for y in 0..HEIGHT {
-        for x in (0..WIDTH).filter(|x| !is_glass(*x, y)) {
-            let at = (y * WIDTH + x) as usize;
-            assert_eq!(blurred[at], sharp[at], "{x} {y}");
-        }
-    }
-
-    // It follows what is behind it.
-    green.kill();
-    rig.until("one window", |rig| {
-        mix(rig.color_at(400, 50))[0] > 98 && !rig.app.is_moving()
-    });
-    assert!(mix(rig.color_at(400, 50))[1] < 2);
-    glass.kill();
-    rig.until("nothing", |rig| rig.all(RED));
 }
 
 #[test]

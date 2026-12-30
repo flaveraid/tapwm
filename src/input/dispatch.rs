@@ -322,9 +322,6 @@ impl App {
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
-                if self.close_pip() {
-                    return;
-                }
                 if let Some(window) = self.focused_window().cloned() {
                     self.close_window(&window);
                 }
@@ -347,7 +344,6 @@ impl App {
                     self.toggle_float(&window);
                 }
             }
-            Command::Action(ActionKind::PictureInPicture) => self.move_pip_on(),
             Command::Action(ActionKind::Overview) => self.toggle_overview(),
             Command::Action(ActionKind::ControlPanel) => self.toggle_control_panel(),
             Command::Action(ActionKind::NextMonitor) => self.go_to_next_monitor(),

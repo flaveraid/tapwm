@@ -13,21 +13,18 @@ enumflags2.workspace = true
 async-channel.workspace = true
 async-io.workspace = true
 futures-util.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"] }
+rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true
 tap-gesture.workspace = true
-tap-profile.workspace = true
-tapdraw = { workspace = true, features = ["picture", "wayland"] }
+tapdraw = { workspace = true, features = ["wayland"] }
 tapui = { workspace = true, features = ["buffers", "clock", "keys", "portal", "profiles"] }
 toml.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["staging", "unstable"] }
+wayland-protocols = { workspace = true, features = ["unstable"] }
 wayland-protocols-wlr.workspace = true
 wayland-scanner.workspace = true
-x11rb.workspace = true
 zbus = { workspace = true, features = ["async-io"] }
-zeroize.workspace = true
 
 [dev-dependencies]
 zbus = { workspace = true, features = ["blocking-api"] }

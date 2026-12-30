@@ -10,7 +10,7 @@ packaging/fedora/srpm.sh /tmp/tapwm
 sudo dnf builddep /tmp/tapwm/tapwm-*.src.rpm
 rpmbuild --rebuild --define "_rpmdir /tmp/tapwm" /tmp/tapwm/tapwm-*.src.rpm
 sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm \
-    /tmp/tapwm/*/tap-settings-[0-9]*.rpm /tmp/tapwm/*/tap-shell-[0-9]*.rpm
+    /tmp/tapwm/*/tap-shell-[0-9]*.rpm
 ```
 
 Packs the last commit, without uncommitted changes. The build runs the tests.
@@ -21,13 +21,9 @@ Packs the last commit, without uncommitted changes. The build runs the tests.
 |---|---|
 | Session wrapper | `/usr/bin/tapwm-session` |
 | Login screen entry | `/usr/share/wayland-sessions/tapwm.desktop` |
-| Settings app launcher | `/usr/share/applications/tap-settings.desktop` |
-| Settings app icon | `/usr/share/icons/hicolor/scalable/apps/tap-settings.svg` |
 | Portal settings | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
 | Wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
 | matugen templates | `/usr/share/tapwm/matugen/` |
-| PAM rules of tap-lock | `/etc/pam.d/tap-lock` |
-| Example of [program limits](limits.md), not active | `/usr/share/tapwm/programs.toml` |
 
 ## Versions
 

@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use tapdraw::{App, Library};
 
@@ -6,10 +6,9 @@ use super::*;
 use crate::{
     config::Config,
     draw::Labels,
-    home::{Home, Pin},
+    finder::Finder,
+    home::{Home, Thing},
 };
-
-type Pos = (f64, f64);
 
 fn dot(canvas: &mut Canvas, y: f32, color: Ink) {
     let mut path = PathBuilder::new();
@@ -50,86 +49,44 @@ fn a_picture_stays_known_without_its_memory() {
     assert_eq!(canvas.paint(), [Rows { start: 0, end: 40 }]);
 }
 
-/// Follow a finger, where each picture is made from the last one, and compare these with
-/// pictures that are painted from nothing. Returns the part of the rows that was painted.
-fn follow(from: Pos, hold: bool, ways: &[Pos]) -> f64 {
-    let names = ["Browser", "Chess", "Draw", "Go", "Mail", "Paint", "Write"];
-    let apps = names
-        .iter()
-        .zip(["Network;", "Game;", "Graphics;"].iter().cycle());
-    let apps = apps.map(|(name, categories)| App {
-        id: name.to_string(),
-        name: name.to_string(),
-        categories: categories.to_string(),
-        ..App::default()
-    });
-    let app = |name: &str| Pin::App(name.into());
-    let pair = Pin::Pair(["Go".into(), "Mail".into()]);
-    let pins = vec![app("Browser"), app("Draw"), pair, app("Paint")];
-    let mut home = Home::new(
-        Rc::new(apps.collect()),
-        Rc::new(pins),
-        Rc::new(crate::home::Layout::default()),
+#[test]
+fn home_and_finder_draw_and_clip_directly() {
+    let apps: Rc<Vec<App>> = Rc::new(
+        (0..24)
+            .map(|i| App {
+                id: format!("app{i}"),
+                name: format!("App {i}"),
+                ..App::default()
+            })
+            .collect(),
     );
-    home.set_room((1368.0, 856.0));
-    home.set_recents(vec![(1, "now".into()), (2, "1 min".into())]);
-
-    let mut labels = Labels::new(&Config::default(), &Library::of(Vec::new()));
-    let mut canvas = Canvas::new(1368.0, 856.0, 1);
-    let mut whole = Canvas::new(1368.0, 856.0, 1);
-    let since = Duration::from_secs(1);
-    home.down(0, from, 0.0, since);
-    assert_eq!(home.wait(since * 2), hold);
-    let mut is_first = true;
-    let (mut at, mut painted, mut pictures) = (from, 0, 0);
-    for to in ways {
-        for step in 1..=6 {
-            let part = f64::from(step) / 6.0;
-            let pos = (at.0 + (to.0 - at.0) * part, at.1 + (to.1 - at.1) * part);
-            home.motion(0, pos, 0.0);
-            let places = home.places();
-            // Until all names are there.
-            let mut is_whole = false;
-            while !is_whole {
-                whole.paint_anew(|canvas| is_whole = canvas.home(&mut labels, &home, &places));
-            }
-            canvas.describe(|canvas| {
-                canvas.home(&mut labels, &home, &places);
-            });
-            let rows = canvas.paint();
-            if !is_first {
-                painted += rows.iter().map(|rows| rows.end - rows.start).sum::<u32>();
-                pictures += 1;
-            }
-            is_first = false;
-            // Curves get slightly other edges where a part of the picture cuts them.
-            let pairs = canvas.pixels().iter().zip(whole.pixels());
-            let off = pairs.map(|(a, b)| a.abs_diff(*b)).filter(|off| *off > 2);
-            let off: Vec<u8> = off.collect();
-            let most = off.iter().max().copied().unwrap_or(0);
-            let what = format!("{} by {most} at {pos:?}, painted {rows:?}", off.len());
-            assert!(most < 120 && off.len() < 3000, "{what}");
-        }
-        at = *to;
+    let mut home = Home::new(apps.clone(), Rc::new(vec!["app0".into()]));
+    home.set_room((800.0, 420.0));
+    home.scroll = 40.0;
+    let first_tile = home
+        .places()
+        .items
+        .iter()
+        .find_map(|(item, rect)| match item {
+            crate::home::Item::Thing(Thing::App(0)) => Some(*rect),
+            _ => None,
+        });
+    if let Some(rect) = first_tile {
+        home.second_button((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
     }
-    f64::from(painted) / f64::from(pictures) / 856.0
-}
+    let mut labels = Labels::new(&Config::default(), &Library::of(Vec::new()));
+    let mut canvas = Canvas::new(800.0, 420.0, 1);
+    let places = home.places();
+    let mut done = false;
+    canvas.paint_anew(|canvas| done = canvas.home(&mut labels, &home, &places));
+    assert!(done);
+    // Pixels above the scrollable area outside the search bar must stay transparent.
+    assert_eq!(canvas.pixels()[0..4], [0, 0, 0, 0]);
 
-#[test]
-fn a_fan_that_is_painted_in_parts_is_whole() {
-    let start = (684.0, 820.0);
-    let ways = [(560.0, 700.0), (640.0, 560.0), start, (820.0, 640.0)];
-    let part = follow(start, false, &ways);
-    assert!(part < 0.35, "{part}");
-    // Until the first places are forgotten.
-    let ways = [(700.0, 780.0), (670.0, 790.0)].repeat(9);
-    let part = follow(start, false, &ways);
-    assert!(part < 0.15, "{part}");
-}
-
-#[test]
-fn a_carried_app_that_is_painted_in_parts_is_whole() {
-    let ways = [(300.0, 280.0), (900.0, 280.0), (700.0, 640.0)];
-    let part = follow((230.0, 230.0), true, &ways);
-    assert!(part < 0.45, "{part}");
+    let mut finder = Finder::new(apps, Vec::new(), true);
+    finder.set_room((800.0, 420.0));
+    let fplaces = finder.places();
+    let mut fcanvas = Canvas::new(finder.width(), finder.height(), 1);
+    fcanvas.paint_anew(|canvas| done = canvas.finder(&mut labels, &finder, &fplaces));
+    assert!(done);
 }

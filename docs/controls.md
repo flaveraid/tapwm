@@ -12,7 +12,7 @@
 | Four-finger tap | Terminal |
 | Four-finger swipe up | Launcher |
 | Four-finger swipe left or right | Move the window to the next [monitor](displays.md#external-monitors) |
-| Four-finger swipe down from the top edge | [Lock](lock-screen.md) |
+| Four-finger swipe down from the top edge | Lock |
 | Swipe in from the left edge | Overview |
 | Swipe down from the top edge | [Control panel](control-panel.md) (tap-shell) |
 | Swipe up from the bottom edge | Launcher |
@@ -39,7 +39,6 @@ the overview can turn sideways without lifting, on both the touchscreen and the 
 | Super+Tab | Overview |
 | Super+S | [Split the screen](windows.md#split-view), or undo it |
 | Super+F | [Float](windows.md#floating-windows) the window, or undo it |
-| Super+V | Move a [picture-in-picture](windows.md#picture-in-picture) video to the next corner |
 | Super+Q | Close the window |
 | Super+Return | Terminal |
 | Super+D | Launcher |
@@ -60,8 +59,7 @@ shortcuts without `Alt` use `Alt` instead.
 
 ## Custom keys
 
-Use [Settings](settings-app.md) > **Keyboard shortcuts**, or override and add shortcuts in `~/.config/tapwm/config.toml`
-with `[[key]]`:
+Override and add shortcuts in `~/.config/tapwm/config.toml` with `[[key]]`:
 
 ```toml
 [[key]]
@@ -83,7 +81,7 @@ action = "none" # turn off a default
 
 ## Custom gestures
 
-Use [Settings](settings-app.md) > **Gestures**, or `~/.config/tapwm/config.toml`:
+In `~/.config/tapwm/config.toml`:
 
 ```toml
 [[gesture]]

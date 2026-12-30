@@ -1,7 +1,9 @@
 # Decoupling
 
 Steps to let each program run on its own. Ordered from lowest risk to largest; each step kept
-`cargo test --workspace --locked` passing.
+`cargo test --workspace --locked` passing. This is a historical record from before `tap-lock`,
+`tap-profile`, `tap-progress`, `tap-settings`, program limits, and the standard `tap-shell` backend
+were removed.
 
 Steps 1–6 are done (`43f416d` through `c0ae58d`). `tap-profile`, `tap-progress`, and `tapboard`
 work without private protocols; `tap-lock` uses its own config with optional `tapwm-lock-v1`;

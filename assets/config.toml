@@ -9,8 +9,7 @@ terminal = "foot"
 launcher = "fuzzel"
 
 # The program that locks the screen and asks for your password. It has to use the
-# ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes. "tap-lock" is
-# one made for touch, see docs/lock-screen.md in the source of tapwm.
+# ext-session-lock protocol, as swaylock does. tapwm starts it again if it crashes.
 lock-command = "swaylock --indicator-idle-visible -c 1e1e1e"
 
 # Lock before the tablet sleeps, and when its cover closes. tapwm hides everything itself,
@@ -55,16 +54,8 @@ startup = []
 # shell or a program in the startup list shows one.
 wallpaper = ""
 
-# The folder where tap-settings looks for wallpapers. Leave it empty to use your pictures folder.
-wallpaper-folder = ""
-
-# What shows that picture: "bar" for a connected bar client, or a command that takes the file
-# at its end, such as "swaybg -m fill -i".
-wallpaper-program = "bar"
-
-# Move the wallpaper a little when you move along the windows. The picture is made a quarter wider
-# than the screen for this.
-moving-wallpaper = true
+# What shows that picture: a command that takes the file at its end, such as "swaybg -m fill -i".
+wallpaper-program = ""
 
 # The program for apps that only know X11. tapwm starts it when the first one opens. With
 # "" they do not run.
@@ -152,7 +143,7 @@ mode = "extend"              # each has windows of its own; "mirror" shows the s
 position = "right"           # the side of the tablet they are on, or "left", "above" or "below"
 # scale = 1.5                # normally chosen to suit each monitor
 
-# What the overview shows below each window, and behind them.
+# What the overview shows below each window.
 [overview]
 icons = true                 # the icon of the app
 names = "title"              # the title of the window, "app" for the name of the app, or "none"
@@ -160,7 +151,6 @@ icon-size = 24               # in logical pixels
 text-size = 14
 icon-theme = ""              # such as "Papirus"; with "" the one that GTK apps are set to
 buttons = true               # to pair two windows, and to split or pin a pair
-blur = false                 # blur the wallpaper, which takes more work of the graphics chip
 
 # Colors
 #
@@ -245,12 +235,6 @@ enabled = true
 duration = 200
 curve = "ease-out"
 
-# The old picture fades into the new one when the screen turns.
-[animations.rotation]
-enabled = true
-duration = 250
-curve = "ease-in-out"
-
 # Shortcuts
 #
 # A gesture or the bar of tap-shell can send keys to the app in use. These are the ones with a
@@ -333,7 +317,6 @@ terminal = "Ctrl+Shift+W"
 #              "close-window"
 #              "split"         let the window share the screen with its neighbour, or stop that
 #              "float"         let the window float over the others, or stop that
-#              "picture-in-picture"   send the video to the next corner
 #              "overview"      show all windows at once, or go back; with a pinch, in
 #                              opens it and out goes back, and windows follow your fingers
 #              "control-panel" show or hide the panel of tap-shell. A swipe down pulls it
@@ -521,10 +504,6 @@ action = "split"
 [[key]]
 keys = "Super+F"
 action = "float"
-
-[[key]]
-keys = "Super+V"
-action = "picture-in-picture"
 
 [[key]]
 keys = "Super+Tab"

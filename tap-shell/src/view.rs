@@ -1,6 +1,6 @@
 //! The bar of one screen: puts together the map, the fingers and the drawing.
 
-use std::{error::Error, os::fd::BorrowedFd, path::Path, time::Duration};
+use std::{error::Error, time::Duration};
 
 use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
@@ -12,25 +12,21 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    backend::{BarBackend, Capabilities, Command as Request, PairPin, ShowKeys, SurfaceRole},
+    backend::{Command as Request, ShowKeys, SurfaceRole},
     buffers::Buffers,
-    card::damage,
-    card::Cover,
+    card::{damage, Cover},
     clock::Now,
     config::{Config, Mode},
     draw::{self, Canvas, Hover, Labels},
     finder,
-    glass::Background,
     map::{self, Corner, Look, Piece, Rect, Strip, Window, RESERVED},
     motion::Spring,
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup, Side},
-    progress::Progress,
     sheet::{self, Sheet},
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     tray::{Entry, Item},
-    wallpaper::Wallpaper,
-    wayland::{Globals, State},
+    wayland::{Globals, State, TapwmBar},
 };
 
 /// Heights of the surface: while the bar is larger, and with previews.
@@ -75,8 +71,6 @@ pub enum Part {
     /// The apps on the empty screen, and those that show over the windows.
     New,
     Finder,
-    /// The picture behind the windows.
-    Wallpaper,
 }
 
 /// What the bar needs from the tray and the rest.
@@ -100,8 +94,6 @@ pub enum Ask {
     Panel,
     /// Search among windows and apps.
     Search,
-    /// Pin this window and the one beside it to Home.
-    PinPair(u32),
 }
 
 pub struct View {
@@ -111,16 +103,13 @@ pub struct View {
     pub scale: u32,
     pub surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
-    bar: Box<dyn BarBackend>,
+    bar: TapwmBar,
     cover: Option<Cover>,
-    wallpaper: Option<Wallpaper>,
 
     /// Not known until the compositor says so.
     width: Option<f64>,
     height: f64,
     pub strip: Strip,
-    /// The overview is open on this screen.
-    pub in_overview: bool,
     /// Windows that belong to the next list.
     incoming: Vec<Window>,
     /// What `Labels::needs` said about the strip.
@@ -163,7 +152,6 @@ pub struct View {
     pub asks: Vec<Ask>,
 
     canvas: Option<Canvas>,
-    background: Background,
     buffers: Buffers,
     previews: Vec<(u32, Rect)>,
     region: Vec<Rect>,
@@ -178,7 +166,7 @@ impl View {
         output: WlOutput,
         globals: &Globals,
         qh: &QueueHandle<State>,
-        make_bar: impl FnOnce(&WlSurface) -> Box<dyn BarBackend>,
+        make_bar: impl FnOnce(&WlSurface) -> TapwmBar,
     ) -> Self {
         let surface = globals.compositor.create_surface(qh, ());
         let layer = globals.layer_shell.get_layer_surface(
@@ -203,11 +191,9 @@ impl View {
             layer,
             bar,
             cover: None,
-            wallpaper: None,
             width: None,
             height: RESERVED,
             strip: Strip::default(),
-            in_overview: false,
             incoming: Vec::new(),
             needs: None,
             shortcuts: Vec::new(),
@@ -236,7 +222,6 @@ impl View {
             popup: None,
             asks: Vec::new(),
             canvas: None,
-            background: Background::default(),
             buffers: Buffers::default(),
             previews: Vec::new(),
             region: Vec::new(),
@@ -248,20 +233,14 @@ impl View {
 
     pub fn destroy(mut self) {
         self.uncover();
-        self.drop_wallpaper();
         self.bar.destroy();
         self.layer.destroy();
-        self.background.destroy();
         self.surface.destroy();
         self.close_popup();
         self.buffers.destroy();
         if self.output.version() >= 3 {
             self.output.release();
         }
-    }
-
-    pub fn capabilities(&self) -> Capabilities {
-        self.bar.capabilities()
     }
 
     /// Which part of this bar a surface is.
@@ -277,49 +256,12 @@ impl View {
     }
 
     pub fn mark_empty_page(&self, surface: &WlSurface) {
-        if self.bar.capabilities().strip_physics {
-            self.bar.set_surface_role(surface, SurfaceRole::EmptyPage);
-        }
+        self.bar.set_surface_role(surface, SurfaceRole::EmptyPage);
     }
 
     pub fn mark_self_animated(&self, surface: &WlSurface) {
         self.bar
             .set_surface_role(surface, SurfaceRole::SelfAnimated);
-    }
-
-    /// Show the picture in this file behind the windows, or none with "".
-    pub fn set_wallpaper(&mut self, path: &str, globals: &Globals, qh: &QueueHandle<State>) {
-        let path = Path::new(path);
-        match &mut self.wallpaper {
-            _ if path.as_os_str().is_empty() => self.drop_wallpaper(),
-            Some(wallpaper) => wallpaper.set_path(path),
-            None => {
-                let screen = (&self.output, self.id);
-                self.wallpaper = Some(Wallpaper::new(path, screen, globals, qh));
-            }
-        }
-    }
-
-    pub fn drop_wallpaper(&mut self) {
-        if let Some(wallpaper) = self.wallpaper.take() {
-            wallpaper.destroy();
-        }
-    }
-
-    pub fn update_wallpaper(
-        &mut self,
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<(), Box<dyn Error>> {
-        match &mut self.wallpaper {
-            Some(wallpaper) => wallpaper.update(self.scale, self.id, globals, qh),
-            None => Ok(()),
-        }
-    }
-
-    /// Readable once the wallpaper has been read.
-    pub fn wallpaper_fd(&self) -> Option<BorrowedFd<'_>> {
-        self.wallpaper.as_ref().and_then(Wallpaper::fd)
     }
 
     /// Names or icons may be different now.
@@ -337,12 +279,6 @@ impl View {
     // ---- What tapwm says ----
 
     pub fn configured(&mut self, part: Part, serial: u32, width: u32, height: u32) {
-        if part == Part::Wallpaper {
-            if let Some(wallpaper) = &mut self.wallpaper {
-                wallpaper.configured(serial, width, height);
-            }
-            return;
-        }
         match (part, &mut self.cover) {
             (Part::Bar, _) => {
                 self.layer.ack_configure(serial);
@@ -371,13 +307,9 @@ impl View {
 
     /// All windows are listed, so this is the strip now.
     pub fn strip_changed(&mut self, strip: Strip) {
-        let show_keys = strip
-            .show_keys
-            .filter(|_| self.bar.capabilities().show_keys);
         self.strip = Strip {
             windows: std::mem::take(&mut self.incoming),
             position: self.strip.position,
-            show_keys,
             ..strip
         };
         self.units.to = map::units(&self.strip);
@@ -395,18 +327,11 @@ impl View {
     }
 
     pub fn shortcut_listed(&mut self, shortcut: Shortcut) {
-        if self.bar.capabilities().shortcuts {
-            self.incoming_shortcuts.push(shortcut);
-        }
+        self.incoming_shortcuts.push(shortcut);
     }
 
     /// The same for shortcuts.
     pub fn shortcuts_changed(&mut self) {
-        if !self.bar.capabilities().shortcuts {
-            self.incoming_shortcuts.clear();
-            self.shortcuts.clear();
-            return;
-        }
         self.shortcuts = std::mem::take(&mut self.incoming_shortcuts);
         self.restyle();
     }
@@ -434,12 +359,12 @@ impl View {
         }
     }
 
-    /// Say which windows have an icon in the tray, which want to be looked at, and how far they are.
-    pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool, Option<Progress>)) {
+    /// Say which windows have an icon in the tray and which want to be looked at.
+    pub fn mark_windows(&mut self, marks: impl Fn(&Window) -> (bool, bool)) {
         for window in &mut self.strip.windows {
             let marks = marks(window);
-            if (window.in_tray, window.attention, window.progress) != marks {
-                (window.in_tray, window.attention, window.progress) = marks;
+            if (window.in_tray, window.attention) != marks {
+                (window.in_tray, window.attention) = marks;
                 self.needs_draw = true;
             }
         }
@@ -519,14 +444,13 @@ impl View {
         self.asks.push(ask);
     }
 
-    /// `key` is for the tray icon that the entries are from. `offers` are whether there is a Home
-    /// to pin windows to, and whether that icon is on the bar, if there is one.
+    /// `key` is for the tray icon that the entries are from. `is_pinned` tells whether it is on the bar.
     pub fn open_popup(
         &mut self,
         (window, anchor): (Option<u32>, Anchor),
         key: Option<String>,
         entries: Vec<Entry>,
-        (has_home, is_pinned): (bool, Option<bool>),
+        is_pinned: Option<bool>,
         globals: &Globals,
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
@@ -545,12 +469,6 @@ impl View {
             anchor.mouse,
             (room - MENU_GAP).max(MENU_LEAST),
         );
-        if has_home
-            && self.bar.capabilities().pair_pins
-            && window.is_some_and(|window| self.beside(window).is_some())
-        {
-            sheet.offer_pair();
-        }
         if let Some(is_pinned) = is_pinned {
             sheet.offer_tray(is_pinned);
         }
@@ -581,10 +499,6 @@ impl View {
             }
             sheet::Act::Choose(entry) => {
                 self.asks.extend(key.map(|key| Ask::Choose(key, entry)));
-                self.leave_popup();
-            }
-            sheet::Act::PinPair => {
-                self.asks.extend(window.map(Ask::PinPair));
                 self.leave_popup();
             }
             sheet::Act::PinTray => {
@@ -644,40 +558,8 @@ impl View {
         self.bar.go_to_window(window);
     }
 
-    /// The two windows that share a page with this one, from the left or the top.
-    pub fn beside(&self, window: u32) -> Option<[&Window; 2]> {
-        let windows = &self.strip.windows;
-        let page = windows.iter().find(|own| own.id == window)?.page;
-        self.pairs().find(|[first, _]| first.page == page)
-    }
-
-    /// All windows that share a page with another one.
-    pub fn pairs(&self) -> impl Iterator<Item = [&Window; 2]> {
-        let pages = self.strip.windows.chunk_by(|a, b| a.page == b.page);
-        pages.filter_map(|page| match page {
-            [first, second] => Some([first, second]),
-            _ => None,
-        })
-    }
-
-    pub fn tell_pair_pin(&self, [first, second]: [u32; 2], pin: PairPin) {
-        if self.bar.capabilities().pair_pins {
-            self.bar.set_pair_pin(first, second, pin);
-        }
-    }
-
-    /// Have these two share a page.
-    pub fn pair(&self, first: u32, second: u32) {
-        if self.bar.capabilities().strip_physics {
-            self.bar.pair(first, second);
-        }
-    }
-
     /// Show the on-screen keyboard, or hide it.
     pub fn show_keys(&self, show: bool) {
-        if !self.bar.capabilities().show_keys {
-            return;
-        }
         self.bar.run(if show {
             Request::Type
         } else {
@@ -687,9 +569,6 @@ impl View {
 
     /// The windows follow a finger that is not on them.
     pub fn drag_strip(&self, act: &finder::Act) {
-        if !self.bar.capabilities().strip_physics {
-            return;
-        }
         match act {
             finder::Act::Grab => self.bar.grab(),
             finder::Act::Drag(distance) => self.bar.drag(*distance),
@@ -700,15 +579,12 @@ impl View {
 
     /// The empty page after the last one is where the strip goes, or is.
     pub fn is_on_new(&self) -> bool {
-        self.bar.capabilities().strip_physics && self.strip.focus >= self.strip.pages
+        self.strip.focus >= self.strip.pages
     }
 
     /// Whether something of the empty page shows, or `None` if it is so far away that it does not
     /// have to be ready.
     pub fn empty_page(&self) -> Option<bool> {
-        if !self.bar.capabilities().strip_physics {
-            return None;
-        }
         let strip = &self.strip;
         let width = self.width.filter(|_| strip.height > 0.0)?;
         let away = strip.pages as f64 - strip.position;
@@ -721,9 +597,7 @@ impl View {
     }
 
     pub fn set_show_keys(&self, when: ShowKeys) {
-        if self.bar.capabilities().show_keys {
-            self.bar.set_show_keys(when);
-        }
+        self.bar.set_show_keys(when);
     }
 
     pub fn lock(&self) {
@@ -751,20 +625,18 @@ impl View {
     }
 
     fn touch_options(&self, config: &Config) -> Options {
-        let caps = self.bar.capabilities();
         Options {
             start_anywhere: config.start_anywhere,
             short_slides: config.short_slides,
-            strip_physics: caps.strip_physics,
-            live_previews: caps.live_previews,
-            show_keys: caps.show_keys,
-            compositor_edge_gestures: caps.compositor_edge_gestures,
+            strip_physics: true,
+            live_previews: true,
+            show_keys: true,
+            compositor_edge_gestures: true,
         }
     }
 
     fn look(&self, config: &Config) -> Look {
         let is_desktop = self.is_desktop(config);
-        let caps = self.bar.capabilities();
         Look {
             width: self.width.unwrap_or(1.0),
             height: self.height,
@@ -777,7 +649,7 @@ impl View {
             } else {
                 0.0
             },
-            keys: config.keyboard_button && caps.show_keys && self.strip.show_keys.is_some(),
+            keys: config.keyboard_button && self.strip.show_keys.is_some(),
             tray: self.tray.len(),
             pills: map::pills_width(&self.pills),
             // They go along with the last window, as they are of no use on Home.
@@ -816,54 +688,38 @@ impl View {
     }
 
     fn perform(&mut self, act: Act, look: &Look, config: &Config) {
-        let caps = self.bar.capabilities();
         match act {
-            Act::Slide(position) => {
-                if caps.strip_physics {
-                    self.bar.slide(position);
-                }
-            }
-            Act::Page(page) => {
-                if caps.strip_physics {
-                    self.bar.go_to_page(page as u32);
-                }
-            }
+            Act::Slide(position) => self.bar.slide(position),
+            Act::Page(page) => self.bar.go_to_page(page as u32),
             Act::Window(window) => self.bar.go_to_window(window),
-            Act::Grow(come) if caps.strip_physics => {
+            Act::Grow(come) => {
                 self.grown.to = 1.0;
                 self.come(come, look, false);
                 if !look.desktop {
                     self.set_room(map::ROOM_GROWN);
                 }
             }
-            Act::Grow(_) => {}
-            Act::Shrink if caps.strip_physics => {
+            Act::Shrink => {
                 self.grown.to = 0.0;
                 self.set_room(0);
                 self.recenter = Some(self.ticked + RECENTER);
             }
-            Act::Shrink => {}
-            Act::Open(come) if caps.live_previews => {
+            Act::Open(come) => {
                 self.open = true;
                 self.opened.to = 1.0;
                 self.hover = None;
                 self.come(come, look, true);
                 self.set_room(map::ROOM_OPEN);
             }
-            Act::Open(_) => {}
             Act::Close => self.close(),
             Act::Run(command) => self.bar.run(match command {
                 Command::Overview => Request::Overview,
                 Command::Keyboard => Request::OnScreenKeyboard,
             }),
             Act::New(page) => {
-                if caps.strip_physics {
-                    self.bar.go_to_page(page as u32);
-                }
+                self.bar.go_to_page(page as u32);
                 if !config.search {
                     self.bar.run(Request::Launcher);
-                } else if !caps.strip_physics {
-                    self.asks.push(Ask::Search);
                 }
             }
             Act::Search if config.search => self.asks.push(Ask::Search),
@@ -891,9 +747,6 @@ impl View {
     }
 
     fn set_room(&mut self, room: i32) {
-        if !self.bar.capabilities().strip_physics {
-            return;
-        }
         if self.room != room {
             self.room = room;
             self.bar.set_room(room);
@@ -1001,12 +854,12 @@ impl View {
                         }
                         None => {}
                     },
-                    Some((_, Corner::Pill(index), _)) if self.bar.capabilities().shortcuts => {
+                    Some((_, Corner::Pill(index), _)) => {
                         if let Some(pill) = self.pills.get(index) {
                             self.bar.send_shortcut(pill.shortcut.clone());
                         }
                     }
-                    Some((_, Corner::Pill(_), _)) | None => {}
+                    None => {}
                 }
                 self.touched(config, |touch, scene| touch.up(id, at, scene));
             }
@@ -1032,32 +885,21 @@ impl View {
 
     /// Fingers hold still on the windows, with their middle here.
     pub fn hold(&mut self, x: f64, now: Duration, config: &Config) {
-        if !self.bar.capabilities().live_previews {
-            return;
-        }
         self.ticked = self.ticked.max(now);
         self.close_popup();
         self.touched(config, |touch, scene| touch.hold(x, scene));
     }
 
     pub fn hold_to(&mut self, distance: f64, config: &Config) {
-        if self.bar.capabilities().live_previews {
-            self.touched(config, |touch, scene| touch.hold_to(distance, scene));
-        }
+        self.touched(config, |touch, scene| touch.hold_to(distance, scene));
     }
 
     pub fn hold_end(&mut self, now: Duration, config: &Config) {
-        if !self.bar.capabilities().live_previews {
-            return;
-        }
         self.ticked = self.ticked.max(now);
         self.touched(config, |touch, scene| touch.hold_end(scene));
     }
 
     pub fn hold_cancel(&mut self, now: Duration, config: &Config) {
-        if !self.bar.capabilities().live_previews {
-            return;
-        }
         self.ticked = self.ticked.max(now);
         self.touched(config, |touch, scene| touch.hold_cancel(scene));
     }
@@ -1092,18 +934,16 @@ impl View {
 
     /// A finger moved the windows themselves.
     fn dragged(&mut self, acts: Vec<DragAct>, config: &Config) {
-        let strip_physics = self.bar.capabilities().strip_physics;
         for act in acts {
             match act {
-                DragAct::Grab if strip_physics => self.bar.grab(),
-                DragAct::Move(distance) if strip_physics => self.bar.drag(distance),
-                DragAct::Fling(speed) if strip_physics => self.bar.fling(speed),
+                DragAct::Grab => self.bar.grab(),
+                DragAct::Move(distance) => self.bar.drag(distance),
+                DragAct::Fling(speed) => self.bar.fling(speed),
                 DragAct::Tap(x, y) => {
                     let look = self.look(config);
                     self.tap_window((x, y), &look);
                     self.close();
                 }
-                _ => {}
             }
         }
     }
@@ -1128,8 +968,7 @@ impl View {
                 let window = if is_first { first } else { second };
                 self.bar.go_to_window(window.id);
             }
-            _ if self.bar.capabilities().strip_physics => self.bar.go_to_page(page as u32),
-            _ => {}
+            _ => self.bar.go_to_page(page as u32),
         }
     }
 
@@ -1221,9 +1060,6 @@ impl View {
     }
 
     pub fn wheel(&mut self, steps: f64, now: Duration) {
-        if !self.bar.capabilities().strip_physics {
-            return;
-        }
         if steps != 0.0 && now >= self.wheel {
             self.wheel = now + WHEEL;
             let page = self.strip.focus as f64 + steps.signum();
@@ -1250,12 +1086,11 @@ impl View {
     /// The preview that the mouse asks for, and when it is time for that.
     fn hover_change(&self, config: &Config) -> Option<(Duration, Option<u32>)> {
         let look = self.look(config);
-        let may = self.bar.capabilities().live_previews
-            && look.desktop
+        let may = look.desktop
             && !self.open
             && !self.touch.is_down()
-            && self.opened.now == 0.0;
-        let may = may && self.popup.is_none();
+            && self.opened.now == 0.0
+            && self.popup.is_none();
         let wanted = self.pointed.filter(|_| may);
         if wanted == self.hover || (wanted.is_none() && may && self.is_on_hover(&look)) {
             return None;
@@ -1386,7 +1221,6 @@ impl View {
         if self.frame_pending || !(self.needs_draw || self.is_moving()) {
             return Ok(());
         }
-        let _span = tap_profile::span("bar");
         let was_moving = self.is_moving();
         if !was_moving {
             // Time that passed while nothing moved does not count.
@@ -1402,11 +1236,7 @@ impl View {
                 ..self.look(config)
             };
             let width = |text: &str| labels.pill_width(text, self.scale);
-            self.pills = if self.bar.capabilities().shortcuts {
-                pills::pills(config, &self.shortcuts, &look, width)
-            } else {
-                Vec::new()
-            };
+            self.pills = pills::pills(config, &self.shortcuts, &look, width);
         }
         let height = self.wanted_height();
         if self.height != height || self.canvas.is_none() {
@@ -1458,8 +1288,6 @@ impl View {
         canvas.describe(|canvas| canvas.bar(labels, &scene));
         let changed = canvas.paint();
         let buffer = self.buffers.write(index, canvas, &changed)?;
-        let glass = canvas.glass();
-        self.background.show(&self.surface, glass, globals, qh);
 
         self.send_previews(
             &pieces,
@@ -1482,9 +1310,6 @@ impl View {
 
     /// Have the compositor put the pictures of windows in the holes.
     fn send_previews(&mut self, pieces: &[Piece], look: &Look, hover: Option<(u32, Rect)>) {
-        if !self.bar.capabilities().live_previews {
-            return;
-        }
         let on_pieces = pieces.iter().filter_map(|piece| {
             let picture = draw::picture(piece, look)?;
             Some((self.strip.windows[piece.window?].id, picture))

@@ -24,8 +24,8 @@ use crate::{
     animation::Kind,
     config::{ActionKind, Command, ShowKeys},
     layers::{set_layer_role, LayerRole, ABOVE},
-    limits::{may, Feature},
     monitors::MonitorId,
+    sandbox::is_trusted,
     state::{app_id, window_title, App, ClientState},
 };
 pub use protocol::tapwm_bar_v1::GestureKind;
@@ -52,7 +52,7 @@ pub mod protocol {
 
 type Rect = Rectangle<f64, Logical>;
 
-/// Setting value that asks a connected bar client to handle the launcher or wallpaper.
+/// Setting value that asks a connected bar client to handle the launcher.
 pub const ON_BAR: &str = "bar";
 /// Windows shrink on a spring that does not bounce.
 const STIFFNESS: f64 = 400.0;
@@ -152,8 +152,6 @@ pub struct Bar {
     told: Option<Told>,
     shortcuts: Option<Vec<Known>>,
     x11: Option<String>,
-    /// The picture that it was asked to show.
-    wallpaper: String,
     /// Whether it knows that the overview is open.
     knows_overview: bool,
     /// What it said meanwhile about pinning two windows.
@@ -358,11 +356,6 @@ impl App {
             link.bar.x11(x11.clone().unwrap_or_default());
             self.monitor.bar.x11 = x11;
         }
-        let wallpaper = self.wallpaper.for_bar();
-        if self.monitor.bar.wallpaper != wallpaper {
-            link.bar.wallpaper(wallpaper.to_string());
-            self.monitor.bar.wallpaper = wallpaper.to_string();
-        }
         let is_open = self.monitor.overview.is_open();
         if self.monitor.bar.knows_overview != is_open {
             link.bar.overview(is_open.into());
@@ -555,8 +548,18 @@ impl App {
                 self.bar_moves_strip();
                 self.monitor.strip.drag_begin();
             }
-            Request::Drag { distance } => self.monitor.strip.drag_to(distance * self.bar_scale()),
-            Request::Fling { speed } => self.monitor.strip.fling(speed * self.bar_scale(), now),
+            Request::Drag { distance } => {
+                let Some(distance) = finite_scaled(distance, self.bar_scale()) else {
+                    return;
+                };
+                self.monitor.strip.drag_to(distance);
+            }
+            Request::Fling { speed } => {
+                let Some(speed) = finite_scaled(speed, self.bar_scale()) else {
+                    return;
+                };
+                self.monitor.strip.fling(speed, now);
+            }
             Request::SetRoom { height } => {
                 self.dismiss_popups();
                 self.monitor.bar.room.spring.target = f64::from(height.max(0));
@@ -699,8 +702,13 @@ impl App {
     }
 }
 
+fn finite_scaled(value: f64, scale: f64) -> Option<f64> {
+    let scaled = value.is_finite().then_some(value * scale)?;
+    scaled.is_finite().then_some(scaled)
+}
+
 crate::state::plain_global!(
-    TapwmBarManagerV1 => |client| may(&client, Feature::Windows) && may(&client, Feature::Panels)
+    TapwmBarManagerV1 => |client| is_trusted(&client)
 );
 
 impl Dispatch<TapwmBarManagerV1, ()> for App {
@@ -757,5 +765,21 @@ impl Dispatch<TapwmBarV1, Option<MonitorId>> for App {
                 app.let_go_of_bar();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_and_fling_values_must_be_finite() {
+        assert_eq!(finite_scaled(12.5, 2.0), Some(25.0));
+        assert_eq!(finite_scaled(-3.0, 1.5), Some(-4.5));
+        assert_eq!(finite_scaled(f64::NAN, 1.0), None);
+        assert_eq!(finite_scaled(f64::INFINITY, 1.0), None);
+        assert_eq!(finite_scaled(f64::NEG_INFINITY, 1.0), None);
+        assert_eq!(finite_scaled(f64::MAX, 2.0), None);
+        assert_eq!(finite_scaled(f64::NAN, 0.0), None);
     }
 }

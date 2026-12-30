@@ -13,11 +13,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    bands::{Bands, List, Row},
     card::Card,
     draw::{Canvas, Labels, PATIENCE},
-    finder::{Act, Finder, Found, Key},
-    home::{Home, What},
+    finder::{Act, Finder, Key},
+    home::Home,
     view::Part,
     wayland::{Globals, State},
 };
@@ -35,9 +34,6 @@ pub struct Page {
     pub home: Option<Home>,
     is_search: bool,
     pub card: Card,
-    /// The lists are on top of that: one Bands per visible Apps widget, plus search results.
-    lists: Vec<(u32, Bands<What>)>,
-    found: Bands<Found>,
     /// Something of it can be seen.
     pub is_in_sight: bool,
     /// Nobody waits for the icons, but they are not all there yet.
@@ -72,8 +68,6 @@ impl Page {
             home,
             is_search: false,
             card,
-            lists: Vec::new(),
-            found: Bands::default(),
             is_in_sight: true,
             is_preparing: false,
             ticked: Duration::ZERO,
@@ -99,39 +93,22 @@ impl Page {
         self.card.place((width, height), [0, 0, bottom, left]);
     }
 
-    /// Paint everything anew, because the settings changed.
     pub fn restyle(&mut self) {
-        for (_, list) in &mut self.lists {
-            list.forget();
-        }
-        self.found.forget();
         self.card.needs_draw = true;
     }
 
-    /// Whether `rest` has anything to free.
     pub fn has_canvas(&self) -> bool {
-        let on_lists = self.lists.iter().any(|(_, list)| list.has_canvas());
-        self.card.has_canvas() || on_lists || self.found.has_canvas()
+        self.card.has_canvas()
     }
 
-    /// Free memory until something happens again.
     pub fn rest(&mut self) {
         self.card.rest();
-        for (_, list) in &mut self.lists {
-            list.rest();
-        }
-        self.found.rest();
     }
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
         self.card.buffer_released(buffer);
-        for (_, list) in &mut self.lists {
-            list.buffer_released(buffer);
-        }
-        self.found.buffer_released(buffer);
     }
 
-    /// Whether a finger or the mouse holds something of it.
     pub fn is_touched(&self) -> bool {
         self.finder.is_touched() || self.home.as_ref().is_some_and(Home::is_touched)
     }
@@ -139,13 +116,15 @@ impl Page {
     /// Nobody sees Home any more.
     pub fn left(&mut self, recent: Vec<String>) {
         self.start_over(recent);
-        self.home.iter_mut().for_each(Home::start_over);
+        if let Some(home) = &mut self.home {
+            home.start_over();
+        }
         self.card.needs_draw = true;
     }
 
     pub fn is_moving(&self) -> bool {
-        let is_coasting = self.shown().map(Home::is_coasting);
-        is_coasting.unwrap_or(self.finder.is_coasting())
+        self.shown()
+            .map_or(self.finder.is_coasting(), Home::is_coasting)
     }
 
     // ---- Home or the search ----
@@ -170,7 +149,6 @@ impl Page {
         self.is_search = false;
     }
 
-    /// The sizes of the icons in the lists.
     pub fn icon_sizes(&self) -> Vec<f64> {
         let home = self.home.as_ref().map(|home| home.sizes().icon);
         home.into_iter().chain([self.finder.sizes().icon]).collect()
@@ -212,13 +190,14 @@ impl Page {
     }
 
     pub fn second_button(&mut self, pos: (f64, f64)) -> Vec<Act> {
-        let home = self.shown_mut();
-        home.map(|home| home.second_button(pos)).unwrap_or_default()
+        self.shown_mut()
+            .map(|home| home.second_button(pos))
+            .unwrap_or_default()
     }
 
-    pub fn wheel(&mut self, way: f64, pos: (f64, f64)) -> Vec<Act> {
+    pub fn wheel(&mut self, way: f64) -> Vec<Act> {
         match self.shown_mut() {
-            Some(home) => home.wheel(way, pos),
+            Some(home) => home.wheel(way),
             None => self.finder.wheel(way),
         }
     }
@@ -239,8 +218,7 @@ impl Page {
 
     /// What an input method has not decided on yet.
     pub fn draft(&mut self, text: &str) {
-        let is_naming = self.shown().is_some_and(Home::is_naming);
-        if !text.is_empty() && !is_naming {
+        if !text.is_empty() {
             self.is_search = true;
         }
         self.finder.draft = text.into();
@@ -274,7 +252,6 @@ impl Page {
         self.ticked = now;
         self.is_preparing = !self.is_in_sight && !self.has_icons(labels);
         if self.is_preparing || !self.card.is_configured() {
-            // Without all icons, it would have to be painted again.
             self.card.prepare();
             return Ok(());
         }
@@ -282,18 +259,31 @@ impl Page {
             return Ok(());
         }
         if self.card.needs_draw {
-            if self.shown().is_some() {
-                self.draw_home(labels, globals, qh)?;
+            let mut is_partial = false;
+            let painted = if let Some(home) = &self.home.as_ref().filter(|_| !self.is_search) {
+                let places = home.places();
+                let draw = |canvas: &mut Canvas| is_partial = !canvas.home(labels, home, &places);
+                self.card.describe(self.scale, globals, qh, draw)?
             } else {
-                self.draw_search(labels, globals, qh)?;
+                let finder = &self.finder;
+                let places = finder.places();
+                let draw =
+                    |canvas: &mut Canvas| is_partial = !canvas.finder(labels, finder, &places);
+                self.card.describe(self.scale, globals, qh, draw)?
+            };
+            if !painted {
+                return Ok(());
             }
+            if is_partial {
+                self.card.go_on();
+            }
+            self.card.needs_draw = is_partial;
+            self.card.show(globals, qh)?;
         }
-        // The lists may have moved, or the whole surface.
         self.card.follow(qh);
         Ok(())
     }
 
-    /// Go on with the icons of Home for a moment. Returns whether all are there.
     fn has_icons(&self, labels: &mut Labels) -> bool {
         self.shown().is_none_or(|home| {
             let size = home.sizes().icon;
@@ -301,119 +291,7 @@ impl Page {
         })
     }
 
-    fn draw_search(
-        &mut self,
-        labels: &mut Labels,
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<(), Box<dyn Error>> {
-        let _span = tap_profile::span("search");
-        let finder = &self.finder;
-        let places = finder.places();
-        let draw = |canvas: &mut Canvas| canvas.finder(labels, finder, &places);
-        if !self.card.describe(self.scale, globals, qh, draw)? {
-            return Ok(());
-        }
-        let mut is_new = false;
-        for (_, list) in &mut self.lists {
-            is_new |= list.hide();
-        }
-        let list = List {
-            area: places.list,
-            scroll: finder.scroll(),
-            rows: &finder.rows(&places),
-            version: finder.version(),
-            is_moving: finder.moves(),
-        };
-        let mut patience = Some(PATIENCE);
-        let on = (&self.card.surface, self.scale, self.view);
-        let paint = |canvas: &mut Canvas, rows: &[Row<Found>], top: f64| {
-            canvas.found_rows(labels, finder, (rows, top), &mut patience)
-        };
-        let shown = self.found.show(&list, on, globals, qh, paint)?;
-        // The rest of the icons comes with the next frame.
-        if is_new || shown.is_new || shown.is_partial {
-            self.card.go_on();
-        }
-        self.card.needs_draw = shown.is_partial;
-        self.card.show(globals, qh)?;
-        Ok(())
-    }
-
-    fn draw_home(
-        &mut self,
-        labels: &mut Labels,
-        globals: &Globals,
-        qh: &QueueHandle<State>,
-    ) -> Result<(), Box<dyn Error>> {
-        let Some(home) = &self.home else {
-            return Ok(());
-        };
-        let _span = tap_profile::span("home");
-        let places = home.places();
-        let is_covered = home.is_covered();
-        let mut is_partial = false;
-        let draw = |canvas: &mut Canvas| is_partial = !canvas.home(labels, home, &places);
-        if !self.card.describe(self.scale, globals, qh, draw)? {
-            return Ok(());
-        }
-        let mut patience = Some(PATIENCE);
-        let mut is_new = self.found.hide();
-
-        // Remove bands for widgets that no longer exist.
-        self.lists.retain(|(id, bands)| {
-            let keep = places.lists.iter().any(|l| l.widget == *id);
-            if !keep {
-                bands.destroy();
-                is_new = true;
-            }
-            keep
-        });
-
-        for list_layout in &places.lists {
-            let wid = list_layout.widget;
-            let pos = match self.lists.iter().position(|(id, _)| *id == wid) {
-                Some(idx) => idx,
-                None => {
-                    self.lists.push((wid, Bands::default()));
-                    self.lists.len() - 1
-                }
-            };
-            let bands = &mut self.lists[pos].1;
-            if is_covered || list_layout.list.h < 1.0 {
-                is_new |= bands.hide();
-                continue;
-            }
-            let list = List {
-                area: list_layout.list,
-                scroll: home.scroll_of(wid),
-                rows: &list_layout.rows,
-                version: home.version_of(wid),
-                is_moving: home.moves_widget(wid),
-            };
-            let on = (&self.card.surface, self.scale, self.view);
-            let paint = |canvas: &mut Canvas, rows: &[Row<What>], top: f64| {
-                canvas.rows(labels, home, list_layout, (rows, top), &mut patience)
-            };
-            let shown = bands.show(&list, on, globals, qh, paint)?;
-            is_partial |= shown.is_partial;
-            is_new |= shown.is_new;
-        }
-
-        // The rest of the icons comes with the next frame.
-        if is_new || is_partial {
-            self.card.go_on();
-        }
-        self.card.needs_draw = is_partial;
-        self.card.show(globals, qh)?;
-        Ok(())
-    }
-
     pub fn destroy(&self) {
-        for (_, list) in &self.lists {
-            list.destroy();
-        }
-        self.found.destroy();
         self.card.destroy();
     }
 }

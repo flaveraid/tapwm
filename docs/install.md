@@ -14,20 +14,17 @@ Log out and choose tapwm on the login screen.
 
 | Package | Contents | Installed by default |
 |---|---|---|
-| `tapwm` | Compositor, [tap-profile](profiling.md) | Yes |
+| `tapwm` | Compositor | Yes |
 | `tapboard` | [On-screen keyboard](on-screen-keyboard.md) | Yes |
-| `tap-settings` | [Settings app](settings-app.md) | Yes |
-| `tap-shell` | [Shell](bar.md), [tap-lock](lock-screen.md#tap-lock), [tap-progress](bar.md#progress) | Yes (recommended by `tap-settings`) |
+| `tap-shell` | [Shell](bar.md) | Optional |
 
 - To enable the shell at login, [add it to `startup`](bar.md#setup).
-- To skip optional programs, add `--setopt=install_weak_deps=False`. Keep `swaylock`; it is the fallback
-  [lock screen](lock-screen.md).
+- To skip optional programs, add `--setopt=install_weak_deps=False`. Keep `swaylock`; it is the default lock screen.
 - Log out and in again after an update.
 - Where other pages say `assets/`, use `/usr/share/tapwm/`.
 
 **Switching from a manual install:** [remove it](#uninstall) first. Copies in `/usr/local/bin` take precedence
-over the package. If `/etc/tapwm/programs.toml` lists tapboard, change its path to `/usr/bin/tapboard`;
-otherwise the on-screen keyboard does not appear, not even on the lock screen.
+over the package.
 
 ## From source
 
@@ -36,7 +33,7 @@ Requires Rust 1.87 or newer and 2 to 3 GB of free memory. Dependencies on Fedora
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel pam-devel xkeyboard-config \
+    libxkbcommon-devel libdrm-devel pixman-devel xkeyboard-config \
     dbus-daemon xorg-x11-server-Xvfb foot fuzzel swaylock
 ```
 
@@ -46,7 +43,7 @@ Dependencies on Debian and Ubuntu:
 sudo apt-get install -y --no-install-recommends \
     cargo gcc pkg-config libwayland-dev \
     dbus-daemon libseat-dev libinput-dev libudev-dev libgbm-dev libegl-dev \
-    libxkbcommon-dev libdrm-dev libpixman-1-dev libpam0g-dev xkb-data xvfb
+    libxkbcommon-dev libdrm-dev libpixman-1-dev xkb-data xvfb
 ```
 
 For Alpine and Void, see [Without systemd](without-systemd.md).
@@ -81,29 +78,21 @@ Repeat after each build.
 
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
-    target/release/tap-progress target/release/tap-settings target/release/tap-profile \
     assets/tapwm-session -t /usr/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
-sudo install -Dm644 assets/tap-settings.desktop -t /usr/share/applications
-sudo install -Dm644 assets/tap-settings.svg -t /usr/share/icons/hicolor/scalable/apps
 sudo install -Dm644 assets/tapwm-portals.conf -t /usr/share/xdg-desktop-portal
 sudo install -Dm644 assets/wallpaper.jpg -t /usr/share/tapwm
 sudo install -Dm644 assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml \
     tapboard/assets/matugen/tapboard.toml -t /usr/share/tapwm/matugen
 ```
 
-tap-lock has [its own steps](lock-screen.md#tap-lock).
-
 ### Uninstall
 
 Run this before installing the packages, not after: some of the paths are the same.
 
 ```sh
-sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell \
-    /usr/bin/tap-progress /usr/bin/tap-settings /usr/bin/tapwm-session \
-    /usr/bin/tap-profile /usr/bin/tap-lock /etc/pam.d/tap-lock \
-    /usr/share/wayland-sessions/tapwm.desktop /usr/share/applications/tap-settings.desktop \
-    /usr/share/icons/hicolor/scalable/apps/tap-settings.svg \
+sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell /usr/bin/tapwm-session \
+    /usr/share/wayland-sessions/tapwm.desktop \
     /usr/share/xdg-desktop-portal/tapwm-portals.conf /usr/share/tapwm/wallpaper.jpg \
     /usr/share/tapwm/matugen/tapwm.toml /usr/share/tapwm/matugen/tap-shell.toml \
     /usr/share/tapwm/matugen/tapboard.toml

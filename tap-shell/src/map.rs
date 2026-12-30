@@ -5,7 +5,7 @@
 
 pub use tapui::rect::Rect;
 
-use crate::{backend::ShowKeys, pills::Pill, progress::Progress};
+use crate::{backend::ShowKeys, pills::Pill};
 
 /// A window on the strip.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -22,8 +22,6 @@ pub struct Window {
     pub in_tray: bool,
     /// Its app wants to be looked at.
     pub attention: bool,
-    /// How far it is with something that takes a while.
-    pub progress: Option<Progress>,
 }
 
 /// What tapwm says about the strip.

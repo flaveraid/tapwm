@@ -37,13 +37,6 @@ pub fn start(app: &App, terminal: &str) -> std::io::Result<()> {
     command.status().map(drop)
 }
 
-/// Whether there is such a program.
-pub fn is_there(program: &Path) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    // A path that begins with a slash takes the place of the directory.
-    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
-}
-
 /// The apps that were used last, the newest first.
 #[derive(Debug, Default)]
 pub struct Recent {
@@ -72,6 +65,7 @@ impl Recent {
     }
 
     /// When an app was last used.
+    #[cfg(test)]
     pub fn time_of(&self, id: &str) -> Option<i64> {
         self.times.get(id).copied()
     }

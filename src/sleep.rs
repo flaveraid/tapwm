@@ -7,6 +7,10 @@
 
 use std::{
     os::fd::OwnedFd,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -18,10 +22,23 @@ use zbus::{
     zvariant,
 };
 
-use crate::{backend::tty, power_button::Logind, state::App};
+use crate::{
+    backend::tty,
+    power_button::{Bus, Logind},
+    state::App,
+};
 
 /// Keyboard covers and touchscreens can take this long to connect again after waking.
 const RECONNECT_TIME: Duration = Duration::from_secs(10);
+
+/// Backoff delays when re-acquiring the sleep delay inhibitor after wake fails.
+const DELAY_BACKOFFS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 
 #[derive(Debug, Default)]
 pub struct Sleep {
@@ -52,6 +69,8 @@ impl Sleep {
 
 #[derive(Debug)]
 enum Message {
+    Bus(Bus),
+    Logind(Proxy<'static>),
     MayDelay(OwnedFd),
     PowerButton(Logind),
     Sleeping,
@@ -62,9 +81,16 @@ enum Message {
 /// a D-Bus takes the place of the one of the system.
 pub fn watch(app: &App, bus: Option<String>) {
     let (sender, messages) = channel::channel();
+    let bus_target = match &bus {
+        Some(address) => Bus::Address(address.clone()),
+        None => Bus::System,
+    };
+    let _ = sender.send(Message::Bus(bus_target));
     let source = app
         .loop_handle
         .insert_source(messages, |event, _, app| match event {
+            Event::Msg(Message::Bus(bus)) => app.power.set_bus(bus),
+            Event::Msg(Message::Logind(manager)) => app.power.set_manager(manager),
             Event::Msg(Message::MayDelay(delay)) => app.sleep.delay = Some(delay),
             Event::Msg(Message::PowerButton(logind)) => app.power.set_logind(logind),
             Event::Msg(Message::Sleeping) => {
@@ -90,6 +116,49 @@ pub fn watch(app: &App, bus: Option<String>) {
     });
 }
 
+fn inhibit_delay(logind: &Proxy<'static>, sender: &Sender<Message>) -> zbus::Result<bool> {
+    let reason = ("sleep", "tapwm", "Locking the screen", "delay");
+    let delay: zvariant::OwnedFd = logind.call("Inhibit", &reason)?;
+    // Returns false only once tapwm is shutting down.
+    Ok(sender.send(Message::MayDelay(delay.into())).is_ok())
+}
+
+struct ClearFlag(Arc<AtomicBool>);
+
+impl Drop for ClearFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn retry_delay(
+    logind: Proxy<'static>,
+    sender: Sender<Message>,
+    delay_needed: Arc<AtomicBool>,
+    retrying: Arc<AtomicBool>,
+) {
+    delay_needed.store(true, Ordering::Release);
+    if retrying.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _clear = ClearFlag(retrying);
+        for wait in DELAY_BACKOFFS {
+            std::thread::sleep(wait);
+            if !delay_needed.load(Ordering::Acquire) {
+                return;
+            }
+            match inhibit_delay(&logind, &sender) {
+                Ok(_) => {
+                    delay_needed.store(false, Ordering::Release);
+                    return;
+                }
+                Err(err) => warn!(%err, ?wait, "retry for logind sleep delay inhibitor failed"),
+            }
+        }
+    });
+}
+
 fn listen(sender: &Sender<Message>, bus: Option<&str>) -> zbus::Result<()> {
     let bus = match bus {
         Some(address) => connection::Builder::address(address)?.build()?,
@@ -102,28 +171,46 @@ fn listen(sender: &Sender<Message>, bus: Option<&str>) -> zbus::Result<()> {
         // It does not announce when the lid moves.
         .cache_properties(CacheProperties::No)
         .build()?;
+    let _ = sender.send(Message::Logind(logind.clone()));
     let announcements = logind.receive_signal("PrepareForSleep")?;
-    let ask_for_delay = || -> zbus::Result<()> {
-        let reason = ("sleep", "tapwm", "Locking the screen", "delay");
-        let delay: zvariant::OwnedFd = logind.call("Inhibit", &reason)?;
-        // Fails only while tapwm ends.
-        let _ = sender.send(Message::MayDelay(delay.into()));
-        Ok(())
-    };
-    ask_for_delay()?;
+    if let Err(err) = inhibit_delay(&logind, sender) {
+        warn!(%err, "could not delay sleep");
+        return Err(err);
+    }
     match Logind::take_button(&logind) {
         // Fails only while tapwm ends.
         Ok(logind) => drop(sender.send(Message::PowerButton(logind))),
         Err(err) => warn!(%err, "logind does not leave the power button to tapwm"),
     }
+    let delay_needed = Arc::new(AtomicBool::new(false));
+    let retrying = Arc::new(AtomicBool::new(false));
     for announcement in announcements {
-        if announcement.body().deserialize::<bool>()? {
+        let sleeping = match announcement.body().deserialize::<bool>() {
+            Ok(sleeping) => sleeping,
+            Err(err) => {
+                warn!(%err, "could not read sleep announcement");
+                continue;
+            }
+        };
+        if sleeping {
             let _ = sender.send(Message::Sleeping);
         } else {
             let lid_closed = logind.get_property("LidClosed").unwrap_or(false);
             let _ = sender.send(Message::Woke { lid_closed });
-            // Each one is good for one time.
-            ask_for_delay()?;
+            // Each inhibitor is good for one sleep cycle.
+            match inhibit_delay(&logind, sender) {
+                Ok(true) => delay_needed.store(false, Ordering::Release),
+                Ok(false) => break,
+                Err(err) => {
+                    warn!(%err, "could not delay the next sleep; retrying");
+                    retry_delay(
+                        logind.clone(),
+                        sender.clone(),
+                        Arc::clone(&delay_needed),
+                        Arc::clone(&retrying),
+                    );
+                }
+            }
         }
     }
     Ok(())

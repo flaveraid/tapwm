@@ -62,23 +62,12 @@ pub enum TouchOwner {
     Overview,
     /// Grabbing a split separator.
     Separator,
-    /// Dragging or pinching a picture-in-picture window.
-    Pip,
     /// Dragging a floating window.
     Float,
     /// Forwarded to a client surface.
     App,
     /// Cancelled mid-contact; ignore motion until the finger lifts.
     Cancelled,
-}
-
-impl TouchOwner {
-    fn can_pinch_pip(self) -> bool {
-        matches!(
-            self,
-            Self::App | Self::Pip | Self::Float | Self::Separator | Self::Overview
-        )
-    }
 }
 
 /// Last known position and owner of an active touchscreen slot.
@@ -140,7 +129,6 @@ fn works_when_locked(command: &Command) -> bool {
 
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        let _span = tap_profile::span("input");
         if !matches!(
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
@@ -366,7 +354,6 @@ impl App {
         if pressed {
             self.press_problems(mouse, at)
                 || self.press_overview(mouse, at)
-                || self.grab_pip(mouse, at)
                 || self.grab_float(mouse, at)
                 || self.grab_separator(mouse, at)
         } else {
@@ -374,8 +361,7 @@ impl App {
                 || self.release_overview(mouse)
                 || self.release_separator(mouse)
                 // If the app asked for this, it knows about the button.
-                || ((self.release_pip(mouse) || self.release_float(mouse))
-                    && !self.pointer.is_grabbed())
+                || (self.release_float(mouse) && !self.pointer.is_grabbed())
         }
     }
 
@@ -401,7 +387,6 @@ impl App {
             let pos = pos - app.origin();
             app.drag_overview(Holder::Mouse, pos)
                 || app.drag_separator(Holder::Mouse, pos)
-                || app.drag_pip(Holder::Mouse, pos)
                 || app.drag_float(Holder::Mouse, pos)
         });
         let under = if held == Some(true) {
@@ -588,7 +573,6 @@ impl App {
             TouchOwner::Bar
             | TouchOwner::Overview
             | TouchOwner::Separator
-            | TouchOwner::Pip
             | TouchOwner::Float
             | TouchOwner::App => {
                 let was_captured = self.recognizer.is_captured();
@@ -639,7 +623,6 @@ impl App {
             TouchOwner::Bar
             | TouchOwner::Overview
             | TouchOwner::Separator
-            | TouchOwner::Pip
             | TouchOwner::Float
             | TouchOwner::App => {
                 let captured = self.recognizer.is_captured();
@@ -705,8 +688,6 @@ impl App {
         if self.dismiss_launcher_outside(surface) {
             // This touch only closes the launcher.
             under = None;
-        } else if self.pinch_pip(slot, pos, time) || self.grab_pip(Holder::Finger(slot), pos) {
-            return TouchOwner::Pip;
         } else if self.grab_float(Holder::Finger(slot), pos) {
             return TouchOwner::Float;
         } else if self.grab_separator(Holder::Finger(slot), pos) {
@@ -744,7 +725,6 @@ impl App {
         let Some(root) = self.root_window_surface(&root) else {
             return;
         };
-        self.focus_touched_pip(&root);
         if let Some(window) = self.window_for(&root).cloned() {
             self.where_window_is(&window, |app| app.focus_touched(&window));
         }
@@ -754,7 +734,6 @@ impl App {
         let tapped = self.text_fields.tap.up(slot, time);
         if self.release_overview(Holder::Finger(slot))
             || self.release_separator(Holder::Finger(slot))
-            || self.release_pip(Holder::Finger(slot))
             || self.release_float(Holder::Finger(slot))
         {
             return;
@@ -777,7 +756,6 @@ impl App {
         self.text_fields.tap.moved(slot, pos);
         if self.drag_overview(Holder::Finger(slot), pos)
             || self.drag_separator(Holder::Finger(slot), pos)
-            || self.drag_pip(Holder::Finger(slot), pos)
             || self.drag_float(Holder::Finger(slot), pos)
         {
             return;
@@ -835,18 +813,6 @@ impl App {
         self.text_fields.tap.cancel();
     }
 
-    /// If exactly one other active app/grab touch exists, return its slot and position.
-    pub fn other_touch_for_pip(&self, slot: TouchSlot) -> Option<(TouchSlot, Point<f64, Logical>)> {
-        let mut others = self
-            .touch_slots
-            .iter()
-            .filter(|(other, touch)| **other != slot && touch.owner.can_pinch_pip());
-        match (others.next(), others.next()) {
-            (Some((other, touch)), None) => Some((*other, touch.pos)),
-            _ => None,
-        }
-    }
-
     /// Last known position of an active (non-cancelled, non-problems) touch slot.
     pub fn active_touch_pos(&self, slot: TouchSlot) -> Option<Point<f64, Logical>> {
         self.touch_slots
@@ -875,7 +841,6 @@ impl App {
                 TouchOwner::App
                 | TouchOwner::Overview
                 | TouchOwner::Separator
-                | TouchOwner::Pip
                 | TouchOwner::Float => {
                     if Some(slot) == except {
                         continue;
@@ -892,7 +857,6 @@ impl App {
         for (slot, pos) in to_nudge {
             self.forward_motion(slot, pos, time);
             self.release_separator(Holder::Finger(slot));
-            self.release_pip(Holder::Finger(slot));
             self.release_float(Holder::Finger(slot));
             self.monitor
                 .overview
@@ -1200,30 +1164,13 @@ mod tests {
     fn touch_owner_helpers_filter_non_app_and_cancelled_slots() {
         let (_event_loop, mut app) = test_app();
         let app_slot = TouchSlot::from(Some(0));
-        let bar_slot = TouchSlot::from(Some(1));
-        let kbd_slot = TouchSlot::from(Some(2));
         let cancelled_slot = TouchSlot::from(Some(3));
-        let incoming = TouchSlot::from(Some(4));
 
         app.touch_slots.insert(
             app_slot,
             TrackedTouch {
                 pos: Point::from((50.0, 60.0)),
                 owner: TouchOwner::App,
-            },
-        );
-        app.touch_slots.insert(
-            bar_slot,
-            TrackedTouch {
-                pos: Point::from((10.0, 590.0)),
-                owner: TouchOwner::Bar,
-            },
-        );
-        app.touch_slots.insert(
-            kbd_slot,
-            TrackedTouch {
-                pos: Point::from((20.0, 500.0)),
-                owner: TouchOwner::Keyboard,
             },
         );
         app.touch_slots.insert(
@@ -1235,19 +1182,15 @@ mod tests {
         );
 
         assert_eq!(
-            app.other_touch_for_pip(incoming),
-            Some((app_slot, Point::from((50.0, 60.0))))
-        );
-        assert_eq!(
             app.active_touch_pos(app_slot),
             Some(Point::from((50.0, 60.0)))
         );
         assert_eq!(app.active_touch_pos(cancelled_slot), None);
 
-        app.set_touch_owner(app_slot, TouchOwner::Pip);
+        app.set_touch_owner(app_slot, TouchOwner::Float);
         assert_eq!(
             app.touch_slots.get(&app_slot).map(|t| t.owner),
-            Some(TouchOwner::Pip)
+            Some(TouchOwner::Float)
         );
     }
 

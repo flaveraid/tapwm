@@ -9,7 +9,7 @@ use wayland_client::{
 
 use super::{panel, State};
 use crate::{
-    backend::{BarBackend, Capabilities, Command, PairPin, ShowKeys, SurfaceRole},
+    backend::{Command, ShowKeys, SurfaceRole},
     map::{Rect, Strip, Window},
     pills::Shortcut,
     protocol::{
@@ -18,30 +18,12 @@ use crate::{
     },
 };
 
-const CAPABILITIES: Capabilities = Capabilities {
-    strip_physics: true,
-    live_previews: true,
-    pair_pins: true,
-    shortcuts: true,
-    panel_pull: true,
-    show_keys: true,
-    wallpaper_handoff: true,
-    lazy_x11: true,
-    rotation_lock: true,
-    session_actions: true,
-    compositor_edge_gestures: true,
-};
-
 pub(super) struct TapwmBackend {
     manager: TapwmBarManagerV1,
     active_gesture: Option<(u32, GestureKind)>,
 }
 
 impl TapwmBackend {
-    pub(super) fn capabilities() -> Capabilities {
-        CAPABILITIES
-    }
-
     pub(super) fn bind(list: &GlobalList, qh: &QueueHandle<State>) -> Result<Self, BindError> {
         let manager = list.bind(qh, 1..=1, ())?;
         Ok(Self {
@@ -55,9 +37,9 @@ impl TapwmBackend {
         surface: &WlSurface,
         id: u32,
         qh: &QueueHandle<State>,
-    ) -> Box<dyn BarBackend> {
+    ) -> TapwmBar {
         let bar = self.manager.get_bar(surface, qh, id);
-        Box::new(TapwmBar { bar: Some(bar) })
+        TapwmBar { bar: Some(bar) }
     }
 
     pub(super) fn remove_output(&mut self, id: u32) {
@@ -73,7 +55,7 @@ impl TapwmBackend {
     }
 }
 
-struct TapwmBar {
+pub(crate) struct TapwmBar {
     bar: Option<TapwmBarV1>,
 }
 
@@ -83,72 +65,68 @@ impl Drop for TapwmBar {
     }
 }
 
-impl BarBackend for TapwmBar {
-    fn capabilities(&self) -> Capabilities {
-        CAPABILITIES
-    }
-
-    fn destroy(&mut self) {
+impl TapwmBar {
+    pub(crate) fn destroy(&mut self) {
         if let Some(bar) = self.bar.take() {
             bar.destroy();
         }
     }
 
-    fn set_surface_role(&self, surface: &WlSurface, role: SurfaceRole) {
+    pub(crate) fn set_surface_role(&self, surface: &WlSurface, role: SurfaceRole) {
         if let Some(bar) = &self.bar {
             bar.set_surface_role(surface, to_surface_role(role));
         }
     }
 
-    fn go_to_window(&self, window: u32) {
+    pub(crate) fn go_to_window(&self, window: u32) {
         if let Some(bar) = &self.bar {
             bar.go_to_window(window);
         }
     }
 
-    fn close_window(&self, window: u32) {
+    pub(crate) fn close_window(&self, window: u32) {
         if let Some(bar) = &self.bar {
             bar.close_window(window);
         }
     }
 
-    fn go_to_page(&self, page: u32) {
+    pub(crate) fn go_to_page(&self, page: u32) {
         if let Some(bar) = &self.bar {
             bar.go_to_page(page);
         }
     }
 
-    fn slide(&self, position: f64) {
+    pub(crate) fn slide(&self, position: f64) {
         if let Some(bar) = &self.bar {
             bar.slide(position);
         }
     }
 
-    fn grab(&self) {
+    pub(crate) fn grab(&self) {
         if let Some(bar) = &self.bar {
             bar.grab();
         }
     }
 
-    fn drag(&self, distance: f64) {
+    pub(crate) fn drag(&self, distance: f64) {
         if let Some(bar) = &self.bar {
             bar.drag(distance);
         }
     }
 
-    fn fling(&self, speed: f64) {
+    pub(crate) fn fling(&self, speed: f64) {
         if let Some(bar) = &self.bar {
             bar.fling(speed);
         }
     }
 
-    fn set_room(&self, height: i32) {
+    pub(crate) fn set_room(&self, height: i32) {
         if let Some(bar) = &self.bar {
             bar.set_room(height);
         }
     }
 
-    fn set_previews(&self, previews: &[(u32, Rect)]) {
+    pub(crate) fn set_previews(&self, previews: &[(u32, Rect)]) {
         let Some(bar) = &self.bar else { return };
         for (window, Rect { x, y, w, h }) in previews {
             bar.add_preview(*window, *x, *y, *w, *h);
@@ -156,33 +134,21 @@ impl BarBackend for TapwmBar {
         bar.show_previews();
     }
 
-    fn pair(&self, first: u32, second: u32) {
-        if let Some(bar) = &self.bar {
-            bar.pair(first, second);
-        }
-    }
-
-    fn run(&self, command: Command) {
+    pub(crate) fn run(&self, command: Command) {
         if let Some(bar) = &self.bar {
             bar.run(to_command(command));
         }
     }
 
-    fn set_show_keys(&self, when: ShowKeys) {
+    pub(crate) fn set_show_keys(&self, when: ShowKeys) {
         if let Some(bar) = &self.bar {
             bar.set_show_keys(to_show_keys(when));
         }
     }
 
-    fn send_shortcut(&self, shortcut: String) {
+    pub(crate) fn send_shortcut(&self, shortcut: String) {
         if let Some(bar) = &self.bar {
             bar.send_shortcut(shortcut);
-        }
-    }
-
-    fn set_pair_pin(&self, first: u32, second: u32, pin: PairPin) {
-        if let Some(bar) = &self.bar {
-            bar.set_pair_pin(first, second, to_pair_pin(pin));
         }
     }
 }
@@ -203,14 +169,6 @@ fn to_show_keys(when: ShowKeys) -> tapwm_bar_v1::ShowKeys {
         ShowKeys::Tap => tapwm_bar_v1::ShowKeys::Tap,
         ShowKeys::Focus => tapwm_bar_v1::ShowKeys::Focus,
         ShowKeys::Auto => tapwm_bar_v1::ShowKeys::Auto,
-    }
-}
-
-fn to_pair_pin(pin: PairPin) -> tapwm_bar_v1::PairPin {
-    match pin {
-        PairPin::Unavailable => tapwm_bar_v1::PairPin::Unavailable,
-        PairPin::Unpinned => tapwm_bar_v1::PairPin::Unpinned,
-        PairPin::Pinned => tapwm_bar_v1::PairPin::Pinned,
     }
 }
 
@@ -300,7 +258,6 @@ impl Dispatch<TapwmBarV1, u32> for State {
                     ..Strip::default()
                 });
                 state.windows_changed(&before);
-                state.tell_pair_pins();
                 state.mark_windows();
                 // A list of apps needs more than what is on the bar.
                 if state.pages.is_empty() {
@@ -312,31 +269,10 @@ impl Dispatch<TapwmBarV1, u32> for State {
             tapwm_bar_v1::Event::TogglePanel => {
                 state.toggle_panel(*id, panel::Opener::Command, now, qh)
             }
-            tapwm_bar_v1::Event::X11 { display } => {
-                // Each bar says the same.
-                let display = Some(display).filter(|display| !display.is_empty());
-                if state.x11 != display {
-                    state.x11.clone_from(&display);
-                    let text = state.active_colors().text;
-                    if let Some(tray) = &mut state.tray {
-                        tray.set_x11(display, text);
-                    }
-                }
-            }
-            tapwm_bar_v1::Event::Wallpaper { path } => {
-                if let Some(view) = state.views.iter_mut().find(|view| view.id == *id) {
-                    view.set_wallpaper(&path, &state.globals, qh);
-                }
-            }
-            tapwm_bar_v1::Event::Overview { open } => {
-                view.in_overview = open != 0;
-                state.tell_pair_pins();
-            }
-            tapwm_bar_v1::Event::PinPair {
-                first,
-                second,
-                pinned,
-            } => state.set_pinned([first, second], pinned != 0),
+            tapwm_bar_v1::Event::X11 { .. }
+            | tapwm_bar_v1::Event::Wallpaper { .. }
+            | tapwm_bar_v1::Event::Overview { .. }
+            | tapwm_bar_v1::Event::PinPair { .. } => {}
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::GestureBegin { kind, x } => {
@@ -347,7 +283,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                         state.open_panel(*id, panel::Opener::Finger(x), now, qh);
                         if let Some(panel) = &mut state.panel {
                             panel.grab();
-                            state.set_active_gesture(*id, GestureKind::PanelPull);
+                            state.bar_backend.active_gesture = Some((*id, GestureKind::PanelPull));
                         }
                     }
                     tapwm_bar_v1::GestureKind::Previews => {
@@ -355,26 +291,31 @@ impl Dispatch<TapwmBarV1, u32> for State {
                         state.drop_search();
                         if let Some(view) = state.view(*id) {
                             view.hold(x, now, &config);
-                            state.set_active_gesture(*id, GestureKind::Previews);
+                            state.bar_backend.active_gesture = Some((*id, GestureKind::Previews));
                         }
                     }
                 }
             }
-            tapwm_bar_v1::Event::GestureUpdate { distance } => match state.active_gesture() {
-                Some((active_id, GestureKind::PanelPull)) if active_id == *id => {
-                    if let Some(panel) = &mut state.panel {
-                        panel.pull_to(distance);
+            tapwm_bar_v1::Event::GestureUpdate { distance } => {
+                match state.bar_backend.active_gesture {
+                    Some((active_id, GestureKind::PanelPull)) if active_id == *id => {
+                        if let Some(panel) = &mut state.panel {
+                            panel.pull_to(distance);
+                        }
                     }
-                }
-                Some((active_id, GestureKind::Previews)) if active_id == *id => {
-                    if let Some(view) = state.view(*id) {
-                        view.hold_to(distance, &config);
+                    Some((active_id, GestureKind::Previews)) if active_id == *id => {
+                        if let Some(view) = state.view(*id) {
+                            view.hold_to(distance, &config);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             tapwm_bar_v1::Event::GestureEnd { speed } => {
-                let Some((_, kind)) = state.take_active_gesture_if(|active_id| active_id == *id)
+                let Some((_, kind)) = state
+                    .bar_backend
+                    .active_gesture
+                    .take_if(|(active_id, _)| *active_id == *id)
                 else {
                     return;
                 };
@@ -393,7 +334,8 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
             tapwm_bar_v1::Event::GestureCancel => {
                 if state
-                    .active_gesture()
+                    .bar_backend
+                    .active_gesture
                     .is_some_and(|(active_id, _)| active_id == *id)
                 {
                     cancel_active_gesture(state, now, &config);
@@ -410,39 +352,12 @@ enum GestureKind {
     Previews,
 }
 
-impl State {
-    fn active_gesture(&self) -> Option<(u32, GestureKind)> {
-        match &self.bar_backend {
-            super::Backend::Tapwm(tapwm) => tapwm.active_gesture,
-            super::Backend::Standard(_) => None,
-        }
-    }
-
-    fn set_active_gesture(&mut self, view_id: u32, kind: GestureKind) {
-        if let super::Backend::Tapwm(tapwm) = &mut self.bar_backend {
-            tapwm.active_gesture = Some((view_id, kind));
-        }
-    }
-
-    fn take_active_gesture_if(
-        &mut self,
-        matches: impl FnOnce(u32) -> bool,
-    ) -> Option<(u32, GestureKind)> {
-        if let super::Backend::Tapwm(tapwm) = &mut self.bar_backend {
-            return tapwm
-                .active_gesture
-                .take_if(|(view_id, _)| matches(*view_id));
-        }
-        None
-    }
-}
-
 fn cancel_active_gesture(
     state: &mut State,
     now: std::time::Duration,
     config: &crate::config::Config,
 ) {
-    let Some((view_id, kind)) = state.take_active_gesture_if(|_| true) else {
+    let Some((view_id, kind)) = state.bar_backend.active_gesture.take() else {
         return;
     };
     match kind {
@@ -476,15 +391,6 @@ mod tests {
         ] {
             assert_eq!(from_show_keys(to_show_keys(when)), Some(when));
         }
-        assert_eq!(
-            to_pair_pin(PairPin::Unavailable),
-            tapwm_bar_v1::PairPin::Unavailable
-        );
-        assert_eq!(
-            to_pair_pin(PairPin::Unpinned),
-            tapwm_bar_v1::PairPin::Unpinned
-        );
-        assert_eq!(to_pair_pin(PairPin::Pinned), tapwm_bar_v1::PairPin::Pinned);
         assert_eq!(
             to_surface_role(SurfaceRole::EmptyPage),
             tapwm_bar_v1::SurfaceRole::EmptyPage

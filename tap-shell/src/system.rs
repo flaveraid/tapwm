@@ -21,9 +21,6 @@ use crate::{
     bus::{self, Inbox, Outbox},
     profiles::{Profile, Profiles, Service},
 };
-use monitors::Monitors;
-
-mod monitors;
 
 /// How often to look for changes that came from elsewhere.
 const PAUSE: Duration = Duration::from_secs(2);
@@ -43,15 +40,6 @@ pub struct Sources {
     pub batteries: PathBuf,
     /// Controls the volume.
     pub mixer: PathBuf,
-    /// The outputs of the graphics card, and what controls the monitors on them.
-    pub connectors: PathBuf,
-    pub ddcutil: PathBuf,
-    /// The settings app.
-    pub settings: PathBuf,
-    /// Opens a page in the browser.
-    pub browser: PathBuf,
-    /// Where certificates for networks may be.
-    pub downloads: Option<PathBuf>,
     /// How long another program has to be the first that shows notifications.
     pub others: Duration,
     /// Where apps are installed.
@@ -60,12 +48,6 @@ pub struct Sources {
     pub recent: Option<PathBuf>,
     /// Keeps what is pinned to Home.
     pub pinned: Option<PathBuf>,
-    /// Keeps the Home widget layout and All apps groups.
-    pub home: Option<PathBuf>,
-    /// Program used to fetch weather (normally `curl`). `None` disables network fetches.
-    pub weather: Option<PathBuf>,
-    /// Keeps what airplane mode turned off.
-    pub airplane: Option<PathBuf>,
     /// Keeps when the on-screen keyboard came up by itself, while it does not.
     pub show_keys: Option<PathBuf>,
     /// Keeps which tray icons are on the bar.
@@ -85,49 +67,25 @@ impl Default for Sources {
             backlights: "/sys/class/backlight".into(),
             batteries: "/sys/class/power_supply".into(),
             mixer: "wpctl".into(),
-            connectors: "/sys/class/drm".into(),
-            ddcutil: "ddcutil".into(),
-            settings: "tap-settings".into(),
-            browser: "xdg-open".into(),
-            downloads: tapdraw::user_folder("DOWNLOAD", "Downloads"),
             others: Duration::from_secs(5),
             apps: Library::system(),
             pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
-            home: state_dir().map(|dir| dir.join("tap-shell/home.toml")),
-            weather: Some("curl".into()),
             recent: state_dir().map(|dir| dir.join("tap-shell/recent-apps")),
-            airplane: state_dir().map(|dir| dir.join("tap-shell/airplane-mode")),
             show_keys: state_dir().map(|dir| dir.join("tap-shell/show-keys")),
             tray: state_dir().map(|dir| dir.join("tap-shell/pinned-tray-icons")),
         }
     }
 }
 
-/// Something else that shows a picture, or plays or records sound.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Output {
-    pub id: u32,
-    pub name: String,
-    /// From 0 to 1.
-    pub level: f64,
-}
-
 /// How everything is set. `None` is for what this tablet does not have.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Levels {
-    /// These two are from 0 to 1. This one is of the tablet's own screen.
+    /// From 0 to 1, for the tablet's own screen.
     pub brightness: Option<f64>,
-    /// Of what plays sound now.
+    /// From 0 to 1, for the default output.
     pub volume: Option<f64>,
-    /// Other monitors.
-    pub monitors: Vec<Output>,
-    pub speakers: Vec<Output>,
-    /// Which of them plays sound.
-    pub speaker: Option<u32>,
-    /// The same for what records sound.
+    /// From 0 to 1, for the default input.
     pub input: Option<f64>,
-    pub microphones: Vec<Output>,
-    pub microphone: Option<u32>,
     pub profiles: Option<Profiles>,
     pub can: Can,
 }
@@ -143,13 +101,8 @@ pub struct Can {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
     Brightness(f64),
-    /// Of another monitor.
-    Monitor(u32, f64),
     Volume(f64),
-    /// Of what records sound.
     Input(f64),
-    /// Play or record sound here.
-    Sound(u32),
     Profile(Profile),
     Sleep,
     Reboot,
@@ -159,12 +112,7 @@ pub enum Change {
 impl Change {
     /// Whether nothing is left of this once the other one is done.
     fn is_undone_by(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Monitor(id, _), Self::Monitor(other, _)) => id == other,
-            // One can be for a speaker and the other for a microphone.
-            (Self::Sound(id), Self::Sound(other)) => id == other,
-            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
-        }
+        std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 }
 
@@ -178,64 +126,32 @@ fn waiting(first: Change, changes: &mpsc::Receiver<Change>) -> Vec<Change> {
     all
 }
 
-/// What is new from the threads.
-enum News {
-    /// Everything but the other monitors.
-    Levels(Levels),
-    Monitors(Vec<Output>),
-}
-
 /// It ends when this is dropped, after all changes are done.
 pub struct System {
     changes: mpsc::Sender<Change>,
-    /// Monitors can take a second for an answer, which should not hold up the rest.
-    monitors: mpsc::Sender<Change>,
-    inbox: Inbox<News>,
+    inbox: Inbox<Levels>,
 }
 
 impl System {
     pub fn start(sources: Sources) -> Result<Self, Box<dyn Error>> {
         let (outbox, inbox) = bus::channel()?;
         let (changes, for_all) = mpsc::channel();
-        let (monitors, for_monitors) = mpsc::channel();
-        let start = |name: &str, run: Box<dyn FnOnce() + Send>| {
-            std::thread::Builder::new().name(name.into()).spawn(run)
-        };
-        let (own, own_outbox) = (sources.clone(), outbox.clone());
-        start("system", Box::new(move || run(&own, &for_all, &own_outbox)))?;
-        start(
-            "monitors",
-            Box::new(move || run_monitors(&sources, &for_monitors, &outbox)),
-        )?;
-        Ok(Self {
-            changes,
-            monitors,
-            inbox,
-        })
+        std::thread::Builder::new()
+            .name("system".into())
+            .spawn(move || run(&sources, &for_all, &outbox))?;
+        Ok(Self { changes, inbox })
     }
 
     pub fn change(&self, change: Change) {
-        let to = match change {
-            Change::Monitor(..) => &self.monitors,
-            _ => &self.changes,
-        };
-        let _ = to.send(change);
+        let _ = self.changes.send(change);
     }
 
-    /// Put what is new since the last call in there. Returns whether anything is, and whether
-    /// that is more than monitors.
-    pub fn update(&self, levels: &mut Levels) -> (bool, bool) {
-        let mut is_new = (false, false);
-        for news in self.inbox.updates() {
-            is_new.0 = true;
-            match news {
-                News::Levels(new) => {
-                    is_new.1 = true;
-                    let monitors = std::mem::take(&mut levels.monitors);
-                    *levels = Levels { monitors, ..new };
-                }
-                News::Monitors(monitors) => levels.monitors = monitors,
-            }
+    /// Put what is new since the last call in `levels`. Returns whether anything changed.
+    pub fn update(&self, levels: &mut Levels) -> bool {
+        let mut is_new = false;
+        for new in self.inbox.updates() {
+            *levels = new;
+            is_new = true;
         }
         is_new
     }
@@ -248,7 +164,7 @@ impl AsFd for System {
     }
 }
 
-fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News>) {
+fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Levels>) {
     let bus = Bus::connect(sources.system_bus.as_deref());
     let can = bus.as_ref().map(Bus::can).unwrap_or_default();
     let profiles = bus.as_ref().and_then(|bus| block_on(Service::find(&bus.0)));
@@ -258,15 +174,16 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News
     loop {
         let levels = Levels {
             brightness: backlight.as_ref().and_then(Backlight::level),
+            volume: mixer.volume(SPEAKER),
+            input: mixer.volume(MICROPHONE),
             profiles: profiles
                 .as_ref()
                 .and_then(|service| block_on(service.read()).ok()),
             can,
-            ..mixer.levels()
         };
         if last.as_ref() != Some(&levels) {
             last = Some(levels.clone());
-            outbox.send(News::Levels(levels));
+            outbox.send(levels);
         }
         // After a change, everything gets some time to take effect before the next look.
         loop {
@@ -275,7 +192,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            let mut looks = false;
             for change in waiting(first, changes) {
                 let logind = |method| {
                     if let Some(bus) = &bus {
@@ -288,14 +204,8 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News
                             backlight.set(level, bus.as_ref());
                         }
                     }
-                    Change::Monitor(..) => {}
                     Change::Volume(level) => mixer.set(SPEAKER, level),
                     Change::Input(level) => mixer.set(MICROPHONE, level),
-                    Change::Sound(id) => {
-                        mixer.choose(id);
-                        // It has a volume of its own.
-                        looks = true;
-                    }
                     Change::Profile(profile) => {
                         let result = profiles
                             .as_ref()
@@ -310,26 +220,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News
                 }
                 // Whatever comes of it is worth telling, also when it is the same as before.
                 last = None;
-            }
-            if looks {
-                break;
-            }
-        }
-    }
-}
-
-/// These only change from here, so there is no need to look again.
-fn run_monitors(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News>) {
-    let monitors = if monitors::are_there(&sources.connectors) {
-        Monitors::find(&sources.ddcutil)
-    } else {
-        Monitors::default()
-    };
-    outbox.send(News::Monitors(monitors.outputs()));
-    while let Ok(first) = changes.recv() {
-        for change in waiting(first, changes) {
-            if let Change::Monitor(id, level) = change {
-                monitors.set(id, level);
             }
         }
     }
@@ -450,29 +340,8 @@ impl Mixer<'_> {
         output.status.success().then_some(text)
     }
 
-    /// The volumes, and everything that can play or record sound.
-    fn levels(&self) -> Levels {
-        let status = self.call(&["status"]).unwrap_or_default();
-        let volume = |all: &[Output], used: Option<u32>, default: &str| {
-            let own = all.iter().find(|it| Some(it.id) == used);
-            own.map(|own| own.level)
-                .or_else(|| parse_volume(&self.call(&["get-volume", default])?))
-        };
-        let (speakers, speaker) = parse_status(&status, "Sinks");
-        let (microphones, microphone) = parse_status(&status, "Sources");
-        Levels {
-            volume: volume(&speakers, speaker, SPEAKER),
-            speakers,
-            speaker,
-            input: volume(&microphones, microphone, MICROPHONE),
-            microphones,
-            microphone,
-            ..Levels::default()
-        }
-    }
-
-    fn choose(&self, id: u32) {
-        self.call(&["set-default", &id.to_string()]);
+    fn volume(&self, what: &str) -> Option<f64> {
+        parse_volume(&self.call(&["get-volume", what])?)
     }
 
     fn set(&self, what: &str, level: f64) {
@@ -490,38 +359,6 @@ fn parse_volume(text: &str) -> Option<f64> {
     Some(if is_muted { 0.0 } else { volume.min(LOUDEST) })
 }
 
-/// The speakers ("Sinks") or microphones ("Sources") in what `wpctl status` says, and which one
-/// is in use. They look like
-/// ` │  *   49. Built-in Audio Analog Stereo        [vol: 0.40 MUTED]`.
-fn parse_status(text: &str, kind: &str) -> (Vec<Output>, Option<u32>) {
-    let lines = text.lines().skip_while(|line| *line != "Audio");
-    let title = format!("─ {kind}:");
-    let lines = lines.skip_while(|line| !line.ends_with(&title)).skip(1);
-    let mut used = None;
-    let lines = lines.take_while(|line| !line.is_empty() && !line.contains('─'));
-    let read = |line: &str| {
-        let line = line.trim_start_matches([' ', '│']);
-        let (is_used, line) = match line.strip_prefix('*') {
-            Some(line) => (true, line.trim_start()),
-            None => (false, line),
-        };
-        let (id, rest) = line.split_once(". ")?;
-        let id = id.parse().ok()?;
-        let (name, volume) = rest.rsplit_once("[vol: ")?;
-        let level = parse_volume(&format!("Volume: {}", volume.replace("MUTED", "[MUTED")))?;
-        if is_used {
-            used = Some(id);
-        }
-        Some(Output {
-            id,
-            name: tapdraw::tidy(name.trim()),
-            level,
-        })
-    };
-    let all = lines.filter_map(read).collect();
-    (all, used)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{os::unix::fs::PermissionsExt, time::Instant};
@@ -534,50 +371,6 @@ mod tests {
         assert_eq!(parse_volume("Volume: 0.45 [MUTED]\n"), Some(0.0));
         assert_eq!(parse_volume("Volume: 1.30\n"), Some(1.0));
         assert_eq!(parse_volume("Object not found"), None);
-    }
-
-    /// As wpctl 1.0.5 and others write it.
-    const STATUS: &str = "PipeWire 'pipewire-0' [1.0.5, me@tablet, cookie:1]
- └─ Clients:
-        33. wpctl                               [1.0.5, me@tablet, pid:5546]
-
-Audio
- ├─ Devices:
- │      42. Built-in Audio                      [alsa]
- │  
- ├─ Sinks:
- │  *   49. Built-in Audio Analog Stereo        [vol: 0.30 MUTED]
- │      64. Dell [best. one]                    [vol: 1.20]
- │  
- ├─ Sources:
- │  *   50. Built-in Audio Analog Stereo        [vol: 1.00]
- │      51. Webcam                              [vol: 0.50]
- │  
- └─ Streams:
-
-Video
- ├─ Sinks:
- │      70. Not for sound                       [vol: 1.00]
-";
-
-    #[test]
-    fn speakers_and_microphones_are_read() {
-        let speaker = |id, name: &str, level| Output {
-            id,
-            name: name.into(),
-            level,
-        };
-        let all = vec![
-            speaker(49, "Built-in Audio Analog Stereo", 0.0),
-            speaker(64, "Dell [best. one]", 1.0),
-        ];
-        assert_eq!(parse_status(STATUS, "Sinks"), (all, Some(49)));
-        let all = vec![
-            speaker(50, "Built-in Audio Analog Stereo", 1.0),
-            speaker(51, "Webcam", 0.5),
-        ];
-        assert_eq!(parse_status(STATUS, "Sources"), (all, Some(50)));
-        assert_eq!(parse_status("", "Sinks"), (Vec::new(), None));
     }
 
     #[test]
@@ -608,7 +401,6 @@ Video
             backlights: dir.path().join("lights"),
             batteries: "/nowhere".into(),
             mixer,
-            connectors: "/nowhere".into(),
             others: Duration::ZERO,
             ..Sources::default()
         })
@@ -616,7 +408,7 @@ Video
         let mut now = Levels::default();
         let mut until = |wanted: &Levels| {
             let start = Instant::now();
-            while !system.update(&mut now).1 || now != *wanted {
+            while !system.update(&mut now) || now != *wanted {
                 assert!(start.elapsed() < Duration::from_secs(8), "{wanted:?}");
                 std::thread::sleep(Duration::from_millis(5));
             }

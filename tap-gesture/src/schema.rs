@@ -151,7 +151,6 @@ pub enum ActionKind {
     Launcher,
     Split,
     Float,
-    PictureInPicture,
     Overview,
     ControlPanel,
     Previews,
@@ -171,7 +170,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Ordered list matching the settings UI display order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 23] = [
         Self::Scroll,
         Self::FocusLeft,
         Self::FocusRight,
@@ -180,7 +179,6 @@ impl ActionKind {
         Self::Split,
         Self::CloseWindow,
         Self::Float,
-        Self::PictureInPicture,
         Self::ControlPanel,
         Self::Launcher,
         Self::Terminal,
@@ -208,7 +206,6 @@ impl ActionKind {
             Self::Launcher => "launcher",
             Self::Split => "split",
             Self::Float => "float",
-            Self::PictureInPicture => "picture-in-picture",
             Self::Overview => "overview",
             Self::ControlPanel => "control-panel",
             Self::Previews => "previews",
@@ -243,7 +240,6 @@ impl ActionKind {
             Self::Split => "Toggle split view",
             Self::CloseWindow => "Close window",
             Self::Float => "Toggle floating window",
-            Self::PictureInPicture => "Move picture-in-picture to next corner",
             Self::ControlPanel => "Toggle control panel",
             Self::Launcher => "Open launcher",
             Self::Terminal => "Open terminal",

@@ -16,8 +16,7 @@ sudo dnf install iio-sensor-proxy
 
 ## Scale
 
-Chosen automatically. To set it, use [Settings](settings-app.md) > **Display**, or `scale = 2` (whole numbers,
-requires a new login). Changes made with `wlr-randr` or a shell are lost when tapwm restarts.
+Chosen automatically. To set it, use `scale = 2` (whole numbers, requires a new login).
 
 ## External monitors
 
@@ -33,7 +32,7 @@ By default, each monitor has its own strip of windows. New windows open on the s
 - The four-finger swipe takes the window on the tablet; on a touchpad, the monitor under the cursor if visible (otherwise
   the active window's monitor).
 - Unplugging moves windows to the end of the tablet's strip. Strip windows (and their attached floats) return when the
-  monitor is plugged in again, until tapwm restarts; picture-in-picture and empty-screen floating windows do not.
+  monitor is plugged in again, until tapwm restarts; empty-screen floating windows do not.
 - The on-screen keyboard stays on the tablet and types into the active window on any screen.
 
 ```toml

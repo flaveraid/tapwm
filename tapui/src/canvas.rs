@@ -15,14 +15,9 @@ use crate::{
 };
 use crate::{
     config::Color,
-    glass::{Glass, Shape},
     labels::{ink, Labels, Style},
     rect::Rect,
 };
-
-/// How much of what is behind glass comes through. More looks nicer, but makes text harder to
-/// read.
-const SEE_THROUGH: f64 = 0.3;
 
 /// Rows of the picture, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,8 +192,6 @@ pub struct Canvas {
     painted: Option<Vec<Step>>,
     /// That one, unless its memory was freed.
     pixels: Option<Pixmap>,
-    /// Where the new picture is see-through, and what is behind it is to be blurred.
-    glass: Vec<Glass>,
 }
 
 impl Canvas {
@@ -211,7 +204,6 @@ impl Canvas {
             steps: Vec::new(),
             painted: None,
             pixels: None,
-            glass: Vec::new(),
         }
     }
 
@@ -229,10 +221,6 @@ impl Canvas {
         self.pixels.as_ref().map_or(&[], Pixmap::data)
     }
 
-    pub fn glass(&self) -> &[Glass] {
-        &self.glass
-    }
-
     pub fn has_pixels(&self) -> bool {
         self.pixels.is_some()
     }
@@ -245,7 +233,6 @@ impl Canvas {
 
     /// Describe a new picture. Returns whether it differs from the last one that was painted.
     pub fn describe(&mut self, draw: impl FnOnce(&mut Self)) -> bool {
-        let _span = tap_profile::span("describe");
         self.begin();
         draw(self);
         self.is_new()
@@ -254,7 +241,6 @@ impl Canvas {
     /// Start to describe a new picture.
     pub fn begin(&mut self) {
         self.steps.clear();
-        self.glass.clear();
     }
 
     /// Whether what was described differs from the last one that was painted.
@@ -264,7 +250,6 @@ impl Canvas {
 
     /// Paint what was described. Returns the rows that changed.
     pub fn paint(&mut self) -> Vec<Rows> {
-        let _span = tap_profile::span("paint");
         let (width, height) = self.size;
         let all = Rows {
             start: 0,
@@ -335,32 +320,6 @@ impl Canvas {
     /// The same, but only over what is there already.
     pub fn fill_over(&mut self, path: Option<Path>, color: Ink) {
         self.add_shape(path, color, BlendMode::SourceAtop);
-    }
-
-    /// Fill a shape, except for a hole in it, instead of what is there. It is see-through where
-    /// tapwm can blur what is behind it, but not for as much as it is `solid`. `shown` is for
-    /// things that come and go.
-    pub fn fill_glass(
-        &mut self,
-        shape: Shape,
-        hole: Option<Shape>,
-        color: Color,
-        (is_blurred, solid, shown): (bool, f64, f64),
-    ) {
-        let mut path = PathBuilder::new();
-        for shape in [Some(shape), hole].into_iter().flatten() {
-            add_rounded(&mut path, shape.place, shape.corners);
-        }
-        let see_through = if is_blurred {
-            SEE_THROUGH * (1.0 - solid)
-        } else {
-            0.0
-        };
-        let color = ink(color, (1.0 - see_through) * shown);
-        self.add_shape(path.finish(), color, BlendMode::Source);
-        if see_through > 0.0 && shown > 0.5 {
-            self.glass.push(Glass { shape, hole });
-        }
     }
 
     /// Take away what is there.

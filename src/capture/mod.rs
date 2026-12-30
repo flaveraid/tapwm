@@ -67,9 +67,9 @@ use tracing::warn;
 
 use crate::{
     closing::{KeepTexture, Pictures},
-    limits::{may, Feature},
     monitors::MonitorId,
     render::{self, Drawable, PointerIn},
+    sandbox::is_trusted,
     state::App,
 };
 
@@ -398,7 +398,6 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
     R::Error: Send + Sync + 'static,
 {
-    let _span = tap_profile::span("record screen");
     let (elements, layout) = scene(app, renderer, pictures, shot.source, shot.pointer)?;
     // Taken out, so that after an error the next picture starts afresh.
     let known = canvases.remove(&shot.recording);
@@ -870,7 +869,7 @@ crate::state::plain_global!(
     ExtImageCopyCaptureManagerV1,
     ExtOutputImageCaptureSourceManagerV1,
     ExtForeignToplevelImageCaptureSourceManagerV1
-    => |client| may(&client, Feature::Screenshots)
+    => |client| is_trusted(&client)
 );
 
 mod ext;

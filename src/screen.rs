@@ -23,12 +23,7 @@ use smithay::reexports::{
 };
 use tracing::{debug, warn};
 
-use crate::{
-    backend::Backend,
-    limits::{may, Feature},
-    monitors::MonitorId,
-    state::App,
-};
+use crate::{backend::Backend, monitors::MonitorId, sandbox::is_trusted, state::App};
 
 #[derive(Debug, Default)]
 pub struct Screen {
@@ -106,7 +101,7 @@ impl App {
 crate::state::plain_global!(
     ZwlrOutputPowerManagerV1,
     ZwlrGammaControlManagerV1
-    => |client| may(&client, Feature::Display)
+    => |client| is_trusted(&client)
 );
 
 impl Dispatch<ZwlrOutputPowerManagerV1, ()> for App {

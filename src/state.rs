@@ -67,7 +67,7 @@ use crate::{
     activation::Activation,
     animation::Kind,
     backend::Backend,
-    bar, blur_shell,
+    bar,
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
@@ -79,11 +79,8 @@ use crate::{
     labels::Labels,
     layers::{is_empty_page, ABOVE, BELOW},
     lock::Lock,
-    lock_keys,
     monitors::{Away, Mirror, Monitor, MonitorId, Side},
-    output_settings::OutputSettings,
     overview::{self, Group},
-    pip_shell::{self, XdgSurfaces},
     problems::Problems,
     render::{Cursor, OverviewParts},
     screen::Screen,
@@ -113,7 +110,6 @@ use smithay::{
 
 use crate::{
     input::{TouchOwner, TrackedTouch},
-    limits::{may, Access, Feature, Limits},
     power_button::Power,
     sandbox::is_trusted,
     sleep::Sleep,
@@ -142,8 +138,6 @@ pub struct App {
     /// Command-line settings, which win over the settings file.
     pub options: Options,
     pub config: Config,
-    /// Which programs may do more than others.
-    pub limits: Limits,
     pub wallpaper: Wallpaper,
     config_file: Option<ConfigFile>,
     color_file: Option<ConfigFile>,
@@ -210,7 +204,6 @@ pub struct App {
     pub toplevels: Toplevels,
     pub workspaces: Workspaces,
     pub screen: Screen,
-    pub output_settings: OutputSettings,
     pub capture: Capture,
     pub lock: Lock,
     pub idle: Idle,
@@ -220,7 +213,6 @@ pub struct App {
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
-    pub xdg_surfaces: XdgSurfaces,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
@@ -287,8 +279,7 @@ impl App {
         let socket_name = socket.socket_name().to_os_string();
         info!(socket = ?socket_name, "listening");
         loop_handle.insert_source(socket, |stream, _, app| {
-            let access = app.limits.access(&stream);
-            app.add_client(stream, Arc::new(ClientState::new(access)));
+            app.add_client(stream, Arc::new(ClientState::new(false)));
         })?;
         loop_handle.insert_source(
             Generic::new(display, Interest::READ, PollMode::Level),
@@ -307,14 +298,10 @@ impl App {
         let touch = seat.add_touch();
 
         Screen::create_globals(&dh);
-        OutputSettings::create_global(&dh);
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
         text_input::create_global(&dh);
-        pip_shell::create_global(&dh);
         bar::create_global(&dh);
-        blur_shell::create_global(&dh);
-        lock_keys::create_global(&dh);
 
         let config = Config::default();
         let colors = config.colors;
@@ -327,7 +314,6 @@ impl App {
             touch_hold_timer: None,
             touchpad_hold_timer: None,
             config,
-            limits: Limits::default(),
             wallpaper: Wallpaper::default(),
             config_file: None,
             color_file: None,
@@ -347,15 +333,12 @@ impl App {
             toplevels: Toplevels::new(&dh),
             workspaces: Workspaces::new(&dh),
             screen: Screen::default(),
-            output_settings: OutputSettings::default(),
             capture: Capture::default(),
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
             sleep: Sleep::default(),
             power: Power::default(),
-            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, |client| {
-                may(client, Feature::Panels)
-            }),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, is_trusted),
             loop_handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
@@ -382,16 +365,11 @@ impl App {
             popup_grab: None,
             compositor_state: CompositorState::new::<App>(&dh),
             xdg_shell_state: XdgShellState::new::<App>(&dh),
-            xdg_surfaces: XdgSurfaces::default(),
             shm_state: ShmState::new::<App>(&dh, Vec::new()),
             dmabuf_state: DmabufState::new(),
             _data_control_states: (
-                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |client| {
-                    may(client, Feature::Clipboard)
-                }),
-                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), |client| {
-                    may(client, Feature::Clipboard)
-                }),
+                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
+                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
             ),
             activation: Activation::new(&dh),
             foreign: Foreign::default(),
@@ -403,12 +381,8 @@ impl App {
             _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
             _decoration_state: XdgDecorationState::new::<App>(&dh),
             _viewporter_state: ViewporterState::new::<App>(&dh),
-            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, |client| {
-                may(client, Feature::InputMethod)
-            }),
-            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, |client| {
-                may(client, Feature::Typing)
-            }),
+            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, is_trusted),
+            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, is_trusted),
             _security_context_state: SecurityContextState::new::<App, _>(&dh, is_trusted),
             seat_state,
             seat,
@@ -480,7 +454,7 @@ impl App {
         }
         self.place_monitors();
         if let Some(output) = &self.monitor.output {
-            self.arrange_layers(&mut layer_map_for_output(output));
+            layer_map_for_output(output).arrange();
         }
         self.monitor.usable = self
             .unreserved_area(false)
@@ -636,7 +610,7 @@ impl App {
             app.set_timings();
             app.resize_windows();
             if let Some(output) = &app.monitor.output {
-                app.arrange_layers(&mut layer_map_for_output(output));
+                layer_map_for_output(output).arrange();
             }
         });
         self.use_monitor_settings(&before);
@@ -659,8 +633,7 @@ impl App {
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.with_surfaces(|_, states| self.send_scale(states));
         }
-        let pips = self.visible_pips().map(|pip| pip.surface);
-        for surface in self.monitor.lock_screen.surface().into_iter().chain(pips) {
+        if let Some(surface) = self.monitor.lock_screen.surface() {
             with_surfaces_surface_tree(surface, |_, states| self.send_scale(states));
         }
     }
@@ -737,7 +710,6 @@ impl App {
                 .find_map(|placed| window(placed, kind))
         };
         self.layer_surface_under(&ABOVE, point)
-            .or_else(|| self.pip_surface_under(point))
             .or_else(|| self.float_surface_under(point))
             .or_else(menu)
             .or_else(body)
@@ -1056,7 +1028,7 @@ impl App {
                 }
                 let window = || focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
                 let list = || self.list_of_apps().map(|layer| layer.wl_surface().clone());
-                self.focused_pip().cloned().or_else(window).or_else(list)
+                window().or_else(list)
             });
         self.activation.person_is_at(surface.as_ref());
         if let Some(grab) = &self.popup_grab {
@@ -1086,7 +1058,6 @@ impl App {
     /// Run after every batch of events: tidy up, draw if needed, and send
     /// everything to clients.
     pub fn after_dispatch(&mut self) {
-        let _pass = tap_profile::pass();
         self.popups.cleanup();
         self.on_each(|app| {
             if let Some(output) = &app.monitor.output {
@@ -1094,7 +1065,6 @@ impl App {
             }
             app.update_usable_area();
             app.update_windows();
-            app.update_pips();
         });
         self.update_focus();
         self.update_toplevels();
@@ -1107,13 +1077,11 @@ impl App {
         }
         self.update_lock();
         self.update_idle();
-        self.update_output_settings();
         self.on_each(Self::draw_if_needed);
         self.draw_mirrors();
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
-        let _span = tap_profile::span("send");
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }
@@ -1123,12 +1091,9 @@ impl App {
     pub fn is_moving(&self) -> bool {
         self.monitor.strip.is_moving()
             || self.floats_are_moving()
-            || self.pips_are_moving()
             || self.monitor.overview.is_moving()
             || self.monitor.panels.is_moving(&self.config.animations)
             || self.monitor.bar.is_moving()
-            || self.monitor.drift.is_moving()
-            || self.monitor.rotation.is_fading()
             || (self.monitor.id == self.tablet
                 && (self.touches.is_fading() || self.shortcut_label.is_fading()))
     }
@@ -1139,15 +1104,12 @@ impl App {
         }
         let now = self.now();
         self.update_panels(now);
-        self.fade_rotation(now);
         if self.monitor.strip.waiting_for().all(has_caught_up) {
             self.monitor.strip.stop_waiting(now);
         }
         self.monitor.strip.tick(now);
         self.tick_bar(now);
-        self.tick_drift(now);
         self.tick_floats(now);
-        self.tick_pips(now);
         if self.monitor.id == self.tablet {
             self.touches.tick(now);
             self.shortcut_label.tick(now);
@@ -1222,14 +1184,6 @@ impl App {
             let window = float.window;
             window.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        for pip in self.visible_pips() {
-            let menus = PopupManager::popups_for_surface(pip.surface);
-            let menus: Vec<_> = menus.map(|(popup, _)| popup.wl_surface().clone()).collect();
-            for surface in menus.iter().chain([pip.surface]) {
-                let on_screen = |_: &WlSurface, _: &SurfaceData| Some(output.clone());
-                send_frames_surface_tree(surface, output, now, None, on_screen);
-            }
-        }
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
@@ -1282,10 +1236,6 @@ impl App {
         for window in self.windows_here() {
             window.send_frame(output, now, Some(Duration::ZERO), |_, _| None);
         }
-        for pip in self.visible_pips() {
-            let throttle = Some(Duration::ZERO);
-            send_frames_surface_tree(pip.surface, output, now, throttle, |_, _| None);
-        }
     }
 
     /// Start a program as a client of this compositor.
@@ -1335,7 +1285,6 @@ fn dispatch_clients(
     display: &mut smithay::reexports::calloop::generic::NoIoDrop<Display<App>>,
     app: &mut App,
 ) -> std::io::Result<()> {
-    let _span = tap_profile::span("apps");
     // SAFETY: the display is not dropped here, only dispatched.
     unsafe { display.get_mut() }.dispatch_clients(app)?;
     Ok(())
@@ -1430,13 +1379,14 @@ pub struct ClientState {
     program: OnceLock<String>,
     /// Asking the system each time is slow.
     process: OnceLock<i32>,
-    pub access: Access,
+    /// Whether the client connected through a security-context sandbox socket.
+    pub sandboxed: bool,
 }
 
 impl ClientState {
-    pub fn new(access: Access) -> Self {
+    pub fn new(sandboxed: bool) -> Self {
         Self {
-            access,
+            sandboxed,
             ..Self::default()
         }
     }

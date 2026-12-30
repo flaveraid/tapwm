@@ -4,14 +4,15 @@
 //! `tapwm` runs the compositor as a second process and watches it. No crash or kill
 //! of the compositor can get past that, which a handler inside it could not promise.
 //!
-//! The two share a note, a file that is there while the screen is not locked. That way,
-//! whatever goes wrong with it, such as a full disk, counts as locked.
+//! The two share a pre-created 1-byte note file (`"0"` unlocked, `"1"` locked) and
+//! overwrite it in place so lock/unlock updates avoid allocating on a full tmpfs.
+//! Unreadable or unexpected contents count as locked when the compositor exits abnormally.
 
 use std::{
     error::Error,
-    fs::File,
-    io,
-    os::unix::process::ExitStatusExt,
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    os::unix::{fs::FileExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus},
     sync::OnceLock,
@@ -25,9 +26,12 @@ use tracing::{error, warn};
 
 use crate::session;
 
-/// Tells the second process that it is the compositor, and where to leave the
-/// note that the screen is not locked.
+/// Tells the second process that it is the compositor, and where to record
+/// whether the screen is locked.
 const VARIABLE: &str = "TAPWM_UNLOCKED_FILE";
+
+const UNLOCKED: &[u8] = b"0";
+const LOCKED: &[u8] = b"1";
 
 static NOTE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -54,16 +58,32 @@ pub fn set_locked(locked: bool) {
 }
 
 fn write_note(note: &Path, locked: bool) -> io::Result<()> {
-    if locked {
-        remove(note)
-    } else {
-        File::create(note).map(drop)
-    }
+    let byte = if locked { LOCKED } else { UNLOCKED };
+    // Overwrite byte 0 in place so updates do not unlink or allocate new space on tmpfs.
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(note)?;
+    file.write_all_at(byte, 0)
 }
 
 fn says_locked(note: &Path) -> bool {
-    // If in doubt, it was locked.
-    !note.try_exists().unwrap_or(false)
+    // Read the note; if missing, unreadable, or anything other than `"0"`, treat as locked.
+    let mut file = match File::open(note) {
+        Ok(file) => file,
+        Err(_) => return true,
+    };
+    let mut buf = [0u8; 2];
+    match file.read(&mut buf) {
+        Ok(1) => buf[0] != UNLOCKED[0],
+        _ => true,
+    }
+}
+
+/// Never kill the login shell after a clean compositor exit (e.g. if an unlock note write failed).
+fn should_end_login(note: &Path, status: ExitStatus) -> bool {
+    !status.success() && says_locked(note)
 }
 
 /// Variables that programs started by the compositor should not see.
@@ -85,7 +105,7 @@ pub fn watch() -> Result<ExitCode, Box<dyn Error>> {
         .args(std::env::args_os().skip(1))
         .env(VARIABLE, &note)
         .status()?;
-    if says_locked(&note) {
+    if should_end_login(&note, status) {
         error!(%status, "tapwm ended while the screen was locked, so this login ends too");
         end_login();
     }
@@ -140,8 +160,32 @@ mod tests {
             write_note(&note, true).unwrap();
             assert!(says_locked(&note));
         }
+        write_note(&note, false).unwrap();
+        assert!(!says_locked(&note));
+        // Corrupted or extra bytes count as locked.
+        std::fs::write(&note, b"00").unwrap();
+        assert!(says_locked(&note));
         // It cannot be written.
         assert!(write_note(&dir.path().join("gone/note"), false).is_err());
         assert!(says_locked(&dir.path().join("gone/note")));
+    }
+
+    #[test]
+    fn clean_exit_does_not_end_login_when_note_is_locked_or_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note");
+        let ok = Command::new("true").status().unwrap();
+        let fail = Command::new("false").status().unwrap();
+
+        assert!(!should_end_login(&note, ok));
+        assert!(should_end_login(&note, fail));
+
+        write_note(&note, true).unwrap();
+        assert!(!should_end_login(&note, ok));
+        assert!(should_end_login(&note, fail));
+
+        write_note(&note, false).unwrap();
+        assert!(!should_end_login(&note, ok));
+        assert!(!should_end_login(&note, fail));
     }
 }

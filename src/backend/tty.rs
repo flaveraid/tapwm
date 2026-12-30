@@ -15,8 +15,7 @@ use smithay::{
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventMetadata as EventMetadata,
-            DrmEventTime as EventTime, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode, NodeType,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -46,7 +45,6 @@ use smithay::{
     utils::DeviceFd,
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
-use tap_profile::{Time, Track, IN_TIME, LATE};
 use tracing::{info, warn};
 
 use super::Backend;
@@ -59,7 +57,6 @@ use crate::{
     render::{self, Drawable, PointerIn},
     screen::plain_ramps,
     state::App,
-    timing::Timed,
 };
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -88,10 +85,10 @@ struct Screen {
     connector: connector::Handle,
     /// What the monitor calls itself, to notice when it is another one.
     model: Option<String>,
+    /// Serial number from EDID, when provided.
+    serial: Option<String>,
     drm: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     pictures: Pictures<GlesTexture>,
-    /// When drawing the frame began that shows next, while someone records.
-    began: Option<Time>,
     /// It was told to turn off.
     off: bool,
     /// Colours that a night light has set.
@@ -133,24 +130,43 @@ fn panel_side_up(device: &DrmDevice, connector: connector::Handle) -> Option<&'s
     }
 }
 
-/// What a monitor calls itself.
-fn model(device: &DrmDevice, connector: connector::Handle) -> Option<String> {
-    let (info, value) = property_of(device, connector, b"EDID")?;
-    let property::Value::Blob(blob) = info.value_type().convert_value(value) else {
-        return None;
+/// What a monitor calls itself and its serial number, if present in EDID.
+fn edid_info(device: &DrmDevice, connector: connector::Handle) -> (Option<String>, Option<String>) {
+    let Some((info, value)) = property_of(device, connector, b"EDID") else {
+        return (None, None);
     };
-    model_in_edid(&device.get_property_blob(blob).ok()?)
+    let property::Value::Blob(blob) = info.value_type().convert_value(value) else {
+        return (None, None);
+    };
+    let Ok(edid) = device.get_property_blob(blob) else {
+        return (None, None);
+    };
+    (model_in_edid(&edid), serial_in_edid(&edid))
+}
+
+fn descriptor_text(edid: &[u8], tag: u8) -> Option<String> {
+    let mut fields = edid.get(54..126)?.chunks_exact(18);
+    let field = fields.find(|field| field.starts_with(&[0, 0, 0, tag]))?;
+    let text = String::from_utf8_lossy(&field[5..]);
+    let text = text.lines().next()?.trim();
+    let is_fine = !text.is_empty() && !text.contains(char::is_control);
+    is_fine.then(|| text.to_string())
 }
 
 /// The data that a monitor describes itself with has four fields of 18 bytes, one of which
 /// can be its name.
 fn model_in_edid(edid: &[u8]) -> Option<String> {
-    let mut fields = edid.get(54..126)?.chunks_exact(18);
-    let name = fields.find(|field| field.starts_with(&[0, 0, 0, 0xfc]))?;
-    let name = String::from_utf8_lossy(&name[5..]);
-    let name = name.lines().next()?.trim();
-    let is_fine = !name.is_empty() && !name.contains(char::is_control);
-    is_fine.then(|| name.to_string())
+    descriptor_text(edid, 0xfc)
+}
+
+/// Reads the EDID serial descriptor (`0xff`), falling back to the 4-byte header serial.
+fn serial_in_edid(edid: &[u8]) -> Option<String> {
+    if let Some(serial) = descriptor_text(edid, 0xff) {
+        return Some(serial);
+    }
+    let bytes: [u8; 4] = edid.get(12..16)?.try_into().ok()?;
+    let numeric = u32::from_le_bytes(bytes);
+    (numeric != 0).then(|| numeric.to_string())
 }
 
 /// The screens that are plugged in. The tablet's own panel comes first.
@@ -205,8 +221,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         .map_err(|()| "could not open input devices")?;
 
     app.loop_handle
-        .insert_source(card.events, |event, metadata, app| {
-            app.screen_event(event, metadata.as_ref());
+        .insert_source(card.events, |event, _, app| {
+            app.screen_event(event);
         })
         .map_err(|err| err.error)?;
     app.loop_handle
@@ -273,7 +289,7 @@ pub fn check_monitors(app: &mut App) {
     let is_there = |screen: &Screen| {
         let mut connected = connected.iter();
         connected.any(|info| info.handle() == screen.connector)
-            && model(device, screen.connector) == screen.model
+            && edid_info(device, screen.connector) == (screen.model.clone(), screen.serial.clone())
     };
     let gone = tty.screens.iter().filter(|screen| !is_there(screen));
     let gone: Vec<_> = gone.map(|screen| screen.id).collect();
@@ -328,12 +344,12 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
         .ok_or("it reports no modes")?;
     let crtc = tty.free_crtc(connector)?;
     let device = tty.manager.device();
-    let model = model(device, connector.handle());
+    let (model, serial) = edid_info(device, connector.handle());
     let side_up = panel_side_up(device, connector.handle());
 
     let is_first = app.monitor.output.is_none();
     let (width, height) = connector.size().unwrap_or((0, 0));
-    let id = app.add_output(
+    let id = app.add_output_with_serial(
         connector_name(connector),
         PhysicalProperties {
             size: (width as i32, height as i32).into(),
@@ -342,6 +358,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
             model: model.clone().unwrap_or_else(|| "Unknown".into()),
         },
         Mode::from(mode),
+        serial.clone(),
     );
     if let Some(side_up) = side_up.filter(|_| is_first) {
         app.set_panel_rotation(side_up);
@@ -365,9 +382,9 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
                 id,
                 connector: connector.handle(),
                 model,
+                serial,
                 drm,
                 pictures: Pictures::default(),
-                began: None,
                 off: false,
                 gamma: None,
             });
@@ -517,7 +534,7 @@ fn has_letters(device: &InputDevice) -> bool {
 }
 
 impl App {
-    fn screen_event(&mut self, event: DrmEvent, metadata: Option<&EventMetadata>) {
+    fn screen_event(&mut self, event: DrmEvent) {
         let Some(Backend::Tty(tty)) = &mut self.backend else {
             return;
         };
@@ -531,30 +548,11 @@ impl App {
                 if let Err(err) = screen.drm.frame_submitted() {
                     warn!(%err, "could not finish a frame");
                 }
-                let (id, began) = (screen.id, screen.began.take());
+                let id = screen.id;
                 self.set_frame_pending(id, false);
-                if let Some(began) = began {
-                    self.note_frame(id, began, metadata);
-                }
             }
             DrmEvent::Error(err) => warn!(%err, "display error"),
         }
-    }
-
-    /// Tell `tap-profile` when a frame got on the screen.
-    fn note_frame(&self, id: MonitorId, began: Time, metadata: Option<&EventMetadata>) {
-        let shown = match metadata.map(|metadata| metadata.time) {
-            Some(EventTime::Monotonic(time)) => time.as_nanos() as Time,
-            _ => tap_profile::now(),
-        };
-        let mode = self.output_of(id).and_then(|output| output.current_mode());
-        // In thousandths of a hertz.
-        let refresh = mode.map_or(60_000, |mode| mode.refresh.max(1_000));
-        let period = 1_000_000_000_000 / refresh as Time;
-        // The next refresh is always less than this away.
-        let is_late = shown.saturating_sub(began) > period;
-        let name = if is_late { LATE } else { IN_TIME };
-        tap_profile::add(Track::Screen, name, began, shown.max(began));
     }
 
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
@@ -809,12 +807,10 @@ impl Tty {
             screen.turn_off()?;
             return Ok(false);
         }
-        screen.began = tap_profile::is_on().then(tap_profile::now);
-        self.renderer.timed("frame", |renderer| {
-            let pictures = &mut screen.pictures;
-            let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
-            screen.show(app, renderer, &elements, app.colors.background)
-        })?;
+        let renderer = &mut self.renderer;
+        let pictures = &mut screen.pictures;
+        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+        screen.show(app, renderer, &elements, app.colors.background)?;
         Ok(true)
     }
 
@@ -825,18 +821,15 @@ impl Tty {
         if app.screen.is_off() {
             return find(&mut self.screens, id)?.turn_off();
         }
-        let began = tap_profile::is_on().then(tap_profile::now);
         let screens = &mut self.screens;
-        self.renderer.timed("frame", |renderer| {
-            let pictures = &mut find(screens, app.monitor.id)?.pictures;
-            let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
-            let output = app.output_of(id).and_then(|output| output.current_mode());
-            let size = output.ok_or("the monitor is gone")?.size;
-            let elements = render::mirror(app, elements, size);
-            let screen = find(screens, id)?;
-            screen.began = began;
-            screen.show(app, renderer, &elements, Color32F::BLACK)
-        })
+        let renderer = &mut self.renderer;
+        let pictures = &mut find(screens, app.monitor.id)?.pictures;
+        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+        let output = app.output_of(id).and_then(|output| output.current_mode());
+        let size = output.ok_or("the monitor is gone")?.size;
+        let elements = render::mirror(app, elements, size);
+        let screen = find(screens, id)?;
+        screen.show(app, renderer, &elements, Color32F::BLACK)
     }
 }
 
@@ -867,12 +860,10 @@ impl Screen {
     ) -> Result<(), Box<dyn Error>> {
         self.off = false;
         let drm = &mut self.drm;
-        let frame = renderer.timed("compose", |renderer| {
-            drm.render_frame(renderer, elements, background, FrameFlags::DEFAULT)
-                .map_err(|err| format!("{err}"))
-        })?;
+        let frame = drm
+            .render_frame(renderer, elements, background, FrameFlags::DEFAULT)
+            .map_err(|err| format!("{err}"))?;
         if frame.needs_sync() {
-            let _span = tap_profile::span("wait for graphics");
             // The display cannot wait for the GPU by itself, so wait here.
             // Otherwise a half-drawn frame would be shown.
             if let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element {
@@ -885,10 +876,8 @@ impl Screen {
         drop(frame);
         if empty {
             // Nothing visible changed, so the display will not report back.
-            self.began = None;
             app.wait_one_frame(self.id);
         } else {
-            let _span = tap_profile::span("show");
             self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
             app.set_frame_pending(self.id, true);
         }
@@ -907,5 +896,15 @@ mod tests {
         edid[72..90].copy_from_slice(b"\0\0\0\xfc\0DELL U2720Q\n ");
         assert_eq!(model_in_edid(&edid).as_deref(), Some("DELL U2720Q"));
         assert_eq!(model_in_edid(&edid[..60]), None);
+    }
+
+    #[test]
+    fn monitors_tell_their_serial() {
+        let mut edid = vec![0; 128];
+        assert_eq!(serial_in_edid(&edid), None);
+        edid[12..16].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(serial_in_edid(&edid).as_deref(), Some("42"));
+        edid[90..108].copy_from_slice(b"\0\0\0\xff\0SN12345\n     ");
+        assert_eq!(serial_in_edid(&edid).as_deref(), Some("SN12345"));
     }
 }

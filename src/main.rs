@@ -8,8 +8,7 @@ use smithay::reexports::calloop::EventLoop;
 use tapwm::{
     backend, colors,
     config::{self, Config},
-    limits::{self, Limits},
-    memory, rotation, session, sleep, theme, watcher, x11, App, Options,
+    rotation, session, sleep, theme, watcher, x11, App, Options,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -52,7 +51,6 @@ Shortcuts, which the settings file can change, use Super on the tablet or Alt wh
   Super+D                   Open the launcher
   Super+S                   Split the screen between two windows, or undo it
   Super+F                   Let the window float, or stop that
-  Super+V                   Send a picture-in-picture video to the next corner
   Super+C                   Show or hide the panel of tap-shell
   Super+K                   Show or hide the on-screen keyboard
   Super+M                   Go to the next monitor
@@ -152,7 +150,6 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
         return watcher::watch();
     }
 
-    memory::return_early();
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let options = Options {
         scale: args.scale,
@@ -162,16 +159,6 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
     if let Some(path) = args.config.or_else(config::default_path) {
         app.watch_config(path);
     }
-
-    let (limits, problems) = Limits::load(Path::new(limits::LIST));
-    for problem in &problems {
-        tracing::warn!(
-            path = limits::LIST,
-            "problem in the list of programs: {problem}"
-        );
-    }
-    app.show_problems(Path::new(limits::LIST), problems);
-    app.limits = limits;
 
     if tty {
         backend::tty::init(&mut app)?;
@@ -217,10 +204,6 @@ fn check_config(path: Option<PathBuf>) -> ExitCode {
             &text,
         );
         fine &= report(&path, &problems);
-    }
-    let (limits, problems) = Limits::load(Path::new(limits::LIST));
-    if limits.are_on() || !problems.is_empty() {
-        fine &= report(Path::new(limits::LIST), &problems);
     }
     if fine {
         ExitCode::SUCCESS

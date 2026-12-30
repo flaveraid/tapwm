@@ -6,11 +6,9 @@ pub mod canvas;
 #[cfg(feature = "clock")]
 pub mod clock;
 pub mod config;
-pub mod glass;
 #[cfg(feature = "keys")]
 pub mod keys;
 pub mod labels;
-pub mod memory;
 pub mod motion;
 #[cfg(feature = "portal")]
 pub mod portal;
