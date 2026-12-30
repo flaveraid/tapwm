@@ -1,8 +1,9 @@
-//! Has the picture behind the windows shown, by the program that the settings name.
+//! Has the picture behind the windows shown, by the program that the settings name, and runs
+//! another command when the picture changes.
 
 use std::{
     path::{Path, PathBuf},
-    process::Child,
+    process::{Child, Command},
     thread,
     time::Duration,
 };
@@ -66,6 +67,13 @@ impl App {
         self.update_wallpaper();
     }
 
+    /// A command with the name of the file at its end, as a word of its own so that any will do.
+    fn command_for(&self, command: &str, file: &Path) -> Command {
+        let mut command = self.shell(&format!("{command} \"$1\""));
+        command.arg("sh").arg(file);
+        command
+    }
+
     /// Start or stop the program if the settings have changed.
     pub fn update_wallpaper(&mut self) {
         let (path, program) = (&self.config.wallpaper, &self.config.wallpaper_program);
@@ -76,12 +84,13 @@ impl App {
         let file = Some(expand(path)).filter(|file| file.is_file());
         let mut new = None;
         if let Some(file) = file {
+            let after = &self.config.wallpaper_after;
+            if old_path != path && !after.is_empty() {
+                self.run_in_background(&mut self.command_for(after, &file));
+            }
             if !program.is_empty() {
-                // The name of the file comes as a word of its own, so that any will do.
-                let mut command = self.shell(&format!("exec {program} \"$1\""));
-                new = command
-                    .arg("sh")
-                    .arg(file)
+                new = self
+                    .command_for(&format!("exec {program}"), &file)
                     .spawn()
                     .inspect_err(|err| warn!(%err, "could not start {program}"))
                     .ok();

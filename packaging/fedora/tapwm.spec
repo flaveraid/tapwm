@@ -110,7 +110,7 @@ install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
 install -Dpm644 assets/wallpaper.jpg -t %{buildroot}%{_datadir}/tapwm
-install -Dpm644 assets/matugen/tapwm.toml tapui/assets/matugen/tap-shell.toml tapboard/assets/matugen/tapboard.toml -t %{buildroot}%{_datadir}/tapwm/matugen
+install -Dpm644 assets/matugen/* tapui/assets/matugen/* tapboard/assets/matugen/* -t %{buildroot}%{_datadir}/tapwm/matugen
 
 %check
 # Optimizing the test programs as a whole would take long and test nothing more

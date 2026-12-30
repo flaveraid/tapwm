@@ -44,6 +44,10 @@ wallpaper = ""
 # What shows that picture: a command that takes the file at its end, such as "swaybg -m fill -i".
 wallpaper-program = ""
 
+# A command to run at login and whenever `wallpaper` names another picture, such as one that makes
+# colors from it. It takes the file at its end too, as in "matugen image".
+wallpaper-after = ""
+
 # The program for apps that only know X11. tapwm starts it when the first one opens. With
 # "" they do not run.
 x11-command = "xwayland-satellite"

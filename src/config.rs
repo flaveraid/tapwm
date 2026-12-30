@@ -363,6 +363,8 @@ pub struct Config {
     pub wallpaper: String,
     /// What shows it: "bar", or a command that takes the file.
     pub wallpaper_program: String,
+    /// Command to run with the file when that changes. May be empty.
+    pub wallpaper_after: String,
     /// Program that shows a keyboard for as long as it runs. May be empty.
     pub on_screen_keyboard: String,
     pub on_screen_keyboard_auto: ShowKeys,
@@ -424,6 +426,7 @@ struct File {
     keyboard_detached: Option<String>,
     wallpaper: Option<String>,
     wallpaper_program: Option<String>,
+    wallpaper_after: Option<String>,
     scale: Option<i32>,
     floating_apps: Option<Vec<String>>,
     separator_width: Option<i32>,
@@ -513,6 +516,7 @@ impl Default for Config {
             startup: Vec::new(),
             wallpaper: String::new(),
             wallpaper_program: String::new(),
+            wallpaper_after: String::new(),
             on_screen_keyboard: String::new(),
             on_screen_keyboard_auto: ShowKeys::Never,
             ignore_keyboards: Vec::new(),
@@ -567,6 +571,7 @@ impl Config {
             (&mut self.lock_command, file.lock_command),
             (&mut self.wallpaper, file.wallpaper),
             (&mut self.wallpaper_program, file.wallpaper_program),
+            (&mut self.wallpaper_after, file.wallpaper_after),
             (&mut self.on_screen_keyboard, file.on_screen_keyboard),
             (&mut self.event_command, file.event_command),
             (&mut self.x11_command, file.x11_command),
