@@ -1,10 +1,10 @@
 //! The screens: the one of the tablet and the monitors that are plugged in.
 //!
 //! Each has its own strip of windows, and more, see [`Monitor`]. Most of tapwm deals with
-//! one screen at a time. What belongs to that one is directly in [`App`], and what belongs to
-//! the others waits in `App::parked`. [`App::on`] swaps the two to do something on another
-//! screen. Whenever tapwm waits for events, it is the turn of the screen in use, which is the
-//! one that has the keyboard and gets new windows.
+//! one screen at a time. That one lives in `App::monitor`, and the others wait in
+//! `App::parked`. [`App::on`] swaps the two to do something on another screen. Whenever tapwm
+//! waits for events, it is the turn of the screen in use, which is the one that has the keyboard
+//! and gets new windows.
 //!
 //! Places on a screen are measured from its own corner. Only the mouse pointer goes from one
 //! to the other, so its place is measured from the corner of the tablet's screen.
@@ -158,75 +158,17 @@ pub struct Away {
     windows: Vec<Window>,
 }
 
-impl App {
-    // ---- Doing something on one of the screens ----
-
-    /// Make this the screen that everything is about. Returns false if it is gone.
-    fn switch_to(&mut self, id: MonitorId) -> bool {
-        if id == self.here {
-            return true;
-        }
-        let Some(index) = self.parked.iter().position(|monitor| monitor.id == id) else {
-            return false;
-        };
-        // Taken out so that it can borrow the rest.
-        let mut parked = std::mem::take(&mut self.parked);
-        self.swap(&mut parked[index]);
-        self.parked = parked;
-        true
-    }
-
-    /// Trade places. This names every field, so that none can be forgotten.
-    fn swap(&mut self, other: &mut Monitor) {
-        use std::mem::swap;
-        let Monitor {
+impl Monitor {
+    /// A screen without an output or windows yet.
+    pub fn blank(id: MonitorId, separator_width: i32) -> Self {
+        Self {
             id,
-            output,
-            global,
-            needs_redraw,
-            frame_pending,
-            usable,
-            strip,
-            floats,
-            pips,
-            overview,
-            panels,
-            bar,
-            drift,
-            separator,
-            separator_drag,
-            rotation,
-            lock_screen,
-        } = other;
-        swap(&mut self.here, id);
-        swap(&mut self.output, output);
-        swap(&mut self.global, global);
-        swap(&mut self.needs_redraw, needs_redraw);
-        swap(&mut self.frame_pending, frame_pending);
-        swap(&mut self.usable, usable);
-        swap(&mut self.strip, strip);
-        swap(&mut self.floats, floats);
-        swap(&mut self.pips, pips);
-        swap(&mut self.overview, overview);
-        swap(&mut self.panels, panels);
-        swap(&mut self.bar, bar);
-        swap(&mut self.drift, drift);
-        swap(&mut self.separator, separator);
-        swap(&mut self.separator_drag, separator_drag);
-        swap(&mut self.rotation, rotation);
-        swap(&mut self.lock_screen, lock_screen);
-    }
-
-    /// One without a screen or windows.
-    fn blank_monitor(&self) -> Monitor {
-        Monitor {
-            id: MonitorId::MAX,
             output: None,
             global: None,
             needs_redraw: true,
             frame_pending: false,
             usable: Rectangle::from_size((1, 1).into()),
-            strip: Strip::new((1, 1), self.config.separator_width),
+            strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),
             pips: Pips::default(),
             overview: Overview::new(),
@@ -239,10 +181,26 @@ impl App {
             lock_screen: LockScreen::default(),
         }
     }
+}
+
+impl App {
+    // ---- Doing something on one of the screens ----
+
+    /// Make this the screen that everything is about. Returns false if it is gone.
+    fn switch_to(&mut self, id: MonitorId) -> bool {
+        if id == self.monitor.id {
+            return true;
+        }
+        let Some(index) = self.parked.iter().position(|monitor| monitor.id == id) else {
+            return false;
+        };
+        std::mem::swap(&mut self.monitor, &mut self.parked[index]);
+        true
+    }
 
     /// Do something on this screen. Returns `None` if it is gone.
     pub fn on<O>(&mut self, id: MonitorId, what: impl FnOnce(&mut Self) -> O) -> Option<O> {
-        let (before, in_use) = (self.here, self.in_use);
+        let (before, in_use) = (self.monitor.id, self.in_use);
         if !self.switch_to(id) {
             return None;
         }
@@ -276,24 +234,31 @@ impl App {
     }
 
     pub fn use_this_monitor(&mut self) {
-        self.use_monitor(self.here);
+        self.use_monitor(self.monitor.id);
     }
 
     // ---- Finding things on all screens ----
 
+    /// The screen in use followed by the parked ones.
+    pub fn monitors(&self) -> impl Iterator<Item = &Monitor> {
+        std::iter::once(&self.monitor).chain(self.parked.iter())
+    }
+
+    /// Mutable view of the screen in use followed by the parked ones.
+    pub fn monitors_mut(&mut self) -> impl Iterator<Item = &mut Monitor> {
+        std::iter::once(&mut self.monitor).chain(self.parked.iter_mut())
+    }
+
     /// All screens, in the order in which they were connected.
     pub fn monitor_ids(&self) -> Vec<MonitorId> {
-        let parked = self.parked.iter().map(|monitor| monitor.id);
-        let mut ids: Vec<_> = parked.chain([self.here]).collect();
+        let mut ids: Vec<_> = self.monitors().map(|monitor| monitor.id).collect();
         ids.sort_unstable();
         ids
     }
 
     fn outputs(&self) -> impl Iterator<Item = (MonitorId, &Output)> {
-        let parked = self.parked.iter().map(|m| (m.id, m.output.as_ref()));
-        std::iter::once((self.here, self.output.as_ref()))
-            .chain(parked)
-            .filter_map(|(id, output)| Some((id, output?)))
+        self.monitors()
+            .filter_map(|monitor| Some((monitor.id, monitor.output.as_ref()?)))
     }
 
     pub fn output_of(&self, id: MonitorId) -> Option<&Output> {
@@ -313,20 +278,15 @@ impl App {
 
     /// Every open window on all screens.
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
-        let parked = self.parked.iter();
-        self.windows_here()
-            .chain(parked.flat_map(|monitor| monitor.strip.items().chain(monitor.floats.windows())))
+        self.monitors()
+            .flat_map(|monitor| monitor.strip.items().chain(monitor.floats.windows()))
     }
 
     pub fn monitor_of(&self, window: &Window) -> Option<MonitorId> {
-        if self.windows_here().any(|w| w == window) {
-            return Some(self.here);
-        }
         let has = |strip: &Strip<Window>, floats: &Floats| {
             strip.page_of(window).is_some() || floats.contains(window)
         };
-        let mut parked = self.parked.iter();
-        parked
+        self.monitors()
             .find(|monitor| has(&monitor.strip, &monitor.floats))
             .map(|monitor| monitor.id)
     }
@@ -383,7 +343,7 @@ impl App {
 
     /// The corner of this screen, as the mouse pointer has it.
     pub fn origin(&self) -> Point<f64, Logical> {
-        let output = self.output.as_ref();
+        let output = self.monitor.output.as_ref();
         output
             .map(|output| output.current_location().to_f64())
             .unwrap_or_default()
@@ -430,7 +390,7 @@ impl App {
         });
         if let Some(id) = on {
             if id != self.pointer_on {
-                self.on(self.pointer_on, |app| app.needs_redraw = true);
+                self.on(self.pointer_on, |app| app.monitor.needs_redraw = true);
                 self.pointer_on = id;
             }
             return point;
@@ -450,7 +410,7 @@ impl App {
         physical: PhysicalProperties,
         mode: Mode,
     ) -> MonitorId {
-        let is_first = self.output.is_none();
+        let is_first = self.monitor.output.is_none();
         let scale = if is_first {
             let scale = self.options.scale.or(self.config.scale);
             Scale::Integer(scale.unwrap_or_else(|| default_scale(physical.size, mode.size)))
@@ -464,10 +424,10 @@ impl App {
         let corner = Some((0, 0).into());
         output.change_current_state(Some(mode), None, Some(scale), corner);
         if is_first {
-            self.global = Some(output.create_global::<App>(&self.display));
-            self.output = Some(output);
+            self.monitor.global = Some(output.create_global::<App>(&self.display));
+            self.monitor.output = Some(output);
             self.output_resized();
-            return self.here;
+            return self.monitor.id;
         }
         let id = self.next_monitor;
         self.next_monitor += 1;
@@ -493,10 +453,9 @@ impl App {
     fn add_monitor(&mut self, id: MonitorId, output: Output) {
         let name = monitor_name(&output);
         self.parked.push(Monitor {
-            id,
             global: Some(output.create_global::<App>(&self.display)),
             output: Some(output),
-            ..self.blank_monitor()
+            ..Monitor::blank(id, self.config.separator_width)
         });
         self.place_monitors();
         self.on(id, |app| {
@@ -514,13 +473,13 @@ impl App {
                 continue;
             };
             self.on(id, |app| {
-                let end = app.strip.pages().len();
+                let end = app.monitor.strip.pages().len();
                 app.put_screenful(screenful, end);
             });
         }
         self.on(id, |app| {
-            app.strip.focus_page(0, Duration::ZERO);
-            app.strip.jump();
+            app.monitor.strip.focus_page(0, Duration::ZERO);
+            app.monitor.strip.jump();
         });
     }
 
@@ -553,7 +512,7 @@ impl App {
         }
         let now = self.now();
         let (screenfuls, focused, pips) = self.on(id, |app| {
-            app.overview.end();
+            app.monitor.overview.end();
             let focused = app.focused_window().cloned();
             let mut screenfuls = Vec::new();
             loop {
@@ -579,7 +538,7 @@ impl App {
             }
             if let Some(window) = focused.filter(|_| was_in_use) {
                 if !app.go_to_float(&window) {
-                    app.strip.focus(&window, now);
+                    app.monitor.strip.focus(&window, now);
                 }
             }
             app.put_pips(pips);
@@ -683,7 +642,7 @@ impl App {
                     continue;
                 }
                 self.on(id, |app| {
-                    let output = app.output.as_ref()?;
+                    let output = app.monitor.output.as_ref()?;
                     let mode = output.current_mode()?;
                     let physical = output.physical_properties().size;
                     let scale = new.scale;
@@ -698,17 +657,15 @@ impl App {
     // ---- Frames ----
 
     pub fn redraw_all(&mut self) {
-        self.needs_redraw = true;
-        for monitor in &mut self.parked {
+        for monitor in self.monitors_mut() {
             monitor.needs_redraw = true;
         }
     }
 
     /// Note whether a frame is on its way to a screen, which may be a mirror.
     pub fn set_frame_pending(&mut self, id: MonitorId, pending: bool) {
-        if id == self.here {
-            self.frame_pending = pending;
-        } else if let Some(monitor) = self.parked.iter_mut().find(|m| m.id == id) {
+        let monitors = std::iter::once(&mut self.monitor).chain(&mut self.parked);
+        if let Some(monitor) = monitors.into_iter().find(|m| m.id == id) {
             monitor.frame_pending = pending;
         } else if let Some(mirror) = self.mirrors.iter_mut().find(|m| m.id == id) {
             mirror.frame_pending = pending;
@@ -724,7 +681,7 @@ impl App {
             }
             let (id, output) = (mirror.id, mirror.output.clone());
             let drawn = self.on(self.tablet, |app| {
-                let scale = app.output.as_ref()?.current_scale();
+                let scale = app.monitor.output.as_ref()?.current_scale();
                 if output.current_scale().fractional_scale() != scale.fractional_scale() {
                     // Everything is prepared for the tablet and then shrunk or enlarged.
                     output.change_current_state(None, None, Some(scale), None);
@@ -750,50 +707,52 @@ impl App {
         // One may float over the empty screen after the last window.
         let index = match self.page_with(window) {
             Some(index) => index,
-            None if self.floats.contains(window) => usize::MAX,
+            None if self.monitor.floats.contains(window) => usize::MAX,
             None => return None,
         };
         let windows: Vec<_> = self
+            .monitor
             .strip
             .pages()
             .get(index)
             .map(|page| page.iter().map(|placed| placed.item.clone()).collect())
             .unwrap_or_default();
         let floats = if windows.is_empty() {
-            self.floats.take_over(None)
+            self.monitor.floats.take_over(None)
         } else {
             let over = windows.iter();
-            over.flat_map(|w| self.floats.take_over(Some(w))).collect()
+            over.flat_map(|w| self.monitor.floats.take_over(Some(w)))
+                .collect()
         };
-        let page = self.strip.take_page(index, now);
+        let page = self.monitor.strip.take_page(index, now);
         Some(self.leaving(Screenful { page, floats }))
     }
 
     /// Only this window with what floats over it, taken off this screen.
     fn take_one(&mut self, window: &Window) -> Option<Screenful> {
         let now = self.now();
-        if !self.strip.shares_page(window) {
+        if !self.monitor.strip.shares_page(window) {
             return self.take_screenful(window);
         }
-        let floats = self.floats.take_over(Some(window));
-        self.strip.remove(window, now);
+        let floats = self.monitor.floats.take_over(Some(window));
+        self.monitor.strip.remove(window, now);
         let page = Some(Page::single(window.clone()));
         Some(self.leaving(Screenful { page, floats }))
     }
 
     fn leaving(&mut self, screenful: Screenful) -> Screenful {
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             for window in screenful.windows() {
                 window.output_leave(output);
             }
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         screenful
     }
 
     /// Tell windows that they are on this screen now.
     pub fn enter_monitor(&self, window: &Window) {
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             window.output_enter(output, Rectangle::from_size(self.output_size()));
             window.refresh();
         }
@@ -804,9 +763,9 @@ impl App {
     fn put_screenful(&mut self, screenful: Screenful, index: usize) {
         let now = self.now();
         screenful.windows().for_each(|w| self.enter_monitor(w));
-        self.floats.put(screenful.floats);
+        self.monitor.floats.put(screenful.floats);
         if let Some(page) = screenful.page {
-            self.strip.put_page(page, index, now);
+            self.monitor.strip.put_page(page, index, now);
         }
         self.fill_empty_screen();
     }
@@ -814,9 +773,9 @@ impl App {
     /// Put windows after all others on this screen, without going there.
     fn append_screenful(&mut self, screenful: Screenful) {
         screenful.windows().for_each(|w| self.enter_monitor(w));
-        self.floats.put(screenful.floats);
+        self.monitor.floats.put(screenful.floats);
         if let Some(page) = screenful.page {
-            self.strip.append(page);
+            self.monitor.strip.append(page);
         }
         self.fill_empty_screen();
     }
@@ -824,11 +783,11 @@ impl App {
     /// Windows may have come to the empty screen after the last one. What floated there
     /// belongs to them now.
     fn fill_empty_screen(&mut self) {
-        let focused = self.strip.focused().cloned();
+        let focused = self.monitor.strip.focused().cloned();
         if focused.is_some() {
-            self.floats.move_over(None, focused.as_ref());
+            self.monitor.floats.move_over(None, focused.as_ref());
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Move the screenful that a window is on to be number `index` on a screen.
@@ -839,9 +798,9 @@ impl App {
         if from == to {
             self.on(from, |app| {
                 if let Some(page) = app.page_with(window) {
-                    app.strip.move_page(page, index);
+                    app.monitor.strip.move_page(page, index);
                 }
-                app.needs_redraw = true;
+                app.monitor.needs_redraw = true;
             });
             self.report("Window moved");
             return;
@@ -883,7 +842,9 @@ impl App {
             self.report("There is no other monitor");
             return;
         };
-        if let (Some(surface), false) = (self.focused_pip().cloned(), self.overview.is_open()) {
+        if let (Some(surface), false) =
+            (self.focused_pip().cloned(), self.monitor.overview.is_open())
+        {
             let pip = self.take_pip(&surface);
             self.on(next, |app| {
                 app.put_pips(pip.into_iter().collect());
@@ -898,16 +859,21 @@ impl App {
             return;
         };
         // A dialog stays with its window.
-        let window = self.floats.window_below(&window).cloned().unwrap_or(window);
+        let window = self
+            .monitor
+            .floats
+            .window_below(&window)
+            .cloned()
+            .unwrap_or(window);
         let Some(screenful) = self.take_one(&window) else {
             return;
         };
         self.on(next, |app| {
-            let index = app.strip.next_page();
+            let index = app.monitor.strip.next_page();
             app.put_screenful(screenful, index);
         });
         self.report_move(next);
-        if !self.overview.is_open() {
+        if !self.monitor.overview.is_open() {
             self.focused_layer = None;
             self.use_monitor(next);
         }

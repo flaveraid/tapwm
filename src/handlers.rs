@@ -128,8 +128,8 @@ impl CompositorHandler for App {
                 self.on_each(|app| {
                     let is_seen = || window.as_ref().is_none_or(|w| app.shows_window(w));
                     // The overview shows windows of all screens.
-                    app.needs_redraw |=
-                        app.overview.is_open() || (app.here == monitor && is_seen());
+                    app.monitor.needs_redraw |=
+                        app.monitor.overview.is_open() || (app.monitor.id == monitor && is_seen());
                 });
             }
             None => self.redraw_all(),
@@ -313,7 +313,9 @@ impl XdgShellHandler for App {
         let floats = self
             .window_for(surface.wl_surface())
             .cloned()
-            .and_then(|window| self.where_window_is(&window, |app| app.floats.contains(&window)))
+            .and_then(|window| {
+                self.where_window_is(&window, |app| app.monitor.floats.contains(&window))
+            })
             == Some(true);
         set_state(&surface, xdg_toplevel::State::Maximized, !floats);
     }
@@ -323,11 +325,11 @@ impl XdgShellHandler for App {
     }
 
     fn title_changed(&mut self, _surface: ToplevelSurface) {
-        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
+        self.on_each(|app| app.monitor.needs_redraw |= app.monitor.overview.is_open());
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
+        self.on_each(|app| app.monitor.needs_redraw |= app.monitor.overview.is_open());
         self.reconsider_float(surface.wl_surface());
     }
 
@@ -365,7 +367,7 @@ impl App {
     fn where_popup_is<O>(&mut self, popup: &PopupKind, what: impl FnOnce(&mut Self) -> O) -> O {
         let root = find_popup_root_surface(popup).ok();
         let monitor = root.and_then(|root| self.monitor_showing(&root));
-        let monitor = monitor.unwrap_or(self.here);
+        let monitor = monitor.unwrap_or(self.monitor.id);
         self.on(monitor, what).expect("the screen was just found")
     }
 
@@ -376,7 +378,8 @@ impl App {
         };
         let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
         let kind = PopupKind::InputMethod(popup.clone());
-        let mut area = self.where_popup_is(&kind, |app| app.around_popup(&kind, app.usable));
+        let mut area =
+            self.where_popup_is(&kind, |app| app.around_popup(&kind, app.monitor.usable));
         // The app counts from the corner of its surface.
         area.loc += parent.location.loc;
         popup.set_location(beside(popup.text_input_rectangle(), size, area));
@@ -458,7 +461,7 @@ impl SeatHandler for App {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
-        self.on(self.pointer_on, |app| app.needs_redraw = true);
+        self.on(self.pointer_on, |app| app.monitor.needs_redraw = true);
     }
 }
 

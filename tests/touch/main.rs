@@ -1487,7 +1487,7 @@ impl Rig {
     fn open(&mut self, color: u32) -> Client {
         let client = Client::start(&self.app, color);
         self.until("window to fill the screen", |rig| {
-            rig.colors() == [color] && !rig.app.strip.is_moving()
+            rig.colors() == [color] && !rig.app.monitor.strip.is_moving()
         });
         client
     }
@@ -1633,7 +1633,7 @@ fn start_tapboard_watching(
     rig: &mut Rig,
     watch: Option<tapboard::config::Watch>,
 ) -> tapboard::config::Config {
-    let before = rig.app.usable.size.h;
+    let before = rig.app.monitor.usable.size.h;
     let config = tapboard::config::Config {
         height: 200,
         theme: tapboard::config::Theme::Dark,
@@ -1646,7 +1646,9 @@ fn start_tapboard_watching(
         // It ends with an error when the test does.
         let _ = tapboard::run(&connection, for_thread, watch);
     });
-    rig.until("tapboard", |rig| rig.app.usable.size.h == before - 200);
+    rig.until("tapboard", |rig| {
+        rig.app.monitor.usable.size.h == before - 200
+    });
     rig.until("tapboard to draw", shows_tapboard);
     config
 }
@@ -1710,7 +1712,7 @@ fn tap_button(rig: &mut Rig, wanted: Button) {
             .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
             .map(|shown| (shown.place, middle(&shown)));
         place = places.next();
-        place.is_some() && !rig.app.overview.is_moving()
+        place.is_some() && !rig.app.monitor.overview.is_moving()
     });
     let (place, middle) = place.unwrap();
     // It is there to see, in the color of the frame.
@@ -1933,7 +1935,7 @@ fn swipe_from_the_left(rig: &mut Rig) {
 /// Open the overview and wait for the windows to be in place.
 fn open_overview(rig: &mut Rig) {
     swipe_from_the_left(rig);
-    assert!(rig.app.overview.is_open());
-    rig.until("the overview", |rig| !rig.app.overview.is_moving());
+    assert!(rig.app.monitor.overview.is_open());
+    rig.until("the overview", |rig| !rig.app.monitor.overview.is_moving());
     rig.settle();
 }

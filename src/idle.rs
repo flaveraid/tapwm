@@ -152,7 +152,7 @@ impl App {
         !self.lock.is_locked()
             && self.idle.inhibitors.iter().any(|surface| {
                 let root = crate::handlers::surface_root(surface);
-                let on_strip = self.strip.visible().map(|placed| placed.item);
+                let on_strip = self.monitor.strip.visible().map(|placed| placed.item);
                 let floating = self.visible_floats().map(|float| float.window);
                 let mut pips = self.visible_pips();
                 on_strip

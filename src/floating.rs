@@ -249,7 +249,7 @@ impl App {
             Some("it belongs to another window")
         } else if is_modal(toplevel) {
             Some("it is a dialog")
-        } else if is_small_and_fixed(toplevel, self.usable.size) {
+        } else if is_small_and_fixed(toplevel, self.monitor.usable.size) {
             Some("it has a fixed size")
         } else if listed.any(|name| name.eq_ignore_ascii_case(&app)) {
             Some("its app is in the settings")
@@ -285,7 +285,7 @@ impl App {
         if self.wants_to_float(window) {
             self.configure_float(window, None);
         } else {
-            configure_size(window, self.usable.size);
+            configure_size(window, self.monitor.usable.size);
         }
         if let Some(toplevel) = window.toplevel() {
             if !is_configured(window) {
@@ -298,7 +298,7 @@ impl App {
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 state.size = size;
-                state.bounds = Some(room(self.usable.size));
+                state.bounds = Some(room(self.monitor.usable.size));
                 state.states.unset(xdg_toplevel::State::Maximized);
             });
             if is_configured(window) {
@@ -311,7 +311,7 @@ impl App {
     pub fn place_new(&mut self, window: Window) {
         let now = self.now();
         self.log_window(&window, "New window");
-        self.floats.recent.push((window.clone(), now));
+        self.monitor.floats.recent.push((window.clone(), now));
         if self.wants_to_float(&window) {
             self.add_float(window);
         } else {
@@ -321,11 +321,11 @@ impl App {
 
     fn add_to_strip(&mut self, window: Window) {
         let now = self.now();
-        let was_empty = self.strip.focused().is_none();
-        self.strip.insert(window.clone(), now);
+        let was_empty = self.monitor.strip.focused().is_none();
+        self.monitor.strip.insert(window.clone(), now);
         if was_empty {
             // It took the empty screen, with what was there.
-            self.floats.move_over(None, Some(&window));
+            self.monitor.floats.move_over(None, Some(&window));
         }
     }
 
@@ -334,28 +334,28 @@ impl App {
         let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
         let parent = parent.and_then(|parent| self.window_for(&parent).cloned());
         let elsewhere = parent.as_ref().and_then(|parent| self.monitor_of(parent));
-        if let Some(monitor) = elsewhere.filter(|monitor| *monitor != self.here) {
+        if let Some(monitor) = elsewhere.filter(|monitor| *monitor != self.monitor.id) {
             // It belongs to a window on another screen, so it opens there.
-            if let Some(output) = &self.output {
+            if let Some(output) = &self.monitor.output {
                 window.output_leave(output);
             }
             self.on(monitor, |app| {
                 app.enter_monitor(&window);
                 app.add_float(window);
-                app.needs_redraw = true;
+                app.monitor.needs_redraw = true;
             });
             return;
         }
-        let over = parent.and_then(|parent| match self.floats.get(&parent) {
+        let over = parent.and_then(|parent| match self.monitor.floats.get(&parent) {
             Some(float) => float.over.clone(),
-            None => self.strip.page_of(&parent).map(|_| parent),
+            None => self.monitor.strip.page_of(&parent).map(|_| parent),
         });
         if let Some(over) = &over {
-            self.strip.focus(over, now);
+            self.monitor.strip.focus(over, now);
         }
-        self.floats.closing.remove(&window);
-        self.floats.floats.push(Float {
-            over: over.or_else(|| self.strip.focused().cloned()),
+        self.monitor.floats.closing.remove(&window);
+        self.monitor.floats.floats.push(Float {
+            over: over.or_else(|| self.monitor.strip.focused().cloned()),
             active: true,
             opened: now,
             natural: None,
@@ -369,7 +369,7 @@ impl App {
 
     /// Note the size of the topmost one if its app chose it.
     fn note_float_size(&mut self) {
-        if let Some(window) = self.floats.floats.last().map(|f| f.window.clone()) {
+        if let Some(window) = self.monitor.floats.floats.last().map(|f| f.window.clone()) {
             self.float_committed(&window);
         }
     }
@@ -377,17 +377,26 @@ impl App {
     /// Take a window away. Returns false if it is not open.
     pub fn take_window(&mut self, window: &Window) -> bool {
         let now = self.now();
-        self.floats.recent.retain(|(recent, _)| recent != window);
-        self.floats.drag.take_if(|drag| drag.window == *window);
-        if self.strip.remove(window, now) {
-            let next = self.strip.focused().cloned();
-            self.floats.move_over(Some(window), next.as_ref());
+        self.monitor
+            .floats
+            .recent
+            .retain(|(recent, _)| recent != window);
+        self.monitor
+            .floats
+            .drag
+            .take_if(|drag| drag.window == *window);
+        if self.monitor.strip.remove(window, now) {
+            let next = self.monitor.strip.focused().cloned();
+            self.monitor.floats.move_over(Some(window), next.as_ref());
             return true;
         }
         let place = self.float_place(window);
-        self.floats.floats.retain(|float| float.window != *window);
+        self.monitor
+            .floats
+            .floats
+            .retain(|float| float.window != *window);
         if let Some(place) = place {
-            self.floats.closing.push(window.clone(), place, now);
+            self.monitor.floats.closing.push(window.clone(), place, now);
         }
         place.is_some()
     }
@@ -395,15 +404,15 @@ impl App {
     /// Put a window on the strip if it floats, or the other way round.
     pub fn toggle_float(&mut self, window: &Window) {
         self.leave_overview();
-        if self.floats.contains(window) {
+        if self.monitor.floats.contains(window) {
             self.take_window(window);
             // It is not gone, so there is nothing to fade out.
-            self.floats.closing.remove(window);
+            self.monitor.floats.closing.remove(window);
             self.add_to_strip(window.clone());
         } else if self.take_window(window) {
             self.add_float(window.clone());
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Put a window on the strip that asks for the whole screen.
@@ -412,7 +421,7 @@ impl App {
             return;
         };
         self.where_window_is(&window, |app| {
-            if app.floats.contains(&window) {
+            if app.monitor.floats.contains(&window) {
                 app.toggle_float(&window);
             }
         });
@@ -425,15 +434,16 @@ impl App {
 
     fn reconsider_float_here(&mut self, surface: &WlSurface) {
         let now = self.now();
-        self.floats
+        self.monitor
+            .floats
             .recent
             .retain(|(_, opened)| now < *opened + MAKING_UP_ITS_MIND);
-        let mut recent = self.floats.recent.iter();
+        let mut recent = self.monitor.floats.recent.iter();
         let window = recent.find(|(w, _)| w.wl_surface().as_deref() == Some(surface));
         let Some((window, _)) = window.cloned() else {
             return;
         };
-        if self.wants_to_float(&window) && !self.floats.contains(&window) {
+        if self.wants_to_float(&window) && !self.monitor.floats.contains(&window) {
             self.log_window(&window, "Window changed");
             self.toggle_float(&window);
         }
@@ -445,7 +455,7 @@ impl App {
         let given = window
             .toplevel()
             .and_then(|toplevel| toplevel.current_state().size);
-        let mut floats = self.floats.floats.iter_mut();
+        let mut floats = self.monitor.floats.floats.iter_mut();
         let Some(float) = floats.find(|float| float.window == *window) else {
             return;
         };
@@ -460,60 +470,74 @@ impl App {
 
     /// Make them fit the usable part of the screen.
     pub fn resize_floats(&self) {
-        for float in &self.floats.floats {
+        for float in &self.monitor.floats.floats {
             let shrunk = float
                 .window
                 .toplevel()
                 .is_some_and(|toplevel| toplevel.with_pending_state(|state| state.size.is_some()));
-            let size = wanted_size(float.natural, self.usable.size, shrunk);
+            let size = wanted_size(float.natural, self.monitor.usable.size, shrunk);
             self.configure_float(&float.window, size);
         }
     }
 
     fn float_page(&self, float: &Float) -> usize {
-        let page = float.over.as_ref().and_then(|w| self.strip.page_of(w));
-        page.unwrap_or_else(|| self.strip.pages().len())
+        let page = float
+            .over
+            .as_ref()
+            .and_then(|w| self.monitor.strip.page_of(w));
+        page.unwrap_or_else(|| self.monitor.strip.pages().len())
     }
 
     /// Where it goes, relative to its place on the strip.
     fn place_on_page(&self, float: &Float) -> Rectangle<f64, Logical> {
         let size = float.window.geometry().size;
-        let corner = position(size, self.usable.size, float.moved);
+        let corner = position(size, self.monitor.usable.size, float.moved);
         Rectangle::new(corner, size.to_f64())
     }
 
     fn place_of(&self, float: &Float) -> Rectangle<f64, Logical> {
         let mut place = self.place_on_page(float);
-        place.loc += self.usable.loc.to_f64();
-        place.loc.x += self.strip.offset(self.float_page(float));
+        place.loc += self.monitor.usable.loc.to_f64();
+        place.loc.x += self.monitor.strip.offset(self.float_page(float));
         place
     }
 
     /// Where a floating window is on the screen.
     pub fn float_place(&self, window: &Window) -> Option<Rectangle<f64, Logical>> {
-        self.floats.get(window).map(|float| self.place_of(float))
+        self.monitor
+            .floats
+            .get(window)
+            .map(|float| self.place_of(float))
     }
 
     /// Those that are at least partly on screen, topmost first.
     pub fn visible_floats(&self) -> impl Iterator<Item = Floating<'_>> {
         let screen = Rectangle::from_size(self.output_size()).to_f64();
         let timing = self.config.animations.timing(Kind::WindowOpen);
-        self.floats.floats.iter().rev().filter_map(move |float| {
-            let place = self.place_of(float);
-            place.overlaps(screen).then(|| Floating {
-                window: &float.window,
-                place,
-                shown: timing.progress(float.opened, self.floats.now),
-                outline: &float.outline,
-                handle: &float.handle,
+        self.monitor
+            .floats
+            .floats
+            .iter()
+            .rev()
+            .filter_map(move |float| {
+                let place = self.place_of(float);
+                place.overlaps(screen).then(|| Floating {
+                    window: &float.window,
+                    place,
+                    shown: timing.progress(float.opened, self.monitor.floats.now),
+                    outline: &float.outline,
+                    handle: &float.handle,
+                })
             })
-        })
     }
 
     /// Closed ones that are still showing, with how much there is to see of them.
     pub fn closing_floats(&self) -> impl Iterator<Item = (&Window, Rectangle<f64, Logical>, f64)> {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.floats.closing.iter(timing, self.floats.now)
+        self.monitor
+            .floats
+            .closing
+            .iter(timing, self.monitor.floats.now)
     }
 
     /// Those of each page, topmost first, with their places on it.
@@ -521,7 +545,7 @@ impl App {
         &self,
         page: usize,
     ) -> impl Iterator<Item = (&Window, Rectangle<f64, Logical>)> {
-        let floats = self.floats.floats.iter().rev();
+        let floats = self.monitor.floats.floats.iter().rev();
         floats
             .filter(move |float| self.float_page(float) == page)
             .map(|float| (&float.window, self.place_on_page(float)))
@@ -554,14 +578,14 @@ impl App {
 
     /// The middle of the handle that floating windows have above them, for one at `place`.
     pub fn handle_of(&self, place: Rectangle<f64, Logical>) -> Point<f64, Logical> {
-        let top = f64::from(self.usable.loc.y) + HANDLE_ROOM - HANDLE_ABOVE;
+        let top = f64::from(self.monitor.usable.loc.y) + HANDLE_ROOM - HANDLE_ABOVE;
         let y = (place.loc.y - HANDLE_ABOVE).max(top);
         (place.loc.x + place.size.w / 2.0, y).into()
     }
 
     /// Start dragging a floating window if its handle is at this point.
     pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if self.floats.drag.is_some()
+        if self.monitor.floats.drag.is_some()
             || self.lock.is_locked()
             || self.is_on_pip(pos)
             || self.layer_surface_under(&ABOVE, pos).is_some()
@@ -590,12 +614,12 @@ impl App {
     fn start_float_drag(&mut self, holder: Holder, window: Window, held_at: Point<f64, Logical>) {
         self.report("Floating window grabbed");
         self.focus_touched(&window);
-        self.floats.drag = Some(Drag {
+        self.monitor.floats.drag = Some(Drag {
             holder,
             window,
             held_at,
         });
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// An app wants its window to follow the finger or mouse that is on its title bar.
@@ -613,7 +637,7 @@ impl App {
             return;
         };
         let window = window.clone();
-        if self.floats.drag.is_some() || self.lock.is_locked() {
+        if self.monitor.floats.drag.is_some() || self.lock.is_locked() {
             return;
         }
         if let Some(drag) = self.take_app_drag(surface, serial) {
@@ -661,17 +685,23 @@ impl App {
 
     /// Returns false if this is not what holds a floating window.
     pub fn drag_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        let Some(drag) = self.floats.drag.as_ref().filter(|d| d.holder == holder) else {
+        let Some(drag) = self
+            .monitor
+            .floats
+            .drag
+            .as_ref()
+            .filter(|d| d.holder == holder)
+        else {
             return false;
         };
         let (window, corner) = (drag.window.clone(), pos - drag.held_at);
-        let Some(float) = self.floats.get(&window) else {
+        let Some(float) = self.monitor.floats.get(&window) else {
             return false;
         };
         let size = window.geometry().size;
-        let area = self.usable.size;
-        let mut corner = corner - self.usable.loc.to_f64();
-        corner.x -= self.strip.offset(self.float_page(float));
+        let area = self.monitor.usable.size;
+        let mut corner = corner - self.monitor.usable.loc.to_f64();
+        corner.x -= self.monitor.strip.offset(self.float_page(float));
         let middle = Point::from((
             f64::from((area.w - size.w).max(0) / 2),
             f64::from((area.h - size.h).max(0) / 2),
@@ -679,81 +709,89 @@ impl App {
         // Without the part that would take it off the screen, or it would seem stuck when it is
         // dragged back later.
         let moved = position(size, area, corner - middle) - middle;
-        let mut floats = self.floats.floats.iter_mut();
+        let mut floats = self.monitor.floats.floats.iter_mut();
         if let Some(float) = floats.find(|float| float.window == window) {
             float.moved = moved;
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         true
     }
 
     pub fn release_float(&mut self, holder: Holder) -> bool {
-        let held = self.floats.drag.take_if(|drag| drag.holder == holder);
+        let held = self
+            .monitor
+            .floats
+            .drag
+            .take_if(|drag| drag.holder == holder);
         if held.is_some() {
             self.report("Floating window released");
-            self.needs_redraw = true;
+            self.monitor.needs_redraw = true;
         }
         held.is_some()
     }
 
     pub fn is_float_held(&self, window: &Window) -> bool {
-        let drag = self.floats.drag.as_ref();
+        let drag = self.monitor.floats.drag.as_ref();
         drag.is_some_and(|drag| drag.window == *window)
     }
 
     /// The window that gets the keyboard.
     pub fn focused_window(&self) -> Option<&Window> {
-        let page = self.strip.focused_page();
-        let mut floats = self.floats.floats.iter().rev();
+        let page = self.monitor.strip.focused_page();
+        let mut floats = self.monitor.floats.floats.iter().rev();
         floats
             .find(|float| float.active && self.float_page(float) == page)
             .map(|float| &float.window)
-            .or_else(|| self.strip.focused())
+            .or_else(|| self.monitor.strip.focused())
     }
 
     /// The windows to mark as the active one of two. There is none where a floating window
     /// has the keyboard instead.
     pub fn marked_windows(&self) -> impl Iterator<Item = Placed<'_, Window>> {
-        self.strip.active_of_two().filter(|placed| {
-            let page = self.strip.page_of(placed.item);
-            let mut floats = self.floats.floats.iter();
+        self.monitor.strip.active_of_two().filter(|placed| {
+            let page = self.monitor.strip.page_of(placed.item);
+            let mut floats = self.monitor.floats.floats.iter();
             !floats.any(|float| float.active && Some(self.float_page(float)) == page)
         })
     }
 
     /// Every open window on this screen.
     pub fn windows_here(&self) -> impl Iterator<Item = &Window> {
-        self.strip.items().chain(self.floats.windows())
+        self.monitor
+            .strip
+            .items()
+            .chain(self.monitor.floats.windows())
     }
 
     /// Show a floating window. Returns false if it is not one.
     pub fn go_to_float(&mut self, window: &Window) -> bool {
-        let Some(float) = self.floats.get(window) else {
+        let Some(float) = self.monitor.floats.get(window) else {
             return false;
         };
         let (page, now) = (self.float_page(float), self.now());
-        self.floats.raise(window);
-        self.strip.focus_page(page, now);
+        self.monitor.floats.raise(window);
+        self.monitor.strip.focus_page(page, now);
         true
     }
 
     /// Give focus to a window that was touched, unless it is only on screen while it slides
     /// out.
     pub fn focus_touched(&mut self, window: &Window) {
-        let page = self.strip.focused_page();
-        if let Some(float) = self.floats.get(window) {
+        let page = self.monitor.strip.focused_page();
+        if let Some(float) = self.monitor.floats.get(window) {
             if self.float_page(float) == page {
-                self.floats.raise(window);
+                self.monitor.floats.raise(window);
             }
-        } else if self.strip.page_of(window) == Some(page) {
-            self.strip.focus_touched(window);
+        } else if self.monitor.strip.page_of(window) == Some(page) {
+            self.monitor.strip.focus_touched(window);
             let pages: Vec<_> = self
+                .monitor
                 .floats
                 .floats
                 .iter()
                 .map(|f| self.float_page(f))
                 .collect();
-            for (float, on) in self.floats.floats.iter_mut().zip(pages) {
+            for (float, on) in self.monitor.floats.floats.iter_mut().zip(pages) {
                 float.active &= on != page;
             }
         }
@@ -762,7 +800,7 @@ impl App {
     /// Whether the next frame will differ even if nothing else happens.
     pub fn floats_are_moving(&self) -> bool {
         let timing = self.config.animations.timing(Kind::WindowOpen);
-        let floats = &self.floats;
+        let floats = &self.monitor.floats;
         let opening = |float: &Float| !timing.is_over(float.opened, floats.now);
         !floats.closing.is_empty() || floats.floats.iter().any(opening)
     }
@@ -770,8 +808,8 @@ impl App {
     /// Advance the animations to `now`.
     pub fn tick_floats(&mut self, now: Duration) {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.floats.now = now;
-        self.floats.closing.tick(timing, now);
+        self.monitor.floats.now = now;
+        self.monitor.floats.closing.tick(timing, now);
     }
 }
 

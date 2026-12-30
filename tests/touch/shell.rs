@@ -60,7 +60,7 @@ impl Bar {
             let _ = tap_shell::run(&connection, Some(&path), sources);
         });
         rig.until("room for the bar", |rig| {
-            rig.app.usable.size.h == rig.app.output_size().h - 44
+            rig.app.monitor.usable.size.h == rig.app.output_size().h - 44
         });
         Self {
             stream,
@@ -168,7 +168,7 @@ fn the_bar_goes_from_window_to_window() {
     rig.slide((300.0, ON_BAR), (300.0, 250.0));
     rig.up(0);
     rig.until("the launcher", |_| launched.exists());
-    assert!(!rig.app.overview.is_open());
+    assert!(!rig.app.monitor.overview.is_open());
 
     // Setting bottom-edge swipe-up to none suppresses swipe-up on the bar too.
     let (config, problems) =
@@ -184,7 +184,7 @@ fn the_bar_goes_from_window_to_window() {
     rig.up(0);
     rig.wait(Duration::from_millis(50));
     assert!(!launched.exists());
-    assert!(!rig.app.overview.is_open());
+    assert!(!rig.app.monitor.overview.is_open());
 
     // Three-finger swipe down starting on the bar escalates to tapwm and opens overview mid-swipe.
     for finger in 0..3 {
@@ -199,7 +199,7 @@ fn the_bar_goes_from_window_to_window() {
             );
         }
     }
-    rig.until("the overview", |rig| rig.app.overview.is_open());
+    rig.until("the overview", |rig| rig.app.monitor.overview.is_open());
     for finger in 0..3 {
         rig.up(finger);
     }
@@ -1197,9 +1197,9 @@ fn home_keeps_up_with_the_windows() {
         rig.command(command);
         let mut frames = 0;
         while rig.app.is_moving() {
-            let position = rig.app.strip.position();
+            let position = rig.app.monitor.strip.position();
             rig.step();
-            if rig.app.strip.position() == position {
+            if rig.app.monitor.strip.position() == position {
                 continue;
             }
             let row = rig.row_at(200);
@@ -1281,7 +1281,7 @@ fn two_apps_open_side_by_side() {
     let are_together = |rig: &mut Rig| {
         !rig.app.is_moving()
             && rig.windows_at(100) == [GREEN, RED]
-            && rig.app.strip.pages().len() == 1
+            && rig.app.monitor.strip.pages().len() == 1
     };
     rig.until("both", are_together);
 
@@ -1336,8 +1336,8 @@ fn pairs_can_be_pinned_in_the_overview() {
         rig.until("the window", |rig| rig.windows_at(100) == [color]);
     }
     rig.command(Command::Action(ActionKind::Overview));
-    rig.app.overview.step(-2.0);
-    rig.app.needs_redraw = true;
+    rig.app.monitor.overview.step(-2.0);
+    rig.app.monitor.needs_redraw = true;
     rig.settle();
     tap_button(&mut rig, Button::PairWithNext);
     tap_button(&mut rig, Button::PinPair);

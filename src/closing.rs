@@ -144,15 +144,15 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
     where
         R: KeepTexture + Renderer<TextureId = T>,
     {
-        let strip = &app.strip;
+        let strip = &app.monitor.strip;
         self.pictures.retain(|(subject, _)| match subject {
             Subject::Window(window) => {
                 strip.old_look(window).is_some()
                     || strip.closing().any(|(p, _)| p.item == window)
-                    || app.floats.is_closing(window)
+                    || app.monitor.floats.is_closing(window)
             }
-            Subject::Panel(panel) => app.panels.is_leaving(panel),
-            Subject::Pip(surface) => app.pips.is_closing(surface),
+            Subject::Panel(panel) => app.monitor.panels.is_leaving(panel),
+            Subject::Pip(surface) => app.monitor.pips.is_closing(surface),
         });
         for placed in strip.drawn() {
             let window = placed.item;
@@ -187,7 +187,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
         }
         for (panel, _) in app.layers(&ABOVE) {
             let surface = panel.wl_surface();
-            if has_content(surface) && !app.panels.is_leaving(&panel) {
+            if has_content(surface) && !app.monitor.panels.is_leaving(&panel) {
                 let picture = picture(renderer, surface, Point::default());
                 self.pictures.push((Subject::Panel(panel), picture));
             }

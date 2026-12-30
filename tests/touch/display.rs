@@ -308,7 +308,7 @@ fn recordings_only_get_what_changed() {
     // The next one waits for a change, not just for another frame.
     recorder.ask(UP_TO_DATE);
     rig.settle();
-    rig.app.needs_redraw = true;
+    rig.app.monitor.needs_redraw = true;
     rig.settle();
     assert_eq!(picture_events(&recorder.0), ["asked"]);
     repaint(&panel, BLUE);
@@ -455,7 +455,7 @@ fn older_recorders_also_wait_for_changes() {
 
     ask();
     rig.settle();
-    rig.app.needs_redraw = true;
+    rig.app.monitor.needs_redraw = true;
     rig.settle();
     assert_eq!(picture_events(&shell), ["asked"]);
     repaint(&panel, BLUE);
@@ -520,7 +520,7 @@ fn old_picture_fades_when_the_screen_turns() {
     for scale in [1.0, 1.5, 2.0] {
         let mut rig = Rig::new(1);
         let _red = rig.open(RED);
-        let output = rig.app.output.clone().unwrap();
+        let output = rig.app.monitor.output.clone().unwrap();
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
         rig.app.output_resized();
         let _panel = Client::start_as(&rig.app, GREEN, Kind::Panel);

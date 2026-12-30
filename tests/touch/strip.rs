@@ -65,7 +65,7 @@ fn three_finger_swipe_changes_window() {
             rig.app.display.flush_clients().unwrap();
         }
         assert!(client.events().contains(&"drawn".into()));
-        assert_eq!(rig.app.needs_redraw, shows);
+        assert_eq!(rig.app.monitor.needs_redraw, shows);
         rig.until("the next frame", |_| {
             client.events().contains(&"frame".into())
         });
@@ -94,7 +94,7 @@ fn touchpad_swipe_changes_window() {
     // Scrolling now goes to the window that moved under the pointer.
     rig.app.refresh_pointer_focus();
     let under = rig.app.pointer.current_focus();
-    let shown = rig.app.strip.focused().and_then(|w| w.wl_surface());
+    let shown = rig.app.monitor.strip.focused().and_then(|w| w.wl_surface());
     assert!(under.is_some());
     assert_eq!(under, shown.map(|surface| surface.into_owned()));
 }
@@ -413,7 +413,7 @@ fn closed_window_slides_away_without_leaving_a_hole() {
             let half = rig.row().iter().filter(|c| **c == BLUE).count();
             assert!(half <= 4, "{half} pixels of wallpaper, first: {first}");
             both += usize::from(colors == order);
-            rig.app.strip.items().count() == 1 && !rig.app.strip.is_moving()
+            rig.app.monitor.strip.items().count() == 1 && !rig.app.monitor.strip.is_moving()
         });
         assert!(both > 3, "only {both} frames with both windows");
     }
@@ -434,9 +434,9 @@ fn app_crash_during_a_swipe_is_survived() {
     rig.lift();
     rig.until("a surviving window", |rig| {
         let colors = rig.colors();
-        !rig.app.strip.is_settling() && (colors == [RED] || colors == [BLUE])
+        !rig.app.monitor.strip.is_settling() && (colors == [RED] || colors == [BLUE])
     });
-    assert_eq!(rig.app.strip.items().count(), 2);
+    assert_eq!(rig.app.monitor.strip.items().count(), 2);
     assert!(red.focused() || blue.focused());
 }
 
@@ -446,7 +446,7 @@ fn closing_every_window_leaves_an_empty_screen() {
     let mut red = rig.open(RED);
     red.kill();
     rig.until("the window to go", |rig| {
-        rig.app.strip.items().next().is_none()
+        rig.app.monitor.strip.items().next().is_none()
     });
     rig.settle();
     rig.until("it to slide away", |rig| !rig.colors().contains(&RED));
@@ -611,9 +611,9 @@ fn a_portrait_screen_is_split_vertically() {
     assert!(green.focused());
 
     // An on-screen keyboard leaves a part that is wide, but the screen is not.
-    rig.app.usable.size.h = 300;
+    rig.app.monitor.usable.size.h = 300;
     rig.app.resize_windows();
-    assert!(rig.app.strip.is_stacked());
+    assert!(rig.app.monitor.strip.is_stacked());
 
     rig.app.tablet_turned("normal");
     rig.until("side by side again", |_| {
@@ -708,7 +708,7 @@ fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
     open_overview(&mut rig);
     let token = ask_for_token(&mut rig, &green);
     come_to_the_front(&mut rig, &green, token);
-    assert!(rig.app.overview.is_open());
+    assert!(rig.app.monitor.overview.is_open());
 }
 
 #[test]
@@ -945,7 +945,7 @@ fn apps_open_on_the_empty_screen_after_the_last_window() {
     rig.three_finger_drag(200.0);
     rig.lift();
     rig.until("the first window", |rig| rig.all(RED));
-    assert_eq!(rig.app.strip.items().count(), 2);
+    assert_eq!(rig.app.monitor.strip.items().count(), 2);
 }
 
 #[test]
@@ -987,7 +987,7 @@ fn dialogs_float_over_the_window_they_opened_from() {
         dialog.focused() && rig.color_at(300, 200) == GREEN
     });
     rig.settle();
-    assert_eq!(rig.app.strip.items().count(), 2);
+    assert_eq!(rig.app.monitor.strip.items().count(), 2);
 
     rig.command(Command::Action(ActionKind::CloseWindow));
     rig.until("the dialog to be asked", |_| {
@@ -1132,7 +1132,7 @@ fn floating_windows_can_be_dragged_by_their_handle() {
     start_tapboard(&mut rig);
     rig.until("room for the keyboard", |rig| {
         let bottom = place_of(rig, GREEN)[3];
-        rig.app.usable.size.h < HEIGHT && bottom == rig.app.usable.size.h - 1
+        rig.app.monitor.usable.size.h < HEIGHT && bottom == rig.app.monitor.usable.size.h - 1
     });
 
     // Three fingers take over.

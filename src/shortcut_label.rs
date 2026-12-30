@@ -93,7 +93,7 @@ impl App {
         outcome: Outcome,
         place: Point<f64, Logical>,
     ) {
-        let Some(output) = &self.output else {
+        let Some(output) = &self.monitor.output else {
             return;
         };
         let title = match &outcome {
@@ -108,14 +108,14 @@ impl App {
                 _ => self.colors.line,
             },
             outcome,
-            width: f64::from(self.usable.size.w) - 2.0 * MARGIN,
+            width: f64::from(self.monitor.usable.size.w) - 2.0 * MARGIN,
             scale: output.current_scale().integer_scale(),
         };
         let shown = &mut self.shortcut_label;
         shown.version += 1;
         shown.place = place;
         let gone = shown.label.take().is_some();
-        self.needs_redraw |= gone;
+        self.monitor.needs_redraw |= gone;
         let version = self.shortcut_label.version;
         if self.shortcut_label.worker.is_none() {
             self.shortcut_label.worker = self.start_label_worker();
@@ -171,17 +171,17 @@ impl App {
     }
 
     fn redraw_tablet(&mut self) {
-        self.on(self.tablet, |app| app.needs_redraw = true);
+        self.on(self.tablet, |app| app.monitor.needs_redraw = true);
     }
 
     /// The picture of the label, its top left corner, and how much of it there is to see.
     pub fn shown_shortcut_label(&self) -> Option<(&MemoryRenderBuffer, Point<f64, Logical>, f64)> {
-        if self.here != self.tablet || self.lock.is_locked() {
+        if self.monitor.id != self.tablet || self.lock.is_locked() {
             return None;
         }
         let label = self.shortcut_label.label.as_ref()?;
         let place = self.shortcut_label.place;
-        let (size, room) = (label.size.to_f64(), self.usable.to_f64());
+        let (size, room) = (label.size.to_f64(), self.monitor.usable.to_f64());
         let within = |at: f64, start: f64, room: f64, size: f64| {
             let last = start + room - size - MARGIN;
             at.min(last).max(start + MARGIN)

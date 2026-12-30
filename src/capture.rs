@@ -306,7 +306,7 @@ where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let output = app.output.as_ref().ok_or("no output")?;
+    let output = app.monitor.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
     let (elements, corner, size, turn) = match source {
         Source::Screen(_, area) => {
@@ -316,7 +316,7 @@ where
                 PointerIn::Nothing
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
-            let turn = app.rotation.current();
+            let turn = app.monitor.rotation.current();
             let elements = render::elements(app, renderer, pictures, pointer, false);
             let corner = turn.transform_rect_in(*area, &whole).loc;
             (elements, corner, area.size, turn)
@@ -863,7 +863,7 @@ impl App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let whole = monitor.and_then(|monitor| self.whole_screen(monitor));
-        let turn = monitor.and_then(|id| self.on(id, |app| app.rotation.current()));
+        let turn = monitor.and_then(|id| self.on(id, |app| app.monitor.rotation.current()));
         let turn = turn.unwrap_or(Transform::Normal);
         let area = match (whole, area) {
             (Some(Source::Screen(_, all)), Some(area)) => {
@@ -875,7 +875,7 @@ impl App {
         };
         let area = area.filter(|area| !area.is_empty());
         let data = WlrFrame {
-            monitor: monitor.unwrap_or(self.here),
+            monitor: monitor.unwrap_or(self.monitor.id),
             manager: manager.clone(),
             area: area.unwrap_or_default(),
             pointer,

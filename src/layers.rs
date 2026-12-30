@@ -146,7 +146,7 @@ impl WlrLayerShellHandler for App {
             wanted.unwrap_or(self.in_use)
         };
         self.on(monitor, |app| {
-            let Some(output) = &app.output else {
+            let Some(output) = &app.monitor.output else {
                 surface.send_close();
                 return;
             };
@@ -167,7 +167,9 @@ impl WlrLayerShellHandler for App {
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         set_retired(surface.wl_surface(), true);
         self.on_each(|app| {
-            let Some(output) = &app.output else { return };
+            let Some(output) = &app.monitor.output else {
+                return;
+            };
             let mut map = layer_map_for_output(output);
             let layer = map
                 .layers()
@@ -177,7 +179,7 @@ impl WlrLayerShellHandler for App {
             map.unmap_layer(&layer);
             drop(map);
             app.update_usable_area();
-            app.needs_redraw = true;
+            app.monitor.needs_redraw = true;
         });
     }
 }
@@ -188,7 +190,7 @@ impl App {
     /// Layer surfaces of this screen on the given layers with their positions, in the order
     /// given and newest first within a layer.
     pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<f64, Logical>)> {
-        let Some(output) = &self.output else {
+        let Some(output) = &self.monitor.output else {
             return Vec::new();
         };
         let placed = |(layer, origin): (LayerSurface, Point<i32, Logical>)| {
@@ -204,9 +206,8 @@ impl App {
 
     /// The same for all screens, without their positions. This screen comes first.
     fn all_layers(&self, wanted: &[Layer]) -> Vec<LayerSurface> {
-        let parked = self.parked.iter().filter_map(|m| m.output.as_ref());
-        let outputs = self.output.iter().chain(parked);
-        outputs
+        self.monitors()
+            .filter_map(|monitor| monitor.output.as_ref())
             .flat_map(|output| layers_of(output, wanted))
             .map(|(layer, _)| layer)
             .collect()
@@ -225,7 +226,7 @@ impl App {
 
     /// Handle a commit if the surface is a layer surface.
     pub fn commit_layer(&mut self, surface: &WlSurface) -> bool {
-        let Some(output) = &self.output else {
+        let Some(output) = &self.monitor.output else {
             return false;
         };
         let mut map = layer_map_for_output(output);
@@ -257,8 +258,8 @@ impl App {
             return;
         };
         // Ignore panels that claim everything.
-        if usable != self.usable && usable.size.w > 0 && usable.size.h > 0 {
-            self.usable = usable;
+        if usable != self.monitor.usable && usable.size.w > 0 && usable.size.h > 0 {
+            self.monitor.usable = usable;
             self.resize_windows();
         }
     }
@@ -269,7 +270,7 @@ impl App {
     ///
     /// `over_lock` leaves out only what may show over the lock screen.
     pub fn unreserved_area(&self, over_lock: bool) -> Option<Rectangle<i32, Logical>> {
-        let output = self.output.as_ref()?;
+        let output = self.monitor.output.as_ref()?;
         let size = self.output_size();
         let (mut left, mut top, mut right, mut bottom) = (0, 0, size.w, size.h);
         let map = layer_map_for_output(output);
@@ -383,7 +384,7 @@ impl App {
         !animations.timing(kind).is_instant()
             && !self.lock.is_locked()
             && ABOVE.contains(&layer.layer())
-            && !self.panels.has_arrived(layer, animations)
+            && !self.monitor.panels.has_arrived(layer, animations)
     }
 
     /// Whether the on-screen keyboard can slide out, because the windows have taken its
@@ -393,6 +394,7 @@ impl App {
         self.keyboards.is_hiding()
             && !timing.is_instant()
             && self
+                .monitor
                 .strip
                 .visible()
                 .all(|placed| has_caught_up(placed.item))
@@ -435,18 +437,19 @@ impl App {
                     return Some(place.loc.to_i32_round());
                 }
                 let window = self
+                    .monitor
                     .strip
                     .placed()
                     .find(|p| p.item.wl_surface().as_deref() == Some(&root));
                 if let Some(placed) = window {
                     return Some(self.slot(&placed).loc.to_i32_round());
                 }
-                let output = self.output.as_ref()?;
+                let output = self.monitor.output.as_ref()?;
                 let map = layer_map_for_output(output);
                 let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
                 Some(map.layer_geometry(layer)?.loc)
             })
-            .unwrap_or(self.usable.loc);
+            .unwrap_or(self.monitor.usable.loc);
         area.loc -= origin + get_popup_toplevel_coords(popup);
         area
     }

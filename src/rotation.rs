@@ -185,7 +185,7 @@ impl App {
     pub fn set_panel_rotation(&mut self, side_up: &str) {
         if let Some(panel) = from_side_up(side_up) {
             self.on(self.tablet, |app| {
-                app.rotation.panel = panel;
+                app.monitor.rotation.panel = panel;
                 app.set_rotation(panel);
             });
         }
@@ -194,7 +194,7 @@ impl App {
     /// The sensor says that this side of the tablet is up now.
     pub fn tablet_turned(&mut self, side_up: &str) {
         if let Some(turn) = from_side_up(side_up) {
-            self.on(self.tablet, |app| app.rotation.sensor = Some(turn));
+            self.on(self.tablet, |app| app.monitor.rotation.sensor = Some(turn));
             self.follow_tablet();
         }
     }
@@ -206,10 +206,10 @@ impl App {
     }
 
     fn follow_sensor(&mut self) {
-        let Some(sensor) = self.rotation.sensor else {
+        let Some(sensor) = self.monitor.rotation.sensor else {
             return;
         };
-        if self.rotation.held || !self.config.auto_rotate {
+        if self.monitor.rotation.held || !self.config.auto_rotate {
             return;
         }
         let turn = if self.keyboards.is_attached() {
@@ -217,26 +217,26 @@ impl App {
         } else {
             sensor
         };
-        self.set_rotation(add(self.rotation.panel, turn));
+        self.set_rotation(add(self.monitor.rotation.panel, turn));
     }
 
     /// Turn the screen by hand. It then stays that way.
     pub fn rotate_and_hold(&mut self, transform: Transform) {
-        self.rotation.held = true;
+        self.monitor.rotation.held = true;
         self.set_rotation(transform);
     }
 
     /// Turn the screen a quarter to the right.
     pub fn rotate_right(&mut self) {
         if self.can_rotate() {
-            self.rotate_and_hold(add(self.rotation.current, Transform::_270));
+            self.rotate_and_hold(add(self.monitor.rotation.current, Transform::_270));
         }
     }
 
     pub fn toggle_rotation_lock(&mut self) {
         self.on(self.tablet, |app| {
-            app.rotation.held = !app.rotation.held;
-            app.report(if app.rotation.held {
+            app.monitor.rotation.held = !app.monitor.rotation.held;
+            app.report(if app.monitor.rotation.held {
                 "Rotation locked"
             } else {
                 "Rotation unlocked"
@@ -246,7 +246,7 @@ impl App {
     }
 
     pub fn is_rotation_locked(&mut self) -> bool {
-        let held = self.on(self.tablet, |app| app.rotation.held);
+        let held = self.on(self.tablet, |app| app.monitor.rotation.held);
         held.unwrap_or_default()
     }
 
@@ -256,16 +256,18 @@ impl App {
     }
 
     fn set_rotation(&mut self, transform: Transform) {
-        let Some(output) = &self.output else { return };
-        if transform == self.rotation.current || !self.can_rotate() {
+        let Some(output) = &self.monitor.output else {
+            return;
+        };
+        if transform == self.monitor.rotation.current || !self.can_rotate() {
             return;
         }
         let output = output.clone();
-        self.rotation.before = self.picture_before_turn(transform);
+        self.monitor.rotation.before = self.picture_before_turn(transform);
         output.change_current_state(None, Some(transform), None, None);
-        self.rotation.current = transform;
+        self.monitor.rotation.current = transform;
         // What the fingers were doing makes no sense any more.
-        if self.here == self.tablet {
+        if self.monitor.id == self.tablet {
             self.touch_cancelled();
         }
         self.output_resized();
@@ -281,10 +283,10 @@ impl App {
         if timing.is_instant() || self.lock.is_locked() || self.screen.is_off() {
             return None;
         }
-        let size = self.output.as_ref()?.current_mode()?.size;
+        let size = self.monitor.output.as_ref()?.current_mode()?.size;
         // Taken out so that it can borrow the rest.
         let mut backend = self.backend.take()?;
-        let source = Source::Screen(self.here, Rectangle::from_size(size));
+        let source = Source::Screen(self.monitor.id, Rectangle::from_size(size));
         let pixels = backend.capture(self, &source, false);
         self.backend = Some(backend);
         let mut pixels = pixels
@@ -316,8 +318,8 @@ impl App {
     pub fn fade_rotation(&mut self, now: Duration) {
         let timing = self.config.animations.timing(Kind::Rotation);
         let locked = self.lock.is_locked();
-        let ready = self.strip.visible().all(|p| has_caught_up(p.item));
-        let Some(before) = &mut self.rotation.before else {
+        let ready = self.monitor.strip.visible().all(|p| has_caught_up(p.item));
+        let Some(before) = &mut self.monitor.rotation.before else {
             return;
         };
         if ready || now >= before.deadline {
@@ -325,7 +327,7 @@ impl App {
         }
         let over = before.start.is_some_and(|start| timing.is_over(start, now));
         if locked || over {
-            self.rotation.before = None;
+            self.monitor.rotation.before = None;
         } else if let Some(start) = before.start {
             before.alpha = 1.0 - timing.progress(start, now);
         }
@@ -337,7 +339,7 @@ impl App {
         &self,
         place: impl FnOnce(Size<i32, Logical>) -> Point<f64, Logical>,
     ) -> Point<f64, Logical> {
-        let turn = self.rotation.current;
+        let turn = self.monitor.rotation.current;
         let panel = turn.invert().transform_size(self.output_size());
         turn.transform_point_in(place(panel), &panel.to_f64())
     }

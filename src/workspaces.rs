@@ -191,9 +191,9 @@ impl App {
         let mut pages = Vec::new();
         self.on_each(|app| {
             pages.push(Pages {
-                monitor: app.here,
-                count: app.strip.page_count(),
-                active: app.strip.focused_page(),
+                monitor: app.monitor.id,
+                count: app.monitor.strip.page_count(),
+                active: app.monitor.strip.focused_page(),
             });
         });
         if pages == self.workspaces.pages {
@@ -209,10 +209,10 @@ impl App {
 
     fn go_to_page(&mut self, page: usize) {
         let now = self.now();
-        self.strip.focus_page(page, now);
+        self.monitor.strip.focus_page(page, now);
         self.focused_layer = None;
         self.leave_overview();
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         self.use_this_monitor();
     }
 }

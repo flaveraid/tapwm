@@ -66,6 +66,7 @@ where
     R::TextureId: Clone + Send + 'static,
 {
     let Some((output, mode)) = app
+        .monitor
         .output
         .as_ref()
         .and_then(|output| Some((output, output.current_mode()?)))
@@ -121,6 +122,7 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
 {
     let Some((output, mode)) = app
+        .monitor
         .output
         .as_ref()
         .and_then(|output| Some((output, output.current_mode()?)))
@@ -156,7 +158,7 @@ where
     let mut elements = pointer(app, renderer, scale, pointer_in);
     touches(app, renderer, scale, &mut elements);
     shortcut_label(app, renderer, scale, &mut elements);
-    if let Some((picture, alpha)) = app.rotation.before() {
+    if let Some((picture, alpha)) = app.monitor.rotation.before() {
         let before = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             Point::default(),
@@ -182,7 +184,11 @@ where
         let wallpaper = app.wallpaper_below_lock();
         let wallpaper = wallpaper.as_ref();
         let wallpaper = wallpaper.map(|(layer, origin)| (layer.wl_surface(), *origin));
-        let lock_screen = app.lock_screen.surface().map(|s| (s, Point::default()));
+        let lock_screen = app
+            .monitor
+            .lock_screen
+            .surface()
+            .map(|s| (s, Point::default()));
         for (surface, origin) in lock_screen.into_iter().chain(wallpaper) {
             elements.extend(render_elements_from_surface_tree::<_, Drawable<R>>(
                 renderer,
@@ -202,7 +208,7 @@ where
         }
     }
     pips(app, renderer, pictures, scale, &mut elements);
-    if app.overview.is_showing() {
+    if app.monitor.overview.is_showing() {
         overview(app, renderer, scale, &mut elements);
         layers(app, renderer, scale, &BELOW, &mut elements);
         pictures.update(app, renderer);
@@ -215,7 +221,7 @@ where
         return elements;
     }
     floats(app, renderer, pictures, scale, &mut elements);
-    for placed in app.strip.drawn() {
+    for placed in app.monitor.strip.drawn() {
         let corner = app.slot(&placed).loc;
         if let Some(surface) = placed.item.wl_surface() {
             menus(renderer, scale, &surface, corner, &mut elements);
@@ -223,22 +229,25 @@ where
     }
     // A closed window slides out above the one that takes its place, but one that
     // shared the page stays below, so that its neighbour can grow over it.
-    let below = app.strip.is_growing();
+    let below = app.monitor.strip.is_growing();
     if !below {
         closed_windows(app, renderer, pictures, scale, &mut elements);
     }
-    let upright = !app.strip.is_stacked();
-    for centre in app.strip.separators() {
-        let centre = app.usable.loc.to_f64() + Point::from(centre);
-        let (ids, is_held) = (&app.separator.handle, app.separator_drag.is_some());
+    let upright = !app.monitor.strip.is_stacked();
+    for centre in app.monitor.strip.separators() {
+        let centre = app.monitor.usable.loc.to_f64() + Point::from(centre);
+        let (ids, is_held) = (
+            &app.monitor.separator.handle,
+            app.monitor.separator_drag.is_some(),
+        );
         let handle = handle(app, ids, is_held, (centre, upright), 1.0, scale);
         elements.extend(handle.map(Drawable::from));
     }
     if app.config.separator_width > 0 {
-        for gap in app.strip.gaps() {
-            let corner = app.usable.loc.to_f64() + Point::from((gap.x, gap.y));
+        for gap in app.monitor.strip.gaps() {
+            let corner = app.monitor.usable.loc.to_f64() + Point::from((gap.x, gap.y));
             let line = Rectangle::new(corner, (gap.w, gap.h).into());
-            elements.push(area(line, &app.separator.line, app.colors.line, scale).into());
+            elements.push(area(line, &app.monitor.separator.line, app.colors.line, scale).into());
         }
     }
     if app.config.active_line_width > 0 {
@@ -249,14 +258,18 @@ where
         }
     }
     let style = app.config.animations.style(Kind::WindowOpen);
-    for placed in app.strip.drawn() {
+    for placed in app.monitor.strip.drawn() {
         let window = placed.item;
         let slot = app.slot(&placed);
-        if let Some(alpha) = app.strip.old_look(window) {
+        if let Some(alpha) = app.monitor.strip.old_look(window) {
             let subject = Subject::Window(window.clone());
             // The app does not reach further than this any more, so there the old picture
             // stays until the window is that small.
-            let reach = app.strip.placed().find(|there| there.item == window);
+            let reach = app
+                .monitor
+                .strip
+                .placed()
+                .find(|there| there.item == window);
             let reach = reach.map(|there| app.slot(&there).size).unwrap_or_default();
             let (mut new, mut beside, mut below) = (slot, slot, slot);
             new.size.w = reach.w.min(slot.size.w);
@@ -275,7 +288,7 @@ where
         let Some(surface) = window.wl_surface() else {
             continue;
         };
-        let pose = Pose::new(style, app.strip.opened(window), below_screen(app));
+        let pose = Pose::new(style, app.monitor.strip.opened(window), below_screen(app));
         // Apps can be slow to take on a new size, or refuse to get that narrow, so what
         // does not fit is cut off.
         if pose == Pose::NORMAL {
@@ -339,7 +352,11 @@ where
 
 /// How far down windows go that slide off the screen.
 fn below_screen(app: &App) -> Point<f64, Logical> {
-    (0.0, f64::from(app.output_size().h - app.usable.loc.y)).into()
+    (
+        0.0,
+        f64::from(app.output_size().h - app.monitor.usable.loc.y),
+    )
+        .into()
 }
 
 /// Panels and wallpaper, with those that are coming in on their way.
@@ -354,11 +371,11 @@ fn layers<R>(
     R::TextureId: Clone + Send + 'static,
 {
     for (layer, origin) in app.layers(wanted) {
-        if app.overview.is_showing() && is_empty_page(layer.wl_surface()) {
+        if app.monitor.overview.is_showing() && is_empty_page(layer.wl_surface()) {
             // It would show between the windows.
             continue;
         }
-        match app.panels.look(&layer, &app.config.animations) {
+        match app.monitor.panels.look(&layer, &app.config.animations) {
             Look::Normal => {
                 let corner = origin;
                 let origin = origin.to_physical_precise_round(scale);
@@ -382,7 +399,7 @@ fn layers<R>(
             Look::Gone => continue,
         }
         // The bar has holes for these.
-        for preview in app.bar.previews_on(layer.wl_surface()) {
+        for preview in app.monitor.bar.previews_on(layer.wl_surface()) {
             let size = preview.window.geometry().size.to_f64();
             let mut place = preview.place;
             place.loc += origin;
@@ -429,7 +446,7 @@ fn leaving_panels<R>(
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    for (panel, place, pose) in app.panels.leaving(layer, &app.config.animations) {
+    for (panel, place, pose) in app.monitor.panels.leaving(layer, &app.config.animations) {
         let subject = Subject::Panel(panel.clone());
         picture(renderer, pictures, scale, &subject, place, pose, elements);
     }
@@ -446,7 +463,7 @@ fn closed_windows<R>(
     R::TextureId: Texture + Clone + Send + 'static,
 {
     let style = app.config.animations.style(Kind::WindowClose);
-    for (placed, left) in app.strip.closing() {
+    for (placed, left) in app.monitor.strip.closing() {
         let pose = Pose::new(style, left, below_screen(app));
         let subject = Subject::Window(placed.item.clone());
         let slot = app.slot(&placed);
@@ -751,7 +768,7 @@ fn pips<R>(
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let there = 1.0 - app.overview.shade(app.now()) as f32;
+    let there = 1.0 - app.monitor.overview.shade(app.now()) as f32;
     if there <= 0.0 {
         return;
     }
@@ -795,10 +812,10 @@ where
     R::TextureId: Clone + Send + 'static,
 {
     let now = app.now();
-    let shade = app.overview.shade(now) as f32;
+    let shade = app.monitor.overview.shade(now) as f32;
     let focused = app.focused_window();
     let screen = Rectangle::from_size(app.output_size().to_f64());
-    for shown in app.overview.placed(now) {
+    for shown in app.monitor.overview.placed(now) {
         let (window, place) = (shown.item, shown.place);
         // Most of a long row is somewhere else.
         let Some(clip) = place.intersection(shown.clip.unwrap_or(screen)) else {
@@ -833,7 +850,7 @@ where
         let button = button.and_then(|b| CropRenderElement::from_element(b, scale, clip));
         elements.extend(button.map(Drawable::Button));
     }
-    for (monitor, place, wanted) in app.overview.zones() {
+    for (monitor, place, wanted) in app.monitor.overview.zones() {
         let top = place.loc.y + labels::GAP;
         let named = Named::Monitor(monitor);
         name(app, renderer, &named, (place, top), shade, scale, elements);
@@ -985,7 +1002,7 @@ where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    let elsewhere = app.pointer_on != app.here;
+    let elsewhere = app.pointer_on != app.monitor.id;
     if !app.cursor.visible || elsewhere || pointer_in == PointerIn::Nothing {
         return Vec::new();
     }
@@ -1033,7 +1050,7 @@ where
     R::TextureId: Clone + Send + 'static,
 {
     // Locking takes them away, but make sure.
-    if app.here != app.tablet || app.lock.is_locked() {
+    if app.monitor.id != app.tablet || app.lock.is_locked() {
         return;
     }
     for dot in app.touches.shown(app.now()) {

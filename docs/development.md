@@ -56,7 +56,7 @@
 | `memory.rs` | Returns memory to the system |
 | `timing.rs` | Times of the graphics chip for `tap-profile` |
 
-**Several screens:** `App` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
+**Several screens:** `App::monitor` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
 them to work on another screen. Coordinates start at the corner of each screen. Only the pointer has one position
 across all screens.
 

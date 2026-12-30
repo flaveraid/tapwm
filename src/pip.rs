@@ -356,12 +356,8 @@ impl Pips {
 impl App {
     /// Those of every screen.
     fn all_pips(&self) -> impl Iterator<Item = (MonitorId, &Pip)> {
-        let parked = self
-            .parked
-            .iter()
-            .map(|monitor| (monitor.id, &monitor.pips));
-        let screens = std::iter::once((self.here, &self.pips)).chain(parked);
-        screens.flat_map(|(id, pips)| pips.pips.iter().map(move |pip| (id, pip)))
+        self.monitors()
+            .flat_map(|monitor| monitor.pips.pips.iter().map(move |pip| (monitor.id, pip)))
     }
 
     pub fn is_pip(&self, surface: &WlSurface) -> bool {
@@ -391,20 +387,31 @@ impl App {
 
     /// Take one off this screen, for another one.
     pub fn take_pip(&mut self, surface: &WlSurface) -> Option<Pip> {
-        let index = self.pips.pips.iter().position(|p| p.surface == *surface)?;
-        self.pips.drag.take_if(|drag| drag.surface == *surface);
-        self.pips.focused.take_if(|(focused, _)| focused == surface);
-        let pip = self.pips.pips.remove(index);
-        if let (Some(output), true) = (&self.output, surface.alive()) {
+        let index = self
+            .monitor
+            .pips
+            .pips
+            .iter()
+            .position(|p| p.surface == *surface)?;
+        self.monitor
+            .pips
+            .drag
+            .take_if(|drag| drag.surface == *surface);
+        self.monitor
+            .pips
+            .focused
+            .take_if(|(focused, _)| focused == surface);
+        let pip = self.monitor.pips.pips.remove(index);
+        if let (Some(output), true) = (&self.monitor.output, surface.alive()) {
             with_surfaces_surface_tree(surface, |surface, _| output.leave(surface));
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         Some(pip)
     }
 
     /// Take all of them off this screen.
     pub fn take_pips(&mut self) -> Vec<Pip> {
-        let surfaces = self.pips.pips.iter().map(|pip| pip.surface.clone());
+        let surfaces = self.monitor.pips.pips.iter().map(|pip| pip.surface.clone());
         let surfaces: Vec<_> = surfaces.collect();
         surfaces.iter().filter_map(|s| self.take_pip(s)).collect()
     }
@@ -412,22 +419,22 @@ impl App {
     /// Put some from another screen on this one, in corners that are free if possible.
     pub fn put_pips(&mut self, pips: Vec<Pip>) {
         for mut pip in pips {
-            pip.corner = self.pips.free_corner();
+            pip.corner = self.monitor.pips.free_corner();
             pip.away = Point::default();
-            if let (Some(output), true) = (&self.output, pip.surface.alive()) {
+            if let (Some(output), true) = (&self.monitor.output, pip.surface.alive()) {
                 with_surfaces_surface_tree(&pip.surface, |surface, states| {
                     output.enter(surface);
                     self.send_scale(states);
                 });
             }
-            self.pips.pips.push(pip);
+            self.monitor.pips.pips.push(pip);
         }
-        self.pips.area = self.usable;
-        self.needs_redraw = true;
+        self.monitor.pips.area = self.monitor.usable;
+        self.monitor.needs_redraw = true;
     }
 
     pub fn new_pip(&mut self, role: XxPipV1, xdg: XdgSurface, surface: WlSurface) {
-        self.pips.pips.push(Pip {
+        self.monitor.pips.pips.push(Pip {
             role,
             xdg,
             surface,
@@ -453,7 +460,7 @@ impl App {
             return;
         };
         self.where_pip_is(&surface, |app| {
-            if let Some(pip) = app.pips.get_mut(&surface) {
+            if let Some(pip) = app.monitor.pips.get_mut(&surface) {
                 pip.app_id = app_id;
             }
         });
@@ -464,14 +471,16 @@ impl App {
         if let Some(surface) = self.pip_surface(role).cloned() {
             self.where_pip_is(&surface, |app| {
                 app.hide_pip(&surface);
-                app.pips.pips.retain(|pip| pip.role != *role);
+                app.monitor.pips.pips.retain(|pip| pip.role != *role);
             });
         }
     }
 
     /// Returns false if this was never sent.
     pub fn pip_acknowledged(&mut self, surface: &WlSurface, serial: Serial) -> bool {
-        let known = self.where_pip_is(surface, |app| app.pips.acknowledged(surface, serial));
+        let known = self.where_pip_is(surface, |app| {
+            app.monitor.pips.acknowledged(surface, serial)
+        });
         known.unwrap_or(true)
     }
 
@@ -482,9 +491,9 @@ impl App {
     }
 
     fn commit_pip_here(&mut self, root: &WlSurface) -> bool {
-        let bounds = room(self.usable.size);
-        let (corner, now) = (self.pips.free_corner(), self.now());
-        let Some(pip) = self.pips.get_mut(root) else {
+        let bounds = room(self.monitor.usable.size);
+        let (corner, now) = (self.monitor.pips.free_corner(), self.now());
+        let Some(pip) = self.monitor.pips.get_mut(root) else {
             return false;
         };
         if pip.closed {
@@ -493,7 +502,7 @@ impl App {
         if !has_content(root) {
             if pip.opened.is_some() {
                 self.hide_pip(root);
-                self.pips.get_mut(root).map(Pip::reset);
+                self.monitor.pips.get_mut(root).map(Pip::reset);
             } else if pip.sent.is_empty() && pip.seen.is_none() {
                 pip.configure(Size::default(), bounds);
             }
@@ -512,12 +521,12 @@ impl App {
             pip.opened = Some(now);
             pip.corner = corner;
             let app_id = pip.app_id.clone();
-            self.pips.closing.remove(root);
+            self.monitor.pips.closing.remove(root);
             let program = self.program_of(root);
             info!(app_id, program, ?size, "New picture-in-picture window");
             self.report("Picture-in-picture opened");
         }
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             with_surfaces_surface_tree(root, |surface, _| output.enter(surface));
         }
         true
@@ -525,21 +534,30 @@ impl App {
 
     /// Take it off the screen.
     fn hide_pip(&mut self, surface: &WlSurface) {
-        self.pips.drag.take_if(|drag| drag.surface == *surface);
-        self.pips.focused.take_if(|(focused, _)| focused == surface);
-        let Some(pip) = self.pips.get(surface) else {
+        self.monitor
+            .pips
+            .drag
+            .take_if(|drag| drag.surface == *surface);
+        self.monitor
+            .pips
+            .focused
+            .take_if(|(focused, _)| focused == surface);
+        let Some(pip) = self.monitor.pips.get(surface) else {
             return;
         };
         if pip.opened.is_none() || pip.closed {
             return;
         }
         let place = self.pip_place(pip);
-        self.pips.closing.push(surface.clone(), place, self.now());
-        if let (Some(output), true) = (&self.output, surface.alive()) {
+        self.monitor
+            .pips
+            .closing
+            .push(surface.clone(), place, self.now());
+        if let (Some(output), true) = (&self.monitor.output, surface.alive()) {
             with_surfaces_surface_tree(surface, |surface, _| output.leave(surface));
         }
         self.report("Picture-in-picture closed");
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Close the one that has the keyboard. Returns false if none has.
@@ -548,7 +566,7 @@ impl App {
             return false;
         };
         self.hide_pip(&surface);
-        if let Some(pip) = self.pips.get_mut(&surface) {
+        if let Some(pip) = self.monitor.pips.get_mut(&surface) {
             pip.closed = true;
             pip.role.closed();
         }
@@ -558,19 +576,19 @@ impl App {
     /// Where it is on the screen.
     fn pip_place(&self, pip: &Pip) -> Rectangle<f64, Logical> {
         let size = pip.geometry.size;
-        let drag = self.pips.drag.as_ref();
+        let drag = self.monitor.pips.drag.as_ref();
         let drag = drag.filter(|drag| drag.surface == pip.surface);
         let at_rest = || {
             let timing = self.config.animations.timing(Kind::Slide);
-            let left = 1.0 - timing.progress(pip.since, self.pips.now);
-            let rest = pip.corner.place(size, self.pips.area);
+            let left = 1.0 - timing.progress(pip.since, self.monitor.pips.now);
+            let rest = pip.corner.place(size, self.monitor.pips.area);
             rest.to_f64() + pip.away.upscale(left)
         };
         let corner = match drag.map(|drag| (&drag.holding, drag.pos)) {
             Some((Holding::Move(held_at), pos)) => {
-                let area = self.usable.to_f64();
+                let area = self.monitor.usable.to_f64();
                 let corner = pos - *held_at - area.loc;
-                let most = (self.usable.size - size).to_f64();
+                let most = (self.monitor.usable.size - size).to_f64();
                 let x = corner.x.min(most.w).max(0.0);
                 let y = corner.y.min(most.h).max(0.0);
                 area.loc + Point::from((x, y))
@@ -583,21 +601,25 @@ impl App {
 
     /// Where one is on the screen.
     pub fn place_of_pip(&self, surface: &WlSurface) -> Option<Rectangle<f64, Logical>> {
-        let pip = self.pips.get(surface).filter(|pip| pip.is_showing())?;
+        let pip = self
+            .monitor
+            .pips
+            .get(surface)
+            .filter(|pip| pip.is_showing())?;
         Some(self.pip_place(pip))
     }
 
     /// Those on the screen, topmost first.
     pub fn visible_pips(&self) -> impl Iterator<Item = Shown<'_>> {
         let timing = self.config.animations.timing(Kind::WindowOpen);
-        let pips = self.pips.pips.iter().rev();
+        let pips = self.monitor.pips.pips.iter().rev();
         pips.filter(|pip| pip.is_showing()).map(move |pip| {
-            let drag = self.pips.drag.as_ref();
+            let drag = self.monitor.pips.drag.as_ref();
             Shown {
                 surface: &pip.surface,
                 place: self.pip_place(pip),
                 inset: pip.geometry.loc,
-                shown: timing.progress(pip.opened.unwrap_or_default(), self.pips.now),
+                shown: timing.progress(pip.opened.unwrap_or_default(), self.monitor.pips.now),
                 is_plain: pip.geometry == pip.everything,
                 is_held: drag.is_some_and(|drag| drag.surface == pip.surface),
                 outline: &pip.outline,
@@ -609,7 +631,10 @@ impl App {
     /// Closed ones that are still showing, with how much there is to see of them.
     pub fn closing_pips(&self) -> impl Iterator<Item = (&WlSurface, Rectangle<f64, Logical>, f64)> {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.pips.closing.iter(timing, self.pips.now)
+        self.monitor
+            .pips
+            .closing
+            .iter(timing, self.monitor.pips.now)
     }
 
     /// The surface under a point on screen, and where it starts.
@@ -643,7 +668,7 @@ impl App {
 
     /// Start dragging one if its handle is at this point.
     pub fn grab_pip(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if self.pips.drag.is_some()
+        if self.monitor.pips.drag.is_some()
             || self.lock.is_locked()
             || self.layer_surface_under(&ABOVE, pos).is_some()
         {
@@ -669,7 +694,7 @@ impl App {
         if let Some(Drag {
             holding: Holding::Pinch(pinch),
             ..
-        }) = &mut self.pips.drag
+        }) = &mut self.monitor.pips.drag
         {
             // If both were held back at the edge of the screen until now, this is where the
             // second one landed. It may be further by now.
@@ -703,14 +728,14 @@ impl App {
         // The first finger is no longer the app's, and does not drag it by its handle.
         self.cancel_app_touches(slot, time);
         self.focus_touched_pip(&surface);
-        let Some(pip) = self.pips.get(&surface) else {
+        let Some(pip) = self.monitor.pips.get(&surface) else {
             return false;
         };
         let size = pip.natural.unwrap_or(pip.geometry.size);
         let pinch = PinchedPip {
             fingers,
             apart: distance(fingers[0].1, fingers[1].1).max(1.0),
-            before: fit(size, room(self.usable.size)),
+            before: fit(size, room(self.monitor.usable.size)),
         };
         self.set_touch_owner(other, TouchOwner::Pip);
         self.start_pip_drag(finger, surface, Holding::Pinch(pinch), pos);
@@ -725,13 +750,13 @@ impl App {
         pos: Point<f64, Logical>,
     ) {
         self.report("Picture-in-picture grabbed");
-        self.pips.drag = Some(Drag {
+        self.monitor.pips.drag = Some(Drag {
             holder,
             surface,
             holding,
             pos,
         });
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// The app wants its window to follow the finger or mouse that is on it.
@@ -761,7 +786,7 @@ impl App {
             let Some(place) = app.place_of_pip(&surface) else {
                 return;
             };
-            if app.pips.drag.is_some() || app.lock.is_locked() {
+            if app.monitor.pips.drag.is_some() || app.lock.is_locked() {
                 return;
             }
             if let Some(drag) = app.take_app_drag(&surface, serial) {
@@ -777,8 +802,14 @@ impl App {
 
     /// Returns false if this is not what holds one.
     pub fn drag_pip(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        let most = room(self.usable.size);
-        let Some(drag) = self.pips.drag.as_mut().filter(|d| d.is_held_by(holder)) else {
+        let most = room(self.monitor.usable.size);
+        let Some(drag) = self
+            .monitor
+            .pips
+            .drag
+            .as_mut()
+            .filter(|d| d.is_held_by(holder))
+        else {
             return false;
         };
         drag.pos = pos;
@@ -797,28 +828,34 @@ impl App {
         };
         if let Some(size) = size {
             let surface = drag.surface.clone();
-            if let Some(pip) = self.pips.get_mut(&surface) {
+            if let Some(pip) = self.monitor.pips.get_mut(&surface) {
                 pip.natural = Some(size);
             }
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         true
     }
 
     /// Let it go to the nearest corner. One that is there already takes its old place.
     pub fn release_pip(&mut self, holder: Holder) -> bool {
-        let Some(drag) = self.pips.drag.as_ref().filter(|d| d.is_held_by(holder)) else {
+        let Some(drag) = self
+            .monitor
+            .pips
+            .drag
+            .as_ref()
+            .filter(|d| d.is_held_by(holder))
+        else {
             return false;
         };
         let surface = drag.surface.clone();
         let moved = matches!(drag.holding, Holding::Move(_));
         let place = self.place_of_pip(&surface);
-        self.pips.drag = None;
+        self.monitor.pips.drag = None;
         if let Some(place) = place {
             let middle = place.loc + place.size.downscale(2.0).to_point();
-            let corner = match self.pips.get(&surface) {
+            let corner = match self.monitor.pips.get(&surface) {
                 Some(pip) if !moved => pip.corner,
-                _ => Corner::nearest(middle, self.usable.to_f64()),
+                _ => Corner::nearest(middle, self.monitor.usable.to_f64()),
             };
             self.send_pip_to(&surface, corner, place.loc);
         }
@@ -828,15 +865,15 @@ impl App {
 
     /// Let one slide to a corner, starting at `from`.
     fn send_pip_to(&mut self, surface: &WlSurface, corner: Corner, from: Point<f64, Logical>) {
-        let (area, now) = (self.pips.area, self.now());
-        let Some(before) = self.pips.get(surface).map(|pip| pip.corner) else {
+        let (area, now) = (self.monitor.pips.area, self.now());
+        let Some(before) = self.monitor.pips.get(surface).map(|pip| pip.corner) else {
             return;
         };
-        let mut others = self.pips.pips.iter();
+        let mut others = self.monitor.pips.pips.iter();
         let other = others.find(|p| p.is_showing() && p.surface != *surface && p.corner == corner);
         let other = other.map(|pip| (pip.surface.clone(), self.pip_place(pip).loc));
         let mut set_off = |surface: &WlSurface, corner: Corner, from: Point<f64, Logical>| {
-            if let Some(pip) = self.pips.get_mut(surface) {
+            if let Some(pip) = self.monitor.pips.get_mut(surface) {
                 pip.corner = corner;
                 pip.away = from - corner.place(pip.geometry.size, area).to_f64();
                 pip.since = now;
@@ -846,20 +883,20 @@ impl App {
         if let Some((other, from)) = other.filter(|_| corner != before) {
             set_off(&other, before, from);
         }
-        self.pips.corner = corner;
-        self.needs_redraw = true;
+        self.monitor.pips.corner = corner;
+        self.monitor.needs_redraw = true;
     }
 
     /// Send the one with the keyboard, or else the topmost one, to the next corner.
     pub fn move_pip_on(&mut self) {
         let surface = self.focused_pip().cloned().or_else(|| {
-            let mut pips = self.pips.pips.iter().rev();
+            let mut pips = self.monitor.pips.pips.iter().rev();
             pips.find(|p| p.is_showing()).map(|p| p.surface.clone())
         });
         let Some(surface) = surface else {
             return;
         };
-        if let (Some(pip), None) = (self.pips.get(&surface), &self.pips.drag) {
+        if let (Some(pip), None) = (self.monitor.pips.get(&surface), &self.monitor.pips.drag) {
             let (corner, from) = (pip.corner.next(), self.pip_place(pip).loc);
             self.send_pip_to(&surface, corner, from);
         }
@@ -867,23 +904,33 @@ impl App {
 
     /// The one that gets the keyboard.
     pub fn focused_pip(&self) -> Option<&WlSurface> {
-        self.pips.focused.as_ref().map(|(surface, _)| surface)
+        self.monitor
+            .pips
+            .focused
+            .as_ref()
+            .map(|(surface, _)| surface)
     }
 
     /// Note what was touched. A picture-in-picture window has the keyboard from then on,
     /// until something else is touched or comes to the front.
     pub fn focus_touched_pip(&mut self, root: &WlSurface) {
-        if self.pips.get(root).is_none() {
-            self.pips.focused = None;
+        if self.monitor.pips.get(root).is_none() {
+            self.monitor.pips.focused = None;
             return;
         }
         let window = self.window_surface_in_front();
-        self.pips.focused = Some((root.clone(), window));
-        if let Some(index) = self.pips.pips.iter().position(|p| p.surface == *root) {
-            let pip = self.pips.pips.remove(index);
-            self.pips.pips.push(pip);
+        self.monitor.pips.focused = Some((root.clone(), window));
+        if let Some(index) = self
+            .monitor
+            .pips
+            .pips
+            .iter()
+            .position(|p| p.surface == *root)
+        {
+            let pip = self.monitor.pips.pips.remove(index);
+            self.monitor.pips.pips.push(pip);
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     fn window_surface_in_front(&self) -> Option<WlSurface> {
@@ -893,34 +940,34 @@ impl App {
 
     /// Keep them up to date. Run after every batch of events.
     pub fn update_pips(&mut self) {
-        if self.pips.pips.is_empty() {
-            self.pips.area = self.usable;
+        if self.monitor.pips.pips.is_empty() {
+            self.monitor.pips.area = self.monitor.usable;
             return;
         }
-        if let Some((_, before)) = &self.pips.focused {
+        if let Some((_, before)) = &self.monitor.pips.focused {
             if *before != self.window_surface_in_front() {
-                self.pips.focused = None;
+                self.monitor.pips.focused = None;
             }
         }
-        if self.pips.area != self.usable {
+        if self.monitor.pips.area != self.monitor.usable {
             // From where they are now to where they go.
-            let showing = self.pips.pips.iter().filter(|pip| pip.is_showing());
+            let showing = self.monitor.pips.pips.iter().filter(|pip| pip.is_showing());
             let places: Vec<_> = showing
                 .map(|pip| (pip.surface.clone(), self.pip_place(pip).loc))
                 .collect();
-            self.pips.area = self.usable;
-            let (area, now) = (self.usable, self.now());
+            self.monitor.pips.area = self.monitor.usable;
+            let (area, now) = (self.monitor.usable, self.now());
             for (surface, from) in places {
-                if let Some(pip) = self.pips.get_mut(&surface) {
+                if let Some(pip) = self.monitor.pips.get_mut(&surface) {
                     let rest = pip.corner.place(pip.geometry.size, area);
                     pip.away = from - rest.to_f64();
                     pip.since = now;
                 }
             }
-            self.needs_redraw = true;
+            self.monitor.needs_redraw = true;
         }
-        let most = room(self.usable.size);
-        for pip in &mut self.pips.pips {
+        let most = room(self.monitor.usable.size);
+        for pip in &mut self.monitor.pips.pips {
             // While one is being resized, let slow apps finish one size before asking for
             // the next.
             if !pip.is_showing() || !pip.sent.is_empty() || pip.seen != Some(pip.asked) {
@@ -943,7 +990,7 @@ impl App {
 
     /// Whether the next frame will differ even if nothing else happens.
     pub fn pips_are_moving(&self) -> bool {
-        let pips = &self.pips;
+        let pips = &self.monitor.pips;
         let opening = self.config.animations.timing(Kind::WindowOpen);
         let slide = self.config.animations.timing(Kind::Slide);
         let moving = |pip: &Pip| {
@@ -957,8 +1004,8 @@ impl App {
     /// Advance the animations to `now`.
     pub fn tick_pips(&mut self, now: Duration) {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.pips.now = now;
-        self.pips.closing.tick(timing, now);
+        self.monitor.pips.now = now;
+        self.monitor.pips.closing.tick(timing, now);
     }
 }
 

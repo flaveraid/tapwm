@@ -104,13 +104,13 @@ pub struct Configuration {
 
 impl App {
     fn output_details(&self) -> Option<Details> {
-        let output = self.output.as_ref()?;
+        let output = self.monitor.output.as_ref()?;
         let mode = output.current_mode()?;
         Some(Details {
             size: mode.size,
             refresh: mode.refresh,
             scale: output.current_scale().fractional_scale(),
-            transform: self.rotation.current(),
+            transform: self.monitor.rotation.current(),
             corner: output.current_location(),
         })
     }
@@ -118,7 +118,7 @@ impl App {
     /// Run after every batch of events.
     pub fn update_output_settings(&mut self) {
         let mut screens = Vec::new();
-        self.on_each(|app| screens.extend(app.output_details().map(|now| (app.here, now))));
+        self.on_each(|app| screens.extend(app.output_details().map(|now| (app.monitor.id, now))));
         if screens == self.output_settings.announced {
             return;
         }
@@ -163,13 +163,15 @@ impl App {
         if let Some(scale) = scale.filter(|scale| now.is_some_and(|now| now.scale != *scale)) {
             self.set_scale(scale);
         }
-        if let Some(transform) = transform.filter(|t| *t != self.rotation.current()) {
+        if let Some(transform) = transform.filter(|t| *t != self.monitor.rotation.current()) {
             self.rotate_and_hold(transform);
         }
     }
 
     pub fn set_scale(&mut self, scale: f64) {
-        let Some(output) = &self.output else { return };
+        let Some(output) = &self.monitor.output else {
+            return;
+        };
         output.change_current_state(None, None, Some(exact(scale)), None);
         self.output_resized();
         self.scale_changed();
@@ -380,7 +382,7 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigurationHead> for App {
                 let possible = app.on(monitor, |app| {
                     // The picture cannot be flipped.
                     transform.is_some_and(|t| {
-                        !t.flipped() && (t == app.rotation.current() || app.can_rotate())
+                        !t.flipped() && (t == app.monitor.rotation.current() || app.can_rotate())
                     })
                 });
                 wanted.impossible |= possible != Some(true);

@@ -14,7 +14,9 @@ fn tapboard_takes_new_settings_while_it_shows() {
 
     let whole = rig.app.output_size().h;
     std::fs::write(&settings, "height = 150\ntheme = 'light'").unwrap();
-    rig.until("the new height", |rig| rig.app.usable.size.h == whole - 150);
+    rig.until("the new height", |rig| {
+        rig.app.monitor.usable.size.h == whole - 150
+    });
     rig.until("the light colors", |rig| rig.color_at(300, 398) == 0xffffff);
 
     // The left end of a key with nothing written there.
@@ -70,7 +72,9 @@ fn tapboard_types_into_the_focused_window() {
 
     // The hide key closes it.
     tap(&mut rig, "hide");
-    rig.until("the space back", |rig| rig.app.usable.size.h == HEIGHT);
+    rig.until("the space back", |rig| {
+        rig.app.monitor.usable.size.h == HEIGHT
+    });
     rig.until("Shift to go", |_| modifiers(&red) == 0);
 }
 
@@ -152,7 +156,7 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     rig.down(0, x, y);
     rig.up(0);
     rig.until("the window between the halves", |rig| {
-        rig.app.usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
+        rig.app.monitor.usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
     });
     assert_eq!(
         (rig.color_at(200, 398), rig.color_at(400, 398)),
@@ -178,7 +182,7 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
     rig.up(0);
     rig.until("the whole keyboard", |rig| {
-        rig.app.usable.size.h == HEIGHT - 200 && rig.color_at(300, 398) == whole
+        rig.app.monitor.usable.size.h == HEIGHT - 200 && rig.color_at(300, 398) == whole
     });
 }
 
@@ -872,8 +876,8 @@ fn tapboard_suggests_words_where_people_write_them() {
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
     rig.until("focus", |_| writer.focused());
     start_tapboard(&mut rig);
-    let with_suggestions = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 244;
-    let without = |rig: &mut Rig| rig.app.usable.size.h == HEIGHT - 200;
+    let with_suggestions = |rig: &mut Rig| rig.app.monitor.usable.size.h == HEIGHT - 244;
+    let without = |rig: &mut Rig| rig.app.monitor.usable.size.h == HEIGHT - 200;
     // The app has not said what is in the text field.
     rig.settle();
     assert!(without(&mut rig));
@@ -919,7 +923,7 @@ fn an_input_method_goes_before_the_suggestions_of_tapboard() {
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
     rig.until("focus", |_| writer.focused());
     start_tapboard(&mut rig);
-    let height = |rig: &Rig| HEIGHT - rig.app.usable.size.h;
+    let height = |rig: &Rig| HEIGHT - rig.app.monitor.usable.size.h;
     write(&writer, "say keyb", ContentPurpose::Normal);
     rig.until("room for suggestions", |rig| height(rig) == 244);
     let mut method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);

@@ -110,11 +110,11 @@ impl App {
         if !self.config.show_touches || self.lock.is_locked() || self.is_on_keys(pos) {
             return;
         }
-        let scale = self.output.as_ref();
+        let scale = self.monitor.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
         let picture = paint(&self.colors, scale);
         self.touches.land(slot, pos, picture);
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     pub fn move_shown_touch(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
@@ -126,14 +126,14 @@ impl App {
         } else if let Some(dot) = self.touches.held(slot) {
             dot.pos = pos;
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     pub fn fade_shown_touch(&mut self, slot: TouchSlot) {
         let now = self.now();
         if let Some(dot) = self.touches.held(slot) {
             dot.lifted = Some(now);
-            self.needs_redraw = true;
+            self.monitor.needs_redraw = true;
         }
     }
 }
