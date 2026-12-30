@@ -159,20 +159,18 @@ where
     touches(app, renderer, scale, &mut elements);
     shortcut_label(app, renderer, scale, &mut elements);
     if let Some((picture, alpha)) = app.monitor.rotation.before() {
-        let before = MemoryRenderBufferRenderElement::from_buffer(
+        let before = buffer_element(
             renderer,
             Point::default(),
             picture,
             Some(alpha as f32),
-            None,
-            None,
             ElementKind::Unspecified,
         );
         // It has as many pixels as the screen, so undo the scale.
         let shrink = Scale::from((1.0 / scale.x, 1.0 / scale.y));
         let before = before
             .map(|before| RescaleRenderElement::from_element(before, Point::default(), shrink));
-        elements.extend(before.ok().map(Drawable::Before));
+        elements.extend(before.map(Drawable::Before));
     }
     problems(app, renderer, scale, &mut elements);
     if app.lock.is_covered() {
@@ -698,6 +696,95 @@ fn handle(
     ]
 }
 
+struct Overlay<'a> {
+    surface: &'a WlSurface,
+    place: Rectangle<f64, Logical>,
+    inset: Point<i32, Logical>,
+    shown: f64,
+    is_plain: bool,
+    is_held: bool,
+    outline: &'a [Id; 4],
+    handle: &'a [Id; 2],
+    with_blur: bool,
+}
+
+fn draw_overlay<R>(
+    app: &App,
+    renderer: &mut R,
+    scale: Scale<f64>,
+    there: f32,
+    overlay: Overlay<'_>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let style = app.config.animations.style(Kind::WindowOpen);
+    menus(
+        renderer,
+        scale,
+        overlay.surface,
+        overlay.place.loc,
+        elements,
+    );
+    let mut pose = Pose::new(style, overlay.shown, below_screen(app));
+    pose.alpha *= there;
+    let place = pose.apply(overlay.place);
+    let centre = (app.handle_of(place), false);
+    let handle = handle(
+        app,
+        overlay.handle,
+        overlay.is_held,
+        centre,
+        pose.alpha,
+        scale,
+    );
+    elements.extend(handle.map(Drawable::from));
+    if overlay.is_plain {
+        let color = app.colors.line * pose.alpha;
+        elements.extend(frame(place, 1.0, color, overlay.outline, scale));
+    }
+    let corner = place.loc.to_physical_precise_round(scale);
+    let origin = (place.loc - overlay.inset.to_f64()).to_physical_precise_round(scale);
+    let parts = surfaces(renderer, overlay.surface, origin, scale, pose.alpha);
+    elements.extend(parts.map(|part| {
+        if pose.zoom == 1.0 {
+            return Drawable::Surface(part);
+        }
+        Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
+    }));
+    if overlay.with_blur {
+        let placed = Placed {
+            origin,
+            fixed: corner,
+            zoom: pose.zoom,
+            alpha: pose.alpha,
+            clip: None,
+        };
+        elements.extend(blur(overlay.surface, placed, scale));
+    }
+}
+
+fn draw_closing_overlays<R>(
+    app: &App,
+    renderer: &mut R,
+    pictures: &Pictures<R::TextureId>,
+    scale: Scale<f64>,
+    there: f32,
+    closing: impl Iterator<Item = (Subject, Rectangle<f64, Logical>, f64)>,
+    elements: &mut Vec<Drawable<R>>,
+) where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let style = app.config.animations.style(Kind::WindowClose);
+    for (subject, place, left) in closing {
+        let mut pose = Pose::new(style, left, below_screen(app));
+        pose.alpha *= there;
+        picture(renderer, pictures, scale, &subject, place, pose, elements);
+    }
+}
+
 /// Dialogs and other windows that float over the strip, with their menus.
 fn floats<R>(
     app: &App,
@@ -709,52 +796,30 @@ fn floats<R>(
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let animations = &app.config.animations;
     for float in app.visible_floats() {
         let window = float.window;
         let Some(surface) = window.wl_surface() else {
             continue;
         };
-        menus(renderer, scale, &surface, float.place.loc, elements);
-        let style = animations.style(Kind::WindowOpen);
-        let pose = Pose::new(style, float.shown, below_screen(app));
-        let place = pose.apply(float.place);
         let geometry = window.geometry();
-        let is_held = app.is_float_held(window);
-        let centre = (app.handle_of(place), false);
-        let handle = handle(app, float.handle, is_held, centre, pose.alpha, scale);
-        elements.extend(handle.map(Drawable::from));
-        // Apps that draw a shadow stand out without this.
-        if geometry == window.bbox() {
-            let color = app.colors.line * pose.alpha;
-            elements.extend(frame(place, 1.0, color, float.outline, scale));
-        }
-        let corner = place.loc.to_physical_precise_round(scale);
-        let origin = place.loc - geometry.loc.to_f64();
-        let origin = origin.to_physical_precise_round(scale);
-        let parts = surfaces(renderer, &surface, origin, scale, pose.alpha);
-        if pose == Pose::NORMAL {
-            elements.extend(parts.map(Drawable::Surface));
-        } else {
-            elements.extend(parts.map(|part| {
-                Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
-            }));
-        }
-        let placed = Placed {
-            origin,
-            fixed: corner,
-            zoom: pose.zoom,
-            alpha: pose.alpha,
-            clip: None,
+        let overlay = Overlay {
+            surface: &surface,
+            place: float.place,
+            inset: geometry.loc,
+            shown: float.shown,
+            // Apps that draw a shadow stand out without this.
+            is_plain: geometry == window.bbox(),
+            is_held: app.is_float_held(window),
+            outline: float.outline,
+            handle: float.handle,
+            with_blur: true,
         };
-        elements.extend(blur(&surface, placed, scale));
+        draw_overlay(app, renderer, scale, 1.0, overlay, elements);
     }
-    let style = animations.style(Kind::WindowClose);
-    for (window, place, left) in app.closing_floats() {
-        let pose = Pose::new(style, left, below_screen(app));
-        let subject = Subject::Window(window.clone());
-        picture(renderer, pictures, scale, &subject, place, pose, elements);
-    }
+    let closing = app
+        .closing_floats()
+        .map(|(window, place, left)| (Subject::Window(window.clone()), place, left));
+    draw_closing_overlays(app, renderer, pictures, scale, 1.0, closing, elements);
 }
 
 /// Picture-in-picture windows, with their menus. They make way for the overview.
@@ -772,37 +837,24 @@ fn pips<R>(
     if there <= 0.0 {
         return;
     }
-    let animations = &app.config.animations;
-    let style = animations.style(Kind::WindowOpen);
     for pip in app.visible_pips() {
-        menus(renderer, scale, pip.surface, pip.place.loc, elements);
-        let mut pose = Pose::new(style, pip.shown, below_screen(app));
-        pose.alpha *= there;
-        let place = pose.apply(pip.place);
-        let centre = (app.handle_of(place), false);
-        let handle = handle(app, pip.handle, pip.is_held, centre, pose.alpha, scale);
-        elements.extend(handle.map(Drawable::from));
-        if pip.is_plain {
-            let color = app.colors.line * pose.alpha;
-            elements.extend(frame(place, 1.0, color, pip.outline, scale));
-        }
-        let corner = place.loc.to_physical_precise_round(scale);
-        let origin = (place.loc - pip.inset.to_f64()).to_physical_precise_round(scale);
-        let parts = surfaces(renderer, pip.surface, origin, scale, pose.alpha);
-        elements.extend(parts.map(|part| {
-            if pose.zoom == 1.0 {
-                return Drawable::Surface(part);
-            }
-            Drawable::Posed(RescaleRenderElement::from_element(part, corner, pose.zoom))
-        }));
+        let overlay = Overlay {
+            surface: pip.surface,
+            place: pip.place,
+            inset: pip.inset,
+            shown: pip.shown,
+            is_plain: pip.is_plain,
+            is_held: pip.is_held,
+            outline: pip.outline,
+            handle: pip.handle,
+            with_blur: false,
+        };
+        draw_overlay(app, renderer, scale, there, overlay, elements);
     }
-    let style = animations.style(Kind::WindowClose);
-    for (surface, place, left) in app.closing_pips() {
-        let mut pose = Pose::new(style, left, below_screen(app));
-        pose.alpha *= there;
-        let subject = Subject::Pip(surface.clone());
-        picture(renderer, pictures, scale, &subject, place, pose, elements);
-    }
+    let closing = app
+        .closing_pips()
+        .map(|(surface, place, left)| (Subject::Pip(surface.clone()), place, left));
+    draw_closing_overlays(app, renderer, pictures, scale, there, closing, elements);
 }
 
 /// All windows at once, small.
@@ -912,6 +964,21 @@ fn name<R>(
     elements.extend(label.map(Drawable::Pointer));
 }
 
+fn buffer_element<R>(
+    renderer: &mut R,
+    loc: Point<f64, Physical>,
+    buffer: &MemoryRenderBuffer,
+    alpha: Option<f32>,
+    kind: ElementKind,
+) -> Option<MemoryRenderBufferRenderElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Send + 'static,
+{
+    MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, alpha, None, None, kind)
+        .ok()
+}
+
 fn picture_of<R>(
     renderer: &mut R,
     label: &Label,
@@ -923,16 +990,14 @@ where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Send + 'static,
 {
-    let picture = MemoryRenderBufferRenderElement::from_buffer(
+    let loc = corner.to_physical_precise_round::<_, i32>(scale).to_f64();
+    buffer_element(
         renderer,
-        corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        loc,
         &label.buffer,
         Some(alpha),
-        None,
-        None,
         ElementKind::Unspecified,
-    );
-    picture.ok()
+    )
 }
 
 /// Menus of a window with its corner at `corner`. They may reach outside it.
@@ -1026,19 +1091,16 @@ where
                 ElementKind::Cursor,
             )
         }
-        CursorImageStatus::Named(_) if pointer_in == PointerIn::Picture => {
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                position.to_physical(scale),
-                &app.cursor.arrow,
-                None,
-                None,
-                None,
-                ElementKind::Cursor,
-            )
-            .map(|element| vec![element.into()])
-            .unwrap_or_default()
-        }
+        CursorImageStatus::Named(_) if pointer_in == PointerIn::Picture => buffer_element(
+            renderer,
+            position.to_physical(scale),
+            &app.cursor.arrow,
+            None,
+            ElementKind::Cursor,
+        )
+        .into_iter()
+        .map(Into::into)
+        .collect(),
         _ => Vec::new(),
     }
 }
@@ -1054,18 +1116,18 @@ where
         return;
     }
     for dot in app.touches.shown(app.now()) {
-        let dot = MemoryRenderBufferRenderElement::from_buffer(
+        let loc = dot
+            .corner
+            .to_physical_precise_round::<_, i32>(scale)
+            .to_f64();
+        let dot = buffer_element(
             renderer,
-            dot.corner
-                .to_physical_precise_round::<_, i32>(scale)
-                .to_f64(),
+            loc,
             dot.picture,
             Some(dot.alpha as f32),
-            None,
-            None,
             ElementKind::Unspecified,
         );
-        elements.extend(dot.ok().map(Drawable::Pointer));
+        elements.extend(dot.map(Drawable::Pointer));
     }
 }
 
@@ -1082,16 +1144,15 @@ fn shortcut_label<R>(
     let Some((picture, corner, alpha)) = app.shown_shortcut_label() else {
         return;
     };
-    let label = MemoryRenderBufferRenderElement::from_buffer(
+    let loc = corner.to_physical_precise_round::<_, i32>(scale).to_f64();
+    let label = buffer_element(
         renderer,
-        corner.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        loc,
         picture,
         Some(alpha as f32),
-        None,
-        None,
         ElementKind::Unspecified,
     );
-    elements.extend(label.ok().map(Drawable::Pointer));
+    elements.extend(label.map(Drawable::Pointer));
 }
 
 /// What is wrong with the settings.
@@ -1107,16 +1168,14 @@ where
         .loc
         .to_f64()
         .to_physical_precise_round::<_, i32>(scale);
-    let card = MemoryRenderBufferRenderElement::from_buffer(
+    let card = buffer_element(
         renderer,
         corner.to_f64(),
         picture,
         None,
-        None,
-        None,
         ElementKind::Unspecified,
     );
-    elements.extend(card.ok().map(Drawable::Pointer));
+    elements.extend(card.map(Drawable::Pointer));
 }
 
 /// The mouse pointer, hidden while the screen is being touched.
