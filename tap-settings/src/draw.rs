@@ -13,7 +13,9 @@ pub use tapui::labels::is_light;
 use tapui::{
     canvas::{fill_flat_rect, fill_rounded_fast, rounded_path as rounded},
     config::{Color, Colors},
-    labels::{behind_colors as behind, ink, mix, spaced, Label, Labels, BACK, CROSS, LIGHTNING, UNDO},
+    labels::{
+        behind_colors as behind, ink, mix, spaced, Label, Labels, BACK, CROSS, LIGHTNING, UNDO,
+    },
     rect::Rect,
 };
 
@@ -78,7 +80,13 @@ impl Texts {
         self.0.clear_symbols();
     }
 
-    fn symbol(&mut self, path: &'static str, size: f64, color: Color, scale: u32) -> Option<std::rc::Rc<Pixmap>> {
+    fn symbol(
+        &mut self,
+        path: &'static str,
+        size: f64,
+        color: Color,
+        scale: u32,
+    ) -> Option<std::rc::Rc<Pixmap>> {
         self.0.symbol(path, size, color, scale)
     }
 
@@ -164,7 +172,13 @@ impl Canvas {
 
     /// A block with round corners, from the top left one on. Only those are drawn as a path.
     fn shape(&mut self, place: Rect, corners: [f64; 4], color: Color) {
-        fill_rounded_fast(&mut self.pixels, self.scale, place, corners, ink(color, 1.0));
+        fill_rounded_fast(
+            &mut self.pixels,
+            self.scale,
+            place,
+            corners,
+            ink(color, 1.0),
+        );
     }
 
     fn stroke(&mut self, path: Option<Path>, width: f64, color: Color) {
@@ -485,13 +499,7 @@ impl Canvas {
                 };
                 self.block(round, 22.0, mix(behind, colors.text, HIGHLIGHT));
             }
-            self.symbol(
-                texts,
-                BACK,
-                26.0,
-                (back.x + 28.0, y),
-                colors.text,
-            );
+            self.symbol(texts, BACK, 26.0, (back.x + 28.0, y), colors.text);
             x = back.right();
         }
         let title = view.page.title();

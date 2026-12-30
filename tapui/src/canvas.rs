@@ -539,12 +539,8 @@ pub fn fill_flat_rect(pixmap: &mut Pixmap, scale: u32, place: Rect, color: Ink) 
     let factor = f64::from(scale);
     let [left, top, right, bottom] =
         [place.x, place.y, place.right(), place.y + place.h].map(|at| (at * factor).round());
-    let rect = tapdraw::tiny_skia::Rect::from_ltrb(
-        left as f32,
-        top as f32,
-        right as f32,
-        bottom as f32,
-    );
+    let rect =
+        tapdraw::tiny_skia::Rect::from_ltrb(left as f32, top as f32, right as f32, bottom as f32);
     let mut paint = Paint {
         anti_alias: false,
         ..Paint::default()

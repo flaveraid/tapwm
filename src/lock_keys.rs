@@ -1,9 +1,7 @@
 //! Lets the lock screen of tap-shell say when it needs the on-screen keyboard, by a protocol
 //! of their own. Others get the on-screen keyboard as it was before locking.
 
-use smithay::reexports::wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle,
-};
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 
 use crate::{
     limits::{may, Feature},

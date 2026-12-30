@@ -1186,7 +1186,10 @@ fn home_keeps_up_with_the_windows() {
     // It gets ready while nobody sees it.
     rig.wait(Duration::from_millis(500));
     rig.animate("[animations.slide]\nenabled = true");
-    for command in [Command::Action(ActionKind::FocusRight), Command::Action(ActionKind::FocusLeft)] {
+    for command in [
+        Command::Action(ActionKind::FocusRight),
+        Command::Action(ActionKind::FocusLeft),
+    ] {
         rig.command(command);
         let mut frames = 0;
         while rig.app.is_moving() {

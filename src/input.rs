@@ -153,7 +153,10 @@ fn works_when_locked(command: &Command) -> bool {
 fn leaves_monitor(command: &Command) -> bool {
     matches!(
         command,
-        Command::Action(ActionKind::OnScreenKeyboard) | Command::Action(ActionKind::NextMonitor) | Command::Action(ActionKind::Mirror) | Command::Action(ActionKind::Lock)
+        Command::Action(ActionKind::OnScreenKeyboard)
+            | Command::Action(ActionKind::NextMonitor)
+            | Command::Action(ActionKind::Mirror)
+            | Command::Action(ActionKind::Lock)
     )
 }
 
@@ -1377,7 +1380,9 @@ impl App {
                 let configured = &self.config.terminal;
                 self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
-            Command::Action(ActionKind::Launcher) if self.config.launcher == ON_BAR => self.toggle_search(),
+            Command::Action(ActionKind::Launcher) if self.config.launcher == ON_BAR => {
+                self.toggle_search()
+            }
             Command::Action(ActionKind::Launcher) => self.spawn(&self.config.launcher),
             Command::Action(ActionKind::Split) => {
                 let now = self.now();
@@ -1401,7 +1406,9 @@ impl App {
             Command::Action(ActionKind::Lock) => self.start_lock_program(),
             Command::Action(ActionKind::Sleep) => self.ask_logind("Suspend"),
             // It would not show on the lock screen, and only tap-shell has one.
-            Command::Action(ActionKind::PowerMenu) if self.lock.is_locked() || !self.toggle_power_menu() => {
+            Command::Action(ActionKind::PowerMenu)
+                if self.lock.is_locked() || !self.toggle_power_menu() =>
+            {
                 self.ask_logind("Suspend");
             }
             Command::Action(ActionKind::PowerMenu) => {}
@@ -1521,12 +1528,18 @@ mod tests {
         };
         assert_eq!(
             left(&logo, false),
-            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
+            Some(Shortcut::Bound(
+                Command::Action(ActionKind::FocusLeft),
+                false
+            ))
         );
         assert_eq!(left(&alt, false), None);
         assert_eq!(
             left(&alt, true),
-            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
+            Some(Shortcut::Bound(
+                Command::Action(ActionKind::FocusLeft),
+                false
+            ))
         );
         assert_eq!(left(&NONE, false), None);
     }
@@ -1584,7 +1597,10 @@ mod tests {
                 Some(Keysym::Left),
                 false
             ),
-            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
+            Some(Shortcut::Bound(
+                Command::Action(ActionKind::FocusLeft),
+                false
+            ))
         );
         assert_eq!(
             shortcut(

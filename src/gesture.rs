@@ -1114,7 +1114,10 @@ mod tests {
         for i in 0..4 {
             r.down(i, (100.0 * f64::from(i), 100.0), ms(0));
         }
-        assert_eq!(r.held_still(), GestureEvent::Trigger(Command::Action(ActionKind::Lock)));
+        assert_eq!(
+            r.held_still(),
+            GestureEvent::Trigger(Command::Action(ActionKind::Lock))
+        );
         // Once is enough.
         assert_eq!(r.held_still(), GestureEvent::Swallow);
         for i in 0..4 {
@@ -1220,7 +1223,10 @@ mod tests {
             GestureEvent::Swallow
         );
         let opened = r.touchpad_motion((0.0, 40.0), ms(20));
-        assert_eq!(opened, GestureEvent::Trigger(Command::Action(ActionKind::Overview)));
+        assert_eq!(
+            opened,
+            GestureEvent::Trigger(Command::Action(ActionKind::Overview))
+        );
         // Once is enough, and a swipe down is never quite straight.
         for step in 0..20 {
             let moved = r.touchpad_motion((6.0, 20.0), ms(30 + step));
@@ -1394,7 +1400,10 @@ mod tests {
         let mut r = lift_down();
         assert_eq!(drag(&mut r, 5.0, 60.0, 10), GestureEvent::Swallow);
         assert_eq!(drag(&mut r, 40.0, 300.0, 400), GestureEvent::Swallow);
-        assert_eq!(lift(&mut r, 410), GestureEvent::Trigger(Command::Action(ActionKind::Launcher)));
+        assert_eq!(
+            lift(&mut r, 410),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
 
         let mut r = lift_down();
         drag(&mut r, 5.0, 200.0, 10);
@@ -1455,7 +1464,10 @@ mod tests {
             );
         }
         assert_eq!(r.give_up(), GestureEvent::Swallow, "too late to give up");
-        assert_eq!(r.up(0, ms(400)), GestureEvent::Trigger(Command::Action(ActionKind::Launcher)));
+        assert_eq!(
+            r.up(0, ms(400)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
     }
 
     #[test]
@@ -1672,7 +1684,10 @@ mod tests {
         let quit = "[[gesture]]\nfingers = 4\npinch = 'in'\naction = 'quit'";
         let mut r = hand(quit);
         assert_eq!(spread(&mut r, PINCH_IN), []);
-        assert_eq!(lift_hand(&mut r), GestureEvent::Trigger(Command::Action(ActionKind::Quit)));
+        assert_eq!(
+            lift_hand(&mut r),
+            GestureEvent::Trigger(Command::Action(ActionKind::Quit))
+        );
         let mut r = hand(quit);
         spread(&mut r, PINCH_IN);
         for (i, at) in (0..).zip(HAND) {
@@ -1699,7 +1714,10 @@ mod tests {
         let mut r = with(region);
         assert_eq!(pinch(&mut r, 300.0, 40.0), GestureEvent::Swallow);
         r.up(0, ms(40));
-        assert_eq!(r.up(1, ms(50)), GestureEvent::Trigger(Command::Action(ActionKind::Float)));
+        assert_eq!(
+            r.up(1, ms(50)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Float))
+        );
         assert_eq!(
             pinch(&mut with(region), 300.0, -40.0),
             GestureEvent::Release
@@ -1955,7 +1973,10 @@ mod tests {
         assert_eq!(r.motion(0, (500.0, 550.0), ms(10)), GestureEvent::Swallow);
         assert!(r.is_captured());
         assert_eq!(r.motion(0, (500.0, 490.0), ms(20)), GestureEvent::Swallow);
-        assert_eq!(r.up(0, ms(30)), GestureEvent::Trigger(Command::Action(ActionKind::Launcher)));
+        assert_eq!(
+            r.up(0, ms(30)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
 
         // Default 2-finger up triggers OnScreenKeyboard.
         let mut r = recognizer();

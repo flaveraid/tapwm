@@ -929,7 +929,10 @@ mod tests {
     fn defaults_apply_and_can_be_replaced_or_turned_off() {
         let down = Trigger::Swipe(Direction::Down);
         let middle = (500.0, 250.0);
-        assert_eq!(find("", 3, down, middle), Some(Command::Action(ActionKind::Overview)));
+        assert_eq!(
+            find("", 3, down, middle),
+            Some(Command::Action(ActionKind::Overview))
+        );
         let changed = "[[gesture]]\nfingers = 3\nswipe = 'down'\nrun = 'grim'";
         assert_eq!(
             find(changed, 3, down, middle),
@@ -938,21 +941,36 @@ mod tests {
         let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
         assert_eq!(find(off, 3, down, middle), None);
         let pinch = Trigger::Pinch(Pinch::In);
-        assert_eq!(find("", 4, pinch, middle), Some(Command::Action(ActionKind::Overview)));
+        assert_eq!(
+            find("", 4, pinch, middle),
+            Some(Command::Action(ActionKind::Overview))
+        );
         assert_eq!(find("", 3, pinch, middle), None);
-        assert_eq!(find(off, 4, Trigger::Tap, middle), Some(Command::Action(ActionKind::Terminal)));
+        assert_eq!(
+            find(off, 4, Trigger::Tap, middle),
+            Some(Command::Action(ActionKind::Terminal))
+        );
     }
 
     #[test]
     fn places_are_matched_by_position() {
         let up = Trigger::Swipe(Direction::Up);
-        assert_eq!(find("", 1, up, (500.0, 495.0)), Some(Command::Action(ActionKind::Launcher)));
+        assert_eq!(
+            find("", 1, up, (500.0, 495.0)),
+            Some(Command::Action(ActionKind::Launcher))
+        );
         assert_eq!(find("", 1, up, (500.0, 470.0)), None);
         let down = Trigger::Swipe(Direction::Down);
-        assert_eq!(find("", 4, down, (500.0, 5.0)), Some(Command::Action(ActionKind::Lock)));
+        assert_eq!(
+            find("", 4, down, (500.0, 5.0)),
+            Some(Command::Action(ActionKind::Lock))
+        );
         assert_eq!(find("", 4, down, (500.0, 100.0)), None);
         let right = Trigger::Swipe(Direction::Right);
-        assert_eq!(find("", 1, right, (5.0, 300.0)), Some(Command::Action(ActionKind::Overview)));
+        assert_eq!(
+            find("", 1, right, (5.0, 300.0)),
+            Some(Command::Action(ActionKind::Overview))
+        );
 
         let region = "
             [[region]]

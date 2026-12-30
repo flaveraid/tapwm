@@ -18,8 +18,7 @@ use smithay::reexports::{
         },
     },
     wayland_server::{
-        backend::ClientId, Client, DataInit, Dispatch, DisplayHandle,
-        Resource, WEnum,
+        backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, Resource, WEnum,
     },
 };
 use tracing::{debug, warn};
