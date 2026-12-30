@@ -267,7 +267,7 @@ impl App {
     /// out too, but counts panels before they have drawn anything, which leaves
     /// a hole for a moment.
     ///
-    /// `over_lock` leaves out only what may show over the lock screen.
+    /// `over_lock` leaves out only what may show over the lock screen, where it is then.
     pub fn unreserved_area(&self, over_lock: bool) -> Option<Rectangle<i32, Logical>> {
         let output = self.monitor.output.as_ref()?;
         let size = self.output_size();
@@ -285,9 +285,12 @@ impl App {
             {
                 continue;
             }
-            let Some(area) = map.layer_geometry(layer) else {
+            let Some(mut area) = map.layer_geometry(layer) else {
                 continue;
             };
+            if over_lock {
+                area.loc.y += drop_to_edge(layer, area, size.h);
+            }
             let amount = amount as i32;
             let at = |edge| state.anchor.contains(edge);
             // It has to be along one edge, not in a corner or the middle.
@@ -460,6 +463,16 @@ fn layers_of(output: &Output, wanted: &[Layer]) -> Vec<(LayerSurface, Point<i32,
         .flat_map(|layer| map.layers_on(*layer).rev())
         .filter_map(|layer| Some((layer.clone(), map.layer_geometry(layer)?.loc)))
         .collect()
+}
+
+/// How far down a layer surface at the bottom has to move to be at the edge of the screen.
+/// Smithay puts it above the space that a bar reserves, which is empty on the lock screen.
+pub fn drop_to_edge(layer: &LayerSurface, area: Rectangle<i32, Logical>, screen: i32) -> i32 {
+    let state = layer.cached_state();
+    if !state.anchor.contains(Anchor::BOTTOM) || state.anchor.contains(Anchor::TOP) {
+        return 0;
+    }
+    screen - state.margin.bottom - area.loc.y - area.size.h
 }
 
 pub fn has_content(surface: &WlSurface) -> bool {

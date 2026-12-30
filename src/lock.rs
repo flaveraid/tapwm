@@ -48,7 +48,12 @@ use smithay::{
 use tracing::{debug, error, warn};
 
 use crate::{
-    config::Config, layers::ABOVE, sandbox::is_trusted, start::Purpose, state::App, watcher,
+    config::Config,
+    layers::{drop_to_edge, ABOVE},
+    sandbox::is_trusted,
+    start::Purpose,
+    state::App,
+    watcher,
 };
 
 /// Keep showing the windows for up to this long while the lock program draws, to
@@ -452,10 +457,15 @@ impl App {
         place.contains_rect(screen).then_some((layer, origin))
     }
 
-    /// Layers to draw and to touch.
+    /// Layers to draw and to touch, with the space of those that are hidden given up.
     pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<f64, Logical>)> {
         let mut layers = self.layers(&ABOVE);
         layers.retain(|(layer, _)| self.is_allowed_over_lock(layer.wl_surface()));
+        let screen = self.output_size().h;
+        for (layer, origin) in &mut layers {
+            let area = Rectangle::new(origin.to_i32_round(), layer.bbox().size);
+            origin.y += f64::from(drop_to_edge(layer, area, screen));
+        }
         layers
     }
 }
