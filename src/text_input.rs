@@ -26,7 +26,7 @@ use smithay::{
     wayland::text_input::{TextInputManagerState, TextInputUserData},
 };
 
-use crate::{config::ShowKeys, state::App, typing_help::About};
+use crate::{config::ShowKeys, state::App};
 
 /// How long apps get after a tap to say whether there is still a text field. Some do not repeat
 /// it when the same field is tapped again, and others turn it on and off once more.
@@ -48,7 +48,6 @@ pub struct TextFields {
     inputs: Vec<Input>,
     /// There is a text field to type in.
     active: Option<ZwpTextInputV3>,
-    about: About,
     /// It appeared since the last check.
     is_new: bool,
     pub tap: Tap,
@@ -64,32 +63,13 @@ struct Input {
     object: ZwpTextInputV3,
     /// How often it said something as a whole. Answers have to say to which of them they belong.
     commits: u32,
-    /// What it said since then.
-    next: Next,
-}
-
-#[derive(Debug, Default)]
-struct Next {
-    /// The text field turns on or off.
+    /// Since then, it said that the text field turns on or off.
     turn: Option<bool>,
-    about: About,
 }
 
 impl TextFields {
     pub fn is_active(&self) -> bool {
         self.active.as_ref().is_some_and(Resource::is_alive)
-    }
-
-    /// The text field to type in.
-    pub fn field(&self) -> Option<(&ZwpTextInputV3, &About)> {
-        let active = self.active.as_ref().filter(|input| input.is_alive())?;
-        Some((active, &self.about))
-    }
-
-    pub fn commits(&self, input: &ZwpTextInputV3) -> u32 {
-        let mut inputs = self.inputs.iter();
-        let known = inputs.find(|known| known.object == *input);
-        known.map_or(0, |known| known.commits)
     }
 
     fn input_mut(&mut self, object: &ZwpTextInputV3) -> &mut Input {
@@ -98,7 +78,7 @@ impl TextFields {
             self.inputs.push(Input {
                 object: object.clone(),
                 commits: 0,
-                next: Next::default(),
+                turn: None,
             });
             self.inputs.len() - 1
         });
@@ -197,10 +177,9 @@ impl App {
     pub fn text_focus_changed(&mut self, focused: Option<&WlSurface>) {
         self.leave_text_fields();
         for input in &mut self.text_fields.inputs {
-            input.next = Next::default();
+            input.turn = None;
         }
         self.enter_text_fields(focused);
-        self.tell_about_text_field();
         self.text_field_changed();
     }
 
@@ -255,34 +234,17 @@ impl App {
     fn text_input_request(&mut self, input: &ZwpTextInputV3, request: &Request) {
         let fields = &mut self.text_fields;
         match request {
-            Request::Enable => {
-                fields.input_mut(input).next = Next {
-                    turn: Some(true),
-                    ..Next::default()
-                }
-            }
-            Request::Disable => fields.input_mut(input).next.turn = Some(false),
-            Request::SetSurroundingText {
-                text,
-                cursor,
-                anchor,
-            } => {
-                let place = |at: i32| u32::try_from(at).unwrap_or(0);
-                let text = (text.clone(), place(*cursor), place(*anchor));
-                fields.input_mut(input).next.about.text = Some(text);
-            }
-            Request::SetContentType { hint, purpose } => {
-                fields.input_mut(input).next.about.content = Some((*hint, *purpose));
-            }
+            Request::Enable => fields.input_mut(input).turn = Some(true),
+            Request::Disable => fields.input_mut(input).turn = Some(false),
             Request::Commit => {
                 let known = fields.input_mut(input);
                 known.commits = known.commits.wrapping_add(1);
-                let next = std::mem::take(&mut known.next);
+                let turn = known.turn.take();
                 if !self.input_method.is_there() {
                     // Chromium says nothing more before it has an answer.
                     input.done(known.commits);
                 }
-                match next.turn {
+                match turn {
                     Some(true) => {
                         // Those of other programs have to wait for the keys.
                         let focus = self.keyboard.current_focus();
@@ -291,22 +253,13 @@ impl App {
                         }
                         fields.is_new |= fields.active.is_none();
                         fields.active = Some(input.clone());
-                        fields.about = next.about;
                     }
                     Some(false) => {
                         fields.active.take_if(|active| active == input);
                     }
-                    None if fields.active.as_ref() == Some(input) => {
-                        let About { text, content } = next.about;
-                        fields.about.text = text.or(fields.about.text.take());
-                        fields.about.content = content.or(fields.about.content.take());
-                    }
                     None => return,
                 }
-                self.tell_about_text_field();
-                if next.turn.is_some() {
-                    self.text_field_changed();
-                }
+                self.text_field_changed();
             }
             Request::ShowInputPanel => {
                 let client = input.client();
@@ -436,7 +389,6 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
         fields.entered.retain(|(input, _)| input != resource);
         fields.inputs.retain(|input| input.object != *resource);
         if fields.active.take_if(|active| active == resource).is_some() {
-            app.tell_about_text_field();
             app.text_field_changed();
         }
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, App>>::destroyed(

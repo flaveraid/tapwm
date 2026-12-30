@@ -90,7 +90,6 @@ use crate::{
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
-    typing_help::TypingHelp,
     workspaces::Workspaces,
 };
 use smithay::{
@@ -196,7 +195,6 @@ pub struct App {
     pub modifiers_from: Option<ClientId>,
     pub input_method: InputMethod,
     pub text_fields: TextFields,
-    pub typing_help: TypingHelp,
     /// Active touchscreen slots and which subsystem owns each one.
     pub touch_slots: HashMap<TouchSlot, TrackedTouch>,
     /// The dots that show where fingers are.
@@ -327,7 +325,6 @@ impl App {
             modifiers_from: None,
             input_method: InputMethod::default(),
             text_fields: TextFields::default(),
-            typing_help: TypingHelp::default(),
             touch_slots: HashMap::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),

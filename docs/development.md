@@ -10,11 +10,10 @@
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
 | `tapui/` | Shared code: settings of tap-shell, painting, keys, clock |
 | `tap-gesture/` | Shared gesture schema, validation, and touch physics primitives |
-| `tap-keyboard/` | Default keyboard settings, layouts, and word lists of tapboard |
+| `tap-keyboard/` | Default keyboard settings and layouts of tapboard |
 | `protocols/` | Protocols that Smithay does not have |
 | `assets/` | Default settings, matugen templates, wallpaper, desktop files |
 | `packaging/` | [Fedora package](packaging.md) |
-| `tools/` | `word-lists.py` |
 
 ### tapwm
 
@@ -40,7 +39,7 @@
 | `bar.rs` | Moves windows for tap-shell and draws previews |
 | `shortcuts.rs`, `shortcut_label.rs` | Shortcuts sent by gestures and the bar, and their label |
 | `keyboards.rs`, `text_input.rs` | Keyboard detaching; when the on-screen keyboard shows |
-| `virtual_keyboard.rs`, `input_method.rs`, `typing_help.rs` | On-screen typing, input methods, text for word suggestions |
+| `virtual_keyboard.rs`, `input_method.rs` | On-screen typing, input methods |
 | `lock.rs`, `lock_surface.rs` | Lock screen |
 | `watcher.rs` | Ends the login if tapwm dies while locked |
 | `sleep.rs`, `idle.rs`, `power_button.rs` | Sleep and cover, idle, power button |
@@ -84,7 +83,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | File in `tapboard/src/` | Purpose |
 |---|---|
 | `wayland.rs` | Connection to the compositor, touches and virtual keyboard |
-| `board.rs`, `field.rs` | Key presses and releases; text field state |
+| `board.rs` | Key presses and releases |
 | `layout.rs`, `characters.rs`, `menu.rs` | Key layouts, characters and held-key menus |
 | `draw.rs`, `picture.rs` | Painting the keyboard, pixels and shapes |
 | `config.rs`, `theme.rs` | Settings; dark or light from the settings portal |
@@ -117,7 +116,7 @@ Programs use this instead of each other. tapdraw is below it.
 | File in `tap-keyboard/src/` | Purpose |
 |---|---|
 | `lib.rs` | Default keyboard settings and user layout folder name |
-| `languages.rs`, `words.rs` | Languages, layouts, and word suggestions of tapboard |
+| `languages.rs` | Languages and layouts of tapboard |
 
 ### tapdraw
 

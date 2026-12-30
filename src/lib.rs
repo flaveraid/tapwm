@@ -41,7 +41,6 @@ mod text_input;
 pub mod theme;
 mod toplevels;
 mod touches;
-mod typing_help;
 pub mod virtual_keyboard;
 pub mod wallpaper;
 pub mod watcher;

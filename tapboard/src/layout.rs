@@ -3,7 +3,6 @@
 use crate::{
     characters::{capital, Characters},
     languages::ROWS,
-    words::Words,
 };
 
 /// Key codes from linux/input-event-codes.h with what they type on a US
@@ -164,17 +163,11 @@ const LETTERS: [&str; ROWS] = ["row1", "row2", "row3"];
 const SPACE: &str = "space";
 const NEXT_LAYOUT: &str = "next-layout";
 
-/// How many suggestions there is room for on a part of the keyboard.
-const ON_WHOLE: usize = 3;
-const ON_HALF: usize = 2;
-
 /// The size of the keyboard, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
-    /// How much of the height is for suggestions, above the keys.
-    pub strip: f64,
     /// Empty space at the left and at the right.
     pub side_margin: f64,
     /// How wide the keys of each half are when it is split.
@@ -227,29 +220,10 @@ impl Size {
         };
         Area {
             x: card.x + RIM + left,
-            y: self.strip + RIM,
+            y: RIM,
             width: card.width - left - right - 2.0 * RIM,
-            height: self.height - self.strip - 2.0 * RIM,
+            height: self.height - 2.0 * RIM,
         }
-    }
-
-    /// Where suggestions go on these parts, from the best one on.
-    pub fn suggestions(&self, parts: &[Part]) -> Vec<Area> {
-        let on_part = |part: &Part| {
-            let count = match part {
-                Part::Whole => ON_WHOLE,
-                Part::Left | Part::Right => ON_HALF,
-            };
-            let inner = self.inner(*part);
-            let width = inner.width / count as f64;
-            (0..count).map(move |index| Area {
-                x: inner.x + index as f64 * width,
-                y: RIM,
-                width,
-                height: self.strip,
-            })
-        };
-        parts.iter().flat_map(on_part).collect()
     }
 }
 
@@ -392,9 +366,6 @@ pub struct Layouts {
     /// show for them.
     pub shortcut_letters: Option<[Layout; 2]>,
     pub characters: Characters,
-    /// Punctuation marks with a space before them.
-    pub space_before: String,
-    pub words: Option<Words>,
 }
 
 /// What it shows of them.
@@ -541,9 +512,6 @@ impl Layout {
             (inner.x - NEAR..inner.x + inner.width + NEAR).contains(&x)
         };
         let part = self.parts().iter().copied().find(near)?;
-        if y < size.strip {
-            return None;
-        }
         let inner = size.inner(part);
         let x = x.clamp(inner.x, (inner.x + inner.width - 0.01).max(inner.x));
         let y = y.clamp(inner.y, (inner.y + inner.height - 0.01).max(inner.y));
@@ -586,7 +554,6 @@ mod tests {
         let size = Size {
             width: 400.0 + 2.0 * RIM,
             height: 100.0 + 2.0 * RIM,
-            strip: 0.0,
             side_margin: 0.0,
             half: 0.0,
         };
@@ -614,7 +581,6 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
-            strip: 0.0,
             side_margin: 100.0,
             half: 0.0,
         };
@@ -640,7 +606,6 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
-            strip: 0.0,
             side_margin: 30.0,
             half: 200.0,
         };
@@ -714,27 +679,6 @@ mod tests {
         let rows = strings(&["next-layout:2 space gap space"]);
         assert_eq!(last(&rows, true), rows[0]);
         assert_eq!(last(&rows, false), "space gap space");
-    }
-
-    #[test]
-    fn suggestions_are_above_the_keys() {
-        let l = layout(&["a b"]).unwrap();
-        let size = Size {
-            width: 1000.0,
-            height: 140.0,
-            strip: 40.0,
-            side_margin: 46.0,
-            half: 200.0,
-        };
-        assert_eq!(l.keys[0].area(size).y, 40.0 + RIM);
-        assert_eq!(l.at((100.0, 39.0), size), None);
-        assert_eq!(l.at((100.0, 41.0), size), Some(0));
-        let whole = size.suggestions(l.parts());
-        let places: Vec<_> = whole.iter().map(|area| (area.x, area.width)).collect();
-        assert_eq!(places, [(50.0, 300.0), (350.0, 300.0), (650.0, 300.0)]);
-        let halves = size.suggestions(&[Part::Left, Part::Right]);
-        assert_eq!(halves.len(), 4);
-        assert!(halves[1].x + halves[1].width < 300.0 && halves[2].x > 700.0);
     }
 
     #[test]

@@ -3,8 +3,7 @@
 Show or hide it with a two-finger swipe up from the bottom edge, Super+K, or the button on the [bar](bar.md) (tapwm, with
 `on-screen-keyboard` set). Opened this way, it stays until you close it.
 
-The default is [tapboard](../tapboard/README.md): keys, held keys, word suggestions, languages, split keyboard and
-themes. To use another one, set `on-screen-keyboard`.
+The default is [tapboard](../tapboard/README.md): keys, held keys, languages, split keyboard and themes. To use another one, set `on-screen-keyboard`.
 
 ## When it shows
 

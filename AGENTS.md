@@ -13,7 +13,7 @@ layouts and architecture details, see [docs/development.md](docs/development.md)
 | `tapdraw` | `tapdraw/` | Shared fonts, icons, shortcuts, config file editing |
 | `tapui` | `tapui/` | Shared settings, painting, keys, clock |
 | `tap-gesture` | `tap-gesture/` | Shared gesture schema, validation, and touch physics |
-| `tap-keyboard` | `tap-keyboard/` | Default keyboard settings, layouts, and word lists |
+| `tap-keyboard` | `tap-keyboard/` | Default keyboard settings and layouts |
 
 ## Verification workflow
 

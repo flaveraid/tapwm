@@ -14,10 +14,6 @@ layouts = ["en"]
 # The one that shows. The globe changes this.
 layout-in-use = "en"
 
-# Words that go with what you type, above the keys. They show in text fields of apps that tell
-# keyboards what is in them, but not for passwords.
-suggestions = true
-
 # Height in logical pixels.
 height = 300
 

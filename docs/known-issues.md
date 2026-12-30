@@ -47,10 +47,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | On-screen keyboard | [Some apps](on-screen-keyboard.md#when-it-shows) do not report text fields | Upstream |
 | On-screen keyboard | Autocorrect | Not supported |
 | On-screen keyboard | Languages written from right to left | Not supported |
-| On-screen keyboard | Layouts and words have not been checked by native speakers | Untested |
-| On-screen keyboard | Some words are missing or odd, and some names lack a capital letter | Open |
-| Suggestions | Terminals and X11 apps | Not supported |
-| Suggestions | Firefox and Qt apps | Untested |
+| On-screen keyboard | Layouts have not been checked by native speakers | Untested |
 | Input methods | Anything other than pinyin with fcitx5 | Untested |
 
 ## Configuration

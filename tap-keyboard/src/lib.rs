@@ -1,7 +1,6 @@
-//! Default settings, layouts, and word lists for the on-screen keyboard.
+//! Default settings and layouts for the on-screen keyboard.
 
 pub mod languages;
-pub mod words;
 
 /// The settings that tapboard starts with.
 pub const DEFAULT: &str = include_str!("../assets/keyboard.toml");

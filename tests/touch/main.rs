@@ -63,7 +63,7 @@ use wayland_protocols::wp::security_context::v1::client::{
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
+    zwp_text_input_v3::{self, ZwpTextInputV3},
 };
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -1477,7 +1477,6 @@ fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
-        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };

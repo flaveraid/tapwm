@@ -9,16 +9,16 @@ use smithay::{
     input::keyboard::xkb,
     reexports::{
         wayland_protocols_misc::zwp_input_method_v2::server::{
-            zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+            zwp_input_method_keyboard_grab_v2::{self, ZwpInputMethodKeyboardGrabV2},
             zwp_input_method_manager_v2::{self, ZwpInputMethodManagerV2},
             zwp_input_method_v2::{Request, ZwpInputMethodV2},
-            zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+            zwp_input_popup_surface_v2::{self, ZwpInputPopupSurfaceV2},
         },
         wayland_server::{
             backend::ClientId,
             delegate_dispatch, delegate_global_dispatch,
             protocol::wl_keyboard::{KeyState, KeymapFormat},
-            Client, DataInit, Dispatch, DisplayHandle, Resource,
+            Client, DataInit, Dispatch, DisplayHandle, New, Resource,
         },
     },
     utils::SERIAL_COUNTER,
@@ -204,9 +204,12 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for App {
             if let zwp_input_method_manager_v2::Request::GetInputMethod { seat, input_method } =
                 request
             {
-                let Some(input_method) = app.add_apart(client, input_method, data_init) else {
+                // Smithay would tell the first one to go if there is a second. On-screen keyboards
+                // type already, and must not keep fcitx5 for example from starting.
+                if app.input_method.is_there() || app.typing_clients.contains_key(&client.id()) {
+                    refuse(input_method, data_init);
                     return;
-                };
+                }
                 // From here on, Smithay asks apps for their text fields.
                 app.leave_text_fields();
                 app.input_method.is_there = true;
@@ -249,5 +252,62 @@ impl Dispatch<ZwpInputMethodV2, UserData> for App {
         );
         app.input_method.is_there = false;
         app.enter_focused_text_fields();
+    }
+}
+
+/// Goes with input methods that were told to go.
+#[derive(Debug)]
+struct Refused;
+
+fn refuse(method: New<ZwpInputMethodV2>, data_init: &mut DataInit<'_, App>) {
+    data_init.init(method, Refused).unavailable();
+}
+
+impl Dispatch<ZwpInputMethodV2, Refused> for App {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpInputMethodV2,
+        request: Request,
+        _: &Refused,
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        // These do nothing, but have to be there.
+        match request {
+            Request::GetInputPopupSurface { id, .. } => {
+                data_init.init(id, Refused);
+            }
+            Request::GrabKeyboard { keyboard } => {
+                data_init.init(keyboard, Refused);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, Refused> for App {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpInputMethodKeyboardGrabV2,
+        _: zwp_input_method_keyboard_grab_v2::Request,
+        _: &Refused,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpInputPopupSurfaceV2, Refused> for App {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwpInputPopupSurfaceV2,
+        _: zwp_input_popup_surface_v2::Request,
+        _: &Refused,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
     }
 }
