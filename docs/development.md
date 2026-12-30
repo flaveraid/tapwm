@@ -146,7 +146,8 @@ Programs use this instead of each other. tapdraw is below it.
 | `clock.rs`, `profiles.rs`, `memory.rs` | Time and battery, power profiles, returning memory |
 | `portal.rs` | Folder picker through the desktop portal |
 
-`profiles` and `portal` are behind Cargo features so `tap-lock` can leave out `zbus`.
+`buffers`, `clock`, `keys`, `profiles`, and `portal` are behind Cargo features so consumers only pull in what they use (for
+example, `tap-lock` leaves out `zbus` and `tap-settings` leaves out `jiff` and `tapui::buffers`).
 
 ### tap-gesture
 

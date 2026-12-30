@@ -8,11 +8,15 @@ use tapdraw::tiny_skia::{
     PixmapMut, PixmapPaint, Stroke, Transform,
 };
 
+#[cfg(feature = "clock")]
 use crate::{
     clock::{Battery, Now},
+    labels::{BATTERY, BETWEEN, BOLT, LOW, NORMAL},
+};
+use crate::{
     config::Color,
     glass::{Glass, Shape},
-    labels::{ink, Labels, Style, BATTERY, BETWEEN, BOLT, LOW, NORMAL},
+    labels::{ink, Labels, Style},
     rect::Rect,
 };
 
@@ -464,6 +468,7 @@ impl Canvas {
     }
 
     /// The battery and how full it is, up to `right`.
+    #[cfg(feature = "clock")]
     pub fn battery(&mut self, labels: &mut Labels, (right, y): (f64, f64), now: &Now, shown: f64) {
         let Some(battery) = now.battery else { return };
         let colors = labels.colors;
@@ -479,6 +484,7 @@ impl Canvas {
     }
 
     /// The battery without the number, from `x` on.
+    #[cfg(feature = "clock")]
     pub fn battery_symbol(
         &mut self,
         labels: &mut Labels,
