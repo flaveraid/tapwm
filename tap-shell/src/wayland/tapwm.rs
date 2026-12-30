@@ -34,6 +34,7 @@ const CAPABILITIES: Capabilities = Capabilities {
 
 pub(super) struct TapwmBackend {
     manager: TapwmBarManagerV1,
+    active_gesture: Option<(u32, GestureKind)>,
 }
 
 impl TapwmBackend {
@@ -43,7 +44,10 @@ impl TapwmBackend {
 
     pub(super) fn bind(list: &GlobalList, qh: &QueueHandle<State>) -> Result<Self, BindError> {
         let manager = list.bind(qh, 1..=1, ())?;
-        Ok(Self { manager })
+        Ok(Self {
+            manager,
+            active_gesture: None,
+        })
     }
 
     pub(super) fn create_bar(
@@ -54,6 +58,18 @@ impl TapwmBackend {
     ) -> Box<dyn BarBackend> {
         let bar = self.manager.get_bar(surface, qh, id);
         Box::new(TapwmBar { bar: Some(bar) })
+    }
+
+    pub(super) fn remove_output(&mut self, id: u32) {
+        if self.active_gesture.is_some_and(|(view, _)| view == id) {
+            self.active_gesture = None;
+        }
+    }
+
+    pub(super) fn panel_dropped(&mut self) {
+        self.active_gesture = self
+            .active_gesture
+            .filter(|(_, kind)| *kind != GestureKind::PanelPull);
     }
 }
 
@@ -330,7 +346,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                         state.open_panel(*id, panel::Opener::Finger(x), now, qh);
                         if let Some(panel) = &mut state.panel {
                             panel.grab();
-                            state.active_gesture = Some((*id, GestureKind::PanelPull));
+                            state.set_active_gesture(*id, GestureKind::PanelPull);
                         }
                     }
                     tapwm_bar_v1::GestureKind::Previews => {
@@ -338,12 +354,12 @@ impl Dispatch<TapwmBarV1, u32> for State {
                         state.drop_search();
                         if let Some(view) = state.view(*id) {
                             view.hold(x, now, &config);
-                            state.active_gesture = Some((*id, GestureKind::Previews));
+                            state.set_active_gesture(*id, GestureKind::Previews);
                         }
                     }
                 }
             }
-            tapwm_bar_v1::Event::GestureUpdate { distance } => match state.active_gesture {
+            tapwm_bar_v1::Event::GestureUpdate { distance } => match state.active_gesture() {
                 Some((active_id, GestureKind::PanelPull)) if active_id == *id => {
                     if let Some(panel) = &mut state.panel {
                         panel.pull_to(distance);
@@ -357,9 +373,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 _ => {}
             },
             tapwm_bar_v1::Event::GestureEnd { speed } => {
-                let Some((_, kind)) = state
-                    .active_gesture
-                    .take_if(|(active_id, _)| *active_id == *id)
+                let Some((_, kind)) = state.take_active_gesture_if(|active_id| active_id == *id)
                 else {
                     return;
                 };
@@ -378,7 +392,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
             tapwm_bar_v1::Event::GestureCancel => {
                 if state
-                    .active_gesture
+                    .active_gesture()
                     .is_some_and(|(active_id, _)| active_id == *id)
                 {
                     cancel_active_gesture(state, now, &config);
@@ -390,9 +404,36 @@ impl Dispatch<TapwmBarV1, u32> for State {
 
 /// Active continuous gesture routed from `tapwm-bar-v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GestureKind {
+enum GestureKind {
     PanelPull,
     Previews,
+}
+
+impl State {
+    fn active_gesture(&self) -> Option<(u32, GestureKind)> {
+        match &self.bar_backend {
+            super::Backend::Tapwm(tapwm) => tapwm.active_gesture,
+            super::Backend::Standard(_) => None,
+        }
+    }
+
+    fn set_active_gesture(&mut self, view_id: u32, kind: GestureKind) {
+        if let super::Backend::Tapwm(tapwm) = &mut self.bar_backend {
+            tapwm.active_gesture = Some((view_id, kind));
+        }
+    }
+
+    fn take_active_gesture_if(
+        &mut self,
+        matches: impl FnOnce(u32) -> bool,
+    ) -> Option<(u32, GestureKind)> {
+        if let super::Backend::Tapwm(tapwm) = &mut self.bar_backend {
+            return tapwm
+                .active_gesture
+                .take_if(|(view_id, _)| matches(*view_id));
+        }
+        None
+    }
 }
 
 fn cancel_active_gesture(
@@ -400,7 +441,7 @@ fn cancel_active_gesture(
     now: std::time::Duration,
     config: &crate::config::Config,
 ) {
-    let Some((view_id, kind)) = state.active_gesture.take() else {
+    let Some((view_id, kind)) = state.take_active_gesture_if(|_| true) else {
         return;
     };
     match kind {
