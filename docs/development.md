@@ -105,7 +105,7 @@ accept everything the app writes.
 | `files.rs` | Edits the settings files |
 | `gestures.rs`, `regions.rs`, `shortcuts.rs`, `bindings.rs` | Gestures, regions, shortcuts, `[[key]]` bindings |
 | `pictures.rs`, `theme.rs` | Wallpapers; colors with matugen |
-| `view.rs`, `draw.rs`, `wayland.rs` | Layout and input, painting, window |
+| `view/`, `draw.rs`, `wayland.rs` | Layout, scroll, sheets and input, painting, window |
 
 ### tap-lock
 
