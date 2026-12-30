@@ -26,7 +26,7 @@
 |---|---|
 | `state.rs` | Compositor state and main loop |
 | `handlers.rs` | Wayland protocols |
-| `input.rs` | Touch, pointer and keyboard routing, shortcuts |
+| `input/` | Touch, pointer and keyboard routing, grabs (`grabs.rs`), gestures and shortcuts (`dispatch.rs`) |
 | `gesture.rs` | Gesture recognition; decides which touches apps get |
 | `render.rs` | What to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |
@@ -51,12 +51,12 @@
 | `watcher.rs` | Ends the login if tapwm dies while locked |
 | `sleep.rs`, `idle.rs`, `power_button.rs` | Sleep and cover, idle, power button |
 | `sandbox.rs`, `limits.rs`, `start.rs` | App permissions, program limits, launching commands |
-| `capture.rs`, `touches.rs` | Screenshots and recording; show touches |
+| `capture/`, `touches.rs` | Screenshots and recording (`wlr.rs`, `ext.rs`); show touches |
 | `session.rs`, `x11.rs` | D-Bus and systemd session; X11 apps |
 | `memory.rs` | Returns memory to the system |
 | `timing.rs` | Times of the graphics chip for `tap-profile` |
 
-**Several screens:** `App` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
+**Several screens:** `App::monitor` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
 them to work on another screen. Coordinates start at the corner of each screen. Only the pointer has one position
 across all screens.
 
@@ -105,7 +105,7 @@ accept everything the app writes.
 | `files.rs` | Edits the settings files |
 | `gestures.rs`, `regions.rs`, `shortcuts.rs`, `bindings.rs` | Gestures, regions, shortcuts, `[[key]]` bindings |
 | `pictures.rs`, `theme.rs` | Wallpapers; colors with matugen |
-| `view.rs`, `draw.rs`, `wayland.rs` | Layout and input, painting, window |
+| `view/`, `draw.rs`, `wayland.rs` | Layout, scroll, sheets and input, painting, window |
 
 ### tap-lock
 
@@ -146,7 +146,8 @@ Programs use this instead of each other. tapdraw is below it.
 | `clock.rs`, `profiles.rs`, `memory.rs` | Time and battery, power profiles, returning memory |
 | `portal.rs` | Folder picker through the desktop portal |
 
-`profiles` and `portal` are behind Cargo features so `tap-lock` can leave out `zbus`.
+`buffers`, `clock`, `keys`, `profiles`, and `portal` are behind Cargo features so consumers only pull in what they use (for
+example, `tap-lock` leaves out `zbus` and `tap-settings` leaves out `jiff` and `tapui::buffers`).
 
 ### tap-gesture
 
@@ -218,7 +219,7 @@ Functions instead of steps: `perf record -g -p $(pidof -s tapwm)`.
 Denied by default. Each of the nine exceptions states why it is sound:
 
 - `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
-- `src/capture.rs`: copies screenshots into shared memory
+- `src/capture/mod.rs`: copies screenshots into shared memory
 - `src/timing.rs` (two): asks the graphics driver for times
 - `src/memory.rs`, `tapui/src/memory.rs`: return memory to the system
 - `tap-lock/src/pam.rs` (two): calls into PAM, only in the process that checks passwords

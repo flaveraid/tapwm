@@ -291,7 +291,7 @@ impl App {
         let mut ready = Vec::new();
         self.on_each(|app| {
             app.resize_lock_surface();
-            ready.extend(app.lock_screen.is_ready());
+            ready.extend(app.monitor.lock_screen.is_ready());
         });
         if !ready.is_empty() && ready.iter().all(|ready| *ready) {
             self.cover();
@@ -309,14 +309,13 @@ impl App {
     pub fn is_hidden(&self) -> bool {
         // On another virtual terminal nothing of this one can be seen.
         let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
-        let monitors = self
-            .parked
-            .iter()
-            .map(|m| (&m.lock_screen, m.frame_pending));
-        let mut monitors = monitors.chain([(&self.lock_screen, self.frame_pending)]);
-        let mut mirrors = self.mirrors.iter();
-        let hidden = monitors.all(|(screen, pending)| screen.drawn && !pending)
-            && mirrors.all(|mirror| !mirror.needs_redraw && !mirror.frame_pending);
+        let hidden = self
+            .monitors()
+            .all(|monitor| monitor.lock_screen.drawn && !monitor.frame_pending)
+            && self
+                .mirrors
+                .iter()
+                .all(|mirror| !mirror.needs_redraw && !mirror.frame_pending);
         self.lock.covered && (hidden || paused)
     }
 
@@ -331,7 +330,7 @@ impl App {
         self.lock.locked = false;
         self.lock.covered = false;
         self.lock.owner = None;
-        self.on_each(|app| app.lock_screen = LockScreen::default());
+        self.on_each(|app| app.monitor.lock_screen = LockScreen::default());
         if let Some(timer) = self.lock.check.take() {
             self.loop_handle.remove(timer);
         }
@@ -348,8 +347,8 @@ impl App {
         self.dismiss_popups();
         self.pressed_on = None;
         self.on_each(|app| {
-            app.separator_drag = None;
-            app.overview.end();
+            app.monitor.separator_drag = None;
+            app.monitor.overview.end();
         });
         self.focused_layer = None;
         self.cursor_status = CursorImageStatus::default_named();
@@ -368,7 +367,13 @@ impl App {
     /// Keep the lock screen above the on-screen keyboard, which would otherwise hide
     /// the password field of some.
     fn resize_lock_surface(&mut self) {
-        let Some(surface) = self.lock_screen.surface.as_ref().filter(|s| s.alive()) else {
+        let Some(surface) = self
+            .monitor
+            .lock_screen
+            .surface
+            .as_ref()
+            .filter(|s| s.alive())
+        else {
             return;
         };
         let size = self.output_size();
@@ -377,12 +382,12 @@ impl App {
             .unreserved_area(true)
             .map_or(size.h, |area| area.loc.y + area.size.h);
         let size = (size.w, height).into();
-        if self.lock_screen.size != Some(size) {
+        if self.monitor.lock_screen.size != Some(size) {
             surface.with_pending_state(|state| {
                 state.size = Some((size.w as u32, size.h as u32).into());
             });
             surface.send_configure();
-            self.lock_screen.size = Some(size);
+            self.monitor.lock_screen.size = Some(size);
         }
     }
 
@@ -394,9 +399,10 @@ impl App {
             keyboard.unset_grab(self);
         }
         // Any of them will do if there is none on the screen in use.
-        let parked = self.parked.iter().map(|monitor| &monitor.lock_screen);
-        let mut screens = std::iter::once(&self.lock_screen).chain(parked);
-        let surface = screens.find_map(LockScreen::surface).cloned();
+        let surface = self
+            .monitors()
+            .find_map(|monitor| monitor.lock_screen.surface())
+            .cloned();
         self.activation.person_is_at(surface.as_ref());
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
@@ -416,7 +422,7 @@ impl App {
         });
         layer.or_else(|| {
             let (surface, origin) =
-                under_from_surface_tree(self.lock_screen.surface()?, point, (0, 0), kind)?;
+                under_from_surface_tree(self.monitor.lock_screen.surface()?, point, (0, 0), kind)?;
             Some((surface, origin.to_f64()))
         })
     }
@@ -426,7 +432,7 @@ impl App {
         for (layer, _) in self.layers_over_lock() {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        if let Some(surface) = self.lock_screen.surface() {
+        if let Some(surface) = self.monitor.lock_screen.surface() {
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
     }
@@ -445,7 +451,7 @@ impl App {
     /// Only the lowest layer counts, as those above it can show what is private, such as the
     /// files on a desktop.
     pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
-        self.lock_screen.is_ready().filter(|ready| *ready)?;
+        self.monitor.lock_screen.is_ready().filter(|ready| *ready)?;
         let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
         let place = Rectangle::new(origin, layer.bbox().size.to_f64());
         let screen = Rectangle::from_size(self.output_size()).to_f64();
@@ -507,8 +513,8 @@ impl SessionLockHandler for App {
         };
         self.on(monitor, |app| {
             with_states(surface.wl_surface(), |states| app.send_scale(states));
-            app.lock_screen.surface = Some(surface);
-            app.lock_screen.size = None;
+            app.monitor.lock_screen.surface = Some(surface);
+            app.monitor.lock_screen.size = None;
             app.resize_lock_surface();
         });
     }
@@ -549,7 +555,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
         }
         // It ended without unlocking.
         app.lock.owner = None;
-        app.on_each(|app| app.lock_screen.surface = None);
+        app.on_each(|app| app.monitor.lock_screen.surface = None);
         app.lock.confirmation = None;
         app.restore_keys();
         app.cover();

@@ -7,21 +7,20 @@
 use std::{
     error::Error,
     fs,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{
-        mpsc::{self, RecvTimeoutError},
-        Arc,
-    },
+    sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
 
-use rustix::event::{eventfd, EventfdFlags};
 use tapdraw::Library;
 use zbus::{block_on, connection::Builder, Connection};
 
-use crate::profiles::{Profile, Profiles, Service};
+use crate::{
+    bus::{self, Inbox, Outbox},
+    profiles::{Profile, Profiles, Service},
+};
 use monitors::Monitors;
 
 mod monitors;
@@ -186,55 +185,32 @@ enum News {
     Monitors(Vec<Output>),
 }
 
-/// Where the threads put it.
-#[derive(Clone)]
-struct Teller {
-    sender: mpsc::Sender<News>,
-    news: Arc<OwnedFd>,
-}
-
-impl Teller {
-    fn tell(&self, news: News) {
-        if self.sender.send(news).is_ok() {
-            let _ = rustix::io::write(&self.news, &1_u64.to_ne_bytes());
-        }
-    }
-}
-
 /// It ends when this is dropped, after all changes are done.
 pub struct System {
     changes: mpsc::Sender<Change>,
     /// Monitors can take a second for an answer, which should not hold up the rest.
     monitors: mpsc::Sender<Change>,
-    received: mpsc::Receiver<News>,
-    news: Arc<OwnedFd>,
+    inbox: Inbox<News>,
 }
 
 impl System {
     pub fn start(sources: Sources) -> Result<Self, Box<dyn Error>> {
-        let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-        let news = Arc::new(news);
-        let (sender, received) = mpsc::channel();
-        let teller = Teller {
-            sender,
-            news: news.clone(),
-        };
+        let (outbox, inbox) = bus::channel()?;
         let (changes, for_all) = mpsc::channel();
         let (monitors, for_monitors) = mpsc::channel();
         let start = |name: &str, run: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(run)
         };
-        let (own, own_teller) = (sources.clone(), teller.clone());
-        start("system", Box::new(move || run(&own, &for_all, &own_teller)))?;
+        let (own, own_outbox) = (sources.clone(), outbox.clone());
+        start("system", Box::new(move || run(&own, &for_all, &own_outbox)))?;
         start(
             "monitors",
-            Box::new(move || run_monitors(&sources, &for_monitors, &teller)),
+            Box::new(move || run_monitors(&sources, &for_monitors, &outbox)),
         )?;
         Ok(Self {
             changes,
             monitors,
-            received,
-            news,
+            inbox,
         })
     }
 
@@ -249,9 +225,8 @@ impl System {
     /// Put what is new since the last call in there. Returns whether anything is, and whether
     /// that is more than monitors.
     pub fn update(&self, levels: &mut Levels) -> (bool, bool) {
-        let _ = rustix::io::read(&self.news, &mut [0; 8]);
         let mut is_new = (false, false);
-        for news in self.received.try_iter() {
+        for news in self.inbox.updates() {
             is_new.0 = true;
             match news {
                 News::Levels(new) => {
@@ -269,11 +244,11 @@ impl System {
 /// Readable when there is something new.
 impl AsFd for System {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.news.as_fd()
+        self.inbox.as_fd()
     }
 }
 
-fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
+fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News>) {
     let bus = Bus::connect(sources.system_bus.as_deref());
     let can = bus.as_ref().map(Bus::can).unwrap_or_default();
     let profiles = bus.as_ref().and_then(|bus| block_on(Service::find(&bus.0)));
@@ -291,7 +266,7 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
         };
         if last.as_ref() != Some(&levels) {
             last = Some(levels.clone());
-            teller.tell(News::Levels(levels));
+            outbox.send(News::Levels(levels));
         }
         // After a change, everything gets some time to take effect before the next look.
         loop {
@@ -344,13 +319,13 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
 }
 
 /// These only change from here, so there is no need to look again.
-fn run_monitors(sources: &Sources, changes: &mpsc::Receiver<Change>, teller: &Teller) {
+fn run_monitors(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<News>) {
     let monitors = if monitors::are_there(&sources.connectors) {
         Monitors::find(&sources.ddcutil)
     } else {
         Monitors::default()
     };
-    teller.tell(News::Monitors(monitors.outputs()));
+    outbox.send(News::Monitors(monitors.outputs()));
     while let Ok(first) = changes.recv() {
         for change in waiting(first, changes) {
             if let Change::Monitor(id, level) = change {

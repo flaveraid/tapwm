@@ -18,7 +18,7 @@ serde.workspace = true
 tap-gesture.workspace = true
 tap-profile.workspace = true
 tapdraw = { workspace = true, features = ["picture", "wayland"] }
-tapui = { workspace = true, features = ["profiles"] }
+tapui = { workspace = true, features = ["buffers", "clock", "keys", "profiles"] }
 toml.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true

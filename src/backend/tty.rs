@@ -233,7 +233,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         active: true,
     })));
     check_monitors(app);
-    if app.output.is_none() {
+    if app.monitor.output.is_none() {
         return Err("no screen could be used".into());
     }
     match UdevBackend::new(&seat) {
@@ -331,7 +331,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
     let model = model(device, connector.handle());
     let side_up = panel_side_up(device, connector.handle());
 
-    let is_first = app.output.is_none();
+    let is_first = app.monitor.output.is_none();
     let (width, height) = connector.size().unwrap_or((0, 0));
     let id = app.add_output(
         connector_name(connector),
@@ -783,13 +783,13 @@ impl Tty {
         source: &Source,
         pointer: bool,
     ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.here)?;
+        let screen = find(&mut self.screens, app.monitor.id)?;
         let renderer = &mut self.renderer;
         capture::draw::<_, GlesTexture>(app, renderer, &mut screen.pictures, source, pointer)
     }
 
     pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.here)?;
+        let screen = find(&mut self.screens, app.monitor.id)?;
         let renderer = &mut self.renderer;
         capture::record(
             app,
@@ -801,7 +801,7 @@ impl Tty {
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.here)?;
+        let screen = find(&mut self.screens, app.monitor.id)?;
         if !self.active {
             return Ok(false);
         }
@@ -828,7 +828,7 @@ impl Tty {
         let began = tap_profile::is_on().then(tap_profile::now);
         let screens = &mut self.screens;
         self.renderer.timed("frame", |renderer| {
-            let pictures = &mut find(screens, app.here)?.pictures;
+            let pictures = &mut find(screens, app.monitor.id)?.pictures;
             let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
             let output = app.output_of(id).and_then(|output| output.current_mode());
             let size = output.ok_or("the monitor is gone")?.size;

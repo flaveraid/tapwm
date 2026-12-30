@@ -53,7 +53,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         app.options.scale = Some((graphics.scale_factor().round() as i32).max(1));
     }
     app.add_output("winit".into(), virtual_output(), mode);
-    let output = app.output.as_ref().ok_or("no output")?;
+    let output = app.monitor.output.as_ref().ok_or("no output")?;
     // OpenGL draws upside down compared to Wayland.
     output.change_current_state(None, Some(Transform::Flipped180), None, None);
     let damage = OutputDamageTracker::from_output(output);
@@ -114,7 +114,7 @@ impl App {
         if let Some(Backend::Winit(winit)) = &mut self.backend {
             winit.repaint = true;
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 }
 
@@ -168,7 +168,7 @@ impl Winit {
                 warn!(%err, "could not show the frame");
             }
         }
-        app.wait_one_frame(app.here);
+        app.wait_one_frame(app.monitor.id);
         Ok(true)
     }
 }

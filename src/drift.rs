@@ -108,13 +108,15 @@ impl App {
         }
         // It may not have drawn at its new size yet.
         let hidden = (layer.bbox().size.w - self.output_size().w).max(0);
-        (-f64::from(hidden) * self.drift.shown, 0.0).into()
+        (-f64::from(hidden) * self.monitor.drift.shown, 0.0).into()
     }
 
     /// Run before drawing, after the strip has moved.
     pub fn tick_drift(&mut self, now: Duration) {
         let instant = self.config.animations.timing(Kind::Slide).is_instant();
-        self.drift.tick(self.position_in_pages(), now, instant);
+        self.monitor
+            .drift
+            .tick(self.position_in_pages(), now, instant);
     }
 }
 

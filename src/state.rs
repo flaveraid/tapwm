@@ -24,7 +24,7 @@ use smithay::{
         touch::TouchHandle,
         Seat, SeatState,
     },
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
             generic::Generic,
@@ -34,7 +34,7 @@ use smithay::{
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
+            backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
             Client, Display, DisplayHandle, Resource,
         },
@@ -67,13 +67,10 @@ use crate::{
     activation::Activation,
     animation::Kind,
     backend::Backend,
-    bar::{self, Bar},
-    blur_shell,
+    bar, blur_shell,
     capture::Capture,
     colors::{self, Colors},
     config::{Config, ConfigFile, Pinch},
-    drift::Drift,
-    floating::Floats,
     foreign::Foreign,
     gesture::Recognizer,
     idle::Idle,
@@ -81,20 +78,18 @@ use crate::{
     keyboards::Keyboards,
     labels::Labels,
     layers::{is_empty_page, ABOVE, BELOW},
-    lock::{Lock, LockScreen},
+    lock::Lock,
     lock_keys,
     monitors::{Away, Mirror, Monitor, MonitorId, Side},
     output_settings::OutputSettings,
-    overview::{self, Group, Overview},
-    panels::Panels,
-    pip::Pips,
+    overview::{self, Group},
     pip_shell::{self, XdgSurfaces},
     problems::Problems,
-    render::{Cursor, OverviewParts, Separator},
+    render::{Cursor, OverviewParts},
     screen::Screen,
     shortcut_label::ShortcutLabel,
     shortcuts::{Target, Terminals},
-    strip::{Placed, Strip, Timings},
+    strip::{Placed, Timings},
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
@@ -117,10 +112,9 @@ use smithay::{
 };
 
 use crate::{
-    input::{Holder, TouchOwner, TrackedTouch},
+    input::{TouchOwner, TrackedTouch},
     limits::{may, Access, Feature, Limits},
     power_button::Power,
-    rotation::Rotation,
     sandbox::is_trusted,
     sleep::Sleep,
     virtual_keyboard::VirtualKeys,
@@ -167,30 +161,8 @@ pub struct App {
 
     pub backend: Option<Backend>,
 
-    // What belongs to the screen whose turn it is. For the others, it is in `parked`, see
-    // `monitors.rs`.
-    pub here: MonitorId,
-    pub output: Option<Output>,
-    pub global: Option<GlobalId>,
-    /// Something changed since the last frame was drawn.
-    pub needs_redraw: bool,
-    /// A frame is on its way to the screen. Wait for it before drawing another.
-    pub frame_pending: bool,
-    /// The part of the screen for windows, without panels.
-    pub usable: Rectangle<i32, Logical>,
-    pub strip: Strip<Window>,
-    pub floats: Floats,
-    pub pips: Pips,
-    pub overview: Overview<Window>,
-    pub panels: Panels,
-    pub bar: Bar,
-    pub drift: Drift,
-    pub separator: Separator,
-    /// What is dragging the separator, and how far from its centre it is.
-    pub separator_drag: Option<(Holder, f64)>,
-    pub rotation: Rotation,
-    pub lock_screen: LockScreen,
-
+    /// The screen whose turn it is. The others wait in `parked`, see `monitors.rs`.
+    pub monitor: Monitor,
     pub parked: Vec<Monitor>,
     pub mirrors: Vec<Mirror>,
     /// The number for the next monitor.
@@ -360,9 +332,7 @@ impl App {
             color_text: String::new(),
             reload_planned: false,
             colors,
-            usable: Rectangle::from_size((1, 1).into()),
             focused_layer: None,
-            separator_drag: None,
             keyboards: Keyboards::default(),
             typing_clients: HashMap::new(),
             modifiers_from: None,
@@ -388,7 +358,7 @@ impl App {
             socket_name,
             clock: Clock::new(),
             backend: None,
-            here: 0,
+            monitor: Monitor::blank(0, separator_width),
             parked: Vec::new(),
             mirrors: Vec::new(),
             next_monitor: 1,
@@ -400,23 +370,10 @@ impl App {
             touchpad_on: 0,
             mirroring: false,
             away: Vec::new(),
-            global: None,
-            lock_screen: LockScreen::default(),
-            output: None,
-            needs_redraw: true,
-            frame_pending: false,
-            strip: Strip::new((1, 1), separator_width),
-            floats: Floats::default(),
-            pips: Pips::default(),
-            overview: Overview::new(),
-            rotation: Rotation::default(),
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
             labels: Labels::default(),
             problems: Problems::default(),
-            panels: Panels::default(),
-            bar: Bar::default(),
-            drift: Drift::default(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
@@ -456,7 +413,6 @@ impl App {
             pointer,
             touch,
             cursor: Cursor::new(),
-            separator: Separator::default(),
             active_line: Id::new(),
             cursor_status: CursorImageStatus::default_named(),
             suppressed_keys: Vec::new(),
@@ -492,8 +448,8 @@ impl App {
             open: timing(Kind::WindowOpen),
             close: timing(Kind::WindowClose),
         };
-        self.overview.timing = timing(Kind::Overview);
-        self.strip.set_timings(timings);
+        self.monitor.overview.timing = timing(Kind::Overview);
+        self.monitor.strip.set_timings(timings);
     }
 
     pub fn now(&self) -> Duration {
@@ -502,7 +458,7 @@ impl App {
 
     /// Update the size of a nested or headless screen.
     pub fn resize_output(&mut self, size: Size<i32, Physical>) {
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             let mode = Mode {
                 size,
                 refresh: 60_000,
@@ -515,19 +471,19 @@ impl App {
 
     pub fn output_resized(&mut self) {
         let size = self.output_size();
-        if self.here == self.tablet {
+        if self.monitor.id == self.tablet {
             self.recognizer
                 .set_screen(f64::from(size.w), f64::from(size.h));
         }
         self.place_monitors();
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             self.arrange_layers(&mut layer_map_for_output(output));
         }
-        self.usable = self
+        self.monitor.usable = self
             .unreserved_area(false)
             .unwrap_or_else(|| Rectangle::from_size(size));
         // They no longer fit where they were.
-        self.panels.jump();
+        self.monitor.panels.jump();
         self.resize_windows();
     }
 
@@ -537,16 +493,18 @@ impl App {
         let screen = self.output_size();
         // The usable part gets wide while an on-screen keyboard shows, but that turns nothing.
         let stacked = self.config.vertical_split_in_portrait && screen.h > screen.w;
-        if stacked != self.strip.is_stacked() {
-            self.separator_drag = None;
+        if stacked != self.monitor.strip.is_stacked() {
+            self.monitor.separator_drag = None;
         }
-        self.strip.resize(self.usable.size.into(), stacked);
-        if self.here == self.in_use {
+        self.monitor
+            .strip
+            .resize(self.monitor.usable.size.into(), stacked);
+        if self.monitor.id == self.in_use {
             for window in self.unmapped.iter().filter(|w| is_configured(w)) {
                 self.configure_new(window);
             }
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Use this settings file and the color file next to it, now and whenever they change.
@@ -627,7 +585,7 @@ impl App {
         }
         self.colors = colors;
         self.on_each(|app| {
-            app.needs_redraw = true;
+            app.monitor.needs_redraw = true;
         });
     }
 
@@ -655,10 +613,10 @@ impl App {
             self.touches.clear();
         }
         self.on_each(|app| {
-            app.strip.set_gap(app.config.separator_width);
+            app.monitor.strip.set_gap(app.config.separator_width);
             app.set_timings();
             app.resize_windows();
-            if let Some(output) = &app.output {
+            if let Some(output) = &app.monitor.output {
                 app.arrange_layers(&mut layer_map_for_output(output));
             }
         });
@@ -672,7 +630,10 @@ impl App {
 
     /// Tell all windows and panels on this screen how finely to draw.
     pub fn scale_changed(&self) {
-        let new = self.unmapped.iter().filter(|_| self.here == self.in_use);
+        let new = self
+            .unmapped
+            .iter()
+            .filter(|_| self.monitor.id == self.in_use);
         for window in self.windows_here().chain(new) {
             window.with_surfaces(|_, states| self.send_scale(states));
         }
@@ -680,13 +641,13 @@ impl App {
             layer.with_surfaces(|_, states| self.send_scale(states));
         }
         let pips = self.visible_pips().map(|pip| pip.surface);
-        for surface in self.lock_screen.surface().into_iter().chain(pips) {
+        for surface in self.monitor.lock_screen.surface().into_iter().chain(pips) {
             with_surfaces_surface_tree(surface, |_, states| self.send_scale(states));
         }
     }
 
     pub fn send_scale(&self, states: &SurfaceData) {
-        if let Some(output) = &self.output {
+        if let Some(output) = &self.monitor.output {
             let scale = output.current_scale().fractional_scale();
             with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
         }
@@ -694,13 +655,13 @@ impl App {
 
     /// Screen size in logical pixels.
     pub fn output_size(&self) -> Size<i32, Logical> {
-        let Some(output) = &self.output else {
+        let Some(output) = &self.monitor.output else {
             return (1, 1).into();
         };
         let scale = output.current_scale().fractional_scale();
         output
             .current_mode()
-            .map(|mode| self.rotation.current().transform_size(mode.size))
+            .map(|mode| self.monitor.rotation.current().transform_size(mode.size))
             .map(|size| size.to_f64().to_logical(scale).to_i32_round())
             .unwrap_or_else(|| (1, 1).into())
     }
@@ -708,7 +669,7 @@ impl App {
     /// The part of the screen that belongs to a window.
     pub fn slot(&self, placed: &Placed<Window>) -> Rectangle<f64, Logical> {
         Rectangle::new(
-            self.usable.loc.to_f64() + Point::from((placed.x, placed.y)),
+            self.monitor.usable.loc.to_f64() + Point::from((placed.x, placed.y)),
             Size::from((placed.width, placed.height)).to_f64(),
         )
     }
@@ -732,24 +693,26 @@ impl App {
             let (surface, offset) = placed.item.surface_under(point - origin, kind)?;
             Some((surface, origin + offset.to_f64()))
         };
-        if self.overview.is_open() {
+        if self.monitor.overview.is_open() {
             // Windows are pictures then, but panels work as usual.
             return self.layer_surface_under(&ABOVE, point);
         }
-        if self.bar.has_room() {
+        if self.monitor.bar.has_room() {
             // So they are when a bar makes them small.
             return self.layer_surface_under(&ABOVE, point);
         }
         // Of the windows on the strip, menus may reach over the one next to theirs, but
         // nothing else does.
         let menu = || {
-            self.strip
+            self.monitor
+                .strip
                 .visible()
                 .find_map(|placed| window(placed, WindowSurfaceType::POPUP))
         };
         let body = || {
             let kind = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
-            self.strip
+            self.monitor
+                .strip
                 .visible()
                 .filter(|placed| self.slot(placed).contains(point))
                 .find_map(|placed| window(placed, kind))
@@ -776,7 +739,7 @@ impl App {
         self.report(&format!("Window opened: {}", title(&window)));
         self.place_new(window);
         self.leave_overview();
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Take a window off the screen.
@@ -784,10 +747,10 @@ impl App {
         self.where_window_is(window, |app| {
             if app.take_window(window) {
                 app.report("Window closed");
-                if let Some(output) = &app.output {
+                if let Some(output) = &app.monitor.output {
                     window.output_leave(output);
                 }
-                app.needs_redraw = true;
+                app.monitor.needs_redraw = true;
             }
         });
     }
@@ -797,10 +760,10 @@ impl App {
         let now = self.now();
         self.where_window_is(window, |app| {
             if !app.go_to_float(window) {
-                app.strip.focus(window, now);
+                app.monitor.strip.focus(window, now);
             }
             app.use_this_monitor();
-            app.needs_redraw = true;
+            app.monitor.needs_redraw = true;
         });
         self.focused_layer = None;
         // It may have been picked in the overview of another screen.
@@ -809,26 +772,27 @@ impl App {
 
     pub fn close_window(&mut self, window: &Window) {
         let now = self.now();
-        self.on_each(|app| app.overview.dismiss(window, now));
+        self.on_each(|app| app.monitor.overview.dismiss(window, now));
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_close();
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Every window with its place on the screen as the strip has it, except for those that
     /// float over the empty screen.
     fn slots(&self) -> Vec<(Window, Rectangle<f64, Logical>)> {
-        let floats = (0..self.strip.pages().len()).flat_map(|page| self.floats_on_page(page));
+        let floats =
+            (0..self.monitor.strip.pages().len()).flat_map(|page| self.floats_on_page(page));
         let floats = floats.filter_map(|(w, _)| Some((w.clone(), self.float_place(w)?)));
-        let placed = self.strip.placed();
+        let placed = self.monitor.strip.placed();
         floats
             .chain(placed.map(|p| (p.item.clone(), self.slot(&p))))
             .collect()
     }
 
     pub fn toggle_overview(&mut self) {
-        if self.overview.is_open() {
+        if self.monitor.overview.is_open() {
             self.go_back_from_overview();
         } else {
             self.open_overview();
@@ -837,7 +801,7 @@ impl App {
 
     /// Leave it for the window in the middle if the user moved there, or for where it was opened.
     pub fn go_back_from_overview(&mut self) {
-        match self.overview.chosen().cloned() {
+        match self.monitor.overview.chosen().cloned() {
             Some(window) => self.go_to(&window),
             None => self.leave_overview(),
         }
@@ -846,23 +810,23 @@ impl App {
     fn open_overview(&mut self) {
         self.on_each(Self::leave_overview);
         self.dismiss_popups();
-        self.separator_drag = None;
-        self.strip.drag_cancel(self.now());
+        self.monitor.separator_drag = None;
+        self.monitor.strip.drag_cancel(self.now());
         let (slots, now) = (self.slots(), self.now());
-        self.overview.open(slots.into_iter(), now);
+        self.monitor.overview.open(slots.into_iter(), now);
         // It ends right away if there are no windows at all.
         self.arrange_overview(now);
-        if self.overview.is_open() {
+        if self.monitor.overview.is_open() {
             self.report("Overview opened");
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Fingers begin to pinch in to open the overview, or out to go back.
     pub fn begin_overview_pinch(&mut self, pinch: Pinch, from_touch: bool) {
         match pinch {
-            Pinch::In if !self.overview.is_open() => self.open_overview(),
-            Pinch::Out if self.overview.is_open() => {
+            Pinch::In if !self.monitor.overview.is_open() => self.open_overview(),
+            Pinch::Out if self.monitor.overview.is_open() => {
                 // Spreading the fingers over a window goes to that one.
                 let target = from_touch.then(|| self.window_between_fingers()).flatten();
                 match target {
@@ -872,7 +836,7 @@ impl App {
             }
             _ => return,
         }
-        self.overview.begin_pinch(pinch);
+        self.monitor.overview.begin_pinch(pinch);
     }
 
     /// In the overview, the window of this screen in the middle of the fingers.
@@ -888,13 +852,13 @@ impl App {
             return None;
         }
         let middle = sum.downscale(f64::from(count));
-        let window = self.overview.item_at(middle, self.now())?;
-        (self.monitor_of(&window) == Some(self.here)).then_some(window)
+        let window = self.monitor.overview.item_at(middle, self.now())?;
+        (self.monitor_of(&window) == Some(self.monitor.id)).then_some(window)
     }
 
     /// The fingers lifted. If they did not get far `enough`, all goes back to how it was.
     pub fn end_overview_pinch(&mut self, enough: bool) {
-        match (self.overview.end_pinch(self.now()), enough) {
+        match (self.monitor.overview.end_pinch(self.now()), enough) {
             (Some(Pinch::In), false) => self.leave_overview(),
             (Some(Pinch::Out), false) => self.open_overview(),
             _ => {}
@@ -903,35 +867,35 @@ impl App {
 
     /// Let the windows move back, with the focused one on screen.
     pub fn leave_overview(&mut self) {
-        if !self.overview.is_open() {
+        if !self.monitor.overview.is_open() {
             return;
         }
-        self.strip.jump();
+        self.monitor.strip.jump();
         let (slots, now) = (self.slots(), self.now());
-        self.overview.leave(slots.into_iter(), now);
+        self.monitor.overview.leave(slots.into_iter(), now);
         self.report("Overview closed");
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Whether another window that shares the screen with this one is below it.
     pub fn is_above_another(&self, window: &Window) -> bool {
-        let parked = self.parked.iter().map(|monitor| &monitor.strip);
-        let mut strips = std::iter::once(&self.strip).chain(parked);
-        strips.any(|strip| strip.is_above_another(window))
+        self.monitors()
+            .any(|monitor| monitor.strip.is_above_another(window))
     }
 
     fn arrange_overview(&mut self, now: Duration) {
-        if !self.overview.is_showing() {
+        if !self.monitor.overview.is_showing() {
             return;
         }
         let groups = self.overview_groups();
         self.overview_parts.prepare(&groups);
-        self.overview.arrange(&groups, now);
+        self.monitor.overview.arrange(&groups, now);
     }
 
     /// The windows of this screen for the overview, by screenful, with their places in it.
     pub fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
-        self.strip
+        self.monitor
+            .strip
             .pages()
             .iter()
             .enumerate()
@@ -949,7 +913,7 @@ impl App {
     /// What the overview shows: the windows of this screen, and those of the others in a part
     /// at the side where that screen is.
     fn overview_groups(&mut self) -> Vec<Group<Window>> {
-        let here = self.here;
+        let here = self.monitor.id;
         let place = |app: &Self| Rectangle::new(app.origin().to_i32_round(), app.output_size());
         let from = place(self);
         let ids = self.monitor_ids().into_iter().filter(|id| *id != here);
@@ -959,22 +923,22 @@ impl App {
             .filter_map(|id| {
                 self.on(id, |app| {
                     let side = Side::between(from, place(app));
-                    let current = app.strip.focused_page();
-                    let size = app.usable.size.to_f64();
+                    let current = app.monitor.strip.focused_page();
+                    let size = app.monitor.usable.size.to_f64();
                     (id, side, app.overview_pages(), size, current)
                 })
             })
             .collect();
         let sides: Vec<_> = others.iter().map(|(_, side, ..)| *side).collect();
-        let (area, zones) = overview::divide(self.usable.to_f64(), &sides);
+        let (area, zones) = overview::divide(self.monitor.usable.to_f64(), &sides);
         let mut groups = vec![Group {
             monitor: here,
             pages: self.overview_pages(),
-            size: self.usable.size.to_f64(),
+            size: self.monitor.usable.size.to_f64(),
             area,
             header: 0.0,
             footer: self.config.overview.room_in_row(),
-            current: self.strip.focused_page(),
+            current: self.monitor.strip.focused_page(),
         }];
         for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
             groups.push(Group {
@@ -992,20 +956,20 @@ impl App {
 
     /// The screenful that a window is on, whether or not it floats.
     pub fn page_with(&self, window: &Window) -> Option<usize> {
-        let mut pages = 0..self.strip.page_count();
-        self.strip.page_of(window).or_else(|| {
+        let mut pages = 0..self.monitor.strip.page_count();
+        self.monitor.strip.page_of(window).or_else(|| {
             pages.find(|page| self.floats_on_page(*page).any(|(float, _)| float == window))
         })
     }
 
     pub fn move_focus(&mut self, step: isize) {
         let now = self.now();
-        self.strip.move_focus(step, now);
-        if self.overview.is_open() && self.strip.focused().is_none() {
+        self.monitor.strip.move_focus(step, now);
+        if self.monitor.overview.is_open() && self.monitor.strip.focused().is_none() {
             // It only shows windows.
-            self.strip.move_focus(-1, now);
+            self.monitor.strip.move_focus(-1, now);
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
     }
 
     /// Close any open menu.
@@ -1020,19 +984,19 @@ impl App {
 
     /// Tell the windows on this screen their sizes, and which is the active one.
     fn update_windows(&mut self) {
-        let in_use = self.here == self.in_use;
+        let in_use = self.monitor.id == self.in_use;
         let focused = self.focused_window().filter(|_| in_use).cloned();
-        for window in self.floats.windows() {
+        for window in self.monitor.floats.windows() {
             window.set_activated(Some(window) == focused.as_ref());
         }
         // This also tells them whether they are active.
         self.resize_floats();
-        for placed in self.strip.placed() {
+        for placed in self.monitor.strip.placed() {
             let window = placed.item;
             window.set_activated(Some(window) == focused.as_ref());
             // While the separator moves, let slow apps finish one size before
             // asking for the next.
-            if self.separator_drag.is_none() || has_caught_up(window) {
+            if self.monitor.separator_drag.is_none() || has_caught_up(window) {
                 set_size(window, (placed.width, placed.height).into());
             }
             if let Some(toplevel) = window.toplevel() {
@@ -1056,7 +1020,7 @@ impl App {
             self.popup_grab = None;
         }
         // Home stays there when the strip leaves it, but keys are for the window then.
-        let is_on_empty = self.strip.focused_page() == self.strip.empty_page();
+        let is_on_empty = self.monitor.strip.focused_page() == self.monitor.strip.empty_page();
         let is_done = |layer: &LayerSurface| {
             !layer.alive() || (!is_on_empty && is_empty_page(layer.wl_surface()))
         };
@@ -1068,7 +1032,7 @@ impl App {
             .or_else(|| self.focused_layer.clone())
             .map(|layer| layer.wl_surface().clone())
             .or_else(|| {
-                if self.overview.is_open() {
+                if self.monitor.overview.is_open() {
                     return None;
                 }
                 let window = || focused.and_then(|w| w.wl_surface().map(|s| s.into_owned()));
@@ -1106,7 +1070,7 @@ impl App {
         let _pass = tap_profile::pass();
         self.popups.cleanup();
         self.on_each(|app| {
-            if let Some(output) = &app.output {
+            if let Some(output) = &app.monitor.output {
                 layer_map_for_output(output).cleanup();
             }
             app.update_usable_area();
@@ -1118,7 +1082,7 @@ impl App {
         self.update_workspaces();
         self.update_shortcut_target();
         self.on_each(Self::update_bar);
-        let stale = |app: &mut Self| app.needs_redraw && !app.strip.is_dragging();
+        let stale = |app: &mut Self| app.monitor.needs_redraw && !app.monitor.strip.is_dragging();
         if self.cursor.visible && self.on(self.pointer_on, stale) == Some(true) {
             self.refresh_pointer_focus();
         }
@@ -1138,34 +1102,34 @@ impl App {
 
     /// Whether the next frame of this screen will differ even if nothing else happens.
     pub fn is_moving(&self) -> bool {
-        self.strip.is_moving()
+        self.monitor.strip.is_moving()
             || self.floats_are_moving()
             || self.pips_are_moving()
-            || self.overview.is_moving()
-            || self.panels.is_moving(&self.config.animations)
-            || self.bar.is_moving()
-            || self.drift.is_moving()
-            || self.rotation.is_fading()
-            || (self.here == self.tablet
+            || self.monitor.overview.is_moving()
+            || self.monitor.panels.is_moving(&self.config.animations)
+            || self.monitor.bar.is_moving()
+            || self.monitor.drift.is_moving()
+            || self.monitor.rotation.is_fading()
+            || (self.monitor.id == self.tablet
                 && (self.touches.is_fading() || self.shortcut_label.is_fading()))
     }
 
     fn draw_if_needed(&mut self) {
-        if self.frame_pending || !(self.needs_redraw || self.is_moving()) {
+        if self.monitor.frame_pending || !(self.monitor.needs_redraw || self.is_moving()) {
             return;
         }
         let now = self.now();
         self.update_panels(now);
         self.fade_rotation(now);
-        if self.strip.waiting_for().all(has_caught_up) {
-            self.strip.stop_waiting(now);
+        if self.monitor.strip.waiting_for().all(has_caught_up) {
+            self.monitor.strip.stop_waiting(now);
         }
-        self.strip.tick(now);
+        self.monitor.strip.tick(now);
         self.tick_bar(now);
         self.tick_drift(now);
         self.tick_floats(now);
         self.tick_pips(now);
-        if self.here == self.tablet {
+        if self.monitor.id == self.tablet {
             self.touches.tick(now);
             self.shortcut_label.tick(now);
         }
@@ -1173,8 +1137,8 @@ impl App {
         let Some(mut backend) = self.backend.take() else {
             return;
         };
-        self.needs_redraw = false;
-        if self.here == self.tablet {
+        self.monitor.needs_redraw = false;
+        if self.monitor.id == self.tablet {
             for mirror in &mut self.mirrors {
                 mirror.needs_redraw = true;
             }
@@ -1186,15 +1150,15 @@ impl App {
         self.backend = Some(backend);
         match drawn {
             Ok(true) => {
-                self.lock_screen.drawn = self.lock.is_covered();
-                self.capture.drawn(self.here);
+                self.monitor.lock_screen.drawn = self.lock.is_covered();
+                self.capture.drawn(self.monitor.id);
                 self.send_visible_frames();
             }
             Ok(false) => {}
             Err(err) => {
                 warn!(%err, "could not draw a frame");
-                self.needs_redraw = true;
-                self.wait_one_frame(self.here);
+                self.monitor.needs_redraw = true;
+                self.wait_one_frame(self.monitor.id);
             }
         }
     }
@@ -1217,13 +1181,20 @@ impl App {
 
     /// Tell windows on screen that it is time to draw their next frame.
     fn send_visible_frames(&self) {
-        let Some(output) = &self.output else { return };
+        let Some(output) = &self.monitor.output else {
+            return;
+        };
         let now = self.now();
         if self.lock.is_covered() {
             self.send_lock_frames(output, now);
             return;
         }
-        for placed in self.strip.placed().filter(|p| self.shows_on_strip(p.item)) {
+        for placed in self
+            .monitor
+            .strip
+            .placed()
+            .filter(|p| self.shows_on_strip(p.item))
+        {
             placed
                 .item
                 .send_frame(output, now, None, |_, _| Some(output.clone()));
@@ -1243,7 +1214,7 @@ impl App {
         for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        let has_pointer = self.pointer_on == self.here;
+        let has_pointer = self.pointer_on == self.monitor.id;
         if let (CursorImageStatus::Surface(surface), true) = (&self.cursor_status, has_pointer) {
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
@@ -1251,11 +1222,15 @@ impl App {
 
     /// Whether any of this window on the strip can be seen on this screen.
     fn shows_on_strip(&self, window: &Window) -> bool {
-        let mut on_screen = self.strip.visible().chain(self.strip.drawn());
+        let mut on_screen = self
+            .monitor
+            .strip
+            .visible()
+            .chain(self.monitor.strip.drawn());
         // Small windows leave room for some of the next ones.
-        self.overview.is_showing()
-            || self.bar.has_room()
-            || self.bar.shows(window)
+        self.monitor.overview.is_showing()
+            || self.monitor.bar.has_room()
+            || self.monitor.bar.shows(window)
             || on_screen.any(|placed| placed.item == window)
     }
 
@@ -1263,7 +1238,7 @@ impl App {
     pub fn shows_window(&self, window: &Window) -> bool {
         self.capture.records(window)
             || (!self.lock.is_covered()
-                && (self.floats.contains(window) || self.shows_on_strip(window)))
+                && (self.monitor.floats.contains(window) || self.shows_on_strip(window)))
     }
 
     /// Something has drawn. If it cannot be seen, let it do so again after a while.
@@ -1281,7 +1256,9 @@ impl App {
     }
 
     fn send_hidden_frames(&self) {
-        let Some(output) = &self.output else { return };
+        let Some(output) = &self.monitor.output else {
+            return;
+        };
         let now = self.now();
         for window in self.windows_here() {
             window.send_frame(output, now, Some(Duration::ZERO), |_, _| None);

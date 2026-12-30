@@ -11,10 +11,9 @@ use tapdraw::{
     Font, Library, Painter,
 };
 
-use crate::{
-    clock::Now,
-    config::{Color, Colors, Config},
-};
+#[cfg(feature = "clock")]
+use crate::clock::Now;
+use crate::config::{Color, Colors, Config};
 
 pub const TEXT: u32 = 14;
 pub const WEIGHT: u32 = 600;
@@ -274,6 +273,7 @@ impl Labels {
 
     /// The width of the clock with the battery. It has room for any time and any level, so that
     /// it stays the same, and the bar beside it stays where it is.
+    #[cfg(feature = "clock")]
     pub fn clock_width(&mut self, now: &Now, scale: u32) -> f64 {
         let time = self.time_width(now, scale);
         let battery = now.battery.map_or(0.0, |_| {
@@ -284,6 +284,7 @@ impl Labels {
     }
 
     /// What the widest time needs.
+    #[cfg(feature = "clock")]
     pub fn time_width(&mut self, now: &Now, scale: u32) -> f64 {
         let is_twelve = now.time.ends_with('M');
         let widest: &[_] = if is_twelve {
@@ -365,6 +366,7 @@ impl Labels {
     }
 
     /// The width of what `Canvas::battery` draws.
+    #[cfg(feature = "clock")]
     pub fn battery_width(&mut self, now: &Now, scale: u32) -> f64 {
         now.battery.map_or(0.0, |battery| {
             let text = format!("{}%", battery.percent);

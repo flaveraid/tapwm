@@ -66,13 +66,15 @@ impl App {
     /// there.
     pub fn overview_buttons(&self) -> Vec<Shown> {
         let mut shown = Vec::new();
-        if !self.config.overview.buttons || !self.overview.is_showing() {
+        if !self.config.overview.buttons || !self.monitor.overview.is_showing() {
             return shown;
         }
-        let pages = self.strip.pages();
+        let pages = self.monitor.strip.pages();
         let pages = pages.iter().map(|page| {
             let windows: Vec<_> = page.iter().map(|placed| placed.item).collect();
-            let is_closing = windows.iter().any(|w| self.overview.is_dismissed(w));
+            let is_closing = windows
+                .iter()
+                .any(|w| self.monitor.overview.is_dismissed(w));
             if is_closing {
                 Vec::new()
             } else {
@@ -84,7 +86,7 @@ impl App {
             let next = pages.get(index + 1).map(Vec::as_slice);
             let (windows, buttons) = match (windows.as_slice(), next) {
                 ([first, second], _) => {
-                    let pin = self.bar.pin_of(first, second).map(|is_pinned| {
+                    let pin = self.monitor.bar.pin_of(first, second).map(|is_pinned| {
                         if is_pinned {
                             Button::UnpinPair
                         } else {
@@ -96,7 +98,7 @@ impl App {
                 ([window], Some([next])) => ([*window, *next], [Some(Button::PairWithNext), None]),
                 _ => continue,
             };
-            let Some((page, clip)) = self.overview.place_in_row(index) else {
+            let Some((page, clip)) = self.monitor.overview.place_in_row(index) else {
                 continue;
             };
             let sizes = buttons.into_iter().flatten().filter_map(|button| {
@@ -137,17 +139,17 @@ impl App {
         let now = self.now();
         match button {
             Button::PairWithNext => {
-                self.strip.pair(&first, &second, now);
+                self.monitor.strip.pair(&first, &second, now);
             }
             Button::SplitApart => {
                 // The first one stays where it is.
-                self.strip.focus(&first, now);
-                self.strip.toggle_split(now);
+                self.monitor.strip.focus(&first, now);
+                self.monitor.strip.toggle_split(now);
             }
-            Button::PinPair => self.bar.pin(&first, &second, true),
-            Button::UnpinPair => self.bar.pin(&first, &second, false),
+            Button::PinPair => self.monitor.bar.pin(&first, &second, true),
+            Button::UnpinPair => self.monitor.bar.pin(&first, &second, false),
         }
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         true
     }
 }

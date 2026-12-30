@@ -505,6 +505,15 @@ fn toplevel_is_activated(state_bytes: &[u8]) -> bool {
     parse_u32_array(state_bytes).contains(&activated)
 }
 
+impl State {
+    fn standard_mut(&mut self) -> Option<&mut StandardBackend> {
+        match &mut self.bar_backend {
+            super::Backend::Standard(standard) => Some(standard),
+            super::Backend::Tapwm(_) => None,
+        }
+    }
+}
+
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
     fn event(
         state: &mut Self,
@@ -524,7 +533,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 if let Some(standard) = state.standard_mut() {
                     standard.finish_toplevels();
                 }
-                state.sync_standard_views();
+                state.sync_views();
             }
             _ => {}
         }
@@ -614,7 +623,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
             }
         }
         if sync {
-            state.sync_standard_views();
+            state.sync_views();
         }
     }
 }
@@ -656,7 +665,7 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for State {
             }
         }
         if sync {
-            state.sync_standard_views();
+            state.sync_views();
         }
     }
 
@@ -784,7 +793,7 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for State {
             }
         }
         if sync {
-            state.sync_standard_views();
+            state.sync_views();
         }
     }
 }
@@ -802,7 +811,7 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
             if let Some(standard) = state.standard_mut() {
                 standard.set_logical_size(*id, width, height);
             }
-            state.sync_standard_views();
+            state.sync_views();
         }
     }
 }

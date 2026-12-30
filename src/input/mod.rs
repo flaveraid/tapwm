@@ -1,54 +1,44 @@
 //! Routes input from any backend to gestures, shortcuts or the focused app.
 
+mod dispatch;
+mod grabs;
+
+pub use dispatch::shortcut;
+
 use std::time::Duration;
 
 use smithay::{
-    backend::{
-        input::{
-            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-            GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
-            InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent, TouchEvent, TouchSlot,
-        },
-        session::Session,
+    backend::input::{
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+        GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
+        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent, TouchEvent, TouchSlot,
     },
     input::{
-        keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
         touch::{DownEvent, MotionEvent as TouchMotion, UpEvent},
     },
-    reexports::{
-        calloop::{
-            timer::{TimeoutAction, Timer},
-            RegistrationToken,
-        },
-        wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    },
-    utils::{Logical, Point, Size, SERIAL_COUNTER},
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
-use tapdraw::Modifier;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::{
-    backend::Backend,
-    bar::{GestureKind, ON_BAR},
-    config::{ActionKind, Command, KeyBinding, KeyBindings},
-    gesture::{ContinuousKind, GestureEvent, GesturePhase, HOLD_TIME, LONG_HOLD},
-    layers::ABOVE,
-    overview::{self, Outcome},
+    config::{ActionKind, Command},
+    gesture::GestureEvent,
     state::App,
 };
 
 /// How far from the separator's line it can be grabbed. This takes a little from
 /// the apps on both sides, so it is no more than needed. A mouse is precise.
-const FINGER_REACH: f64 = 8.0;
-const MOUSE_REACH: f64 = 3.0;
+pub(super) const FINGER_REACH: f64 = 8.0;
+pub(super) const MOUSE_REACH: f64 = 3.0;
 /// How far three fingers on a touchpad go for each screenful in the overview, before the swipe
 /// speed of the settings.
-const TOUCHPAD_PAGE: f64 = 200.0;
+pub(super) const TOUCHPAD_PAGE: f64 = 200.0;
 /// The handle in the middle is easier to hit: distance from its centre.
-const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
-const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
+pub(super) const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
+pub(super) const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
 
 /// What is holding the separator.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,18 +135,6 @@ fn works_when_locked(command: &Command) -> bool {
             | Command::Action(ActionKind::PowerMenu)
             | Command::Action(ActionKind::ScreenOff)
             | Command::Action(ActionKind::PowerOff)
-    )
-}
-
-/// Whether a gesture on the tablet's screen leaves another one in use. The on-screen keyboard is
-/// always on the tablet, but may be for typing into a window elsewhere.
-fn leaves_monitor(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Action(ActionKind::OnScreenKeyboard)
-            | Command::Action(ActionKind::NextMonitor)
-            | Command::Action(ActionKind::Mirror)
-            | Command::Action(ActionKind::Lock)
     )
 }
 
@@ -283,7 +261,7 @@ impl App {
     pub fn touchpad_begin(&mut self, fingers: u32, moving: bool, time: Duration) {
         // Fewer fingers move the pointer and scroll.
         if fingers >= 3 {
-            self.touchpad.set_has_panel(self.bar.is_there());
+            self.touchpad.set_has_panel(self.monitor.bar.is_there());
             // The gesture is for the screen that the user looks at.
             self.touchpad_on = if self.cursor.visible {
                 self.pointer_on
@@ -320,7 +298,7 @@ impl App {
         self.touchpad_gesture(action, self.now());
     }
 
-    fn touchpad_gesture(&mut self, action: GestureEvent, time: Duration) {
+    pub(super) fn touchpad_gesture(&mut self, action: GestureEvent, time: Duration) {
         if let Some(report) = self.touchpad.take_report() {
             self.report(&format!("Touchpad: {report}"));
         }
@@ -477,14 +455,14 @@ impl App {
 
     fn show_cursor(&mut self, visible: bool) {
         if visible || self.cursor.visible {
-            self.on(self.pointer_on, |app| app.needs_redraw = true);
+            self.on(self.pointer_on, |app| app.monitor.needs_redraw = true);
         }
         self.cursor.visible = visible;
     }
 
     /// Returns whether the screen was off. What woke it should then do nothing else,
     /// because nobody can see what they would be pressing.
-    fn wake_screen(&mut self) -> bool {
+    pub(super) fn wake_screen(&mut self) -> bool {
         let was_off = self.screen.is_off();
         self.switch_screen(true);
         was_off
@@ -523,7 +501,7 @@ impl App {
             self.forward_down(slot, pos, time);
             return;
         }
-        self.recognizer.set_has_panel(self.bar.is_there());
+        self.recognizer.set_has_panel(self.monitor.bar.is_there());
         let on_bar = !self.recognizer.is_captured() && self.is_on_bar(pos);
         let action = if on_bar {
             let on_bottom = self.is_on_bottom_bar(pos);
@@ -581,7 +559,7 @@ impl App {
 
     /// Whether `pos` lies on the bar's resting strip at the bottom of the screen.
     fn is_on_bottom_bar(&self, pos: Point<f64, Logical>) -> bool {
-        pos.y >= f64::from(self.usable.loc.y + self.usable.size.h)
+        pos.y >= f64::from(self.monitor.usable.loc.y + self.monitor.usable.size.h)
     }
 
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
@@ -688,10 +666,10 @@ impl App {
         self.on(self.tablet, Self::cancel_touches);
     }
 
-    fn cancel_touches(&mut self) {
+    pub(super) fn cancel_touches(&mut self) {
         let time = self.now();
         self.touches.clear();
-        self.needs_redraw = true;
+        self.monitor.needs_redraw = true;
         self.nudge_app_touches(None, time);
         self.touch_slots.clear();
         let touch = self.touch.clone();
@@ -759,177 +737,8 @@ impl App {
         );
     }
 
-    /// Returns whether this press is for the overview.
-    fn press_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if !self.overview.is_open() || self.layer_surface_under(&ABOVE, pos).is_some() {
-            return false;
-        }
-        self.focused_layer = None;
-        // A press outside an open launcher only closes that.
-        if !self.dismiss_launcher_outside(None) {
-            let now = self.now();
-            self.overview.press(holder, pos, now);
-            let timer = Timer::from_duration(overview::HOLD_TIME);
-            let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-                app.needs_redraw |= app.overview.hold(holder, app.now());
-                TimeoutAction::Drop
-            });
-            if let Err(err) = timer {
-                warn!(%err, "could not time a press");
-            }
-        }
-        true
-    }
-
-    /// Returns false if this is not what holds the overview.
-    fn drag_overview(&mut self, holder: Holder, mut pos: Point<f64, Logical>) -> bool {
-        // The mouse can go on to the next screen, whose windows are at this side as well.
-        let last = self.usable.to_f64().size - Size::from((1.0, 1.0));
-        let corner = self.usable.loc.to_f64();
-        pos.x = pos.x.clamp(corner.x, corner.x + last.w.max(0.0));
-        pos.y = pos.y.clamp(corner.y, corner.y + last.h.max(0.0));
-        let held = self.overview.drag(holder, pos, self.now());
-        self.needs_redraw |= held;
-        held
-    }
-
-    /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
-    /// there is none under the mouse.
-    fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
-        let at = self.pointer.current_location();
-        let speed = self.config.touchpad.scroll_speed;
-        self.on(self.pointer_on, |app| {
-            if !app.overview.is_open()
-                || app.layer_surface_under(&ABOVE, at - app.origin()).is_some()
-            {
-                return false;
-            }
-            for axis in [Axis::Horizontal, Axis::Vertical] {
-                if event.source() == AxisSource::Finger {
-                    match event.amount(axis) {
-                        Some(0.0) => app.overview.settle(),
-                        Some(amount) => app.overview.scroll(amount * speed),
-                        None => {}
-                    }
-                } else {
-                    let steps = event.amount_v120(axis).or(event.amount(axis));
-                    let steps = steps.filter(|steps| *steps != 0.0);
-                    if let Some(steps) = steps {
-                        app.overview.step(steps.signum());
-                    }
-                }
-            }
-            app.needs_redraw = true;
-            true
-        })
-        .unwrap_or_default()
-    }
-
-    fn release_overview(&mut self, holder: Holder) -> bool {
-        let now = self.now();
-        let Some(outcome) = self.overview.release(holder, now) else {
-            return false;
-        };
-        self.needs_redraw = true;
-        match outcome {
-            Outcome::Nothing => {}
-            Outcome::Leave(window) => self.go_to(&window),
-            Outcome::Beside(point) => {
-                if !self.tap_overview_button(point) {
-                    self.go_back_from_overview();
-                }
-            }
-            Outcome::Visit(monitor) => {
-                self.leave_overview();
-                self.use_monitor(monitor);
-            }
-            Outcome::Close(window) => self.close_window(&window),
-            Outcome::Move(window, monitor, to) => self.move_screenful(&window, monitor, to),
-        }
-        true
-    }
-
-    /// Keys that work in the overview without Super.
-    fn overview_key(&self, key: Keysym) -> Option<Shortcut> {
-        if !self.overview.is_open() || self.keyboard.current_focus().is_some() {
-            return None;
-        }
-        Some(match key {
-            Keysym::Left => Shortcut::Command(Command::Action(ActionKind::FocusLeft)),
-            Keysym::Right => Shortcut::Command(Command::Action(ActionKind::FocusRight)),
-            Keysym::Return | Keysym::Escape => Shortcut::Pick,
-            _ => return None,
-        })
-    }
-
-    /// How far a point is along the way that the separator can be dragged, and how far from the
-    /// middle of its line.
-    fn on_separator(&self, pos: Point<f64, Logical>) -> (f64, f64) {
-        let area = self.usable.to_f64();
-        let pos = pos - area.loc;
-        if self.strip.is_stacked() {
-            (pos.y, pos.x - area.size.w / 2.0)
-        } else {
-            (pos.x, pos.y - area.size.h / 2.0)
-        }
-    }
-
-    /// Start dragging the separator if it is at this point.
-    fn grab_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if self.separator_drag.is_some()
-            || self.lock.is_locked()
-            || !self.usable.to_f64().contains(pos)
-            || self.is_on_pip(pos)
-            || self.is_on_float(pos)
-            || self.layer_surface_under(&ABOVE, pos).is_some()
-        {
-            return false;
-        }
-        let Some(centre) = self.strip.separator() else {
-            return false;
-        };
-        let (along, across) = self.on_separator(pos);
-        let offset = along - centre;
-        let (line, handle) = match holder {
-            Holder::Finger(_) => (FINGER_REACH, HANDLE_REACH),
-            Holder::Mouse => (MOUSE_REACH, HANDLE_MOUSE_REACH),
-        };
-        let on_handle = offset.abs() <= handle.0 && across.abs() <= handle.1;
-        let on_line = offset.abs() <= f64::from(self.config.separator_width) / 2.0 + line;
-        if !on_handle && !on_line {
-            return false;
-        }
-        self.report("Separator grabbed");
-        self.separator_drag = Some((holder, offset));
-        self.needs_redraw = true;
-        true
-    }
-
-    /// Returns false if this is not what holds the separator.
-    fn drag_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        match self.separator_drag {
-            Some((by, offset)) if by == holder => {
-                let (along, _) = self.on_separator(pos);
-                self.strip.move_separator(along - offset);
-                self.needs_redraw = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn release_separator(&mut self, holder: Holder) -> bool {
-        let held = self.separator_drag.is_some_and(|(by, _)| by == holder);
-        if held {
-            self.report("Separator released");
-            self.separator_drag = None;
-            self.needs_redraw = true;
-        }
-        held
-    }
-
     /// Give focus to a window that shares the screen with the focused one when it is touched.
-    fn focus_touched_window(&mut self, touched: Option<&WlSurface>) {
+    pub(super) fn focus_touched_window(&mut self, touched: Option<&WlSurface>) {
         let Some(touched) = touched else { return };
         let root = crate::handlers::surface_root(touched);
         let Some(root) = self.root_window_surface(&root) else {
@@ -1085,210 +894,14 @@ impl App {
             self.release_separator(Holder::Finger(slot));
             self.release_pip(Holder::Finger(slot));
             self.release_float(Holder::Finger(slot));
-            self.overview.cancel(Holder::Finger(slot), self.now());
+            self.monitor
+                .overview
+                .cancel(Holder::Finger(slot), self.now());
         }
     }
 
     /// Do what fingers on the tablet's screen ask for.
-    fn gesture(&mut self, action: GestureEvent, time: Duration) {
-        if let Some(report) = self.recognizer.take_report() {
-            self.report(&report);
-        }
-        let place = self.recognizer.place().map(Point::from);
-        self.act_on(action, place, time);
-    }
-
-    /// `place` is where the fingers are, if they are on the screen.
-    fn act_on(&mut self, action: GestureEvent, place: Option<Point<f64, Logical>>, time: Duration) {
-        let now = self.now();
-        let is_for_this = match &action {
-            GestureEvent::Trigger(command) => !leaves_monitor(command),
-            GestureEvent::Continuous(_, GesturePhase::Begin { .. }) => true,
-            _ => false,
-        };
-        if is_for_this && !self.lock.is_locked() {
-            self.use_this_monitor();
-        }
-        match action {
-            GestureEvent::Hold => {
-                self.start_hold_timer();
-                return;
-            }
-            GestureEvent::Release | GestureEvent::ReleaseTap => {
-                self.release_held_fingers(action == GestureEvent::ReleaseTap, time);
-                return;
-            }
-            GestureEvent::Trigger(command) => {
-                debug!(?command, "gesture");
-                match (&command, place) {
-                    (Command::Shortcut(shortcut), Some(place)) if !self.lock.is_locked() => {
-                        let outcome = self.send_shortcut(shortcut);
-                        self.show_shortcut_label(shortcut, outcome, place);
-                    }
-                    _ => self.run_command(&command),
-                }
-            }
-            // There is nothing to scroll on the lock screen.
-            _ if self.lock.is_locked() => return,
-            GestureEvent::Continuous(kind, phase) => match (kind, phase) {
-                (ContinuousKind::Scroll, GesturePhase::Begin { .. }) if self.overview.is_open() => {
-                    self.overview.swipe_begin();
-                }
-                (ContinuousKind::Scroll, GesturePhase::Update(dx)) if self.overview.is_swiped() => {
-                    self.overview.swipe_to(dx / self.swipe_per_page(place));
-                }
-                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. })
-                    if self.overview.is_swiped() =>
-                {
-                    self.overview
-                        .swipe_end(velocity / self.swipe_per_page(place));
-                }
-                (ContinuousKind::Scroll, GesturePhase::Cancel) if self.overview.is_swiped() => {
-                    self.overview.swipe_end(0.0);
-                }
-                (ContinuousKind::Scroll, GesturePhase::Begin { .. }) => {
-                    self.dismiss_popups();
-                    self.strip.drag_begin();
-                }
-                (ContinuousKind::Scroll, GesturePhase::Update(dx)) => self.strip.drag_to(dx),
-                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. }) => {
-                    self.strip.drag_end(velocity, now);
-                }
-                (ContinuousKind::Scroll, GesturePhase::Cancel) => self.strip.drag_cancel(now),
-                (ContinuousKind::PullPanel, GesturePhase::Begin { anchor }) => {
-                    self.begin_bar_gesture(GestureKind::PanelPull, anchor);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::Update(distance)) => {
-                    self.update_bar_gesture(GestureKind::PanelPull, distance);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::End { velocity, .. }) => {
-                    self.end_bar_gesture(GestureKind::PanelPull, velocity);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::Cancel) => {
-                    self.cancel_bar_gesture(GestureKind::PanelPull);
-                }
-                (ContinuousKind::Previews, GesturePhase::Begin { anchor }) => {
-                    self.begin_bar_gesture(GestureKind::Previews, anchor);
-                }
-                (ContinuousKind::Previews, GesturePhase::Update(distance)) => {
-                    self.update_bar_gesture(GestureKind::Previews, distance);
-                }
-                (ContinuousKind::Previews, GesturePhase::End { .. }) => {
-                    self.end_bar_gesture(GestureKind::Previews, 0.0);
-                }
-                (ContinuousKind::Previews, GesturePhase::Cancel) => {
-                    self.cancel_bar_gesture(GestureKind::Previews);
-                }
-                (ContinuousKind::Pinch(pinch), GesturePhase::Begin { .. }) => {
-                    self.begin_overview_pinch(pinch, place.is_some());
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::Update(part)) => {
-                    self.overview.pinch_to(part);
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::End { commit, .. }) => {
-                    self.end_overview_pinch(commit);
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::Cancel) => self.end_overview_pinch(false),
-            },
-            GestureEvent::Swallow | GestureEvent::Forward | GestureEvent::TakeOver => return,
-        }
-        self.needs_redraw = true;
-    }
-
-    /// How far fingers go for each screenful in the overview. On the screen, the row stays below
-    /// them.
-    fn swipe_per_page(&self, place: Option<Point<f64, Logical>>) -> f64 {
-        match place {
-            Some(_) => self.overview.pitch(),
-            None => TOUCHPAD_PAGE,
-        }
-    }
-
-    /// Give the app the fingers it was not told about while they might have
-    /// been a gesture.
-    fn release_held_fingers(&mut self, lifted: bool, time: Duration) {
-        let fingers = self.recognizer.held();
-        for finger in &fingers {
-            let landed = finger.landed.into();
-            let owner = self.forward_down(finger.slot, landed, time);
-            if !lifted {
-                self.touch_slots
-                    .insert(finger.slot, TrackedTouch { pos: landed, owner });
-            }
-        }
-        self.touch_frame();
-        for finger in fingers {
-            if lifted {
-                self.forward_up(finger.slot, time);
-            } else if finger.current != finger.landed {
-                let current = finger.current.into();
-                if let Some(touch) = self.touch_slots.get_mut(&finger.slot) {
-                    touch.pos = current;
-                }
-                self.forward_motion(finger.slot, current, time);
-            }
-        }
-    }
-
-    fn start_hold_timer(&mut self) {
-        if let Some(timer) = self.hold_timer.take() {
-            self.loop_handle.remove(timer);
-        }
-        let started = self.now();
-        let timer = Timer::from_duration(HOLD_TIME);
-        let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-            app.hold_timer = None;
-            let action = app.recognizer.give_up();
-            if action == GestureEvent::Release {
-                app.on(app.tablet, |app| app.gesture(action, started + HOLD_TIME));
-                app.touch_frame();
-            }
-            TimeoutAction::Drop
-        });
-        self.hold_timer = timer.ok();
-    }
-
-    fn hold_timer_slot(&mut self, on_touchpad: bool) -> &mut Option<RegistrationToken> {
-        if on_touchpad {
-            &mut self.touchpad_hold_timer
-        } else {
-            &mut self.touch_hold_timer
-        }
-    }
-
-    /// Fingers that landed may stay where they are, which can be a gesture as well.
-    fn start_long_hold_timer(&mut self, on_touchpad: bool) {
-        if let Some(timer) = self.hold_timer_slot(on_touchpad).take() {
-            self.loop_handle.remove(timer);
-        }
-        let recognizer = if on_touchpad {
-            &self.touchpad
-        } else {
-            &self.recognizer
-        };
-        if !recognizer.may_hold() {
-            return;
-        }
-        let timer = Timer::from_duration(LONG_HOLD);
-        let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-            *app.hold_timer_slot(on_touchpad) = None;
-            let now = app.now();
-            if on_touchpad {
-                let action = app.touchpad.held_still();
-                app.touchpad_gesture(action, now);
-            } else {
-                let action = app.recognizer.held_still();
-                app.on(app.tablet, |app| app.gesture(action, now));
-            }
-            TimeoutAction::Drop
-        });
-        *self.hold_timer_slot(on_touchpad) = timer.ok();
-    }
-
-    /// Touching anything that is not part of the app with an open menu closes
-    /// the menu. Smithay does this for the mouse but not for touch. Touches
-    /// inside the app are left for the app to handle.
-    fn dismiss_popups_outside(&mut self, touched: Option<&WlSurface>) {
+    pub(super) fn dismiss_popups_outside(&mut self, touched: Option<&WlSurface>) {
         let menu = self
             .popup_grab
             .as_ref()
@@ -1298,193 +911,6 @@ impl App {
             self.dismiss_popups();
         }
     }
-
-    pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
-        if self.lock.is_locked() {
-            // Something may have asked for the keys since the last batch of events.
-            self.focus_lock_screen();
-        }
-        self.use_physical_keymap();
-        self.use_physical_modifiers();
-        let nested = matches!(self.backend, Some(Backend::Winit(_)));
-        let keyboard = self.keyboard.clone();
-        let shortcut = keyboard.input(
-            self,
-            code,
-            state,
-            SERIAL_COUNTER.next_serial(),
-            time,
-            |app, modifiers, key| {
-                if state == KeyState::Released {
-                    return match app.suppressed_keys.iter().position(|k| *k == code) {
-                        Some(index) => {
-                            app.suppressed_keys.swap_remove(index);
-                            FilterResult::Intercept(Shortcut::Nothing)
-                        }
-                        None => FilterResult::Forward,
-                    };
-                }
-                let plain = key.raw_latin_sym_or_raw_current_sym();
-                let locked = app.lock.is_locked();
-                match shortcut(
-                    &app.config.keys,
-                    modifiers,
-                    key.modified_sym(),
-                    plain,
-                    nested,
-                )
-                .or_else(|| app.overview_key(plain?))
-                .filter(|shortcut| !locked || shortcut.works_when_locked())
-                {
-                    Some(shortcut) => {
-                        app.suppressed_keys.push(code);
-                        FilterResult::Intercept(shortcut)
-                    }
-                    None => FilterResult::Forward,
-                }
-            },
-        );
-        if let Some(shortcut) = shortcut {
-            self.run_shortcut(shortcut);
-        }
-    }
-
-    pub fn run_command(&mut self, command: &Command) {
-        if self.lock.is_locked() && !works_when_locked(command) {
-            return;
-        }
-        self.execute_command(command);
-    }
-
-    /// Runs a command without checking `works_when_locked`. Callers must enforce
-    /// the binding's own lock-screen policy first.
-    pub(crate) fn execute_command(&mut self, command: &Command) {
-        match command {
-            // Handled while the fingers move.
-            Command::Action(ActionKind::Scroll) | Command::Action(ActionKind::Previews) => {}
-            Command::Action(ActionKind::FocusLeft) => self.move_focus(-1),
-            Command::Action(ActionKind::FocusRight) => self.move_focus(1),
-            Command::Action(ActionKind::CloseWindow) => {
-                // An open launcher is on top, so it goes first.
-                if self.dismiss_launcher_outside(None) {
-                    return;
-                }
-                if self.close_pip() {
-                    return;
-                }
-                if let Some(window) = self.focused_window().cloned() {
-                    self.close_window(&window);
-                }
-            }
-            Command::Action(ActionKind::Terminal) => {
-                let configured = &self.config.terminal;
-                self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
-            }
-            Command::Action(ActionKind::Launcher) if self.config.launcher == ON_BAR => {
-                self.toggle_search()
-            }
-            Command::Action(ActionKind::Launcher) => self.spawn(&self.config.launcher),
-            Command::Action(ActionKind::Split) => {
-                let now = self.now();
-                self.strip.toggle_split(now);
-                self.needs_redraw = true;
-            }
-            Command::Action(ActionKind::Float) => {
-                if let Some(window) = self.focused_window().cloned() {
-                    self.toggle_float(&window);
-                }
-            }
-            Command::Action(ActionKind::PictureInPicture) => self.move_pip_on(),
-            Command::Action(ActionKind::Overview) => self.toggle_overview(),
-            Command::Action(ActionKind::ControlPanel) => self.toggle_control_panel(),
-            Command::Action(ActionKind::NextMonitor) => self.go_to_next_monitor(),
-            Command::Action(ActionKind::MoveToMonitor) => self.move_to_next_monitor(),
-            Command::Action(ActionKind::Mirror) => self.toggle_mirroring(),
-            Command::Action(ActionKind::Rotate) => self.rotate_right(),
-            Command::Action(ActionKind::RotationLock) => self.toggle_rotation_lock(),
-            Command::Action(ActionKind::OnScreenKeyboard) => self.toggle_on_screen_keyboard(),
-            Command::Action(ActionKind::Lock) => self.start_lock_program(),
-            Command::Action(ActionKind::Sleep) => self.ask_logind("Suspend"),
-            // It would not show on the lock screen, and only tap-shell has one.
-            Command::Action(ActionKind::PowerMenu)
-                if self.lock.is_locked() || !self.toggle_power_menu() =>
-            {
-                self.ask_logind("Suspend");
-            }
-            Command::Action(ActionKind::PowerMenu) => {}
-            Command::Action(ActionKind::ScreenOff) => self.switch_screen(false),
-            Command::Action(ActionKind::PowerOff) => self.ask_logind("PowerOff"),
-            Command::Action(ActionKind::Quit) => self.quit(),
-            Command::Shortcut(shortcut) => {
-                self.send_shortcut(shortcut);
-            }
-            Command::Run(command) => self.spawn(command),
-        }
-    }
-
-    pub fn run_shortcut(&mut self, shortcut: Shortcut) {
-        match shortcut {
-            Shortcut::Command(command) => self.run_command(&command),
-            Shortcut::Bound(command, true) => self.execute_command(&command),
-            Shortcut::Bound(command, false) => self.run_command(&command),
-            Shortcut::SwitchVt(vt) => {
-                if let Some(Backend::Tty(tty)) = &mut self.backend {
-                    if let Err(err) = tty.session.change_vt(vt) {
-                        warn!(%err, vt, "could not switch virtual terminal");
-                    }
-                }
-            }
-            Shortcut::Pick => self.go_back_from_overview(),
-            Shortcut::Nothing => {}
-        }
-    }
-}
-
-/// Look up a key press in `bindings`. Shortcuts that use Super (without Alt)
-/// use Alt when running in a window, because the host desktop usually keeps
-/// Super for itself.
-pub fn shortcut(
-    bindings: &KeyBindings,
-    modifiers: &ModifiersState,
-    modified: Keysym,
-    plain: Option<Keysym>,
-    nested: bool,
-) -> Option<Shortcut> {
-    // xkb turns Ctrl+Alt+F1 to F12 into these.
-    let vt = modified.raw().wrapping_sub(keysyms::KEY_XF86Switch_VT_1);
-    if vt < 12 {
-        return Some(Shortcut::SwitchVt(vt as i32 + 1));
-    }
-    let binding = bindings
-        .iter()
-        .find(|binding| matches_binding(binding, modifiers, modified, plain, nested))?;
-    Some(Shortcut::Bound(
-        binding.command.clone(),
-        binding.when_locked,
-    ))
-}
-
-fn matches_binding(
-    binding: &KeyBinding,
-    modifiers: &ModifiersState,
-    modified: Keysym,
-    plain: Option<Keysym>,
-    nested: bool,
-) -> bool {
-    let keys = binding.keys;
-    let swap_super = nested && keys.holds(Modifier::Super) && !keys.holds(Modifier::Alt);
-    let want_ctrl = keys.holds(Modifier::Ctrl);
-    let want_shift = keys.holds(Modifier::Shift);
-    let want_alt = keys.holds(Modifier::Alt) || swap_super;
-    let want_logo = keys.holds(Modifier::Super) && !swap_super;
-    if modifiers.ctrl != want_ctrl
-        || modifiers.shift != want_shift
-        || modifiers.alt != want_alt
-        || modifiers.logo != want_logo
-    {
-        return false;
-    }
-    plain == Some(keys.key) || modified == keys.key
 }
 
 fn micros(time: u64) -> Duration {
@@ -1498,6 +924,8 @@ fn millis(time: Duration) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use smithay::input::keyboard::{keysyms, Keysym, ModifiersState};
+
     use super::*;
     use crate::config::Config;
 
@@ -1670,8 +1098,8 @@ mod tests {
     #[test]
     fn cancel_app_touches_marks_shell_slots_cancelled_and_ignores_motion() {
         let (_event_loop, mut app) = test_app();
-        app.usable = smithay::utils::Rectangle::from_size((1000, 600).into());
-        app.strip.resize((1000, 600), false);
+        app.monitor.usable = smithay::utils::Rectangle::from_size((1000, 600).into());
+        app.monitor.strip.resize((1000, 600), false);
         app.recognizer.set_screen(1000.0, 600.0);
         for owner in [TouchOwner::Keyboard, TouchOwner::Bar] {
             app.touch_slots.clear();
@@ -1686,27 +1114,30 @@ mod tests {
                     owner,
                 },
             );
-            app.separator_drag = Some((Holder::Finger(shell), 0.0));
+            app.monitor.separator_drag = Some((Holder::Finger(shell), 0.0));
             app.cancel_app_touches(newest, Duration::from_millis(10));
             assert_eq!(
                 app.touch_slots.get(&shell).map(|t| t.owner),
                 Some(TouchOwner::Cancelled)
             );
-            assert!(app.separator_drag.is_none());
+            assert!(app.monitor.separator_drag.is_none());
 
             // Subsequent motion on a cancelled bar/keyboard slot must not forward to
             // the app (separator drag stays untouched) or into the recognizer.
-            app.separator_drag = Some((Holder::Finger(shell), 0.0));
-            let before_pos = app.strip.position();
+            app.monitor.separator_drag = Some((Holder::Finger(shell), 0.0));
+            let before_pos = app.monitor.strip.position();
             app.finger_moved(
                 shell,
                 Point::from((500.0, 100.0)),
                 Duration::from_millis(15),
             );
-            assert_eq!(app.strip.position(), before_pos);
+            assert_eq!(app.monitor.strip.position(), before_pos);
             assert!(!app.recognizer.is_captured());
-            assert_eq!(app.separator_drag, Some((Holder::Finger(shell), 0.0)));
-            app.separator_drag = None;
+            assert_eq!(
+                app.monitor.separator_drag,
+                Some((Holder::Finger(shell), 0.0))
+            );
+            app.monitor.separator_drag = None;
 
             // Even with a 3-finger scroll active, moving the cancelled slot does not
             // enter recognizer.motion or record velocity samples.
@@ -1726,13 +1157,13 @@ mod tests {
                     Duration::from_millis(30),
                 );
             }
-            let scroll_pos = app.strip.position();
+            let scroll_pos = app.monitor.strip.position();
             app.finger_moved(
                 shell,
                 Point::from((900.0, 200.0)),
                 Duration::from_millis(40),
             );
-            assert_eq!(app.strip.position(), scroll_pos);
+            assert_eq!(app.monitor.strip.position(), scroll_pos);
             assert!(app.recognizer.is_captured());
 
             app.finger_up(shell, Duration::from_millis(50));
@@ -1751,14 +1182,17 @@ mod tests {
                     owner,
                 },
             );
-            app.separator_drag = Some((Holder::Finger(newest), 0.0));
+            app.monitor.separator_drag = Some((Holder::Finger(newest), 0.0));
             app.cancel_app_touches(newest, Duration::from_millis(60));
             assert_eq!(
                 app.touch_slots.get(&newest).map(|t| t.owner),
                 Some(TouchOwner::Cancelled)
             );
-            assert_eq!(app.separator_drag, Some((Holder::Finger(newest), 0.0)));
-            app.separator_drag = None;
+            assert_eq!(
+                app.monitor.separator_drag,
+                Some((Holder::Finger(newest), 0.0))
+            );
+            app.monitor.separator_drag = None;
         }
     }
 
@@ -1852,18 +1286,21 @@ mod tests {
             );
         }
         // Motion still flows through recognizer without calling forward_motion.
-        app.separator_drag = Some((Holder::Finger(slots[0]), 0.0));
+        app.monitor.separator_drag = Some((Holder::Finger(slots[0]), 0.0));
         for slot in slots {
             app.finger_moved(slot, Point::from((140.0, 100.0)), Duration::from_millis(10));
         }
         assert!(app.recognizer.is_captured());
-        assert_eq!(app.separator_drag, Some((Holder::Finger(slots[0]), 0.0)));
+        assert_eq!(
+            app.monitor.separator_drag,
+            Some((Holder::Finger(slots[0]), 0.0))
+        );
     }
 
     #[test]
     fn bar_slot_takeover_promotes_tracked_bar_slots_only() {
         let (_event_loop, mut app) = test_app();
-        app.usable = smithay::utils::Rectangle::from_size((1000, 556).into());
+        app.monitor.usable = smithay::utils::Rectangle::from_size((1000, 556).into());
         app.recognizer.set_screen(1000.0, 600.0);
 
         let bar_slot = TouchSlot::from(Some(0));

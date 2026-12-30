@@ -11,10 +11,7 @@
 use std::{
     collections::HashMap,
     error::Error,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -42,43 +39,27 @@ use smithay::{
         rustix::fs::Dev,
         wayland_protocols::ext::{
             image_capture_source::v1::server::{
-                ext_foreign_toplevel_image_capture_source_manager_v1::{
-                    self as toplevel_source, ExtForeignToplevelImageCaptureSourceManagerV1,
-                },
-                ext_image_capture_source_v1::{self as source, ExtImageCaptureSourceV1},
-                ext_output_image_capture_source_manager_v1::{
-                    self as output_source, ExtOutputImageCaptureSourceManagerV1,
-                },
+                ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+                ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
             },
             image_copy_capture::v1::server::{
-                ext_image_copy_capture_cursor_session_v1::{
-                    self as cursor_session, ExtImageCopyCaptureCursorSessionV1,
-                },
-                ext_image_copy_capture_frame_v1::{
-                    self as frame, ExtImageCopyCaptureFrameV1, FailureReason,
-                },
-                ext_image_copy_capture_manager_v1::{
-                    self as manager, ExtImageCopyCaptureManagerV1, Options,
-                },
-                ext_image_copy_capture_session_v1::{
-                    self as session, ExtImageCopyCaptureSessionV1,
-                },
+                ext_image_copy_capture_frame_v1::{ExtImageCopyCaptureFrameV1, FailureReason},
+                ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
+                ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
             },
         },
         wayland_protocols_wlr::screencopy::v1::server::{
-            zwlr_screencopy_frame_v1::{self as wlr_frame, Flags, ZwlrScreencopyFrameV1},
-            zwlr_screencopy_manager_v1::{self as wlr_manager, ZwlrScreencopyManagerV1},
+            zwlr_screencopy_frame_v1::{Flags, ZwlrScreencopyFrameV1},
+            zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
         },
         wayland_server::{
-            backend::ClientId,
             protocol::{wl_buffer::WlBuffer, wl_shm},
-            Client, DataInit, Dispatch, DisplayHandle, New, Resource, WEnum,
+            DisplayHandle, Resource,
         },
     },
     utils::{Buffer, IsAlive, Physical, Point, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
-        foreign_toplevel_list::ForeignToplevelHandle,
         shm::{with_buffer_contents, with_buffer_contents_mut, BufferData},
     },
 };
@@ -93,19 +74,19 @@ use crate::{
 };
 
 /// The one format that is offered. Every renderer can read it back.
-const FORMAT: wl_shm::Format = wl_shm::Format::Xrgb8888;
-const BYTES: i32 = 4;
+pub(super) const FORMAT: wl_shm::Format = wl_shm::Format::Xrgb8888;
+pub(super) const BYTES: i32 = 4;
 /// The same for buffers on the graphics card.
-const GPU_FORMAT: Fourcc = Fourcc::Xrgb8888;
+pub(super) const GPU_FORMAT: Fourcc = Fourcc::Xrgb8888;
 
 /// Forget what a program recorded when it has not asked for this long.
 const FORGET_AFTER: Duration = Duration::from_secs(2);
 
 /// Reading many small areas back from the graphics card takes longer than one large one.
-const MOST_AREAS: usize = 4;
+pub(super) const MOST_AREAS: usize = 4;
 
 /// An area of the picture, as the panel has it.
-type Area = Rectangle<i32, Physical>;
+pub(super) type Area = Rectangle<i32, Physical>;
 
 /// What to take a picture of.
 #[derive(Debug, Clone, PartialEq)]
@@ -125,7 +106,7 @@ impl Source {
         }
     }
 
-    fn size(&self, app: &App) -> Option<Size<i32, Physical>> {
+    pub(super) fn size(&self, app: &App) -> Option<Size<i32, Physical>> {
         let monitor = self.monitor(app)?;
         let size = match self {
             Self::Screen(_, area) => area.size,
@@ -141,7 +122,7 @@ impl Source {
 
 /// Which protocol asked for a picture.
 #[derive(Debug, Clone, PartialEq)]
-enum Frame {
+pub(super) enum Frame {
     Wlr(ZwlrScreencopyFrameV1, /* with damage */ bool),
     Ext(ExtImageCopyCaptureFrameV1),
 }
@@ -188,7 +169,7 @@ struct Request {
     frame: Frame,
     buffer: WlBuffer,
     source: Source,
-    pointer: bool,
+    pub(super) pointer: bool,
     /// Wait until something changed.
     wait: bool,
     recording: u64,
@@ -205,7 +186,7 @@ pub enum Outdated {
 
 /// Whose pictures belong together, so that each only has to add what changed.
 #[derive(Debug, Clone, PartialEq)]
-enum Owner {
+pub(super) enum Owner {
     Session(ExtImageCopyCaptureSessionV1),
     /// wlr-screencopy has no sessions, so go by what is asked for.
     Manager {
@@ -227,33 +208,33 @@ struct Recording {
 
 /// A program that keeps taking pictures.
 #[derive(Debug)]
-struct Session {
-    resource: ExtImageCopyCaptureSessionV1,
-    source: Option<Source>,
+pub(super) struct Session {
+    pub(super) resource: ExtImageCopyCaptureSessionV1,
+    pub(super) source: Option<Source>,
     /// As the program was last told.
-    size: Size<i32, Physical>,
-    pointer: bool,
-    started: bool,
+    pub(super) size: Size<i32, Physical>,
+    pub(super) pointer: bool,
+    pub(super) started: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Capture {
     requests: Vec<Request>,
-    sessions: Vec<Session>,
+    pub(super) sessions: Vec<Session>,
     recordings: Vec<Recording>,
     last_id: u64,
     /// How many frames were drawn on each screen.
     frames: HashMap<MonitorId, u64>,
-    graphics_card: Option<GraphicsCard>,
+    pub(super) graphics_card: Option<GraphicsCard>,
     /// When programs stop asking, this is looked at again after a while.
     tidying_planned: bool,
 }
 
 /// Where programs can make buffers that need no way through main memory.
 #[derive(Debug)]
-struct GraphicsCard {
-    device: Dev,
-    modifiers: Vec<Modifier>,
+pub(super) struct GraphicsCard {
+    pub(super) device: Dev,
+    pub(super) modifiers: Vec<Modifier>,
 }
 
 impl Capture {
@@ -268,7 +249,7 @@ impl Capture {
 /// How a picture is laid out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Layout {
-    size: Size<i32, Physical>,
+    pub(super) size: Size<i32, Physical>,
     scale: f64,
     turn: Transform,
     background: Color32F,
@@ -306,7 +287,7 @@ where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let output = app.output.as_ref().ok_or("no output")?;
+    let output = app.monitor.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
     let (elements, corner, size, turn) = match source {
         Source::Screen(_, area) => {
@@ -316,7 +297,7 @@ where
                 PointerIn::Nothing
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
-            let turn = app.rotation.current();
+            let turn = app.monitor.rotation.current();
             let elements = render::elements(app, renderer, pictures, pointer, false);
             let corner = turn.transform_rect_in(*area, &whole).loc;
             (elements, corner, area.size, turn)
@@ -388,7 +369,7 @@ pub struct Canvas<T> {
 pub struct Shot<'a> {
     recording: u64,
     source: &'a Source,
-    pointer: bool,
+    pub(super) pointer: bool,
     /// Take none if nothing changed since the last one.
     wait: bool,
     buffer: &'a WlBuffer,
@@ -547,7 +528,7 @@ fn without_overlap(areas: impl IntoIterator<Item = Area>) -> Vec<Area> {
 }
 
 /// Put many areas together into one around them.
-fn few(areas: Vec<Area>) -> Vec<Area> {
+pub(super) fn few(areas: Vec<Area>) -> Vec<Area> {
     if areas.len() <= MOST_AREAS {
         return areas;
     }
@@ -821,7 +802,7 @@ impl App {
         frame.ready(&damage, turn, now);
     }
 
-    fn whole_screen(&self, monitor: MonitorId) -> Option<Source> {
+    pub(super) fn whole_screen(&self, monitor: MonitorId) -> Option<Source> {
         let size = self.output_of(monitor)?.current_mode()?.size;
         Some(Source::Screen(monitor, Rectangle::from_size(size)))
     }
@@ -841,7 +822,7 @@ impl App {
             match source.size(self) {
                 Some(size) if size != session.size => {
                     session.size = size;
-                    announce(&session.resource, size, self.capture.graphics_card.as_ref());
+                    ext::announce(&session.resource, size, self.capture.graphics_card.as_ref());
                 }
                 Some(_) => {}
                 None => {
@@ -852,80 +833,36 @@ impl App {
         }
         self.capture.sessions = sessions;
     }
-
-    fn new_wlr_frame(
-        &mut self,
-        manager: &ZwlrScreencopyManagerV1,
-        id: New<ZwlrScreencopyFrameV1>,
-        monitor: Option<MonitorId>,
-        area: Option<Rectangle<i32, Physical>>,
-        pointer: bool,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        let whole = monitor.and_then(|monitor| self.whole_screen(monitor));
-        let turn = monitor.and_then(|id| self.on(id, |app| app.rotation.current()));
-        let turn = turn.unwrap_or(Transform::Normal);
-        let area = match (whole, area) {
-            (Some(Source::Screen(_, all)), Some(area)) => {
-                let turned = turn.transform_size(all.size);
-                all.intersection(turn.invert().transform_rect_in(area, &turned))
-            }
-            (Some(Source::Screen(_, all)), None) => Some(all),
-            _ => None,
-        };
-        let area = area.filter(|area| !area.is_empty());
-        let data = WlrFrame {
-            monitor: monitor.unwrap_or(self.here),
-            manager: manager.clone(),
-            area: area.unwrap_or_default(),
-            pointer,
-            used: AtomicBool::new(false),
-        };
-        let frame = data_init.init(id, data);
-        let Some(size) = area.map(|area| area.size) else {
-            frame.failed();
-            return;
-        };
-        let (w, h) = (size.w as u32, size.h as u32);
-        frame.buffer(FORMAT, w, h, w * BYTES as u32);
-        if self.capture.graphics_card.is_some()
-            && frame.version() >= wlr_frame::EVT_LINUX_DMABUF_SINCE
-        {
-            frame.linux_dmabuf(GPU_FORMAT as u32, w, h);
-        }
-        if frame.version() >= wlr_frame::EVT_BUFFER_DONE_SINCE {
-            frame.buffer_done();
-        }
-    }
 }
 
-fn announce(
-    session: &ExtImageCopyCaptureSessionV1,
-    size: Size<i32, Physical>,
-    graphics_card: Option<&GraphicsCard>,
-) {
-    session.buffer_size(size.w as u32, size.h as u32);
-    session.shm_format(FORMAT);
-    if let Some(GraphicsCard { device, modifiers }) = graphics_card {
-        let modifiers = modifiers.iter().map(|modifier| u64::from(*modifier));
-        session.dmabuf_device(device.to_ne_bytes().to_vec());
-        session.dmabuf_format(
-            GPU_FORMAT as u32,
-            modifiers.flat_map(u64::to_ne_bytes).collect(),
-        );
-    }
-    session.done();
+pub(super) const FRAME_REUSED: &str = "this frame was used before";
+
+pub(super) fn claim_frame(used: &AtomicBool) -> bool {
+    !used.swap(true, Ordering::Relaxed)
 }
 
-// ---- wlr-screencopy ----
+pub(super) struct NewRequest {
+    pub(super) frame: Frame,
+    pub(super) buffer: WlBuffer,
+    pub(super) source: Source,
+    pub(super) pointer: bool,
+    pub(super) wait: bool,
+    pub(super) outdated: Outdated,
+}
 
-#[derive(Debug)]
-pub struct WlrFrame {
-    monitor: MonitorId,
-    manager: ZwlrScreencopyManagerV1,
-    area: Rectangle<i32, Physical>,
-    pointer: bool,
-    used: AtomicBool,
+impl Capture {
+    pub(super) fn queue(&mut self, owner: Owner, now: Duration, req: NewRequest) {
+        let recording = self.recording(owner, now);
+        self.requests.push(Request {
+            recording,
+            frame: req.frame,
+            buffer: req.buffer,
+            source: req.source,
+            pointer: req.pointer,
+            wait: req.wait,
+            outdated: req.outdated,
+        });
+    }
 }
 
 crate::state::plain_global!(
@@ -936,321 +873,5 @@ crate::state::plain_global!(
     => |client| may(&client, Feature::Screenshots)
 );
 
-impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        manager: &ZwlrScreencopyManagerV1,
-        request: wlr_manager::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            wlr_manager::Request::CaptureOutput {
-                frame,
-                overlay_cursor,
-                output,
-            } => {
-                let monitor = app.monitor_for(&output);
-                let pointer = overlay_cursor != 0;
-                app.new_wlr_frame(manager, frame, monitor, None, pointer, data_init);
-            }
-            wlr_manager::Request::CaptureOutputRegion {
-                frame,
-                overlay_cursor,
-                x,
-                y,
-                width,
-                height,
-                output,
-            } => {
-                let monitor = app.monitor_for(&output);
-                let scale = monitor
-                    .and_then(|monitor| app.output_of(monitor))
-                    .map_or(1.0, |o| o.current_scale().fractional_scale());
-                let area = Rectangle::new((x, y).into(), (width.max(0), height.max(0)).into())
-                    .to_f64()
-                    .to_physical_precise_round(scale);
-                let pointer = overlay_cursor != 0;
-                app.new_wlr_frame(manager, frame, monitor, Some(area), pointer, data_init);
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<ZwlrScreencopyFrameV1, WlrFrame> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        resource: &ZwlrScreencopyFrameV1,
-        request: wlr_frame::Request,
-        data: &WlrFrame,
-        _display: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        let (buffer, wait) = match request {
-            wlr_frame::Request::Copy { buffer } => (buffer, false),
-            wlr_frame::Request::CopyWithDamage { buffer } => (buffer, true),
-            _ => return,
-        };
-        if data.used.swap(true, Ordering::Relaxed) {
-            resource.post_error(wlr_frame::Error::AlreadyUsed, "this frame was used before");
-            return;
-        }
-        let owner = Owner::Manager {
-            manager: data.manager.clone(),
-            monitor: data.monitor,
-            area: data.area,
-            pointer: data.pointer,
-        };
-        let recording = app.capture.recording(owner, app.now());
-        app.capture.requests.push(Request {
-            recording,
-            // This protocol has no way to say what is in the buffer.
-            outdated: Outdated::Everything,
-            frame: Frame::Wlr(resource.clone(), wait),
-            buffer,
-            source: Source::Screen(data.monitor, data.area),
-            pointer: data.pointer,
-            wait,
-        });
-    }
-}
-
-// ---- ext-image-copy-capture ----
-
-type ExtSource = Option<Source>;
-
-impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        _resource: &ExtOutputImageCaptureSourceManagerV1,
-        request: output_source::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let output_source::Request::CreateSource { source, output } = request {
-            let monitor = app.monitor_for(&output);
-            data_init.init(
-                source,
-                monitor.and_then(|monitor| app.whole_screen(monitor)),
-            );
-        }
-    }
-}
-
-impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        _resource: &ExtForeignToplevelImageCaptureSourceManagerV1,
-        request: toplevel_source::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let toplevel_source::Request::CreateSource {
-            source,
-            toplevel_handle,
-        } = request
-        {
-            let handle = ForeignToplevelHandle::from_resource(&toplevel_handle);
-            let window = handle.and_then(|handle| app.toplevels.window(&handle));
-            data_init.init(source, window.map(Source::Window));
-        }
-    }
-}
-
-impl Dispatch<ExtImageCaptureSourceV1, ExtSource> for App {
-    fn request(
-        _app: &mut Self,
-        _client: &Client,
-        _resource: &ExtImageCaptureSourceV1,
-        _request: source::Request,
-        _data: &ExtSource,
-        _display: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        // It can only be destroyed.
-    }
-}
-
-impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        _resource: &ExtImageCopyCaptureManagerV1,
-        request: manager::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            manager::Request::CreateSession {
-                session,
-                source,
-                options,
-            } => {
-                let source = source.data::<ExtSource>().cloned().flatten();
-                let resource = data_init.init(session, ());
-                let size = source.as_ref().and_then(|source| source.size(app));
-                let Some(size) = size else {
-                    resource.stopped();
-                    return;
-                };
-                announce(&resource, size, app.capture.graphics_card.as_ref());
-                app.capture.sessions.push(Session {
-                    resource,
-                    source,
-                    size,
-                    pointer: matches!(options, WEnum::Value(o) if o.contains(Options::PaintCursors)),
-                    started: false,
-                });
-            }
-            // tapwm draws the pointer into the picture, and does not offer it on its
-            // own.
-            manager::Request::CreatePointerCursorSession { session, .. } => {
-                data_init.init(session, ());
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for App {
-    fn request(
-        _app: &mut Self,
-        _client: &Client,
-        _resource: &ExtImageCopyCaptureCursorSessionV1,
-        request: cursor_session::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let cursor_session::Request::GetCaptureSession { session } = request {
-            data_init.init(session, ()).stopped();
-        }
-    }
-}
-
-/// The session that a frame belongs to, and the buffer to use.
-#[derive(Debug)]
-pub struct ExtFrame {
-    session: ExtImageCopyCaptureSessionV1,
-    buffer: Mutex<Option<WlBuffer>>,
-    outdated: Mutex<Vec<Area>>,
-    used: AtomicBool,
-}
-
-impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for App {
-    fn request(
-        _app: &mut Self,
-        _client: &Client,
-        resource: &ExtImageCopyCaptureSessionV1,
-        request: session::Request,
-        _data: &(),
-        _display: &DisplayHandle,
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        if let session::Request::CreateFrame { frame } = request {
-            let data = ExtFrame {
-                session: resource.clone(),
-                buffer: Mutex::new(None),
-                outdated: Mutex::default(),
-                used: AtomicBool::new(false),
-            };
-            data_init.init(frame, data);
-        }
-    }
-
-    fn destroyed(
-        app: &mut Self,
-        _client: ClientId,
-        resource: &ExtImageCopyCaptureSessionV1,
-        _data: &(),
-    ) {
-        let sessions = &mut app.capture.sessions;
-        sessions.retain(|session| session.resource != *resource);
-    }
-}
-
-impl Dispatch<ExtImageCopyCaptureFrameV1, ExtFrame> for App {
-    fn request(
-        app: &mut Self,
-        _client: &Client,
-        resource: &ExtImageCopyCaptureFrameV1,
-        request: frame::Request,
-        data: &ExtFrame,
-        _display: &DisplayHandle,
-        _data_init: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            frame::Request::AttachBuffer { buffer } => {
-                if let Ok(mut attached) = data.buffer.lock() {
-                    *attached = Some(buffer);
-                }
-            }
-            frame::Request::DamageBuffer {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                if x < 0 || y < 0 || width <= 0 || height <= 0 {
-                    let message = "that is not an area";
-                    resource.post_error(frame::Error::InvalidBufferDamage, message);
-                    return;
-                }
-                if let Ok(mut outdated) = data.outdated.lock() {
-                    let area = Rectangle::new((x, y).into(), (width, height).into());
-                    outdated.push(area);
-                    // Do not let a program pile them up.
-                    if outdated.len() > MOST_AREAS {
-                        *outdated = few(std::mem::take(&mut outdated));
-                    }
-                }
-            }
-            frame::Request::Capture => {
-                if data.used.swap(true, Ordering::Relaxed) {
-                    let message = "this frame was used before";
-                    resource.post_error(frame::Error::AlreadyCaptured, message);
-                    return;
-                }
-                let buffer = data.buffer.lock().ok().and_then(|mut buffer| buffer.take());
-                let Some(buffer) = buffer else {
-                    resource.post_error(frame::Error::NoBuffer, "there is no buffer");
-                    return;
-                };
-                let now = app.now();
-                let outdated = data.outdated.lock().map(|mut o| std::mem::take(&mut *o));
-                let sessions = &mut app.capture.sessions;
-                let session = sessions.iter_mut().find(|s| s.resource == data.session);
-                let Some((session, source)) = session.and_then(|s| {
-                    let source = s.source.clone()?;
-                    Some((s, source))
-                }) else {
-                    resource.failed(FailureReason::Stopped);
-                    return;
-                };
-                let pointer = session.pointer;
-                let wait = std::mem::replace(&mut session.started, true);
-                let owner = Owner::Session(data.session.clone());
-                let recording = app.capture.recording(owner, now);
-                app.capture.requests.push(Request {
-                    recording,
-                    outdated: outdated.map_or(Outdated::Everything, Outdated::Areas),
-                    frame: Frame::Ext(resource.clone()),
-                    buffer,
-                    source,
-                    pointer,
-                    wait,
-                });
-            }
-            _ => {}
-        }
-    }
-}
+mod ext;
+mod wlr;

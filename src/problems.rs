@@ -120,7 +120,7 @@ impl App {
         self.problems.version += 1;
         self.problems.is_painted = false;
         self.problems.card = None;
-        self.on_each(|app| app.needs_redraw = true);
+        self.on_each(|app| app.monitor.needs_redraw = true);
     }
 
     /// Have the message painted, once there is a screen. Loading the fonts takes a while, so
@@ -129,7 +129,7 @@ impl App {
         if self.problems.is_painted {
             return;
         }
-        let Some(output) = &self.output else {
+        let Some(output) = &self.monitor.output else {
             return;
         };
         let scale = output.current_scale().integer_scale();
@@ -168,7 +168,7 @@ impl App {
                     buffer,
                     size: (size.0 / scale, size.1 / scale).into(),
                 });
-                app.on_each(|app| app.needs_redraw = true);
+                app.on_each(|app| app.monitor.needs_redraw = true);
             });
         if let Err(err) = source {
             warn!(%err, "cannot show what is wrong with the settings");
@@ -187,8 +187,8 @@ impl App {
             return None;
         }
         let card = self.problems.card.as_ref()?;
-        let room = self.usable.size.w - card.size.w;
-        let corner = self.usable.loc + Point::from((room.max(0) / 2, MARGIN));
+        let room = self.monitor.usable.size.w - card.size.w;
+        let corner = self.monitor.usable.loc + Point::from((room.max(0) / 2, MARGIN));
         Some((&card.buffer, Rectangle::new(corner, card.size)))
     }
 
@@ -200,7 +200,7 @@ impl App {
         }
         self.problems.card = None;
         self.problems.holder = Some(holder);
-        self.on_each(|app| app.needs_redraw = true);
+        self.on_each(|app| app.monitor.needs_redraw = true);
         true
     }
 

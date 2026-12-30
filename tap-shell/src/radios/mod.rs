@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     error::Error,
     fmt,
-    future::Future,
     os::fd::{AsFd, BorrowedFd},
     time::{Duration, Instant},
 };
@@ -15,8 +14,8 @@ use std::{
 use async_channel::Sender;
 use async_io::Timer;
 use futures_util::{
-    future::{self, Either, Fuse},
-    pin_mut, stream, FutureExt, StreamExt,
+    future::{self, Fuse},
+    stream, FutureExt, StreamExt,
 };
 use zbus::{
     message::{Flags, Message, Type},
@@ -24,7 +23,7 @@ use zbus::{
     Connection, MatchRule, MessageStream,
 };
 
-use crate::bus::{self, owner_changes, Inbox, Which, BUS, BUS_PATH};
+use crate::bus::{self, has_owner, owner_changes, within, within_zbus, Inbox, Which};
 
 pub use bluetooth::{Device, Kind, Question, Trouble};
 pub use mobile::{Sim, SimLock};
@@ -215,7 +214,7 @@ impl Service<'_> {
         let call =
             self.connection
                 .call_method(Some(self.name), path, Some(interface), method, body);
-        within(patience, call).await
+        within_zbus(patience, call).await
     }
 
     async fn call<B>(&self, path: &str, what: (&str, &str), body: &B) -> zbus::Result<Message>
@@ -244,12 +243,10 @@ impl Service<'_> {
 
     /// Everything that it has, or `None` if it does not run. Asking it then would start it.
     async fn objects(&self) -> Option<Objects> {
-        let to = (Some(BUS), BUS_PATH, Some(BUS));
-        let ask = self
-            .connection
-            .call_method(to.0, to.1, to.2, "NameHasOwner", &self.name);
-        let is_there = within(PATIENCE, ask).await.ok()?;
-        if !is_there.body().deserialize().unwrap_or(false) {
+        if !within(PATIENCE, has_owner(self.connection, self.name))
+            .await
+            .unwrap_or(false)
+        {
             return None;
         }
         let reply = self.call(self.root, (MANAGER, "GetManagedObjects"), &());
@@ -296,20 +293,6 @@ type Listening = zbus::Task<()>;
 
 fn object_path(path: &'static str) -> zbus::Result<ObjectPath<'static>> {
     Ok(ObjectPath::try_from(path)?)
-}
-
-async fn within<T>(
-    patience: Duration,
-    call: impl Future<Output = zbus::Result<T>>,
-) -> zbus::Result<T> {
-    let late = Timer::after(patience);
-    pin_mut!(call);
-    match future::select(call, late).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(zbus::Error::InputOutput(
-            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
-        )),
-    }
 }
 
 /// Wait until then, or forever.

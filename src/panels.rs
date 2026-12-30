@@ -173,8 +173,8 @@ impl App {
             }
         }
         let animations = &self.config.animations;
-        self.panels.now = now;
-        let panels = &mut self.panels.panels;
+        self.monitor.panels.now = now;
+        let panels = &mut self.monitor.panels.panels;
         for panel in panels.iter_mut() {
             let there = found.iter().any(|(surface, ..)| *surface == panel.surface);
             if there == panel.leaving {
@@ -206,7 +206,7 @@ impl App {
         }
         if self.lock.is_covered() {
             // Nothing may show through, and nothing may keep someone from unlocking.
-            self.panels.jump();
+            self.monitor.panels.jump();
         }
     }
 }

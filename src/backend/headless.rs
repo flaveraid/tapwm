@@ -100,31 +100,31 @@ impl Headless {
         source: &Source,
         pointer: bool,
     ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.here)?.pictures;
+        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
         let renderer = &mut self.renderer;
         capture::draw::<_, Image<'static, 'static>>(app, renderer, pictures, source, pointer)
     }
 
     pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.here)?.pictures;
+        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
         let renderer = &mut self.renderer;
         capture::record(app, renderer, pictures, &mut self.canvases, shot)
     }
 
     pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let screen = screen(&mut self.screens, app.here)?;
+        let screen = screen(&mut self.screens, app.monitor.id)?;
         let renderer = &mut self.renderer;
         renderer.timed("frame", |renderer| {
             let pictures = &mut screen.pictures;
             let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
             screen.show(renderer, &elements, app.colors.background)
         })?;
-        app.wait_one_frame(app.here);
+        app.wait_one_frame(app.monitor.id);
         Ok(true)
     }
 
     pub fn draw_mirror(&mut self, app: &mut App, id: MonitorId) -> Result<(), Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.here)?.pictures;
+        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
         let elements =
             render::elements(app, &mut self.renderer, pictures, PointerIn::Picture, true);
         let screen = screen(&mut self.screens, id)?;

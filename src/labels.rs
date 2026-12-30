@@ -281,7 +281,7 @@ impl App {
             return;
         }
         let style = &self.config.overview;
-        if !self.overview.is_open() {
+        if !self.monitor.overview.is_open() {
             if let Some(worker) = self.labels.worker.take() {
                 self.loop_handle.remove(worker.source);
                 for slot in self.labels.slots.values_mut().filter(|slot| slot.waiting) {
@@ -294,18 +294,19 @@ impl App {
             return;
         }
         let has_labels = style.room() > 0.0;
-        let scale = self.output.as_ref();
+        let scale = self.monitor.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
-        let items = self.overview.items().filter(|window| {
-            let mut strips =
-                std::iter::once(&self.strip).chain(self.parked.iter().map(|m| &m.strip));
-            has_labels && strips.any(|strip| strip.page_of(window).is_some())
+        let items = self.monitor.overview.items().filter(|window| {
+            has_labels
+                && self
+                    .monitors()
+                    .any(|monitor| monitor.strip.page_of(window).is_some())
         });
         let windows = items.filter_map(|window| {
             let wanted = Wanted {
                 app_id: app_id(window),
                 title: window_title(window),
-                width: self.overview.final_width(window)? as i32,
+                width: self.monitor.overview.final_width(window)? as i32,
                 scale,
                 style: style.clone(),
                 shape: Shape::of_name(style),
@@ -313,17 +314,21 @@ impl App {
             Some((Named::Window(window.clone()), wanted))
         });
         let name_style = self.name_style();
-        let monitors = self.overview.zones().filter_map(|(monitor, area, _)| {
-            let wanted = Wanted {
-                app_id: String::new(),
-                title: monitor_name(self.output_of(monitor)?),
-                width: area.size.w as i32,
-                scale,
-                style: name_style.clone(),
-                shape: Shape::of_name(&name_style),
-            };
-            Some((Named::Monitor(monitor), wanted))
-        });
+        let monitors = self
+            .monitor
+            .overview
+            .zones()
+            .filter_map(|(monitor, area, _)| {
+                let wanted = Wanted {
+                    app_id: String::new(),
+                    title: monitor_name(self.output_of(monitor)?),
+                    width: area.size.w as i32,
+                    scale,
+                    style: name_style.clone(),
+                    shape: Shape::of_name(&name_style),
+                };
+                Some((Named::Monitor(monitor), wanted))
+            });
         let buttons = Button::ALL.into_iter().filter(|_| style.buttons);
         let buttons = buttons.map(|button| {
             let wanted = Wanted {
@@ -391,7 +396,7 @@ impl App {
             buffer: picture.buffer(scale),
             size: picture.logical_size(scale),
         });
-        self.on_each(|app| app.needs_redraw |= app.overview.is_open());
+        self.on_each(|app| app.monitor.needs_redraw |= app.monitor.overview.is_open());
     }
 }
 
