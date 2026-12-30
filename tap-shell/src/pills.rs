@@ -47,13 +47,13 @@ fn symbol(name: &str) -> Option<&'static str> {
             "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z\
              M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"
         }
-        "Undo" => "M9 14L4 9l5-5M4 9h10a5.5 5.5 0 0 1 0 11h-3",
+        "Undo" => tapui::labels::UNDO,
         "Redo" => "M15 14l5-5-5-5M20 9H10a5.5 5.5 0 0 0 0 11h3",
         "Select all" => "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
         "Find" => "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
         "Save" => "M4 4h12l4 4v12H4zM8 4v5h7V4M8 20v-6h8v6",
-        "New tab" => "M12 5v14M5 12h14",
-        "Close tab" => "M6 6l12 12M18 6L6 18",
+        "New tab" => crate::draw::PLUS,
+        "Close tab" => tapui::labels::CROSS,
         _ => return None,
     })
 }

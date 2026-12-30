@@ -74,13 +74,12 @@ pub fn hide_from(command: &mut Command) {
 /// Run the compositor in a process of its own, with the same arguments, and wait
 /// for it to end.
 pub fn watch() -> Result<ExitCode, Box<dyn Error>> {
-    let directory = std::env::var_os("XDG_RUNTIME_DIR").filter(|directory| !directory.is_empty());
-    let directory = directory.ok_or(
+    let directory = tapdraw::runtime_dir().ok_or(
         "XDG_RUNTIME_DIR is not set. systemd-logind and elogind set it at login. Without them, \
          see docs/without-systemd.md.",
     )?;
     let name = format!("tapwm-{}.unlocked", getpid().as_raw_nonzero());
-    let note = Path::new(&directory).join(name);
+    let note = directory.join(name);
     write_note(&note, false).map_err(|err| format!("{}: {err}", note.display()))?;
     let status = Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))

@@ -1,12 +1,11 @@
 //! The settings file, and the color file next to it.
 
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+#[cfg(test)]
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tapui::config::{Color, Colors, Hours};
+use tapui::config::{apply_color_fields, load_pair, parse_toml, Colors, Hours};
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/lock.toml");
@@ -59,14 +58,6 @@ impl Default for Config {
     }
 }
 
-/// Read a file. Returns an empty one and adds to `problems` if something is wrong with it.
-fn parse<T: for<'a> Deserialize<'a> + Default>(text: &str, problems: &mut Vec<String>) -> T {
-    toml::from_str(text).unwrap_or_else(|err| {
-        problems.push(err.to_string().trim_end().to_string());
-        T::default()
-    })
-}
-
 impl Config {
     fn apply(&mut self, file: File, problems: &mut Vec<String>) {
         self.hours = file.hours.unwrap_or(self.hours);
@@ -78,30 +69,15 @@ impl Config {
     pub fn parse(settings: &str, colors: &str) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut config = Self::default();
-        config.apply(parse(settings, &mut problems), &mut problems);
-        let file: ColorFile = parse(colors, &mut problems);
+        config.apply(parse_toml(settings, &mut problems), &mut problems);
+        let file: ColorFile = parse_toml(colors, &mut problems);
         apply_colors(&mut config.colors, file.colors, &mut problems);
         (config, problems)
     }
 
     /// Read the settings file and the color file next to it. Missing ones are fine.
     pub fn load(path: Option<&Path>) -> (Self, Vec<String>) {
-        let mut unreadable = Vec::new();
-        let mut read = |path: PathBuf| {
-            std::fs::read_to_string(&path).unwrap_or_else(|err| {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    unreadable.push(format!("{}: {err}", path.display()));
-                }
-                String::new()
-            })
-        };
-        let (settings, colors) = match path {
-            Some(path) => (
-                read(path.to_path_buf()),
-                read(path.with_file_name("colors.toml")),
-            ),
-            None => Default::default(),
-        };
+        let (settings, colors, mut unreadable) = load_pair(path);
         let (config, problems) = Self::parse(&settings, &colors);
         unreadable.extend(problems);
         (config, unreadable)
@@ -109,40 +85,25 @@ impl Config {
 }
 
 fn apply_colors(colors: &mut Colors, raw: RawColors, problems: &mut Vec<String>) {
-    let all = [
-        (&mut colors.piece, raw.piece),
-        (&mut colors.text, raw.text),
-        (&mut colors.active, raw.active),
-        (&mut colors.active_text, raw.active_text),
-    ];
-    for (color, text) in all {
-        let Some(text) = text else { continue };
-        match parse_color(&text) {
-            Some(new) => *color = new,
-            None => problems.push(format!("{text:?} is not a color like \"#1a2b3c\"")),
-        }
-    }
+    apply_color_fields(
+        [
+            (&mut colors.piece, raw.piece),
+            (&mut colors.text, raw.text),
+            (&mut colors.active, raw.active),
+            (&mut colors.active_text, raw.active_text),
+        ],
+        problems,
+    );
 }
 
-fn parse_color(text: &str) -> Option<Color> {
-    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
-    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
-
+#[cfg(test)]
 fn default_path_in(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let base = xdg
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(Path::new(home?).join(".config")))?;
-    Some(base.join("tap-lock/config.toml"))
+    Some(tapdraw::config_dir_in(xdg, home)?.join("tap-lock/config.toml"))
 }
 
 /// `~/.config/tap-lock/config.toml`, or its equivalent.
 pub fn default_path() -> Option<PathBuf> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = std::env::var_os("HOME");
-    default_path_in(xdg.as_deref(), home.as_deref())
+    Some(tapdraw::config_dir()?.join("tap-lock/config.toml"))
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use std::{env, error::Error, path::PathBuf, process::ExitCode};
+use std::{env, error::Error, process::ExitCode};
 
 use tap_settings::pages::Page;
 use wayland_client::Connection;
@@ -38,15 +38,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Option<Pa
     Ok(Some(page))
 }
 
-/// `~/.config`, or its equivalent.
-fn settings_dir() -> Option<PathBuf> {
-    let set = env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
-    let usual = || Some(PathBuf::from(env::var_os("HOME")?).join(".config"));
-    set.map(PathBuf::from).or_else(usual)
-}
-
 fn run(page: Option<Page>) -> Result<(), Box<dyn Error>> {
-    let base = settings_dir().ok_or("HOME is not set")?;
+    let base = tapdraw::config_dir().ok_or("HOME is not set")?;
     let connection = Connection::connect_to_env()?;
     tap_settings::run(&connection, &base, page)
 }

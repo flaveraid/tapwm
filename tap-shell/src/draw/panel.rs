@@ -34,7 +34,6 @@ const PLANE: &str =
      l2.5-2v-4.3L3 16v-2l7.5-4.5V5c0-1.5.5-2.5 1.5-2.5z";
 const LEAF: &str = "M5 19c0-9 5-14 15-14 0 10-5 14-12 14-1 0-2 0-3-1M4 21c2-5 5-8 10-10";
 const GAUGE: &str = "M5 18a9 9 0 1114 0M12 14l4-5";
-const BOLT: &str = "M13 3L5 14h6l-1 7 9-11h-7z";
 const BELL: &str = "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4M4 4l16 16";
 
 pub(super) const SMALL: Style = (13, 500);
@@ -214,7 +213,7 @@ impl Canvas {
                     let active = profiles.and_then(|profiles| profiles.active);
                     let symbol = match active {
                         Some(Profile::PowerSaver) => LEAF,
-                        Some(Profile::Performance) => BOLT,
+                        Some(Profile::Performance) => tapui::labels::LIGHTNING,
                         _ => GAUGE,
                     };
                     let name = active.map_or("Power profile", Profile::title);

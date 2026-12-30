@@ -528,6 +528,94 @@ impl Canvas {
     }
 }
 
+pub fn rounded_path(place: Rect, corners: [f64; 4]) -> Option<Path> {
+    let mut path = PathBuilder::new();
+    add_rounded(&mut path, place, corners);
+    path.finish()
+}
+
+/// Fill an axis-aligned rectangle snapped to whole pixels without anti-aliasing.
+pub fn fill_flat_rect(pixmap: &mut Pixmap, scale: u32, place: Rect, color: Ink) {
+    let factor = f64::from(scale);
+    let [left, top, right, bottom] =
+        [place.x, place.y, place.right(), place.y + place.h].map(|at| (at * factor).round());
+    let rect = tapdraw::tiny_skia::Rect::from_ltrb(
+        left as f32,
+        top as f32,
+        right as f32,
+        bottom as f32,
+    );
+    let mut paint = Paint {
+        anti_alias: false,
+        ..Paint::default()
+    };
+    paint.set_color(color);
+    if let Some(rect) = rect.filter(|rect| rect.width() > 0.0 && rect.height() > 0.0) {
+        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+    }
+}
+
+/// Fill a rounded rectangle using flat pixel-aligned rects for its interior and paths only for corners.
+pub fn fill_rounded_fast(
+    pixmap: &mut Pixmap,
+    scale: u32,
+    place: Rect,
+    corners: [f64; 4],
+    color: Ink,
+) {
+    let factor = f64::from(scale);
+    let snap = |length: f64| (length * factor).round() / factor;
+    let (x, y) = (snap(place.x), snap(place.y));
+    let place = Rect {
+        x,
+        y,
+        w: snap(place.right()) - x,
+        h: snap(place.y + place.h) - y,
+    };
+    let to = Transform::from_scale(scale as f32, scale as f32);
+    let fill_path = |pixmap: &mut Pixmap, path: Option<Path>| {
+        let Some(path) = path else { return };
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, to, None);
+    };
+    let largest = corners.into_iter().fold(0.0, f64::max);
+    let edge = largest.ceil();
+    if place.w <= 4.0 * edge || place.h <= 2.0 * edge {
+        fill_path(pixmap, rounded_path(place, corners));
+        return;
+    }
+    let [a, b, c, d] = corners;
+    let middle = Rect {
+        y: place.y + edge,
+        h: place.h - 2.0 * edge,
+        ..place
+    };
+    fill_flat_rect(pixmap, scale, middle, color);
+    let bottom = place.y + place.h - edge;
+    for (y, left, right) in [
+        (place.y, [a, 0.0, 0.0, 0.0], [0.0, b, 0.0, 0.0]),
+        (bottom, [0.0, 0.0, 0.0, d], [0.0, 0.0, c, 0.0]),
+    ] {
+        let between = Rect {
+            x: place.x + 2.0 * edge,
+            y,
+            w: place.w - 4.0 * edge,
+            h: edge,
+        };
+        fill_flat_rect(pixmap, scale, between, color);
+        for (x, corners) in [(place.x, left), (place.right() - 2.0 * edge, right)] {
+            let end = Rect {
+                x,
+                y,
+                w: 2.0 * edge,
+                h: edge,
+            };
+            fill_path(pixmap, rounded_path(end, corners));
+        }
+    }
+}
+
 pub fn add_rounded(path: &mut PathBuilder, place: Rect, corners: [f64; 4]) {
     /// Makes a curve like a quarter of a circle.
     const ARC: f32 = 0.5523;

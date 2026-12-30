@@ -29,6 +29,13 @@ pub const BATTERY: (f64, f64) = (20.0, 11.0);
 /// A battery with less than this gets another color.
 pub const LOW: u32 = 15;
 pub const BOLT: &str = "M13 3L6 13h5l-1 8 8-11h-6z";
+pub const LIGHTNING: &str = "M13 3L5 14h6l-1 7 9-11h-7z";
+pub const BACK: &str = "M15 5l-7 7 7 7";
+pub const CROSS: &str = "M6 6l12 12M18 6L6 18";
+pub const UNDO: &str = "M9 14L4 9l5-5M4 9h10a5.5 5.5 0 0 1 0 11h-3";
+
+/// Upper bound on cached text bitmaps and truncated strings before clearing.
+const MOST_TEXTS: usize = 700;
 
 /// Size in logical pixels, and weight.
 pub type Style = (u32, u32);
@@ -58,6 +65,7 @@ pub struct Labels {
     marks: HashMap<LabelKey, Option<Label>>,
     /// The width of the widest digit.
     digits: HashMap<Style, f64>,
+    widths: HashMap<(String, Style), f64>,
     /// Text that does not stay for long.
     texts: HashMap<(LabelKey, Style), Option<Label>>,
     /// The part of it that fits into a room.
@@ -71,6 +79,20 @@ impl Labels {
         Self::with_colors(config.colors, library)
     }
 
+    pub fn with_library(library: &Library) -> Self {
+        let black = [0; 3];
+        Self::with_colors(
+            Colors {
+                piece: black,
+                text: black,
+                active: black,
+                active_text: black,
+                outline: black,
+            },
+            library,
+        )
+    }
+
     pub fn with_colors(colors: Colors, library: &Library) -> Self {
         Self {
             library: library.clone(),
@@ -80,6 +102,7 @@ impl Labels {
             is_blurred: false,
             marks: HashMap::new(),
             digits: HashMap::new(),
+            widths: HashMap::new(),
             texts: HashMap::new(),
             fitting: HashMap::new(),
             symbols: HashMap::new(),
@@ -95,6 +118,11 @@ impl Labels {
         self.fitting.clear();
     }
 
+    /// Also drop cached symbol pixmaps.
+    pub fn clear_symbols(&mut self) {
+        self.symbols.clear();
+    }
+
     /// Something else painted with the fonts.
     pub fn wake(&mut self) {
         self.is_awake = true;
@@ -106,6 +134,60 @@ impl Labels {
             .get_or_insert_with(|| Painter::new(self.library.clone()))
     }
 
+    /// Measure `text` in logical pixels, caching up to `4 * MOST_TEXTS` entries.
+    pub fn width(&mut self, text: &str, style: Style) -> f64 {
+        let key = (text.to_string(), style);
+        if let Some(width) = self.widths.get(&key) {
+            return *width;
+        }
+        let font = Font {
+            size: style.0,
+            weight: style.1,
+            color: [0; 3],
+        };
+        let width = self
+            .painter()
+            .fit(text, font, f64::INFINITY)
+            .map_or(0.0, |text| text.width);
+        if self.widths.len() > 4 * MOST_TEXTS {
+            self.widths.clear();
+        }
+        self.widths.insert(key, width);
+        width
+    }
+
+    /// Measure `text` preserving trailing spaces.
+    pub fn length(&mut self, text: &str, style: Style) -> f64 {
+        self.width(&format!("{}.", spaced(text)), style) - self.width(".", style)
+    }
+
+    /// Truncate `text` with an ellipsis to fit within `room`, cached by `(text, style, room)`.
+    pub fn within(&mut self, text: &str, style: Style, room: f64) -> String {
+        if self.width(text, style) <= room {
+            return text.into();
+        }
+        let key = (text.to_string(), style, room as i32);
+        if let Some(Some(cut)) = self.fitting.get(&key) {
+            return cut.clone();
+        }
+        let letters: Vec<char> = text.chars().collect();
+        let (mut fits, mut too_many) = (0, letters.len());
+        while too_many - fits > 1 {
+            let middle = (fits + too_many) / 2;
+            if self.width(&cut(&letters, middle), style) <= room {
+                fits = middle;
+            } else {
+                too_many = middle;
+            }
+        }
+        let shortened = cut(&letters, fits);
+        if self.fitting.len() > MOST_TEXTS {
+            self.fitting.clear();
+        }
+        self.fitting.insert(key, Some(shortened.clone()));
+        shortened
+    }
+
     /// Text in any size, which is kept until `rest`.
     pub fn text(&mut self, text: &str, style: Style, color: Color, scale: u32) -> Option<Label> {
         let key = ((text.to_string(), color, scale), style);
@@ -113,6 +195,9 @@ impl Labels {
             return label.clone();
         }
         let label = self.paint_name(text, style, color, scale);
+        if self.texts.len() > MOST_TEXTS {
+            self.texts.clear();
+        }
         self.texts.insert(key, label.clone());
         label
     }
@@ -137,6 +222,9 @@ impl Labels {
                 Some(whole) if whole.width > room => self.shorten(text, font, (room, whole.width)),
                 whole => whole.map(|_| text.to_string()),
             };
+            if self.fitting.len() > MOST_TEXTS {
+                self.fitting.clear();
+            }
             self.fitting.insert(key.clone(), fits);
         }
         let fits = self.fitting.get(&key).cloned().flatten()?;
@@ -367,9 +455,19 @@ pub fn cut(letters: &[char], count: usize) -> String {
     format!("{}…", start.trim_end())
 }
 
+/// Replace ASCII spaces with non-breaking spaces so consecutive spaces keep their width.
+pub fn spaced(text: &str) -> String {
+    text.replace(' ', "\u{a0}")
+}
+
+/// Whether `colors` represents a light palette (darker text than pieces).
+pub fn is_light(colors: &Colors) -> bool {
+    let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
+    sum(colors.text) < sum(colors.piece)
+}
+
 /// The color of the panel itself, which is further away from the text than that of the pieces.
-pub fn behind(labels: &Labels) -> Color {
-    let colors = labels.colors;
+pub fn behind_colors(colors: Colors) -> Color {
     let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
     let away = if sum(colors.text) > sum(colors.piece) {
         [0; 3]
@@ -377,6 +475,11 @@ pub fn behind(labels: &Labels) -> Color {
         [255; 3]
     };
     mix(colors.piece, away, 0.35)
+}
+
+/// The color of the panel itself, which is further away from the text than that of the pieces.
+pub fn behind(labels: &Labels) -> Color {
+    behind_colors(labels.colors)
 }
 
 #[cfg(test)]

@@ -31,8 +31,7 @@ pub(super) const BARS: [&str; 4] = [
     "M4 20v-3M9.3 20v-7M14.6 20v-11M20 20V5",
 ];
 const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3";
-const BACK: &str = "M15 5l-7 7 7 7";
-const PLUS: &str = "M12 5v14M5 12h14";
+pub(crate) const PLUS: &str = "M12 5v14M5 12h14";
 const SHIELD: &str = "M12 3l8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z";
 const KEY: &str = "M8 11a4 4 0 100 8 4 4 0 000-8M11 12l8-8M16 7l3 3";
 const EYE: &str =
@@ -260,7 +259,7 @@ impl Canvas {
                         let light = mix(behind, colors.text, 2.0 * HIGHLIGHT);
                         self.block(*place, [place.h / 2.0; 4], light);
                     }
-                    self.sign(labels, BACK, middle(*place), 1.0);
+                    self.sign(labels, tapui::labels::BACK, middle(*place), 1.0);
                 }
                 Thing::Power => {
                     let around = &plan.status.around;

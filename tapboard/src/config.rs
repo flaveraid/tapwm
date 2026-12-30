@@ -570,25 +570,17 @@ impl Watch {
 }
 
 fn versions(paths: &[PathBuf; 2]) -> [Version; 2] {
-    paths.each_ref().map(|path| {
-        let about = std::fs::metadata(path).ok()?;
-        Some((about.modified().ok()?, about.len()))
-    })
+    paths.each_ref().map(|path| tapdraw::file_version(path))
 }
 
 fn parse_color(text: &str) -> Option<Color> {
-    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
-    let value = u32::from_str_radix(digits, 16).ok()?;
-    Some((value | 0xff00_0000).to_le_bytes())
+    let [r, g, b] = tapdraw::parse_hex_color(text)?;
+    Some([b, g, r, 0xff])
 }
 
 /// `~/.config/tapboard/config.toml`, or its equivalent.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("tapboard/config.toml"))
+    Some(tapdraw::config_dir()?.join("tapboard/config.toml"))
 }
 
 #[cfg(test)]

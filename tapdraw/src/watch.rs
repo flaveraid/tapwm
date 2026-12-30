@@ -7,12 +7,22 @@ use std::{
     mem::MaybeUninit,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use rustix::{
     fs::inotify::{self, CreateFlags, WatchFlags},
     io::Errno,
 };
+
+/// Modification time and byte length of a file, or `None` when missing or unreadable.
+pub type FileVersion = Option<(SystemTime, u64)>;
+
+/// Read a file's `(modified, len)` stamp for stat-poll change detection.
+pub fn file_version(path: &Path) -> FileVersion {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
 
 /// Watches files, which may not exist yet and may be links.
 ///

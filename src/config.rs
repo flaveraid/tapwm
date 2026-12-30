@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -853,11 +853,7 @@ impl RawGesture {
 
 /// `~/.config/tapwm/config.toml`, or its equivalent.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("tapwm/config.toml"))
+    Some(tapdraw::config_dir()?.join("tapwm/config.toml"))
 }
 
 /// Watches a settings file for changes.
@@ -865,7 +861,7 @@ pub fn default_path() -> Option<PathBuf> {
 pub struct ConfigFile {
     path: PathBuf,
     /// When it was written, and its size.
-    version: Option<(SystemTime, u64)>,
+    version: tapdraw::FileVersion,
 }
 
 impl ConfigFile {
@@ -883,9 +879,7 @@ impl ConfigFile {
     /// The file's text if it changed since the last call. A missing file counts
     /// as empty.
     pub fn poll(&mut self) -> Option<Result<String, std::io::Error>> {
-        let version = std::fs::metadata(&self.path)
-            .and_then(|m| Ok((m.modified()?, m.len())))
-            .ok();
+        let version = tapdraw::file_version(&self.path);
         if version == self.version {
             return None;
         }
