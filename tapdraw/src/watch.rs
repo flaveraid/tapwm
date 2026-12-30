@@ -49,17 +49,31 @@ impl Watch {
 
     /// Take note of what happened. Call this when the file descriptor is readable.
     pub fn read(&self) -> io::Result<()> {
+        self.changed().map(drop)
+    }
+
+    /// Drain pending events, refresh watched folders on change, and report whether any
+    /// non-`IGNORED` event occurred.
+    pub fn changed(&self) -> io::Result<bool> {
         let mut buffer = [MaybeUninit::uninit(); 4096];
         let mut events = inotify::Reader::new(&self.inotify, &mut buffer);
+        let mut any = false;
         loop {
             match events.next() {
-                Ok(_) => {}
+                Ok(event) => {
+                    if !event.events().contains(inotify::ReadFlags::IGNORED) {
+                        any = true;
+                    }
+                }
                 Err(Errno::WOULDBLOCK) => break,
                 Err(err) => return Err(err.into()),
             }
         }
         // A folder or link may be new.
-        self.follow()
+        if any {
+            self.follow()?;
+        }
+        Ok(any)
     }
 
     /// Watch the folders that matter now, and no others.

@@ -13,7 +13,7 @@ rustix = { workspace = true, features = ["event", "fs", "process"] }
 tap-gesture.workspace = true
 tap-keyboard.workspace = true
 tap-profile.workspace = true
-tapdraw = { workspace = true, features = ["picture"] }
+tapdraw = { workspace = true, features = ["picture", "wayland"] }
 tapui = { workspace = true, features = ["profiles", "portal"] }
 tempfile.workspace = true
 toml_edit.workspace = true

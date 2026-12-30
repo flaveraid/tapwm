@@ -22,6 +22,8 @@ mod keys;
 pub mod picture;
 pub mod settings;
 mod watch;
+#[cfg(feature = "wayland")]
+pub mod wayland;
 pub use apps::App;
 pub use folders::{config_dir, config_dir_in, data_dir, runtime_dir, state_dir, user_folder};
 use icons::Themes;

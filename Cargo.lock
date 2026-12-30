@@ -2402,6 +2402,7 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "tracing",
+ "wayland-client",
  "xkbcommon",
 ]
 

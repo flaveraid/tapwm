@@ -21,7 +21,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"
 serde.workspace = true
 tap-gesture.workspace = true
 tap-profile.workspace = true
-tapdraw.workspace = true
+tapdraw = { workspace = true, features = ["wayland"] }
 toml.workspace = true
 wayland-client.workspace = true
 xkbcommon.workspace = true

@@ -4,21 +4,14 @@
 use std::{
     collections::HashMap,
     error::Error,
-    io::ErrorKind,
-    os::fd::OwnedFd,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant, SystemTime},
 };
 
-use rustix::{
-    event::{poll, PollFd, PollFlags, Timespec},
-    fs::inotify::{self, WatchFlags},
-    io::Errno,
-};
 use tapdraw::App;
 use wayland_client::{
-    backend::WaylandError,
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -183,14 +176,15 @@ struct Clicked {
 /// The settings files, and what tells that they changed.
 struct Files {
     path: PathBuf,
-    changes: Option<OwnedFd>,
+    changes: Option<tapdraw::Watch>,
 }
 
 impl Files {
     fn new(path: &Path) -> Self {
+        let paths = vec![path.to_path_buf(), path.with_file_name("colors.toml")];
         Self {
             path: path.to_path_buf(),
-            changes: Self::watch(path)
+            changes: tapdraw::Watch::new(paths)
                 .inspect_err(|err| {
                     eprintln!("tap-shell: cannot follow changes to the settings: {err}");
                 })
@@ -198,29 +192,11 @@ impl Files {
         }
     }
 
-    /// Watch the directory, because programs often replace a file and not only its contents.
-    fn watch(path: &Path) -> std::io::Result<OwnedFd> {
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let flags = inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC;
-        let changes = inotify::init(flags)?;
-        let what = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | WatchFlags::DELETE;
-        inotify::add_watch(&changes, dir, what)?;
-        Ok(changes)
-    }
-
     /// Whether anything changed since the last call.
     fn changed(&self) -> bool {
-        let mut any = false;
-        let mut bytes = [0; 4096];
-        while let Some(changes) = &self.changes {
-            match rustix::io::read(changes, &mut bytes) {
-                Ok(length) if length > 0 => any = true,
-                Err(Errno::INTR) => {}
-                _ => break,
-            }
-        }
-        any
+        self.changes
+            .as_ref()
+            .is_some_and(|watch| watch.changed().unwrap_or(false))
     }
 }
 
@@ -365,65 +341,30 @@ pub fn run(
             view.update_wallpaper(&state.globals, &qh)?;
         }
         let timeout = state.rest(now);
-        let is_sent = is_done(queue.flush())?;
-        let Some(reading) = queue.prepare_read() else {
-            continue;
-        };
-        let connection = reading.connection_fd();
-        let mut news = PollFlags::IN;
-        news.set(PollFlags::OUT, !is_sent);
-        let mut waiting = vec![PollFd::new(&connection, news)];
+        let mut waiting = Vec::new();
         if let Some(changes) = files.as_ref().and_then(|files| files.changes.as_ref()) {
-            waiting.push(PollFd::new(changes, PollFlags::IN));
+            waiting.push(changes.as_fd());
         }
         if let Some(clock) = &state.clock {
-            let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
-            waiting.extend(clock.fds().map(news));
+            waiting.extend(clock.fds());
         }
         if let Some(tray) = &state.tray {
-            let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
-            waiting.extend(tray.fds().map(news));
+            waiting.extend(tray.fds());
         }
         if let Some(notices) = &state.notices {
-            waiting.push(PollFd::new(notices, PollFlags::IN));
+            waiting.push(notices.as_fd());
         }
         if let Some(reports) = &state.reports {
-            waiting.push(PollFd::new(reports, PollFlags::IN));
+            waiting.push(reports.as_fd());
         }
         if let Some(system) = &state.system {
-            waiting.push(PollFd::new(system, PollFlags::IN));
+            waiting.push(system.as_fd());
         }
         if let Some(radios) = &state.radios {
-            waiting.push(PollFd::new(radios, PollFlags::IN));
+            waiting.push(radios.as_fd());
         }
-        let news = |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN);
-        let pictures = state.views.iter().filter_map(View::wallpaper_fd);
-        waiting.extend(pictures.map(news));
-        let timeout = timeout.map(|time| Timespec {
-            tv_sec: time.as_secs() as i64,
-            tv_nsec: i64::from(time.subsec_nanos()),
-        });
-        drop(pass);
-        match poll(&mut waiting, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(err) => return Err(err.into()),
-        }
-        let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
-        drop(waiting);
-        if is_there {
-            // Part of a message may be all that is there. The rest comes later.
-            is_done(reading.read().map(drop))?;
-        }
-    }
-}
-
-/// Whether something was sent or received. `false` means that this has to wait, which is no
-/// reason to give up.
-fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(err) => Err(err),
+        waiting.extend(state.views.iter().filter_map(View::wallpaper_fd));
+        tapdraw::wayland::poll_queue(&mut queue, &waiting, timeout, || drop(pass))?;
     }
 }
 
