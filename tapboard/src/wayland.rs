@@ -17,7 +17,10 @@ use rustix::{
     fs::{memfd_create, MemfdFlags},
     io::Errno,
 };
-use tapdraw::wayland::{new_shm_buffer, poll_queue, ShmBuffers};
+use tapdraw::{
+    portal::watch_color_scheme,
+    wayland::{new_shm_buffer, poll_queue, ShmBuffers},
+};
 use wayland_client::{
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
@@ -54,7 +57,6 @@ use crate::{
     draw::{Canvas, MenuPainter},
     layout::Layouts,
     menu::Menu,
-    theme,
 };
 
 const HIDE_DELAY: Duration = Duration::from_millis(150);
@@ -298,7 +300,7 @@ fn follow_desktop(connection: &Connection, qh: &QueueHandle<State>) -> bool {
     let (connection, qh) = (connection.clone(), qh.clone());
     thread::spawn(move || {
         // An error means that there is no portal, and so nothing to follow.
-        let _ = theme::watch(|light| {
+        let _ = watch_color_scheme(|light| {
             // Nobody listens to this any more once the keyboard shows.
             let _ = sender.send(light);
             // The reply to this wakes up the main thread.

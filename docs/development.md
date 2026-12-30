@@ -86,7 +86,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `board.rs` | Key presses and releases |
 | `layout.rs`, `characters.rs`, `menu.rs` | Key layouts, characters and held-key menus |
 | `draw.rs`, `picture.rs` | Painting the keyboard, pixels and shapes |
-| `config.rs`, `theme.rs` | Settings; dark or light from the settings portal |
+| `config.rs` | Settings |
 
 ### tapui
 
@@ -98,9 +98,8 @@ Programs use this instead of each other. tapdraw is below it.
 | `canvas.rs`, `labels.rs`, `buffers.rs` | Painting, text, picture memory |
 | `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
 | `clock.rs`, `profiles.rs` | Time and battery, power profiles |
-| `portal.rs` | Desktop color scheme through the portal |
 
-`buffers`, `clock`, `keys`, `profiles`, and `portal` are behind Cargo features so consumers only pull in what they use.
+`buffers`, `clock`, `keys`, and `profiles` are behind Cargo features so consumers only pull in what they use.
 
 ### tap-gesture
 
@@ -129,6 +128,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `settings.rs` | Changing single lines in settings files |
 | `watch.rs` | Notices changed files (inotify) |
 | `folders.rs` | Where programs keep their files |
+| `portal.rs` | Desktop color scheme from the settings portal (behind `portal` feature) |
 | `wayland.rs` | Wayland queue polling and SHM buffers (behind `wayland` feature) |
 
 ## Tests

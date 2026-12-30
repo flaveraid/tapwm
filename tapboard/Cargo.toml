@@ -12,13 +12,12 @@ publish.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 tap-keyboard.workspace = true
-tapdraw = { workspace = true, features = ["wayland"] }
+tapdraw = { workspace = true, features = ["portal", "wayland"] }
 toml.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 wayland-protocols-misc.workspace = true
 wayland-protocols-wlr.workspace = true
-zbus = { workspace = true, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
 tempfile.workspace = true

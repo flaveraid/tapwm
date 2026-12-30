@@ -8,7 +8,6 @@ mod draw;
 pub mod layout;
 mod menu;
 mod picture;
-mod theme;
 mod wayland;
 
 pub use tap_keyboard::languages;
