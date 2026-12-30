@@ -18,6 +18,7 @@ use tapdraw::{tidy, tiny_skia::Pixmap, Font, Library, Painter};
 use tracing::warn;
 
 use crate::{
+    animation::{fade_alpha, FADE},
     labels::{fill_shape, Picture},
     shortcuts::Outcome,
     state::App,
@@ -34,9 +35,8 @@ const MARGIN: f64 = 12.0;
 /// From the middle of the highest finger up to the label, so that the finger does not cover it.
 const ABOVE: f64 = 46.0;
 
-/// How long it stays, and then takes to fade.
+/// How long it stays before it fades.
 const STAY: Duration = Duration::from_millis(1100);
-const FADE: Duration = Duration::from_millis(250);
 
 /// What to paint.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,11 +80,7 @@ impl ShortcutLabel {
 
 impl Label {
     fn alpha(&self, now: Duration) -> f64 {
-        let Some(fading) = self.fading else {
-            return 1.0;
-        };
-        let gone = now.saturating_sub(fading).as_secs_f64() / FADE.as_secs_f64();
-        (1.0 - gone).max(0.0)
+        fade_alpha(self.fading, now, FADE)
     }
 }
 

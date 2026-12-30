@@ -15,7 +15,6 @@ use smithay::{
     },
     utils::IsAlive,
     wayland::{
-        compositor::get_parent,
         idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         seat::WaylandFocus,
@@ -152,10 +151,7 @@ impl App {
     fn shows_inhibitor(&self) -> bool {
         !self.lock.is_locked()
             && self.idle.inhibitors.iter().any(|surface| {
-                let mut root = surface.clone();
-                while let Some(parent) = get_parent(&root) {
-                    root = parent;
-                }
+                let root = crate::handlers::surface_root(surface);
                 let on_strip = self.strip.visible().map(|placed| placed.item);
                 let floating = self.visible_floats().map(|float| float.window);
                 let mut pips = self.visible_pips();

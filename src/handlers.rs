@@ -89,6 +89,15 @@ use crate::{
     state::{App, ClientState},
 };
 
+/// Walk up subsurfaces to the root `WlSurface`.
+pub fn surface_root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}
+
 impl CompositorHandler for App {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
@@ -129,10 +138,7 @@ impl CompositorHandler for App {
             return;
         }
 
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
+        let root = surface_root(surface);
 
         let popup = self.popups.find_popup(&root);
         if let Some(PopupKind::InputMethod(popup)) = popup {

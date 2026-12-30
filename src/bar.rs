@@ -14,7 +14,7 @@ use smithay::{
     desktop::Window,
     reexports::wayland_server::{
         backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-        DisplayHandle, GlobalDispatch, New, Resource,
+        DisplayHandle, Resource,
     },
     utils::{Logical, Point, Rectangle, Size},
     wayland::seat::WaylandFocus,
@@ -22,15 +22,16 @@ use smithay::{
 
 use crate::{
     animation::Kind,
-    config::{Command, ShowKeys},
+    config::{ActionKind, Command, ShowKeys},
     layers::{set_layer_role, LayerRole, ABOVE},
     limits::{may, Feature},
     monitors::MonitorId,
     state::{app_id, window_title, App, ClientState},
 };
+pub use protocol::tapwm_bar_v1::GestureKind;
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, GestureKind, PairPin, SurfaceRole, TapwmBarV1},
+    tapwm_bar_v1::{self, PairPin, SurfaceRole, TapwmBarV1},
 };
 
 /// Generated from the description of the protocol.
@@ -58,8 +59,6 @@ const STIFFNESS: f64 = 400.0;
 const DAMPING: f64 = 40.0;
 /// It is worked out in steps no longer than this, in seconds.
 const STEP: f64 = 0.004;
-/// A pause between frames counts as no more than this.
-const LONGEST_FRAME: Duration = Duration::from_millis(40);
 /// Space between small windows, and with how much room it is all there.
 const GAP: f64 = 16.0;
 const ALL_GAP: f64 = 60.0;
@@ -78,30 +77,28 @@ struct Link {
 }
 
 /// The room that a bar takes from the windows, in logical pixels.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Room {
-    now: f64,
-    wanted: f64,
-    /// In pixels per second.
-    velocity: f64,
+    spring: tap_gesture::Spring,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            spring: tap_gesture::Spring::new(STIFFNESS, DAMPING, STEP),
+        }
+    }
 }
 
 impl Room {
     fn is_moving(&self) -> bool {
-        self.now != self.wanted
+        self.spring.is_moving()
     }
 
     fn tick(&mut self, passed: Duration, instant: bool) {
-        let passed = passed.min(LONGEST_FRAME).as_secs_f64();
-        let steps = (passed / STEP).ceil();
-        for _ in 0..steps as usize {
-            let step = passed / steps;
-            self.velocity +=
-                ((self.wanted - self.now) * STIFFNESS - self.velocity * DAMPING) * step;
-            self.now += self.velocity * step;
-        }
-        if instant || ((self.wanted - self.now).abs() < 0.4 && self.velocity.abs() < 4.0) {
-            (self.now, self.velocity) = (self.wanted, 0.0);
+        self.spring.tick(passed);
+        if instant || self.spring.is_settled(0.4, 4.0) {
+            self.spring.jump(self.spring.target);
         }
     }
 }
@@ -179,7 +176,7 @@ impl Bar {
 
     /// Whether windows are small, and only pictures.
     pub fn has_room(&self) -> bool {
-        self.room.now > 0.0 || self.room.wanted > 0.0
+        self.room.spring.value > 0.0 || self.room.spring.target > 0.0
     }
 
     /// The small pictures for a surface, which are for the bar only.
@@ -262,10 +259,10 @@ impl App {
     /// How to draw the strip, if not in the normal way.
     pub fn shrunk(&self) -> Option<Shrunk> {
         let area = self.usable.to_f64();
-        if self.bar.room.now <= 0.0 || area.size.h <= 0.0 {
+        if self.bar.room.spring.value <= 0.0 || area.size.h <= 0.0 {
             return None;
         }
-        let room = self.bar.room.now.min(area.size.h * MOST_ROOM);
+        let room = self.bar.room.spring.value.min(area.size.h * MOST_ROOM);
         Some(Shrunk {
             zoom: 1.0 - room / area.size.h,
             gap: GAP * (room / ALL_GAP).min(1.0),
@@ -468,12 +465,10 @@ impl App {
 
     /// The bar is gone. Nothing stays the way it had it.
     fn let_go_of_bar(&mut self) {
-        let room = std::mem::take(&mut self.bar.room);
+        let mut room = std::mem::take(&mut self.bar.room);
+        room.spring.target = 0.0;
         self.bar = Bar {
-            room: Room {
-                wanted: 0.0,
-                ..room
-            },
+            room,
             now: self.bar.now,
             ..Bar::default()
         };
@@ -553,7 +548,7 @@ impl App {
             Request::Fling { speed } => self.strip.fling(speed * self.bar_scale(), now),
             Request::SetRoom { height } => {
                 self.dismiss_popups();
-                self.bar.room.wanted = f64::from(height.max(0));
+                self.bar.room.spring.target = f64::from(height.max(0));
                 // Time that passed while nothing moved does not count.
                 self.bar.now = now;
             }
@@ -582,12 +577,16 @@ impl App {
             }
             Request::Run { command } => {
                 let command = match command.into_result() {
-                    Ok(tapwm_bar_v1::Command::Overview) => Command::Overview,
-                    Ok(tapwm_bar_v1::Command::Launcher) => Command::Launcher,
-                    Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => Command::OnScreenKeyboard,
-                    Ok(tapwm_bar_v1::Command::RotationLock) => Command::RotationLock,
-                    Ok(tapwm_bar_v1::Command::Lock) => Command::Lock,
-                    Ok(tapwm_bar_v1::Command::LogOut) => Command::Quit,
+                    Ok(tapwm_bar_v1::Command::Overview) => Command::Action(ActionKind::Overview),
+                    Ok(tapwm_bar_v1::Command::Launcher) => Command::Action(ActionKind::Launcher),
+                    Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => {
+                        Command::Action(ActionKind::OnScreenKeyboard)
+                    }
+                    Ok(tapwm_bar_v1::Command::RotationLock) => {
+                        Command::Action(ActionKind::RotationLock)
+                    }
+                    Ok(tapwm_bar_v1::Command::Lock) => Command::Action(ActionKind::Lock),
+                    Ok(tapwm_bar_v1::Command::LogOut) => Command::Action(ActionKind::Quit),
                     Ok(tapwm_bar_v1::Command::Type) => return self.show_keys_by_request(),
                     Ok(tapwm_bar_v1::Command::StopTyping) => {
                         return self.hide_on_screen_keyboard();
@@ -623,74 +622,43 @@ impl App {
         }
     }
 
-    /// Pull the control panel down with fingers centered at `x`, if that is known.
-    pub fn pull_control_panel(&mut self, x: Option<f64>) {
-        self.dismiss_popups();
-        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
-        if let Some(link) = &self.bar.link {
-            self.bar.gesture = Some(GestureKind::PanelPull);
-            link.bar.gesture_begin(GestureKind::PanelPull, x);
-        }
-    }
-
-    pub fn move_control_panel(&self, distance: f64) {
-        if self.bar.gesture == Some(GestureKind::PanelPull) {
-            if let Some(link) = &self.bar.link {
-                link.bar.gesture_update(distance);
-            }
-        }
-    }
-
-    pub fn let_go_of_control_panel(&mut self, speed: f64) {
-        if self.bar.gesture == Some(GestureKind::PanelPull) {
-            self.bar.gesture = None;
-            if let Some(link) = &self.bar.link {
-                link.bar.gesture_end(speed.clamp(-FASTEST, FASTEST));
-            }
-        }
-    }
-
-    pub fn cancel_control_panel(&mut self) {
-        if self.bar.gesture == Some(GestureKind::PanelPull) {
-            self.bar.gesture = None;
-            if let Some(link) = &self.bar.link {
-                link.bar.gesture_cancel();
-            }
-        }
-    }
-
-    /// Fingers hold still on the windows. `x` is their middle, if that is known.
-    pub fn hold_bar(&mut self, x: Option<f64>) {
-        if self.overview.is_open() {
+    /// Begin a bar-driven gesture (`PanelPull` or `Previews`) centered at `x`, if known.
+    pub fn begin_bar_gesture(&mut self, kind: GestureKind, x: Option<f64>) {
+        if kind == GestureKind::Previews && self.overview.is_open() {
             return;
         }
         self.dismiss_popups();
         let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
         if let Some(link) = &self.bar.link {
-            self.bar.gesture = Some(GestureKind::Previews);
-            link.bar.gesture_begin(GestureKind::Previews, x);
+            self.bar.gesture = Some(kind);
+            link.bar.gesture_begin(kind, x);
         }
     }
 
-    pub fn move_held_bar(&self, distance: f64) {
-        if self.bar.gesture == Some(GestureKind::Previews) {
+    pub fn update_bar_gesture(&self, kind: GestureKind, distance: f64) {
+        if self.bar.gesture == Some(kind) {
             if let Some(link) = &self.bar.link {
                 link.bar.gesture_update(distance);
             }
         }
     }
 
-    pub fn let_go_of_held_bar(&mut self) {
-        if self.bar.gesture == Some(GestureKind::Previews) {
+    pub fn end_bar_gesture(&mut self, kind: GestureKind, speed: f64) {
+        if self.bar.gesture == Some(kind) {
             self.bar.gesture = None;
             if let Some(link) = &self.bar.link {
-                link.bar.gesture_end(0.0);
+                let speed = if kind == GestureKind::PanelPull {
+                    speed.clamp(-FASTEST, FASTEST)
+                } else {
+                    0.0
+                };
+                link.bar.gesture_end(speed);
             }
         }
     }
 
-    pub fn cancel_held_bar(&mut self) {
-        if self.bar.gesture == Some(GestureKind::Previews) {
+    pub fn cancel_bar_gesture(&mut self, kind: GestureKind) {
+        if self.bar.gesture == Some(kind) {
             self.bar.gesture = None;
             if let Some(link) = &self.bar.link {
                 link.bar.gesture_cancel();
@@ -718,22 +686,9 @@ impl App {
     }
 }
 
-impl GlobalDispatch<TapwmBarManagerV1, ()> for App {
-    fn bind(
-        _app: &mut Self,
-        _display: &DisplayHandle,
-        _client: &Client,
-        resource: New<TapwmBarManagerV1>,
-        _data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-
-    fn can_view(client: Client, _data: &()) -> bool {
-        may(&client, Feature::Windows) && may(&client, Feature::Panels)
-    }
-}
+crate::state::plain_global!(
+    TapwmBarManagerV1 => |client| may(&client, Feature::Windows) && may(&client, Feature::Panels)
+);
 
 impl Dispatch<TapwmBarManagerV1, ()> for App {
     fn request(

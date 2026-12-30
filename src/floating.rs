@@ -15,7 +15,7 @@ use smithay::{
     },
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
-        compositor::{get_parent, with_states},
+        compositor::with_states,
         seat::WaylandFocus,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
     },
@@ -58,14 +58,6 @@ impl Float {
     }
 }
 
-/// One that is gone but still showing.
-#[derive(Debug)]
-struct Closing {
-    window: Window,
-    place: Rectangle<f64, Logical>,
-    since: Duration,
-}
-
 /// A floating window and where it goes on the screen.
 pub struct Floating<'a> {
     pub window: &'a Window,
@@ -99,7 +91,7 @@ pub struct AppDrag {
 pub struct Floats {
     /// Topmost last.
     floats: Vec<Float>,
-    closing: Vec<Closing>,
+    closing: crate::animation::ClosingList<Window>,
     drag: Option<Drag>,
     /// All windows that have just opened, and when.
     recent: Vec<(Window, Duration)>,
@@ -158,7 +150,7 @@ impl Floats {
     }
 
     pub fn is_closing(&self, window: &Window) -> bool {
-        self.closing.iter().any(|closing| closing.window == *window)
+        self.closing.contains(window)
     }
 }
 
@@ -361,7 +353,7 @@ impl App {
         if let Some(over) = &over {
             self.strip.focus(over, now);
         }
-        self.floats.closing.retain(|c| c.window != window);
+        self.floats.closing.remove(&window);
         self.floats.floats.push(Float {
             over: over.or_else(|| self.strip.focused().cloned()),
             active: true,
@@ -395,11 +387,7 @@ impl App {
         let place = self.float_place(window);
         self.floats.floats.retain(|float| float.window != *window);
         if let Some(place) = place {
-            self.floats.closing.push(Closing {
-                window: window.clone(),
-                place,
-                since: now,
-            });
+            self.floats.closing.push(window.clone(), place, now);
         }
         place.is_some()
     }
@@ -410,7 +398,7 @@ impl App {
         if self.floats.contains(window) {
             self.take_window(window);
             // It is not gone, so there is nothing to fade out.
-            self.floats.closing.retain(|c| c.window != *window);
+            self.floats.closing.remove(window);
             self.add_to_strip(window.clone());
         } else if self.take_window(window) {
             self.add_float(window.clone());
@@ -525,10 +513,7 @@ impl App {
     /// Closed ones that are still showing, with how much there is to see of them.
     pub fn closing_floats(&self) -> impl Iterator<Item = (&Window, Rectangle<f64, Logical>, f64)> {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.floats.closing.iter().map(move |closing| {
-            let gone = timing.progress(closing.since, self.floats.now);
-            (&closing.window, closing.place, 1.0 - gone)
-        })
+        self.floats.closing.iter(timing, self.floats.now)
     }
 
     /// Those of each page, topmost first, with their places on it.
@@ -645,13 +630,7 @@ impl App {
     pub fn take_app_drag(&mut self, surface: &WlSurface, serial: Serial) -> Option<AppDrag> {
         // Firefox sends the serial of what it heard last, which need not be the touch. That
         // is fine for the window that the touch is on.
-        let is_on_it = |focus: &WlSurface| {
-            let mut root = focus.clone();
-            while let Some(parent) = get_parent(&root) {
-                root = parent;
-            }
-            root == *surface
-        };
+        let is_on_it = |focus: &WlSurface| crate::handlers::surface_root(focus) == *surface;
         let ours = |focus: Option<&WlSurface>, is_its_serial: bool| {
             focus.is_some_and(|focus| {
                 is_on_it(focus) || is_its_serial && focus.id().same_client_as(&surface.id())
@@ -792,9 +771,7 @@ impl App {
     pub fn tick_floats(&mut self, now: Duration) {
         let timing = self.config.animations.timing(Kind::WindowClose);
         self.floats.now = now;
-        self.floats
-            .closing
-            .retain(|closing| !timing.is_over(closing.since, now));
+        self.floats.closing.tick(timing, now);
     }
 }
 

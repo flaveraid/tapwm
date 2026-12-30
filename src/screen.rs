@@ -18,7 +18,7 @@ use smithay::reexports::{
         },
     },
     wayland_server::{
-        backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+        backend::ClientId, Client, DataInit, Dispatch, DisplayHandle,
         Resource, WEnum,
     },
 };
@@ -104,21 +104,11 @@ impl App {
     }
 }
 
-impl GlobalDispatch<ZwlrOutputPowerManagerV1, ()> for App {
-    fn bind(
-        _app: &mut Self,
-        _display: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZwlrOutputPowerManagerV1>,
-        _data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-    fn can_view(client: Client, _data: &()) -> bool {
-        may(&client, Feature::Display)
-    }
-}
+crate::state::plain_global!(
+    ZwlrOutputPowerManagerV1,
+    ZwlrGammaControlManagerV1
+    => |client| may(&client, Feature::Display)
+);
 
 impl Dispatch<ZwlrOutputPowerManagerV1, ()> for App {
     fn request(
@@ -161,22 +151,6 @@ impl Dispatch<ZwlrOutputPowerV1, ()> for App {
 
     fn destroyed(app: &mut Self, _client: ClientId, resource: &ZwlrOutputPowerV1, _data: &()) {
         app.screen.switches.retain(|switch| switch != resource);
-    }
-}
-
-impl GlobalDispatch<ZwlrGammaControlManagerV1, ()> for App {
-    fn bind(
-        _app: &mut Self,
-        _display: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZwlrGammaControlManagerV1>,
-        _data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-    fn can_view(client: Client, _data: &()) -> bool {
-        may(&client, Feature::Display)
     }
 }
 

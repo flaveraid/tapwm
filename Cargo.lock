@@ -2414,6 +2414,7 @@ dependencies = [
  "libc",
  "rustix 1.1.7",
  "serde",
+ "tap-gesture",
  "tap-profile",
  "tapdraw",
  "tempfile",

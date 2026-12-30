@@ -15,7 +15,11 @@ use smithay::{
     utils::{Logical, Point, Transform},
 };
 
-use crate::{colors::Colors, state::App};
+use crate::{
+    animation::{fade_alpha, FADE},
+    colors::Colors,
+    state::App,
+};
 
 /// From the middle of a dot to its rim, in logical pixels.
 const RADIUS: f64 = 22.0;
@@ -24,9 +28,6 @@ const RING: f64 = 2.0;
 const OUTLINE: f64 = 1.0;
 /// How much there is to see of the inside.
 const INSIDE: f64 = 0.35;
-
-/// How long a dot takes to fade once the finger lifts. Without this, one could miss a tap.
-const FADE: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
 struct Dot {
@@ -99,11 +100,7 @@ impl Touches {
 
 impl Dot {
     fn alpha(&self, now: Duration) -> f64 {
-        let Some(lifted) = self.lifted else {
-            return 1.0;
-        };
-        let gone = now.saturating_sub(lifted).as_secs_f64() / FADE.as_secs_f64();
-        (1.0 - gone).max(0.0)
+        fade_alpha(self.lifted, now, FADE)
     }
 }
 

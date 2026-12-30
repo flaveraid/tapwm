@@ -472,7 +472,7 @@ fn the_wallpaper_can_be_blurred_in_the_overview() {
     for y in top..=bottom {
         assert!((left..=right).all(|x| pixels[(y * WIDTH + x) as usize] == RED));
     }
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.until("the red window", |rig| rig.all(RED));
 }
 
@@ -552,7 +552,7 @@ fn each_monitor_has_its_own_windows() {
     assert_eq!(rig.colors(), [GREEN]);
 
     // With the keyboard, a window goes there and takes the focus along.
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("the window to move", |rig| {
         rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED] && green.focused()
     });
@@ -563,16 +563,16 @@ fn each_monitor_has_its_own_windows() {
     rig.until("focus", |_| blue.focused());
     assert_eq!(rig.colors(), [RED]);
     // Each strip moves by itself.
-    rig.command(Command::FocusLeft);
+    rig.command(Command::Action(ActionKind::FocusLeft));
     rig.until("the one before", |rig| rig.colors_of(monitor) == [GREEN]);
     assert_eq!(rig.colors(), [RED]);
 
     // The focus follows a touch, or a key.
     rig.tap((100.0, 100.0));
     rig.until("focus", |_| red.focused() && !green.focused());
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     rig.until("focus", |_| green.focused() && !red.focused());
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     rig.until("focus", |_| red.focused());
 
     // Taskbars know all windows, and can go to any of them.
@@ -585,9 +585,9 @@ fn each_monitor_has_its_own_windows() {
     assert_eq!(rig.colors(), [RED]);
 
     // One of two windows that share a screen can go alone.
-    rig.command(Command::Split);
+    rig.command(Command::Action(ActionKind::Split));
     rig.until("both", |rig| rig.colors_of(monitor).len() >= 2);
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("the window to move", |rig| {
         rig.colors() == [BLUE] && rig.colors_of(monitor) == [GREEN] && blue.focused()
     });
@@ -663,7 +663,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     let red = rig.open(RED);
     let monitor = rig.plug("A");
     rig.settle();
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     rig.until("the second window", |rig| {
         rig.colors_of(monitor) == [GREEN] && green.focused()
@@ -709,7 +709,7 @@ fn windows_return_when_a_monitor_does() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
     let monitor = rig.plug("A");
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     rig.until("the first window", |rig| rig.colors_of(monitor) == [GREEN]);
     let blue = Client::start(&rig.app, BLUE);
@@ -762,10 +762,10 @@ fn monitors_can_mirror_the_tablet() {
     let red = rig.open(RED);
     let monitor = rig.plug("A");
     rig.settle();
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("the window to move", |rig| rig.colors_of(monitor) == [RED]);
 
-    rig.command(Command::Mirror);
+    rig.command(Command::Action(ActionKind::Mirror));
     // The tablet has another shape, so there is black at the sides.
     let mirrored = |color| [0, color, 0];
     rig.until("the picture on both", |rig| {
@@ -783,8 +783,8 @@ fn monitors_can_mirror_the_tablet() {
     rig.until("the new window", |rig| {
         rig.colors_of(monitor) == mirrored(GREEN)
     });
-    rig.command(Command::MoveToMonitor);
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
+    rig.command(Command::Action(ActionKind::NextMonitor));
     rig.settle();
     assert_eq!(rig.colors(), [GREEN]);
     assert!(green.focused());
@@ -796,13 +796,13 @@ fn monitors_can_mirror_the_tablet() {
     rig.until("the window", |rig| rig.all(GREEN));
 
     // The window that was there goes back.
-    rig.command(Command::Mirror);
+    rig.command(Command::Action(ActionKind::Mirror));
     rig.until("the monitor's own window", |rig| {
         rig.colors_of(monitor) == [RED] && rig.colors() == [GREEN]
     });
     assert_eq!(red.size(), MONITOR);
 
-    rig.command(Command::Mirror);
+    rig.command(Command::Action(ActionKind::Mirror));
     backend::headless::disconnect(&mut rig.app, monitor);
     let monitor = rig.plug("A");
     rig.until("the mirror after plugging it in again", |rig| {
@@ -819,7 +819,7 @@ fn monitor_settings_apply_at_once() {
     rig.app.watch_config(path.clone());
     let _red = rig.open(RED);
     let monitor = rig.plug("A");
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     rig.until("the window", |_| green.size() == (600, 200));
     rig.mouse_to(-100.0, 200.0);
@@ -846,7 +846,7 @@ fn the_lock_screen_covers_every_monitor() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
     let monitor = rig.plug("A");
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     rig.until("the windows", |rig| rig.colors_of(monitor) == [GREEN]);
 
@@ -856,8 +856,8 @@ fn the_lock_screen_covers_every_monitor() {
     assert!(rig.all(BLUE));
     assert_eq!(rig.colors_of(monitor), [BLUE]);
     rig.until("focus", |_| locker.focused() && !green.focused());
-    rig.command(Command::MoveToMonitor);
-    rig.command(Command::Mirror);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
+    rig.command(Command::Action(ActionKind::Mirror));
     rig.tap((100.0, 100.0));
     rig.settle();
     assert_eq!(rig.colors_of(monitor), [BLUE]);
@@ -887,7 +887,7 @@ fn the_on_screen_keyboard_types_into_windows_on_a_monitor() {
     let red = rig.open(RED);
     let monitor = rig.plug("A");
     rig.settle();
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     rig.until("the window", |rig| {
         rig.colors_of(monitor) == [GREEN] && green.focused()
@@ -912,7 +912,7 @@ fn panels_and_dialogs_open_on_the_right_monitor() {
     let red = rig.open(RED);
     let monitor = rig.plug("A");
     rig.settle();
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let _green = Client::start(&rig.app, GREEN);
     rig.until("the window", |rig| rig.colors_of(monitor) == [GREEN]);
 
@@ -947,13 +947,13 @@ fn picture_in_picture_can_be_on_a_monitor() {
     // The same key as for windows moves it once it has the keyboard.
     rig.tap((450.0, 330.0));
     rig.until("focus", |_| pip.focused());
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("it to move", |rig| corner(rig) == GREEN && rig.all(RED));
     rig.settle();
     assert!(pip.focused());
 
     // It has the same corners there.
-    rig.command(Command::PictureInPicture);
+    rig.command(Command::Action(ActionKind::PictureInPicture));
     rig.until("the next corner", |rig| {
         rig.pixels_of(monitor)[(270 * MONITOR.0 + 30) as usize] == GREEN
     });
@@ -968,7 +968,7 @@ fn picture_in_picture_can_be_on_a_monitor() {
     // One that opens goes to the screen in use.
     drop(pip);
     let monitor = rig.plug("A");
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let _blue = Client::start_as(&rig.app, BLUE, Kind::Pip);
     rig.until("the new one", |rig| {
         rig.pixels_of(monitor)[(270 * MONITOR.0 + 870) as usize] == BLUE
@@ -997,7 +997,7 @@ fn picture_in_picture_stays_on_its_monitor() {
     let red = rig.open(RED);
     let monitor = rig.plug("A");
     rig.settle();
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let pip = Client::start_as(&rig.app, GREEN, Kind::Pip);
     // It opens on the screen in use, in the corner of that one.
     let corner = [684, 883, 184, 283];
@@ -1044,12 +1044,12 @@ fn picture_in_picture_stays_on_its_monitor() {
 
     // Once it was clicked, it has the keyboard, and goes to the tablet instead of a window.
     rig.until("focus", |_| pip.focused());
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("the video on the tablet", |rig| {
         place_of(rig, GREEN) == BOTTOM_RIGHT && place_on(rig, monitor, GREEN)[1] == -1
     });
     rig.until("focus", |_| pip.focused());
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     // To the corner where the last one was put on that screen.
     rig.until("the way back", |rig| {
         place_on(rig, monitor, GREEN) == corner
@@ -1117,7 +1117,7 @@ fn picture_in_picture_stays_in_its_corner_while_windows_come_and_go() {
     // It makes way for the overview, and for the lock screen.
     open_overview(&mut rig);
     assert_eq!(place_of(&mut rig, GREEN)[0], -1);
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     pip_at(&mut rig, BOTTOM_RIGHT);
     let locker = Client::start_as(&rig.app, BLUE, Kind::Locker);
     rig.until("the lock", |_| locker.events() == ["locked"]);
@@ -1171,14 +1171,14 @@ fn picture_in_picture_can_be_dragged_to_another_corner() {
 
     // With the keyboard, clockwise.
     for corner in [BOTTOM_RIGHT, BOTTOM_LEFT, TOP_LEFT] {
-        rig.command(Command::PictureInPicture);
+        rig.command(Command::Action(ActionKind::PictureInPicture));
         pip_at(&mut rig, corner);
     }
 
     // The next one goes to a free corner, and they change places.
     let _blue = open_pip(&mut rig, BLUE);
     assert_eq!(place_of(&mut rig, BLUE), TOP_RIGHT);
-    rig.command(Command::PictureInPicture);
+    rig.command(Command::Action(ActionKind::PictureInPicture));
     pip_at(&mut rig, TOP_RIGHT);
     rig.until("the other corner", |rig| place_of(rig, BLUE) == TOP_LEFT);
     rig.down(0, 116.0, 8.0);
@@ -1309,7 +1309,7 @@ fn picture_in_picture_takes_the_keyboard_when_touched_and_can_be_closed() {
     rig.down(0, 484.0, 334.0);
     rig.up(0);
     rig.until("the keyboard", |_| pip.focused());
-    rig.command(Command::CloseWindow);
+    rig.command(Command::Action(ActionKind::CloseWindow));
     rig.until("it to close", |rig| place_of(rig, GREEN)[0] == -1);
     rig.until("the news", |_| {
         pip.events().last().is_some_and(|event| event == "closed")

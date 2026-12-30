@@ -649,17 +649,19 @@ impl<T: PartialEq + Clone> Overview<T> {
             return self.set_view(view.clamp(0.0, self.last()));
         }
         let Some(mut glide) = self.glide else { return };
-        let mut view = self.view;
-        let steps = (passed / STEP).ceil();
-        for _ in 0..steps as usize {
-            let step = passed / steps;
-            glide.velocity += ((glide.to - view) * STIFFNESS - glide.velocity * DAMPING) * step;
-            view += glide.velocity * step;
-        }
-        let is_there = self.timing.is_instant()
-            || (glide.to - view).abs() < 0.001 && glide.velocity.abs() < 0.01;
+        let mut spring = tap_gesture::Spring {
+            value: self.view,
+            target: glide.to,
+            velocity: glide.velocity,
+            stiffness: STIFFNESS,
+            damping: DAMPING,
+            max_step: STEP,
+        };
+        spring.advance_secs(passed);
+        glide.velocity = spring.velocity;
+        let is_there = self.timing.is_instant() || spring.is_settled(0.001, 0.01);
         self.glide = (!is_there).then_some(glide);
-        self.set_view(if is_there { glide.to } else { view });
+        self.set_view(if is_there { glide.to } else { spring.value });
     }
 
     /// Where the screenful goes that is being moved.

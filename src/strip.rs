@@ -59,7 +59,7 @@ const LEAVE_SPEED: f64 = 0.35;
 /// The spring is worked out in steps no longer than this, in seconds.
 const STEP: f64 = 0.002;
 /// A pause between frames counts as no more than this.
-const LONGEST_FRAME: Duration = Duration::from_millis(40);
+const LONGEST_FRAME: Duration = tap_gesture::MAX_DT;
 
 /// Separators this far outside the screen still count as on it, because their
 /// handle reaches that far from its centre.
@@ -1169,20 +1169,29 @@ impl<T: PartialEq + Clone> Strip<T> {
         };
         let to = held.unwrap_or(end);
         let passed = passed.min(LONGEST_FRAME).as_secs_f64();
-        let steps = (passed / STEP).ceil();
-        for _ in 0..steps as usize {
-            let step = passed / steps;
+        let (steps, step) = tap_gesture::Spring::substeps(passed, STEP);
+        let mut spring = tap_gesture::Spring {
+            value: self.view,
+            target: to,
+            velocity: *velocity,
+            stiffness: STIFFNESS,
+            damping: *damping,
+            max_step: STEP,
+        };
+        for _ in 0..steps {
             if let Some(time) = *coast {
-                *velocity = (to - self.view) / time;
-                if (to - self.view).abs() < COAST_END * stride {
+                spring.velocity = (to - spring.value) / time;
+                spring.value += spring.velocity * step;
+                if (to - spring.value).abs() < COAST_END * stride {
                     *coast = None;
                 }
             } else {
-                *velocity += ((to - self.view) * STIFFNESS - *velocity * *damping) * step;
+                spring.step_euler(step);
             }
-            self.view += *velocity * step;
         }
-        if instant || ((to - self.view).abs() < 0.5 && velocity.abs() < 10.0) {
+        self.view = spring.value;
+        *velocity = spring.velocity;
+        if instant || spring.is_settled(0.5, 10.0) {
             self.view = to;
             *velocity = 0.0;
             if held.is_none() {

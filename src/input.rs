@@ -25,15 +25,14 @@ use smithay::{
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Size, SERIAL_COUNTER},
-    wayland::compositor::get_parent,
 };
 use tapdraw::Modifier;
 use tracing::{debug, warn};
 
 use crate::{
     backend::Backend,
-    bar::ON_BAR,
-    config::{Command, KeyBinding, KeyBindings},
+    bar::{GestureKind, ON_BAR},
+    config::{ActionKind, Command, KeyBinding, KeyBindings},
     gesture::{ContinuousKind, GestureEvent, GesturePhase, HOLD_TIME, LONG_HOLD},
     layers::ABOVE,
     overview::{self, Outcome},
@@ -141,11 +140,11 @@ fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
 fn works_when_locked(command: &Command) -> bool {
     matches!(
         command,
-        Command::OnScreenKeyboard
-            | Command::Sleep
-            | Command::PowerMenu
-            | Command::ScreenOff
-            | Command::PowerOff
+        Command::Action(ActionKind::OnScreenKeyboard)
+            | Command::Action(ActionKind::Sleep)
+            | Command::Action(ActionKind::PowerMenu)
+            | Command::Action(ActionKind::ScreenOff)
+            | Command::Action(ActionKind::PowerOff)
     )
 }
 
@@ -154,7 +153,7 @@ fn works_when_locked(command: &Command) -> bool {
 fn leaves_monitor(command: &Command) -> bool {
     matches!(
         command,
-        Command::OnScreenKeyboard | Command::NextMonitor | Command::Mirror | Command::Lock
+        Command::Action(ActionKind::OnScreenKeyboard) | Command::Action(ActionKind::NextMonitor) | Command::Action(ActionKind::Mirror) | Command::Action(ActionKind::Lock)
     )
 }
 
@@ -853,8 +852,8 @@ impl App {
             return None;
         }
         Some(match key {
-            Keysym::Left => Shortcut::Command(Command::FocusLeft),
-            Keysym::Right => Shortcut::Command(Command::FocusRight),
+            Keysym::Left => Shortcut::Command(Command::Action(ActionKind::FocusLeft)),
+            Keysym::Right => Shortcut::Command(Command::Action(ActionKind::FocusRight)),
             Keysym::Return | Keysym::Escape => Shortcut::Pick,
             _ => return None,
         })
@@ -929,10 +928,7 @@ impl App {
     /// Give focus to a window that shares the screen with the focused one when it is touched.
     fn focus_touched_window(&mut self, touched: Option<&WlSurface>) {
         let Some(touched) = touched else { return };
-        let mut root = touched.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
+        let root = crate::handlers::surface_root(touched);
         let Some(root) = self.root_window_surface(&root) else {
             return;
         };
@@ -1157,25 +1153,29 @@ impl App {
                 }
                 (ContinuousKind::Scroll, GesturePhase::Cancel) => self.strip.drag_cancel(now),
                 (ContinuousKind::PullPanel, GesturePhase::Begin { anchor }) => {
-                    self.pull_control_panel(anchor);
+                    self.begin_bar_gesture(GestureKind::PanelPull, anchor);
                 }
                 (ContinuousKind::PullPanel, GesturePhase::Update(distance)) => {
-                    self.move_control_panel(distance);
+                    self.update_bar_gesture(GestureKind::PanelPull, distance);
                 }
                 (ContinuousKind::PullPanel, GesturePhase::End { velocity, .. }) => {
-                    self.let_go_of_control_panel(velocity);
+                    self.end_bar_gesture(GestureKind::PanelPull, velocity);
                 }
-                (ContinuousKind::PullPanel, GesturePhase::Cancel) => self.cancel_control_panel(),
+                (ContinuousKind::PullPanel, GesturePhase::Cancel) => {
+                    self.cancel_bar_gesture(GestureKind::PanelPull);
+                }
                 (ContinuousKind::Previews, GesturePhase::Begin { anchor }) => {
-                    self.hold_bar(anchor);
+                    self.begin_bar_gesture(GestureKind::Previews, anchor);
                 }
                 (ContinuousKind::Previews, GesturePhase::Update(distance)) => {
-                    self.move_held_bar(distance);
+                    self.update_bar_gesture(GestureKind::Previews, distance);
                 }
                 (ContinuousKind::Previews, GesturePhase::End { .. }) => {
-                    self.let_go_of_held_bar();
+                    self.end_bar_gesture(GestureKind::Previews, 0.0);
                 }
-                (ContinuousKind::Previews, GesturePhase::Cancel) => self.cancel_held_bar(),
+                (ContinuousKind::Previews, GesturePhase::Cancel) => {
+                    self.cancel_bar_gesture(GestureKind::Previews);
+                }
                 (ContinuousKind::Pinch(pinch), GesturePhase::Begin { .. }) => {
                     self.begin_overview_pinch(pinch, place.is_some());
                 }
@@ -1358,10 +1358,10 @@ impl App {
     pub(crate) fn execute_command(&mut self, command: &Command) {
         match command {
             // Handled while the fingers move.
-            Command::Scroll | Command::Previews => {}
-            Command::FocusLeft => self.move_focus(-1),
-            Command::FocusRight => self.move_focus(1),
-            Command::CloseWindow => {
+            Command::Action(ActionKind::Scroll) | Command::Action(ActionKind::Previews) => {}
+            Command::Action(ActionKind::FocusLeft) => self.move_focus(-1),
+            Command::Action(ActionKind::FocusRight) => self.move_focus(1),
+            Command::Action(ActionKind::CloseWindow) => {
                 // An open launcher is on top, so it goes first.
                 if self.dismiss_launcher_outside(None) {
                     return;
@@ -1373,41 +1373,41 @@ impl App {
                     self.close_window(&window);
                 }
             }
-            Command::Terminal => {
+            Command::Action(ActionKind::Terminal) => {
                 let configured = &self.config.terminal;
                 self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
             }
-            Command::Launcher if self.config.launcher == ON_BAR => self.toggle_search(),
-            Command::Launcher => self.spawn(&self.config.launcher),
-            Command::Split => {
+            Command::Action(ActionKind::Launcher) if self.config.launcher == ON_BAR => self.toggle_search(),
+            Command::Action(ActionKind::Launcher) => self.spawn(&self.config.launcher),
+            Command::Action(ActionKind::Split) => {
                 let now = self.now();
                 self.strip.toggle_split(now);
                 self.needs_redraw = true;
             }
-            Command::Float => {
+            Command::Action(ActionKind::Float) => {
                 if let Some(window) = self.focused_window().cloned() {
                     self.toggle_float(&window);
                 }
             }
-            Command::PictureInPicture => self.move_pip_on(),
-            Command::Overview => self.toggle_overview(),
-            Command::ControlPanel => self.toggle_control_panel(),
-            Command::NextMonitor => self.go_to_next_monitor(),
-            Command::MoveToMonitor => self.move_to_next_monitor(),
-            Command::Mirror => self.toggle_mirroring(),
-            Command::Rotate => self.rotate_right(),
-            Command::RotationLock => self.toggle_rotation_lock(),
-            Command::OnScreenKeyboard => self.toggle_on_screen_keyboard(),
-            Command::Lock => self.start_lock_program(),
-            Command::Sleep => self.ask_logind("Suspend"),
+            Command::Action(ActionKind::PictureInPicture) => self.move_pip_on(),
+            Command::Action(ActionKind::Overview) => self.toggle_overview(),
+            Command::Action(ActionKind::ControlPanel) => self.toggle_control_panel(),
+            Command::Action(ActionKind::NextMonitor) => self.go_to_next_monitor(),
+            Command::Action(ActionKind::MoveToMonitor) => self.move_to_next_monitor(),
+            Command::Action(ActionKind::Mirror) => self.toggle_mirroring(),
+            Command::Action(ActionKind::Rotate) => self.rotate_right(),
+            Command::Action(ActionKind::RotationLock) => self.toggle_rotation_lock(),
+            Command::Action(ActionKind::OnScreenKeyboard) => self.toggle_on_screen_keyboard(),
+            Command::Action(ActionKind::Lock) => self.start_lock_program(),
+            Command::Action(ActionKind::Sleep) => self.ask_logind("Suspend"),
             // It would not show on the lock screen, and only tap-shell has one.
-            Command::PowerMenu if self.lock.is_locked() || !self.toggle_power_menu() => {
+            Command::Action(ActionKind::PowerMenu) if self.lock.is_locked() || !self.toggle_power_menu() => {
                 self.ask_logind("Suspend");
             }
-            Command::PowerMenu => {}
-            Command::ScreenOff => self.switch_screen(false),
-            Command::PowerOff => self.ask_logind("PowerOff"),
-            Command::Quit => self.quit(),
+            Command::Action(ActionKind::PowerMenu) => {}
+            Command::Action(ActionKind::ScreenOff) => self.switch_screen(false),
+            Command::Action(ActionKind::PowerOff) => self.ask_logind("PowerOff"),
+            Command::Action(ActionKind::Quit) => self.quit(),
             Command::Shortcut(shortcut) => {
                 self.send_shortcut(shortcut);
             }
@@ -1521,12 +1521,12 @@ mod tests {
         };
         assert_eq!(
             left(&logo, false),
-            Some(Shortcut::Bound(Command::FocusLeft, false))
+            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
         );
         assert_eq!(left(&alt, false), None);
         assert_eq!(
             left(&alt, true),
-            Some(Shortcut::Bound(Command::FocusLeft, false))
+            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
         );
         assert_eq!(left(&NONE, false), None);
     }
@@ -1584,7 +1584,7 @@ mod tests {
                 Some(Keysym::Left),
                 false
             ),
-            Some(Shortcut::Bound(Command::FocusLeft, false))
+            Some(Shortcut::Bound(Command::Action(ActionKind::FocusLeft), false))
         );
         assert_eq!(
             shortcut(

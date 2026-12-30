@@ -34,7 +34,7 @@ use smithay::{
 };
 use tapwm::{
     backend::{self, Backend},
-    config::{Command, Config},
+    config::{ActionKind, Command, Config},
     input::Shortcut,
     limits::{Access, Feature, Limits},
     monitors::MonitorId,

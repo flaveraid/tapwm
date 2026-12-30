@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
+use tap_gesture::{Spring as PhysicsSpring, MAX_DT};
+
 const STIFFNESS: f64 = 400.0;
 const DAMPING: f64 = 40.0;
 /// It is worked out in steps no longer than this, in seconds.
 const STEP: f64 = 0.004;
-/// A pause between frames counts as no more than this.
-const LONGEST_FRAME: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spring {
@@ -34,15 +34,20 @@ impl Spring {
         if !self.is_moving() {
             return;
         }
-        let passed = passed.min(LONGEST_FRAME).as_secs_f64() * pace;
-        let steps = (passed / STEP).ceil();
-        for _ in 0..steps as usize {
-            let step = passed / steps;
-            self.velocity += ((self.to - self.now) * STIFFNESS - self.velocity * DAMPING) * step;
-            self.now += self.velocity * step;
-        }
-        if (self.to - self.now).abs() < close && self.velocity.abs() < 20.0 * close {
+        let mut spring = PhysicsSpring {
+            value: self.now,
+            target: self.to,
+            velocity: self.velocity,
+            stiffness: STIFFNESS,
+            damping: DAMPING,
+            max_step: STEP,
+        };
+        spring.advance_secs(passed.min(MAX_DT).as_secs_f64() * pace);
+        if spring.is_settled(close, 20.0 * close) {
             self.jump(self.to);
+        } else {
+            self.now = spring.value;
+            self.velocity = spring.velocity;
         }
     }
 }

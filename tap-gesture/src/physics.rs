@@ -302,6 +302,73 @@ impl Momentum {
     }
 }
 
+/// Damped spring integrated with fixed-cap Euler substeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    pub value: f64,
+    pub target: f64,
+    pub velocity: f64,
+    pub stiffness: f64,
+    pub damping: f64,
+    pub max_step: f64,
+}
+
+impl Spring {
+    pub const fn new(stiffness: f64, damping: f64, max_step: f64) -> Self {
+        Self {
+            value: 0.0,
+            target: 0.0,
+            velocity: 0.0,
+            stiffness,
+            damping,
+            max_step,
+        }
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.value != self.target
+    }
+
+    pub fn jump(&mut self, target: f64) {
+        self.value = target;
+        self.target = target;
+        self.velocity = 0.0;
+    }
+
+    /// Number of equal substeps and step duration (seconds) for `passed_secs`.
+    pub fn substeps(passed_secs: f64, max_step: f64) -> (usize, f64) {
+        if passed_secs <= 0.0 {
+            return (0, 0.0);
+        }
+        let steps = (passed_secs / max_step).ceil();
+        (steps as usize, passed_secs / steps)
+    }
+
+    /// Advance by one Euler substep in seconds.
+    pub fn step_euler(&mut self, step: f64) {
+        self.velocity +=
+            ((self.target - self.value) * self.stiffness - self.velocity * self.damping) * step;
+        self.value += self.velocity * step;
+    }
+
+    /// Integrate across `passed_secs` using substeps capped at `self.max_step`.
+    pub fn advance_secs(&mut self, passed_secs: f64) {
+        let (steps, step) = Self::substeps(passed_secs, self.max_step);
+        for _ in 0..steps {
+            self.step_euler(step);
+        }
+    }
+
+    /// Integrate across `passed` clamped to [`MAX_DT`].
+    pub fn tick(&mut self, passed: Duration) {
+        self.advance_secs(passed.min(MAX_DT).as_secs_f64());
+    }
+
+    pub fn is_settled(&self, pos_tol: f64, vel_tol: f64) -> bool {
+        (self.target - self.value).abs() < pos_tol && self.velocity.abs() < vel_tol
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +467,22 @@ mod tests {
         slow.speed = COAST_STOP - 1.0;
         slow.tick(ms(16));
         assert!(!slow.is_moving());
+    }
+
+    #[test]
+    fn spring_converges_and_clamps_dt() {
+        let mut a = Spring::new(400.0, 40.0, 0.004);
+        let mut b = Spring::new(400.0, 40.0, 0.004);
+        a.target = 1.0;
+        b.target = 1.0;
+        a.tick(ms(40));
+        b.tick(ms(500));
+        assert_eq!(a, b);
+        for _ in 0..60 {
+            a.tick(ms(16));
+        }
+        assert!(a.is_settled(0.002, 0.04));
+        a.jump(1.0);
+        assert!(!a.is_moving());
     }
 }

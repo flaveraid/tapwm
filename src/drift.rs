@@ -25,7 +25,7 @@ const PAGES: f64 = 3.5;
 /// follows within a few times this, in seconds.
 const LAG: f64 = 0.05;
 /// A pause between frames counts as no more than this.
-const LONGEST_FRAME: Duration = Duration::from_millis(40);
+const LONGEST_FRAME: Duration = tap_gesture::MAX_DT;
 /// Closer than this is there, as a part of the way.
 const CLOSE: f64 = 0.001;
 

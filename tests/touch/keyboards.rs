@@ -256,7 +256,7 @@ fn gestures_send_shortcuts_that_suit_the_app() {
     let reload = ["0 +63", "0 -63"];
     assert_eq!(send(&mut rig, &terminal, 100.0), reload);
 
-    rig.command(Command::FocusLeft);
+    rig.command(Command::Action(ActionKind::FocusLeft));
     rig.until("the app", |_| app.focused());
     rig.settle();
     let paste = ["0 +29", "4 +47", "4 -47", "4 -29"];

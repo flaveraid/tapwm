@@ -26,7 +26,7 @@ use smithay::{
         },
     },
     utils::{Logical, Physical, Point, Rectangle, Size},
-    wayland::{compositor::get_parent, seat::WaylandFocus},
+    wayland::seat::WaylandFocus,
 };
 use tracing::{info, warn};
 
@@ -347,10 +347,7 @@ impl App {
 
     /// The same, with the window if it is one of those on the strip or that float.
     pub fn showing(&self, surface: &WlSurface) -> Option<(MonitorId, Option<Window>)> {
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
+        let root = crate::handlers::surface_root(surface);
         let root = self.root_window_surface(&root)?;
         let window = self
             .windows()
