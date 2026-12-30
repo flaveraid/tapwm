@@ -1,0 +1,31 @@
+# Template for matugen. See docs/themes.md in
+# the source of tapwm. The result goes to ~/.config/swaylock/colors.
+color={{colors.surface.default.hex_stripped}}
+inside-color={{colors.surface_container.default.hex_stripped}}
+inside-clear-color={{colors.surface_container.default.hex_stripped}}
+inside-caps-lock-color={{colors.surface_container.default.hex_stripped}}
+inside-ver-color={{colors.surface_container.default.hex_stripped}}
+inside-wrong-color={{colors.surface_container.default.hex_stripped}}
+ring-color={{colors.surface_container_highest.default.hex_stripped}}
+ring-clear-color={{colors.surface_container_highest.default.hex_stripped}}
+ring-caps-lock-color={{colors.surface_container_highest.default.hex_stripped}}
+ring-ver-color={{colors.primary.default.hex_stripped}}
+ring-wrong-color={{colors.error.default.hex_stripped}}
+line-color={{colors.surface.default.hex_stripped}}
+line-clear-color={{colors.surface.default.hex_stripped}}
+line-caps-lock-color={{colors.surface.default.hex_stripped}}
+line-ver-color={{colors.surface.default.hex_stripped}}
+line-wrong-color={{colors.surface.default.hex_stripped}}
+text-color={{colors.on_surface.default.hex_stripped}}
+text-clear-color={{colors.on_surface.default.hex_stripped}}
+text-caps-lock-color={{colors.on_surface.default.hex_stripped}}
+text-ver-color={{colors.primary.default.hex_stripped}}
+text-wrong-color={{colors.error.default.hex_stripped}}
+key-hl-color={{colors.primary.default.hex_stripped}}
+caps-lock-key-hl-color={{colors.primary.default.hex_stripped}}
+bs-hl-color={{colors.error.default.hex_stripped}}
+caps-lock-bs-hl-color={{colors.error.default.hex_stripped}}
+separator-color={{colors.surface.default.hex_stripped}}
+layout-bg-color={{colors.surface_container.default.hex_stripped}}
+layout-border-color={{colors.surface_container_highest.default.hex_stripped}}
+layout-text-color={{colors.on_surface.default.hex_stripped}}

@@ -33,7 +33,7 @@
 | `activation.rs` | Which programs may bring a window to the front |
 | `monitors.rs` | Several screens |
 | `rotation.rs`, `screen.rs` | Rotation; screen off and night light |
-| `wallpaper.rs` | Has the `wallpaper-program` show the wallpaper |
+| `wallpaper.rs` | Has the `wallpaper-program` show the wallpaper, runs `wallpaper-after` |
 | `animation.rs`, `panels.rs`, `closing.rs` | Animation settings; panels; closed windows |
 | `layers.rs`, `toplevels.rs` | Panels and window list for shells |
 | `bar.rs` | Moves windows for tap-shell and draws previews |

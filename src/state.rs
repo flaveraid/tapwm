@@ -1229,7 +1229,7 @@ impl App {
         }
     }
 
-    fn run_in_background(&self, command: &mut Command) {
+    pub fn run_in_background(&self, command: &mut Command) {
         match command.spawn() {
             Ok(child) => wait_for(child),
             Err(err) => warn!(?command, %err, "could not start program"),

@@ -1113,3 +1113,35 @@ fn each_monitor_has_its_own_bar() {
     backend::headless::disconnect(&mut rig.app, monitor);
     rig.settle();
 }
+
+#[test]
+fn a_command_runs_when_the_wallpaper_changes() {
+    let mut rig = Rig::new(1);
+    let dir = tempfile::tempdir().unwrap();
+    let [first, second, log] = ["first one.jpg", "second.jpg", "log"].map(|x| dir.path().join(x));
+    for file in [&first, &second, &log] {
+        std::fs::write(file, "").unwrap();
+    }
+    let lines = |files: &[&PathBuf]| -> String {
+        files.iter().map(|x| format!("{}\n", x.display())).collect()
+    };
+    let has = |text: String| {
+        let log = log.clone();
+        move |_: &mut Rig| std::fs::read_to_string(&log).unwrap() == text
+    };
+    rig.app.config.wallpaper = first.display().to_string();
+    rig.app.config.wallpaper_after = format!("printf '%s\\n' >>'{}'", log.display());
+    rig.app.start_wallpaper();
+    rig.until("the command at login", has(lines(&[&first])));
+
+    // Only another picture counts, and only one that is there.
+    rig.app.config.wallpaper_program = "true".into();
+    rig.app.update_wallpaper();
+    rig.app.config.wallpaper = "/nowhere/a.jpg".into();
+    rig.app.update_wallpaper();
+    rig.settle();
+    assert!(has(lines(&[&first]))(&mut rig));
+    rig.app.config.wallpaper = second.display().to_string();
+    rig.app.update_wallpaper();
+    rig.until("the command again", has(lines(&[&first, &second])));
+}
