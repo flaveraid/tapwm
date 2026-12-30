@@ -26,7 +26,7 @@
 |---|---|
 | `state.rs` | Compositor state and main loop |
 | `handlers.rs` | Wayland protocols |
-| `input.rs` | Touch, pointer and keyboard routing, shortcuts |
+| `input/` | Touch, pointer and keyboard routing, grabs (`grabs.rs`), gestures and shortcuts (`dispatch.rs`) |
 | `gesture.rs` | Gesture recognition; decides which touches apps get |
 | `render.rs` | What to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |
