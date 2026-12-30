@@ -9,13 +9,10 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Reading pictures, for those that show the wallpaper
-picture = ["dep:image"]
 # Shared Wayland client polling and SHM buffer helpers
 wayland = ["dep:wayland-client"]
 
 [dependencies]
-image = { workspace = true, optional = true }
 resvg.workspace = true
 rustix = { workspace = true, features = ["event", "fs"] }
 toml_edit.workspace = true

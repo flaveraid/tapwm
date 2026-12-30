@@ -33,25 +33,12 @@ sleep-after = 0
 # iio-sensor-proxy.
 auto-rotate = true
 
-# To use a desktop shell, replace launcher and lock-command above and startup below.
-# If the shell crashes while the screen is locked, swaylock takes over.
-#
-# Noctalia:
-# startup = ["noctalia"]
-# launcher = "noctalia msg panel-toggle launcher"
-# lock-command = "noctalia msg session lock || swaylock --indicator-idle-visible -c 1e1e1e"
-#
-# Dux (Dank Material Shell):
-# startup = ["dms run"]
-# launcher = "dms ipc call launcher toggle"
-# lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
-
 # Programs to start along with tapwm, such as a panel.
 # startup = ["tap-shell"]
 startup = []
 
-# A picture to show behind the windows, such as "~/Pictures/beach.jpg". Leave it empty if a desktop
-# shell or a program in the startup list shows one.
+# A picture to show behind the windows, such as "~/Pictures/beach.jpg". Leave it empty if a
+# program in the startup list shows one.
 wallpaper = ""
 
 # What shows that picture: a command that takes the file at its end, such as "swaybg -m fill -i".

@@ -60,6 +60,3 @@ curve = "ease-out"
 
 - **Styles:** `fade`, `zoom`, `slide`, `none`
 - **Curves:** `linear`, `ease-out`, `ease-in-out`, `spring`
-
-Noctalia and Dux animate their own panels too. To leave it to them, set `enabled = false` for `panel-open` and
-`panel-close`.

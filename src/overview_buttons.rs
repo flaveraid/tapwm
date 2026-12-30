@@ -1,5 +1,5 @@
-//! The buttons below the windows in the overview: to have two windows share the screen, to give
-//! each its own again, and to pin both to Home.
+//! The buttons below the windows in the overview: to have two windows share the screen, or to give
+//! each its own again.
 
 use smithay::{
     desktop::Window,
@@ -21,31 +21,20 @@ pub const ROOM: f64 = HEIGHT + 2.0 * GAP;
 pub const ENDS: f64 = 18.0;
 /// The size of the text.
 pub const TEXT: u32 = 15;
-/// Space between two buttons.
-const BETWEEN: f64 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
     PairWithNext,
     SplitApart,
-    PinPair,
-    UnpinPair,
 }
 
 impl Button {
-    pub const ALL: [Self; 4] = [
-        Self::PairWithNext,
-        Self::SplitApart,
-        Self::PinPair,
-        Self::UnpinPair,
-    ];
+    pub const ALL: [Self; 2] = [Self::PairWithNext, Self::SplitApart];
 
     pub fn text(self) -> &'static str {
         match self {
             Self::PairWithNext => "Pair with next",
             Self::SplitApart => "Split apart",
-            Self::PinPair => "Pin pair",
-            Self::UnpinPair => "Unpin pair",
         }
     }
 }
@@ -84,42 +73,27 @@ impl App {
         let pages: Vec<_> = pages.collect();
         for (index, windows) in pages.iter().enumerate() {
             let next = pages.get(index + 1).map(Vec::as_slice);
-            let (windows, buttons) = match (windows.as_slice(), next) {
-                ([first, second], _) => {
-                    let pin = self.monitor.bar.pin_of(first, second).map(|is_pinned| {
-                        if is_pinned {
-                            Button::UnpinPair
-                        } else {
-                            Button::PinPair
-                        }
-                    });
-                    ([*first, *second], [Some(Button::SplitApart), pin])
-                }
-                ([window], Some([next])) => ([*window, *next], [Some(Button::PairWithNext), None]),
+            let (windows, button) = match (windows.as_slice(), next) {
+                ([first, second], _) => ([*first, *second], Button::SplitApart),
+                ([window], Some([next])) => ([*window, *next], Button::PairWithNext),
                 _ => continue,
             };
             let Some((page, clip)) = self.monitor.overview.place_in_row(index) else {
                 continue;
             };
-            let sizes = buttons.into_iter().flatten().filter_map(|button| {
-                let label = self.labels.get(&Named::Button(button))?;
-                Some((button, label.size.to_f64()))
-            });
-            let sizes: Vec<_> = sizes.collect();
-            let gaps = BETWEEN * sizes.len().saturating_sub(1) as f64;
-            let width = sizes.iter().map(|(_, size)| size.w).sum::<f64>() + gaps;
+            let Some(label) = self.labels.get(&Named::Button(button)) else {
+                continue;
+            };
+            let size = label.size.to_f64();
             let mut corner = page.loc;
-            corner.x += (page.size.w - width) / 2.0;
+            corner.x += (page.size.w - size.w) / 2.0;
             corner.y += page.size.h + self.config.overview.room() + GAP;
-            for (button, size) in sizes {
-                shown.push(Shown {
-                    button,
-                    windows: windows.map(Window::clone),
-                    place: Rectangle::new(corner, size),
-                    clip,
-                });
-                corner.x += size.w + BETWEEN;
-            }
+            shown.push(Shown {
+                button,
+                windows: windows.map(Window::clone),
+                place: Rectangle::new(corner, size),
+                clip,
+            });
         }
         shown
     }
@@ -146,8 +120,6 @@ impl App {
                 self.monitor.strip.focus(&first, now);
                 self.monitor.strip.toggle_split(now);
             }
-            Button::PinPair => self.monitor.bar.pin(&first, &second, true),
-            Button::UnpinPair => self.monitor.bar.pin(&first, &second, false),
         }
         self.monitor.needs_redraw = true;
         true

@@ -85,7 +85,6 @@ use smithay::{
 use crate::{
     backend::Backend,
     layers::allow_retired_layers,
-    lock_surface::allow_former_lock_surfaces,
     state::{App, ClientState},
 };
 
@@ -112,7 +111,6 @@ impl CompositorHandler for App {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         allow_retired_layers(surface);
-        allow_former_lock_surfaces(surface);
     }
 
     fn destroyed(&mut self, _surface: &WlSurface) {
@@ -487,7 +485,6 @@ impl OutputHandler for App {
     fn output_bound(&mut self, _output: Output, wl_output: WlOutput) {
         if let Some(monitor) = self.monitor_for(&wl_output) {
             self.toplevels.output_bound(&wl_output, monitor);
-            self.workspaces.output_bound(&wl_output, monitor);
         }
     }
 }

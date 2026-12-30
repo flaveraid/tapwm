@@ -25,6 +25,7 @@ use smithay::{
         rustix::process::{kill_process_group, Pid, Signal},
         wayland_protocols::ext::session_lock::v1::server::{
             ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
             ext_session_lock_v1::{ExtSessionLockV1, Request},
         },
         wayland_server::{
@@ -38,8 +39,8 @@ use smithay::{
     wayland::{
         compositor::with_states,
         session_lock::{
-            LockSurface, SessionLockHandler, SessionLockManagerGlobalData, SessionLockManagerState,
-            SessionLockState, SessionLocker,
+            ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+            SessionLockManagerState, SessionLockState, SessionLocker,
         },
         shell::wlr_layer::Layer,
     },
@@ -47,8 +48,7 @@ use smithay::{
 use tracing::{debug, error, warn};
 
 use crate::{
-    config::Config, layers::ABOVE, lock_surface::LockSurfaces, sandbox::is_trusted, start::Purpose,
-    state::App, watcher,
+    config::Config, layers::ABOVE, sandbox::is_trusted, start::Purpose, state::App, watcher,
 };
 
 /// Keep showing the windows for up to this long while the lock program draws, to
@@ -82,7 +82,6 @@ pub struct Lock {
     /// The only one that can unlock. `None` if the lock program died.
     owner: Option<ExtSessionLockV1>,
     /// All lock screens, including those that are not used.
-    pub surfaces: LockSurfaces,
     /// The last lock program that tapwm started. It may have gone to the
     /// background, so that it ended does not mean that it is gone.
     program: Option<Child>,
@@ -131,7 +130,6 @@ impl Lock {
             covered: false,
             confirmation: None,
             owner: None,
-            surfaces: LockSurfaces::default(),
             program: None,
             started: Instant::now(),
             attempts: 0,
@@ -504,7 +502,6 @@ impl SessionLockHandler for App {
     fn unlock(&mut self) {}
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        self.lock.surfaces.add(surface.wl_surface());
         let owner = self.lock.owner.as_ref().and_then(Resource::client);
         if owner.is_none() || surface.wl_surface().client() != owner {
             return;
@@ -523,6 +520,7 @@ impl SessionLockHandler for App {
 
 delegate_global_dispatch!(App: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
 delegate_dispatch!(App: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
+delegate_dispatch!(App: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
 
 impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
     fn request(

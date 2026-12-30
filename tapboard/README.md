@@ -41,8 +41,7 @@ bindsym $mod+k exec tapboard --toggle
 
 ## Settings
 
-With tapwm, use the [settings app](../docs/settings-app.md), or `~/.config/tapboard/config.toml`. Changes apply
-immediately. Print the defaults, with an explanation of every setting:
+In `~/.config/tapboard/config.toml`. Changes apply immediately. Print the defaults, with an explanation of every setting:
 
 ```sh
 mkdir -p ~/.config/tapboard

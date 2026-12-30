@@ -437,40 +437,6 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
 }
 
 #[test]
-fn panels_show_one_workspace_for_each_screenful() {
-    let mut rig = Rig::new(1);
-    let panel = Client::start_as(&rig.app, 0, Kind::Indicators);
-    let shows = |rig: &mut Rig, wanted: &str| {
-        rig.until(wanted, |_| {
-            panel.events().last().is_some_and(|e| e == wanted)
-        });
-    };
-    shows(&mut rig, "1*");
-    let _red = rig.open(RED);
-    let _green = rig.open(GREEN);
-    let blue = rig.open(BLUE);
-    shows(&mut rig, "1 2 3*");
-
-    open_overview(&mut rig);
-    panel.run(|state, _| {
-        state.shell.indicators[0].0.activate();
-        state.shell.workspaces.as_ref().unwrap().commit();
-    });
-    shows(&mut rig, "1* 2 3");
-    rig.until("the red window", |rig| rig.all(RED));
-
-    // Two windows side by side are one screenful.
-    rig.app.monitor.strip.toggle_split(rig.app.now());
-    shows(&mut rig, "1* 2");
-    rig.app.monitor.strip.toggle_split(rig.app.now());
-    drop(blue);
-    shows(&mut rig, "1* 2");
-    // One that starts later gets the same.
-    let late = Client::start_as(&rig.app, 0, Kind::Indicators);
-    rig.until("the late panel", |_| late.events().contains(&"1* 2".into()));
-}
-
-#[test]
 fn overview_shows_dialogs_over_their_window() {
     let colors = [RED, GREEN, BLUE];
     let mut rig = Rig::new(1);
@@ -884,14 +850,7 @@ fn panels_and_dialogs_open_on_the_right_monitor() {
     assert!(rig.all(RED));
     assert_eq!(panel.size(), (MONITOR.0, 40));
     // It is closed together with the monitor.
-    let indicators = Client::start_as(&rig.app, 0, Kind::Indicators);
-    rig.until("the workspaces of both", |_| {
-        indicators.events().last().is_some_and(|e| e == "1* 1*")
-    });
     backend::headless::disconnect(&mut rig.app, monitor);
     rig.until("the panel to go", |_| panel.events() == ["closed"]);
-    rig.until("the workspaces of the tablet", |_| {
-        indicators.events().last().is_some_and(|e| e == "1 2*")
-    });
     assert_eq!(red.size(), (WIDTH, HEIGHT));
 }

@@ -260,17 +260,6 @@ impl ShmBuffers {
         });
     }
 
-    /// Destroy all idle buffers.
-    pub fn release_unused(&mut self) {
-        self.0.retain(|buffer| {
-            let keep = buffer.busy > 0;
-            if !keep {
-                buffer.buffer.destroy();
-            }
-            keep
-        });
-    }
-
     pub fn destroy(&self) {
         for buffer in &self.0 {
             buffer.buffer.destroy();

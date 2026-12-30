@@ -15,8 +15,6 @@ The bar is a map of the strip. Each item is a window; the last one is Home. The 
    startup = ["tap-shell"]
    ```
 
-If you also run a [desktop shell](programs.md#desktop-shells), turn off its bottom bar and its notifications.
-
 ## Gestures
 
 | On the bar | Action |

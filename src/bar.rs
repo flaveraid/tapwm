@@ -31,7 +31,7 @@ use crate::{
 pub use protocol::tapwm_bar_v1::GestureKind;
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, PairPin, SurfaceRole, TapwmBarV1},
+    tapwm_bar_v1::{self, SurfaceRole, TapwmBarV1},
 };
 
 /// Generated from the description of the protocol.
@@ -154,8 +154,6 @@ pub struct Bar {
     x11: Option<String>,
     /// Whether it knows that the overview is open.
     knows_overview: bool,
-    /// What it said meanwhile about pinning two windows.
-    pins: Vec<([u32; 2], PairPin)>,
     position: Option<f64>,
     /// Active continuous gesture sent to the bar, if any.
     gesture: Option<GestureKind>,
@@ -182,25 +180,6 @@ impl Bar {
         match &self.link {
             Some(link) if link.surface == *surface => &self.previews,
             _ => &[],
-        }
-    }
-
-    /// Whether two windows are pinned as a pair, or `None` if they cannot be.
-    pub fn pin_of(&self, first: &Window, second: &Window) -> Option<bool> {
-        let both = [number(first), number(second)];
-        let (_, pin) = self.pins.iter().find(|(known, _)| *known == both)?;
-        match pin {
-            PairPin::Pinned => Some(true),
-            PairPin::Unpinned => Some(false),
-            _ => None,
-        }
-    }
-
-    /// Have two windows pinned as a pair, or no longer.
-    pub fn pin(&self, first: &Window, second: &Window, pinned: bool) {
-        if let Some(link) = &self.link {
-            let (first, second) = (number(first), number(second));
-            link.bar.pin_pair(first, second, pinned.into());
         }
     }
 
@@ -360,7 +339,6 @@ impl App {
         if self.monitor.bar.knows_overview != is_open {
             link.bar.overview(is_open.into());
             self.monitor.bar.knows_overview = is_open;
-            self.monitor.bar.pins.clear();
         }
         let pages = self.monitor.strip.pages();
         let this = &*self;
@@ -521,17 +499,6 @@ impl App {
                     if let Some(page) = self.monitor.strip.pair(&first, &second, now) {
                         self.bar_goes_to(page);
                     }
-                }
-            }
-            Request::SetPairPin { first, second, pin } => {
-                let both = [first, second];
-                let is_there = both.iter().all(|window| self.numbered(*window).is_some());
-                if let (Ok(pin), true) = (
-                    pin.into_result(),
-                    is_there && self.monitor.bar.knows_overview,
-                ) {
-                    self.monitor.bar.pins.retain(|(known, _)| *known != both);
-                    self.monitor.bar.pins.push((both, pin));
                 }
             }
             Request::CloseWindow { window } => {

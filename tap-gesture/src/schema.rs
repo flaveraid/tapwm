@@ -270,13 +270,6 @@ impl ActionKind {
         validate_action(self, None).is_ok()
     }
 
-    pub const fn is_power_action(self) -> bool {
-        matches!(
-            self,
-            Self::Sleep | Self::PowerMenu | Self::ScreenOff | Self::PowerOff
-        )
-    }
-
     pub const fn default_when_locked(self) -> bool {
         matches!(
             self,
@@ -413,11 +406,6 @@ mod tests {
         assert!(!ActionKind::Previews.allowed_on_key());
 
         assert!(ActionKind::Overview.allowed_on_key());
-        assert!(ActionKind::Sleep.is_power_action());
-        assert!(ActionKind::PowerMenu.is_power_action());
-        assert!(ActionKind::ScreenOff.is_power_action());
-        assert!(ActionKind::PowerOff.is_power_action());
-        assert!(!ActionKind::Lock.is_power_action());
 
         for locked in [
             ActionKind::OnScreenKeyboard,

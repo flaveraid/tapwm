@@ -317,11 +317,6 @@ impl Canvas {
         self.add_shape(path, color, BlendMode::SourceOver);
     }
 
-    /// The same, but only over what is there already.
-    pub fn fill_over(&mut self, path: Option<Path>, color: Ink) {
-        self.add_shape(path, color, BlendMode::SourceAtop);
-    }
-
     /// Take away what is there.
     pub fn cut_out(&mut self, path: Option<Path>) {
         self.add_shape(path, Ink::BLACK, BlendMode::DestinationOut);

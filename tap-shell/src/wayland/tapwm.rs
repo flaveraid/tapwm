@@ -271,8 +271,7 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
             tapwm_bar_v1::Event::X11 { .. }
             | tapwm_bar_v1::Event::Wallpaper { .. }
-            | tapwm_bar_v1::Event::Overview { .. }
-            | tapwm_bar_v1::Event::PinPair { .. } => {}
+            | tapwm_bar_v1::Event::Overview { .. } => {}
             tapwm_bar_v1::Event::TogglePowerMenu => state.toggle_power_menu(*id, now, qh),
             tapwm_bar_v1::Event::ToggleSearch => state.toggle_search(*id, false, qh),
             tapwm_bar_v1::Event::GestureBegin { kind, x } => {

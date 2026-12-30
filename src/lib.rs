@@ -19,7 +19,6 @@ mod keyboards;
 pub mod labels;
 mod layers;
 mod lock;
-mod lock_surface;
 pub mod monitors;
 pub mod overview;
 pub mod overview_buttons;
@@ -44,7 +43,6 @@ mod touches;
 pub mod virtual_keyboard;
 pub mod wallpaper;
 pub mod watcher;
-mod workspaces;
 pub mod x11;
 
 pub use state::{App, Options};

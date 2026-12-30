@@ -1,37 +1,7 @@
 # Other programs
 
-tapwm handles the screen, input, gestures and windows. Other programs do the rest: [tap-shell](bar.md), a desktop
-shell, or single programs.
-
-## Desktop shells
-
-In `~/.config/tapwm/config.toml`:
-
-**[Noctalia](https://noctalia.dev)** 5.8
-
-```toml
-startup = ["noctalia"]
-launcher = "noctalia msg panel-toggle launcher"
-lock-command = "noctalia msg session lock || swaylock --indicator-idle-visible -c 1e1e1e"
-```
-
-**[Dux](https://duxlabs.dev)** 2.2 (formerly Dank Material Shell)
-
-```toml
-startup = ["dms run"]
-launcher = "dms ipc call launcher toggle"
-lock-command = "dms ipc call lock lock || swaylock --indicator-idle-visible -c 1e1e1e"
-```
-
-Keep `swaylock` installed. It takes over if the shell fails to lock.
-
-To run Dux with systemd instead, leave it out of `startup`:
-
-```sh
-systemctl --user add-wants tapwm-session.service dms.service
-```
-
-In the shell, each workspace is one screen of the strip.
+tapwm handles the screen, input, gestures and windows. Other programs do the rest: [tap-shell](bar.md) or single
+programs.
 
 ## Single programs
 

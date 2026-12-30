@@ -29,7 +29,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 
 | Area | Issue | Status |
 |---|---|---|
-| Bar | Running next to a desktop shell | Untested on a tablet |
 | Shortcuts | Terminals inside other apps, such as code editors, get the normal keys. Workaround: set keys for that app | Open |
 | Shortcuts | Keys missing from the keyboard layout do nothing | Open |
 | Search | File and web search, hiding apps, opening private windows | Not supported |
@@ -54,9 +53,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 
 | Area | Issue | Status |
 |---|---|---|
-| Themes | tap-shell colors with Noctalia | Untested |
-| Desktop shells | Features that Noctalia and Dux offer only for compositors they know | Upstream |
-| Desktop shells | Noctalia on a tablet | Untested |
 
 ## Security
 

@@ -90,7 +90,6 @@ use crate::{
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
-    workspaces::Workspaces,
 };
 use smithay::{
     desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
@@ -200,7 +199,6 @@ pub struct App {
     /// The dots that show where fingers are.
     pub touches: Touches,
     pub toplevels: Toplevels,
-    pub workspaces: Workspaces,
     pub screen: Screen,
     pub capture: Capture,
     pub lock: Lock,
@@ -328,7 +326,6 @@ impl App {
             touch_slots: HashMap::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),
-            workspaces: Workspaces::new(&dh),
             screen: Screen::default(),
             capture: Capture::default(),
             lock: Lock::new(&dh),
@@ -1065,7 +1062,6 @@ impl App {
         });
         self.update_focus();
         self.update_toplevels();
-        self.update_workspaces();
         self.update_shortcut_target();
         self.on_each(Self::update_bar);
         let stale = |app: &mut Self| app.monitor.needs_redraw && !app.monitor.strip.is_dragging();

@@ -35,12 +35,12 @@
 | `rotation.rs`, `screen.rs` | Rotation; screen off and night light |
 | `wallpaper.rs` | Has the `wallpaper-program` show the wallpaper |
 | `animation.rs`, `panels.rs`, `closing.rs` | Animation settings; panels; closed windows |
-| `layers.rs`, `toplevels.rs`, `workspaces.rs` | Panels, window list and workspaces for shells |
+| `layers.rs`, `toplevels.rs` | Panels and window list for shells |
 | `bar.rs` | Moves windows for tap-shell and draws previews |
 | `shortcuts.rs`, `shortcut_label.rs` | Shortcuts sent by gestures and the bar, and their label |
 | `keyboards.rs`, `text_input.rs` | Keyboard detaching; when the on-screen keyboard shows |
 | `virtual_keyboard.rs`, `input_method.rs` | On-screen typing, input methods |
-| `lock.rs`, `lock_surface.rs` | Lock screen |
+| `lock.rs` | Lock screen |
 | `watcher.rs` | Ends the login if tapwm dies while locked |
 | `sleep.rs`, `idle.rs`, `power_button.rs` | Sleep and cover, idle, power button |
 | `sandbox.rs`, `start.rs` | App permissions, launching commands |
@@ -98,7 +98,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `canvas.rs`, `labels.rs`, `buffers.rs` | Painting, text, picture memory |
 | `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
 | `clock.rs`, `profiles.rs` | Time and battery, power profiles |
-| `portal.rs` | Folder picker and desktop color scheme through the portal |
+| `portal.rs` | Desktop color scheme through the portal |
 
 `buffers`, `clock`, `keys`, `profiles`, and `portal` are behind Cargo features so consumers only pull in what they use.
 
@@ -128,8 +128,7 @@ Programs use this instead of each other. tapdraw is below it.
 | `keys.rs` | Keyboard shortcuts as text |
 | `settings.rs` | Changing single lines in settings files |
 | `watch.rs` | Notices changed files (inotify) |
-| `folders.rs` | User directories |
-| `picture.rs` | Reading and cropping pictures |
+| `folders.rs` | Where programs keep their files |
 | `wayland.rs` | Wayland queue polling and SHM buffers (behind `wayland` feature) |
 
 ## Tests
@@ -157,7 +156,6 @@ Denied by default. Each of the three `#[allow(unsafe_code)]` exceptions states w
 | On-screen typing | virtual-keyboard |
 | Input methods | input-method v2, text-input v3 |
 | Window lists | wlr-foreign-toplevel-management, ext-foreign-toplevel-list |
-| Workspaces | ext-workspace |
 | Bringing a window to the front | xdg-activation |
 | Dialogs | xdg-dialog, xdg-foreign v1 and v2 |
 | Lock screen | ext-session-lock |

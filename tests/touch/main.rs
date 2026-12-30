@@ -52,11 +52,6 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
-use wayland_protocols::ext::workspace::v1::client::{
-    ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
-    ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
-    ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
-};
 use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
     wp_security_context_v1::WpSecurityContextV1,
@@ -177,8 +172,6 @@ enum Kind {
     /// Shows 100 by 30 pixels of suggestions for a text field, and takes its keys. It has
     /// no use for Enter, so it types that itself.
     InputMethod,
-    /// A panel that shows workspaces.
-    Indicators,
     /// 100 pixels high at the bottom, keeps the keyboard to itself.
     Launcher,
     /// Takes room at the bottom, as an on-screen keyboard does.
@@ -274,13 +267,10 @@ struct Shell {
     recording: Option<ExtImageCopyCaptureSessionV1>,
     /// What the recording is written to, as wide as the screen.
     buffer: Option<(wl_buffer::WlBuffer, std::fs::File)>,
-    workspaces: Option<ExtWorkspaceManagerV1>,
     text: Option<ZwpTextInputV3>,
     input_method: Option<ZwpInputMethodV2>,
     grab: Option<ZwpInputMethodKeyboardGrabV2>,
     keyboard: Option<ZwpVirtualKeyboardV1>,
-    /// Name of each workspace and whether it is active.
-    indicators: Vec<(ExtWorkspaceHandleV1, String, bool)>,
 }
 
 impl Client {
@@ -384,7 +374,7 @@ fn run_client(
     };
     queue.roundtrip(&mut state).unwrap();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    if let Kind::Taskbar | Kind::Shell | Kind::Indicators = kind {
+    if let Kind::Taskbar | Kind::Shell = kind {
         // Binding the globals is all it takes.
     } else if let Kind::Locker = kind {
         let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
@@ -505,9 +495,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
                 state.toplevels = Some(registry.bind(name, 3, qh, ()));
-            }
-            "ext_workspace_manager_v1" if matches!(state.kind, Kind::Indicators) => {
-                state.shell.workspaces = Some(registry.bind(name, 1, qh, ()));
             }
             "zwp_text_input_manager_v3"
                 if matches!(state.kind, Kind::Writer | Kind::AskingWriter) =>
@@ -1080,64 +1067,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for ClientState {
     }
 }
 
-impl Dispatch<ExtWorkspaceManagerV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        _: &ExtWorkspaceManagerV1,
-        event: ext_workspace_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        use ext_workspace_manager_v1::Event;
-        match event {
-            Event::Workspace { workspace } => {
-                state.shell.indicators.push((workspace, "?".into(), false));
-            }
-            Event::Done => {
-                let shown = state.shell.indicators.iter().map(|(_, name, active)| {
-                    let mark = if *active { "*" } else { "" };
-                    format!("{name}{mark}")
-                });
-                state.note(shown.collect::<Vec<_>>().join(" "));
-            }
-            _ => {}
-        }
-    }
-
-    event_created_child!(ClientState, ExtWorkspaceManagerV1, [
-        ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE => (ExtWorkspaceGroupHandleV1, ()),
-        ext_workspace_manager_v1::EVT_WORKSPACE_OPCODE => (ExtWorkspaceHandleV1, ()),
-    ]);
-}
-
-impl Dispatch<ExtWorkspaceHandleV1, ()> for ClientState {
-    fn event(
-        state: &mut Self,
-        handle: &ExtWorkspaceHandleV1,
-        event: ext_workspace_handle_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        use ext_workspace_handle_v1::{Event, State};
-        let indicators = &mut state.shell.indicators;
-        let index = indicators.iter().position(|w| w.0 == *handle).unwrap();
-        match event {
-            Event::Name { name } => indicators[index].1 = name,
-            Event::State {
-                state: WEnum::Value(state),
-            } => indicators[index].2 = state.contains(State::Active),
-            Event::Removed => {
-                indicators.remove(index);
-                handle.destroy();
-            }
-            _ => {}
-        }
-    }
-}
-
-delegate_noop!(ClientState: ignore ExtWorkspaceGroupHandleV1);
 delegate_noop!(ClientState: ZwlrOutputPowerManagerV1);
 delegate_noop!(ClientState: ExtDataControlManagerV1);
 delegate_noop!(ClientState: ignore ExtDataControlSourceV1);

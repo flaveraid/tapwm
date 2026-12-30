@@ -1,4 +1,4 @@
-# Template for matugen, and for desktop shells that take its templates. See docs/themes.md in
+# Template for matugen. See docs/themes.md in
 # the source of tapwm. The result goes to ~/.config/tapboard/colors.toml.
 #
 # These are the same colors as in the template for tap-shell. tapboard makes the others from them.

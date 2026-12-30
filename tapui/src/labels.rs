@@ -1,10 +1,6 @@
 //! Text and symbols, which are painted once and then kept.
 
-use std::{
-    collections::HashMap,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, rc::Rc};
 
 use tapdraw::{
     tiny_skia::{Color as Ink, Pixmap},
@@ -76,20 +72,6 @@ impl Labels {
         Self::with_colors(config.colors, library)
     }
 
-    pub fn with_library(library: &Library) -> Self {
-        let black = [0; 3];
-        Self::with_colors(
-            Colors {
-                piece: black,
-                text: black,
-                active: black,
-                active_text: black,
-                outline: black,
-            },
-            library,
-        )
-    }
-
     pub fn with_colors(colors: Colors, library: &Library) -> Self {
         Self {
             library: library.clone(),
@@ -112,11 +94,6 @@ impl Labels {
         self.is_awake = false;
         self.texts.clear();
         self.fitting.clear();
-    }
-
-    /// Also drop cached symbol pixmaps.
-    pub fn clear_symbols(&mut self) {
-        self.symbols.clear();
     }
 
     /// Something else painted with the fonts.
@@ -226,28 +203,6 @@ impl Labels {
         let fits = self.fitting.get(&key).cloned().flatten()?;
         let label = self.text(&fits, (size, weight), color, scale)?;
         Some((fits, label))
-    }
-
-    /// The same, unless it takes longer than there is `patience`, which is nothing then.
-    pub fn text_in_time(
-        &mut self,
-        (text, style): (&str, Style),
-        color: Color,
-        (room, scale): (f64, u32),
-        patience: &mut Option<Duration>,
-    ) -> Option<Label> {
-        let key = (text.to_string(), style, room as i32);
-        let is_known = self.fitting.contains_key(&key);
-        if !is_known && patience.is_none_or(|patience| patience.is_zero()) {
-            *patience = None;
-            return None;
-        }
-        let started = Instant::now();
-        let label = self.text_within(text, style, color, (room, scale));
-        if let Some(patience) = patience.as_mut().filter(|_| !is_known) {
-            *patience = patience.saturating_sub(started.elapsed());
-        }
-        label.map(|(_, label)| label)
     }
 
     /// One of the drawings in `symbols`.
@@ -360,15 +315,6 @@ impl Labels {
     pub fn normal_width(&mut self, text: &str, scale: u32) -> f64 {
         let label = self.mark(text, NORMAL, scale);
         label.map_or(0.0, |label| label.width)
-    }
-
-    /// The width of what `Canvas::battery` draws.
-    #[cfg(feature = "clock")]
-    pub fn battery_width(&mut self, now: &Now, scale: u32) -> f64 {
-        now.battery.map_or(0.0, |battery| {
-            let text = format!("{}%", battery.percent);
-            BATTERY.0 + 2.0 + BETWEEN + self.normal_width(&text, scale)
-        })
     }
 
     pub fn is_awake(&self) -> bool {
