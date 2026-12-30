@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -30,68 +30,20 @@ impl Command {
     /// Built-in action kind, or `None` for custom shortcuts and shell commands.
     pub const fn action_kind(&self) -> Option<ActionKind> {
         match self {
-            Self::Scroll => Some(ActionKind::Scroll),
-            Self::FocusLeft => Some(ActionKind::FocusLeft),
-            Self::FocusRight => Some(ActionKind::FocusRight),
-            Self::CloseWindow => Some(ActionKind::CloseWindow),
-            Self::Terminal => Some(ActionKind::Terminal),
-            Self::Launcher => Some(ActionKind::Launcher),
-            Self::Split => Some(ActionKind::Split),
-            Self::Float => Some(ActionKind::Float),
-            Self::PictureInPicture => Some(ActionKind::PictureInPicture),
-            Self::Overview => Some(ActionKind::Overview),
-            Self::ControlPanel => Some(ActionKind::ControlPanel),
-            Self::Previews => Some(ActionKind::Previews),
-            Self::NextMonitor => Some(ActionKind::NextMonitor),
-            Self::MoveToMonitor => Some(ActionKind::MoveToMonitor),
-            Self::Mirror => Some(ActionKind::Mirror),
-            Self::Rotate => Some(ActionKind::Rotate),
-            Self::RotationLock => Some(ActionKind::RotationLock),
-            Self::OnScreenKeyboard => Some(ActionKind::OnScreenKeyboard),
-            Self::Lock => Some(ActionKind::Lock),
-            Self::Sleep => Some(ActionKind::Sleep),
-            Self::PowerMenu => Some(ActionKind::PowerMenu),
-            Self::ScreenOff => Some(ActionKind::ScreenOff),
-            Self::PowerOff => Some(ActionKind::PowerOff),
-            Self::Quit => Some(ActionKind::Quit),
+            Self::Action(kind) => Some(*kind),
             Self::Shortcut(_) | Self::Run(_) => None,
         }
     }
 
     pub const fn from_action(action: ActionKind) -> Self {
-        match action {
-            ActionKind::Scroll => Self::Scroll,
-            ActionKind::FocusLeft => Self::FocusLeft,
-            ActionKind::FocusRight => Self::FocusRight,
-            ActionKind::CloseWindow => Self::CloseWindow,
-            ActionKind::Terminal => Self::Terminal,
-            ActionKind::Launcher => Self::Launcher,
-            ActionKind::Split => Self::Split,
-            ActionKind::Float => Self::Float,
-            ActionKind::PictureInPicture => Self::PictureInPicture,
-            ActionKind::Overview => Self::Overview,
-            ActionKind::ControlPanel => Self::ControlPanel,
-            ActionKind::Previews => Self::Previews,
-            ActionKind::NextMonitor => Self::NextMonitor,
-            ActionKind::MoveToMonitor => Self::MoveToMonitor,
-            ActionKind::Mirror => Self::Mirror,
-            ActionKind::Rotate => Self::Rotate,
-            ActionKind::RotationLock => Self::RotationLock,
-            ActionKind::OnScreenKeyboard => Self::OnScreenKeyboard,
-            ActionKind::Lock => Self::Lock,
-            ActionKind::Sleep => Self::Sleep,
-            ActionKind::PowerMenu => Self::PowerMenu,
-            ActionKind::ScreenOff => Self::ScreenOff,
-            ActionKind::PowerOff => Self::PowerOff,
-            ActionKind::Quit => Self::Quit,
-        }
+        Self::Action(action)
     }
 
     /// What the settings file calls it.
     pub fn name(&self) -> &str {
         match self {
+            Self::Action(kind) => kind.config_name(),
             Self::Shortcut(what) | Self::Run(what) => what,
-            other => other.action_kind().map_or("", ActionKind::config_name),
         }
     }
 }
@@ -99,42 +51,8 @@ impl Command {
 /// What a gesture does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// The windows follow the fingers.
-    Scroll,
-    FocusLeft,
-    FocusRight,
-    CloseWindow,
-    Terminal,
-    Launcher,
-    /// Let two windows share the screen, or put them back on their own.
-    Split,
-    /// Let a window float over the others, or put it on the strip.
-    Float,
-    /// Send a picture-in-picture window to the next corner.
-    PictureInPicture,
-    /// Show all windows at once, or go back.
-    Overview,
-    /// Show or hide the panel of tap-shell. It can follow a finger that comes down.
-    ControlPanel,
-    /// Show the previews of tap-shell. The strip then moves along with the fingers.
-    Previews,
-    /// Use the other screen.
-    NextMonitor,
-    /// Take the window there.
-    MoveToMonitor,
-    /// Let monitors show the same as the tablet, or give them their own windows.
-    Mirror,
-    /// Turn the screen by a quarter.
-    Rotate,
-    /// Keep the screen as it is, or let it turn with the tablet again.
-    RotationLock,
-    OnScreenKeyboard,
-    Lock,
-    Sleep,
-    PowerMenu,
-    ScreenOff,
-    PowerOff,
-    Quit,
+    /// A built-in compositor action.
+    Action(ActionKind),
     /// The name of a shortcut from the settings, or its keys.
     Shortcut(String),
     Run(String),
@@ -303,11 +221,11 @@ pub enum PowerButton {
 impl PowerButton {
     pub fn command(self) -> Option<Command> {
         match self {
-            Self::Sleep => Some(Command::Sleep),
-            Self::PowerMenu => Some(Command::PowerMenu),
-            Self::Lock => Some(Command::Lock),
-            Self::ScreenOff => Some(Command::ScreenOff),
-            Self::PowerOff => Some(Command::PowerOff),
+            Self::Sleep => Some(Command::Action(ActionKind::Sleep)),
+            Self::PowerMenu => Some(Command::Action(ActionKind::PowerMenu)),
+            Self::Lock => Some(Command::Action(ActionKind::Lock)),
+            Self::ScreenOff => Some(Command::Action(ActionKind::ScreenOff)),
+            Self::PowerOff => Some(Command::Action(ActionKind::PowerOff)),
             Self::Nothing => None,
         }
     }
@@ -935,11 +853,7 @@ impl RawGesture {
 
 /// `~/.config/tapwm/config.toml`, or its equivalent.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("tapwm/config.toml"))
+    Some(tapdraw::config_dir()?.join("tapwm/config.toml"))
 }
 
 /// Watches a settings file for changes.
@@ -947,7 +861,7 @@ pub fn default_path() -> Option<PathBuf> {
 pub struct ConfigFile {
     path: PathBuf,
     /// When it was written, and its size.
-    version: Option<(SystemTime, u64)>,
+    version: tapdraw::FileVersion,
 }
 
 impl ConfigFile {
@@ -965,9 +879,7 @@ impl ConfigFile {
     /// The file's text if it changed since the last call. A missing file counts
     /// as empty.
     pub fn poll(&mut self) -> Option<Result<String, std::io::Error>> {
-        let version = std::fs::metadata(&self.path)
-            .and_then(|m| Ok((m.modified()?, m.len())))
-            .ok();
+        let version = tapdraw::file_version(&self.path);
         if version == self.version {
             return None;
         }
@@ -1017,7 +929,10 @@ mod tests {
     fn defaults_apply_and_can_be_replaced_or_turned_off() {
         let down = Trigger::Swipe(Direction::Down);
         let middle = (500.0, 250.0);
-        assert_eq!(find("", 3, down, middle), Some(Command::Overview));
+        assert_eq!(
+            find("", 3, down, middle),
+            Some(Command::Action(ActionKind::Overview))
+        );
         let changed = "[[gesture]]\nfingers = 3\nswipe = 'down'\nrun = 'grim'";
         assert_eq!(
             find(changed, 3, down, middle),
@@ -1026,21 +941,36 @@ mod tests {
         let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
         assert_eq!(find(off, 3, down, middle), None);
         let pinch = Trigger::Pinch(Pinch::In);
-        assert_eq!(find("", 4, pinch, middle), Some(Command::Overview));
+        assert_eq!(
+            find("", 4, pinch, middle),
+            Some(Command::Action(ActionKind::Overview))
+        );
         assert_eq!(find("", 3, pinch, middle), None);
-        assert_eq!(find(off, 4, Trigger::Tap, middle), Some(Command::Terminal));
+        assert_eq!(
+            find(off, 4, Trigger::Tap, middle),
+            Some(Command::Action(ActionKind::Terminal))
+        );
     }
 
     #[test]
     fn places_are_matched_by_position() {
         let up = Trigger::Swipe(Direction::Up);
-        assert_eq!(find("", 1, up, (500.0, 495.0)), Some(Command::Launcher));
+        assert_eq!(
+            find("", 1, up, (500.0, 495.0)),
+            Some(Command::Action(ActionKind::Launcher))
+        );
         assert_eq!(find("", 1, up, (500.0, 470.0)), None);
         let down = Trigger::Swipe(Direction::Down);
-        assert_eq!(find("", 4, down, (500.0, 5.0)), Some(Command::Lock));
+        assert_eq!(
+            find("", 4, down, (500.0, 5.0)),
+            Some(Command::Action(ActionKind::Lock))
+        );
         assert_eq!(find("", 4, down, (500.0, 100.0)), None);
         let right = Trigger::Swipe(Direction::Right);
-        assert_eq!(find("", 1, right, (5.0, 300.0)), Some(Command::Overview));
+        assert_eq!(
+            find("", 1, right, (5.0, 300.0)),
+            Some(Command::Action(ActionKind::Overview))
+        );
 
         let region = "
             [[region]]
@@ -1056,7 +986,7 @@ mod tests {
             action = 'quit'";
         assert_eq!(
             find(region, 1, Trigger::Tap, (950.0, 40.0)),
-            Some(Command::Quit)
+            Some(Command::Action(ActionKind::Quit))
         );
         assert_eq!(find(region, 1, Trigger::Tap, (950.0, 60.0)), None);
     }
@@ -1250,7 +1180,7 @@ mod tests {
         assert!(config
             .keys
             .get("Super+X".parse().unwrap())
-            .is_some_and(|b| b.command == Command::Sleep && b.when_locked));
+            .is_some_and(|b| b.command == Command::Action(ActionKind::Sleep) && b.when_locked));
 
         let (off, problems) = Config::parse("[[key]]\nkeys = 'Power'\naction = 'none'");
         assert_eq!(problems, Vec::<String>::new());

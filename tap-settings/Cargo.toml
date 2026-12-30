@@ -1,27 +1,27 @@
 [package]
 name = "tap-settings"
-version = "0.8.0"
-edition = "2021"
-rust-version = "1.87"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "The settings of tapwm, tap-shell and tapboard, made for touch"
-repository = "https://github.com/flaveraid/tapwm"
-license = "MIT"
-publish = false
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-rustix = { version = "1", features = ["event", "fs", "process"] }
-tap-gesture = { path = "../tap-gesture" }
-tap-keyboard = { path = "../tap-keyboard" }
-tap-profile = { path = "../tap-profile" }
-tapdraw = { path = "../tapdraw", features = ["picture"] }
-tapui = { path = "../tapui", default-features = false, features = ["profiles", "portal"] }
-tempfile = "3"
-toml_edit = "0.25"
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+tap-gesture.workspace = true
+tap-keyboard.workspace = true
+tap-profile.workspace = true
+tapdraw = { workspace = true, features = ["picture", "wayland"] }
+tapui = { workspace = true, features = ["profiles", "portal"] }
+tempfile.workspace = true
+toml_edit.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["staging", "unstable"] }
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image.workspace = true
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

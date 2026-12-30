@@ -42,6 +42,7 @@ mod tests_canvas;
 
 pub use finder::PATIENCE;
 pub use note::BubbleText;
+pub(crate) use radios::PLUS;
 pub use tapui::canvas::Rows;
 
 /// What the bar draws on.

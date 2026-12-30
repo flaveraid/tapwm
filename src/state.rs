@@ -1492,3 +1492,40 @@ fn changed(file: &mut Option<ConfigFile>) -> Option<String> {
         }
     }
 }
+
+/// Implements trivial `GlobalDispatch<I, ()>` for `App`, optionally gating `can_view`.
+macro_rules! plain_global {
+    ($($interface:ty),+ => |$client:ident| $can_view:expr) => {$(
+        impl smithay::reexports::wayland_server::GlobalDispatch<$interface, ()> for crate::state::App {
+            fn bind(
+                _app: &mut Self,
+                _display: &smithay::reexports::wayland_server::DisplayHandle,
+                _client: &smithay::reexports::wayland_server::Client,
+                resource: smithay::reexports::wayland_server::New<$interface>,
+                _data: &(),
+                data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
+            ) {
+                data_init.init(resource, ());
+            }
+
+            fn can_view($client: smithay::reexports::wayland_server::Client, _data: &()) -> bool {
+                $can_view
+            }
+        }
+    )+};
+    ($($interface:ty),+ $(,)?) => {$(
+        impl smithay::reexports::wayland_server::GlobalDispatch<$interface, ()> for crate::state::App {
+            fn bind(
+                _app: &mut Self,
+                _display: &smithay::reexports::wayland_server::DisplayHandle,
+                _client: &smithay::reexports::wayland_server::Client,
+                resource: smithay::reexports::wayland_server::New<$interface>,
+                _data: &(),
+                data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
+            ) {
+                data_init.init(resource, ());
+            }
+        }
+    )+};
+}
+pub(crate) use plain_global;

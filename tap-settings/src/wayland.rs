@@ -3,12 +3,7 @@
 
 use std::{
     error::Error,
-    fs::File,
-    io::ErrorKind,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::FileExt,
-    },
+    os::fd::AsFd,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
@@ -16,15 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::{
-    event::{poll, PollFd, PollFlags, Timespec},
-    fs::{
-        inotify::{self, WatchFlags},
-        memfd_create, MemfdFlags,
-    },
-    io::Errno,
+use tapdraw::{
+    wayland::{poll_queue, ShmBuffers},
+    App, Library, Watch,
 };
-use tapdraw::{App, Library};
 use tapui::{
     config::Config,
     keys::{Key, Keys},
@@ -32,7 +22,6 @@ use tapui::{
     rect::Rect,
 };
 use wayland_client::{
-    backend::WaylandError,
     delegate_noop, event_created_child,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -81,8 +70,6 @@ use crate::{
     view::{self, Act, View},
 };
 
-/// One on screen, one on its way there and one to draw in.
-const BUFFERS: usize = 3;
 /// For compositors that leave it to the window.
 const USUAL_SIZE: (u32, u32) = (1000, 700);
 /// How to install the programs that settings are for.
@@ -93,14 +80,6 @@ const MOUSE: i32 = -1;
 const FLIP: Duration = Duration::from_millis(140);
 /// Memory goes back to the system after this long without anything to do.
 const REST: Duration = Duration::from_secs(3);
-
-struct Buffer {
-    file: File,
-    buffer: WlBuffer,
-    size: (u32, u32),
-    /// The compositor may still be reading it.
-    busy: bool,
-}
 
 /// What another thread is done with.
 enum News {
@@ -173,7 +152,7 @@ struct State {
     texts: Texts,
     pictures: Pictures,
     canvas: Option<Canvas>,
-    buffers: Vec<Buffer>,
+    buffers: ShmBuffers,
     news: Receiver<News>,
     teller: Teller,
     /// matugen runs, and has to run again after that because of a later change.
@@ -250,33 +229,15 @@ impl Teller {
     }
 }
 
-/// Watch the directories, because programs often replace a file and not only its contents.
-fn watch(files: &Files) -> std::io::Result<OwnedFd> {
-    let flags = inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC;
-    let changes = inotify::init(flags)?;
+/// Watch the settings files and their folders, including symlink targets.
+fn watch(files: &Files) -> std::io::Result<Watch> {
+    let mut paths = Vec::with_capacity(Which::ALL.len() * 2);
     for which in Which::ALL {
         let dir = files.dir(which);
-        std::fs::create_dir_all(&dir)?;
-        let what = WatchFlags::CLOSE_WRITE
-            | WatchFlags::MOVED_TO
-            | WatchFlags::MOVED_FROM
-            | WatchFlags::DELETE;
-        inotify::add_watch(&changes, dir, what)?;
+        paths.push(dir.join("config.toml"));
+        paths.push(dir.join("colors.toml"));
     }
-    Ok(changes)
-}
-
-/// Whether anything changed since the last call.
-fn has_changed(changes: &OwnedFd) -> bool {
-    let mut any = false;
-    let mut bytes = [0; 4096];
-    loop {
-        match rustix::io::read(changes, &mut bytes) {
-            Ok(length) if length > 0 => any = true,
-            Err(Errno::INTR) => {}
-            _ => return any,
-        }
-    }
+    Watch::new(paths)
 }
 
 /// Show the window until it is closed. `base` is the directory with the settings of all
@@ -371,7 +332,7 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         texts: Texts::new(library),
         pictures: Pictures::start(move || for_pictures.tell(News::Picture)),
         canvas: None,
-        buffers: Vec::new(),
+        buffers: ShmBuffers::default(),
         news,
         teller,
         is_coloring: false,
@@ -394,7 +355,10 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
         let events = tap_profile::span("events");
         queue.dispatch_pending(&mut state)?;
         drop(events);
-        if changes.as_ref().is_some_and(has_changed) {
+        if changes
+            .as_ref()
+            .is_some_and(|w| w.changed().unwrap_or(false))
+        {
             state.files.reload();
             state.load_colors();
             state.look_for_parts();
@@ -424,65 +388,25 @@ pub fn run(connection: &Connection, base: &Path, page: Option<Page>) -> Result<(
     Ok(())
 }
 
-/// Whether something was sent or received. `false` means that this has to wait, which is no
-/// reason to give up.
-fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
 impl State {
     /// Sleep until there is something to do.
     fn wait(
         &mut self,
         queue: &mut EventQueue<Self>,
-        changes: Option<&OwnedFd>,
+        changes: Option<&Watch>,
     ) -> Result<(), Box<dyn Error>> {
-        let is_sent = is_done(queue.flush())?;
-        let Some(reading) = queue.prepare_read() else {
-            return Ok(());
-        };
-        let connection = reading.connection_fd();
-        let mut news = PollFlags::IN;
-        news.set(PollFlags::OUT, !is_sent);
-        let mut waiting = vec![PollFd::new(&connection, news)];
-        if let Some(changes) = changes {
-            waiting.push(PollFd::new(changes, PollFlags::IN));
-        }
         let rest = self.busy.map(|busy| busy + REST);
         let deadline = [self.keys.deadline(), rest].into_iter().flatten().min();
         let now = self.started.elapsed();
-        let timeout = deadline.map(|deadline| {
-            let time = deadline.saturating_sub(now);
-            Timespec {
-                tv_sec: time.as_secs() as i64,
-                tv_nsec: i64::from(time.subsec_nanos()),
-            }
-        });
-        match poll(&mut waiting, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(err) => return Err(err.into()),
-        }
-        let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
-        drop(waiting);
-        if is_there {
-            // Part of a message may be all that is there. The rest comes later.
-            is_done(reading.read().map(drop))?;
-        }
+        let timeout = deadline.map(|deadline| deadline.saturating_sub(now));
+        let extra: Vec<_> = changes.into_iter().map(AsFd::as_fd).collect();
+        poll_queue(queue, &extra, timeout, || {})?;
         if rest.is_some_and(|rest| self.started.elapsed() >= rest) {
             self.busy = None;
             self.canvas = None;
             self.texts.rest();
             // Only those that the compositor has are still needed.
-            self.buffers.retain(|buffer| {
-                if !buffer.busy {
-                    buffer.buffer.destroy();
-                }
-                buffer.busy
-            });
+            self.buffers.release_unused();
             tapui::memory::give_back();
         }
         Ok(())
@@ -776,23 +700,17 @@ impl State {
         let scale = self.scale();
         let pixels = (size.0 * scale, size.1 * scale);
         // Buffers of an old size are no use once they are free.
-        self.buffers.retain(|buffer| {
-            let keep = buffer.busy || buffer.size == pixels;
-            if !keep {
-                buffer.buffer.destroy();
-            }
-            keep
-        });
-        let is_free = |buffer: &Buffer| !buffer.busy && buffer.size == pixels;
-        let index = match self.buffers.iter().position(is_free) {
-            Some(index) => index,
-            None if self.buffers.iter().filter(|b| b.size == pixels).count() < BUFFERS => {
-                let buffer = self.new_buffer(pixels)?;
-                self.buffers.push(buffer);
-                self.buffers.len() - 1
-            }
+        let Some(index) = self.buffers.free(
+            &self.shm,
+            "tap-settings",
+            wl_shm::Format::Xrgb8888,
+            pixels,
+            &self.qh,
+            (),
+        )?
+        else {
             // Try again when the compositor returns one.
-            None => return Ok(()),
+            return Ok(());
         };
         if self
             .canvas
@@ -831,11 +749,9 @@ impl State {
         };
         let canvas = self.canvas.as_mut().ok_or("the window is too large")?;
         canvas.draw(&mut self.texts, &scene);
-        let buffer = &mut self.buffers[index];
-        buffer.file.write_all_at(canvas.pixels(), 0)?;
-        buffer.busy = true;
+        let buffer = self.buffers.write_all(index, canvas.pixels())?;
         self.surface.set_buffer_scale(scale as i32);
-        self.surface.attach(Some(&buffer.buffer), 0, 0);
+        self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         let region = self.compositor.create_region(&self.qh, ());
         region.add(0, 0, size.0 as i32, size.1 as i32);
@@ -871,24 +787,6 @@ impl State {
         if size != (0, 0) {
             self.pictures.want(&wanted, size);
         }
-    }
-
-    fn new_buffer(&self, (width, height): (u32, u32)) -> Result<Buffer, Box<dyn Error>> {
-        let bytes = u64::from(width) * u64::from(height) * 4;
-        let file = File::from(memfd_create("tap-settings", MemfdFlags::CLOEXEC)?);
-        file.set_len(bytes)?;
-        let size = i32::try_from(bytes)?;
-        let pool = self.shm.create_pool(file.as_fd(), size, &self.qh, ());
-        let (w, h) = (width as i32, height as i32);
-        let format = wl_shm::Format::Xrgb8888;
-        let buffer = pool.create_buffer(0, w, h, w * 4, format, &self.qh, ());
-        pool.destroy();
-        Ok(Buffer {
-            file,
-            buffer,
-            size: (width, height),
-            busy: false,
-        })
     }
 
     fn down(&mut self, id: i32, at: (f64, f64)) {
@@ -1229,11 +1127,7 @@ impl Dispatch<WlBuffer, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
-            for known in &mut state.buffers {
-                if known.buffer == *buffer {
-                    known.busy = false;
-                }
-            }
+            state.buffers.released(buffer);
         }
     }
 }

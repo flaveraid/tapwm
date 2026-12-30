@@ -34,7 +34,7 @@ pub fn is_installed(command: &str) -> bool {
 /// the settings of all programs.
 pub fn make(picture: &Path, light: bool, base: &Path) -> Result<(), String> {
     let fail = |err: std::io::Error| format!("Could not run matugen: {err}");
-    let runtime = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let runtime = tapdraw::runtime_dir().unwrap_or_else(env::temp_dir);
     let dir = tempfile::tempdir_in(&runtime).map_err(fail)?;
     run(picture, light, base, dir.path())
 }

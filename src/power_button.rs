@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nix::time::{clock_gettime, ClockId};
+use rustix::time::{clock_gettime, ClockId, Timespec};
 use tracing::{debug, warn};
 use zbus::blocking::Proxy;
 
@@ -109,9 +109,15 @@ impl Power {
 
 /// One of these clocks stands still during sleep.
 fn time_asleep() -> Option<Duration> {
-    let awake = clock_gettime(ClockId::CLOCK_MONOTONIC).ok()?;
-    let all = clock_gettime(ClockId::CLOCK_BOOTTIME).ok()?;
-    Duration::from(all).checked_sub(awake.into())
+    let duration = |ts: Timespec| {
+        Some(Duration::new(
+            u64::try_from(ts.tv_sec).ok()?,
+            u32::try_from(ts.tv_nsec).ok()?,
+        ))
+    };
+    let awake = duration(clock_gettime(ClockId::Monotonic))?;
+    let all = duration(clock_gettime(ClockId::Boottime))?;
+    all.checked_sub(awake)
 }
 
 impl App {

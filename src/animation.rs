@@ -13,6 +13,73 @@ const SPRING_REACH: f64 = 6.4;
 const LONGEST: u64 = 5000;
 /// Size of a window that starts to zoom in, compared to its real size.
 const SMALLEST: f64 = 0.8;
+/// Duration of short linear fades such as touch dots and shortcut labels.
+pub const FADE: Duration = Duration::from_millis(250);
+
+/// Opacity for something that began fading at `started`, or `1.0` if it is not fading yet.
+pub fn fade_alpha(started: Option<Duration>, now: Duration, duration: Duration) -> f64 {
+    let Some(started) = started else {
+        return 1.0;
+    };
+    let gone = now.saturating_sub(started).as_secs_f64() / duration.as_secs_f64();
+    (1.0 - gone).max(0.0)
+}
+
+#[derive(Debug)]
+struct Closing<T> {
+    item: T,
+    place: Rectangle<f64, Logical>,
+    since: Duration,
+}
+
+/// Items that are gone but still shown while their close animation runs.
+#[derive(Debug)]
+pub struct ClosingList<T>(Vec<Closing<T>>);
+
+impl<T> Default for ClosingList<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> ClosingList<T> {
+    pub fn push(&mut self, item: T, place: Rectangle<f64, Logical>, since: Duration) {
+        self.0.push(Closing { item, place, since });
+    }
+
+    pub fn remove(&mut self, item: &T)
+    where
+        T: PartialEq,
+    {
+        self.0.retain(|entry| entry.item != *item);
+    }
+
+    pub fn contains(&self, item: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        self.0.iter().any(|entry| entry.item == *item)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn tick(&mut self, timing: Timing, now: Duration) {
+        self.0.retain(|entry| !timing.is_over(entry.since, now));
+    }
+
+    pub fn iter(
+        &self,
+        timing: Timing,
+        now: Duration,
+    ) -> impl Iterator<Item = (&T, Rectangle<f64, Logical>, f64)> {
+        self.0.iter().map(move |entry| {
+            let gone = timing.progress(entry.since, now);
+            (&entry.item, entry.place, 1.0 - gone)
+        })
+    }
+}
 
 /// How fast something is at which moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

@@ -22,12 +22,21 @@ mod keys;
 pub mod picture;
 pub mod settings;
 mod watch;
+#[cfg(feature = "wayland")]
+pub mod wayland;
 pub use apps::App;
-pub use folders::user_folder;
+pub use folders::{config_dir, config_dir_in, data_dir, runtime_dir, state_dir, user_folder};
 use icons::Themes;
 pub use icons::{Entry, Library};
 pub use keys::{Keys, Modifier};
-pub use watch::Watch;
+pub use watch::{file_version, FileVersion, Watch};
+
+/// Parse `#RRGGBB` into `[r, g, b]`.
+pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
 
 /// Longer names are cut before looking at how wide they are.
 const LONGEST: usize = 200;

@@ -2,19 +2,13 @@
 
 use std::{
     error::Error,
-    io::ErrorKind,
     path::Path,
     time::{Duration, Instant},
 };
 
-use rustix::{
-    event::{poll, PollFd, PollFlags, Timespec},
-    io::Errno,
-};
 use tapdraw::Library;
 use tapui::{clock::Clock, keys::Keys, labels::Labels, memory};
 use wayland_client::{
-    backend::WaylandError,
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -176,40 +170,10 @@ pub fn run(
         state.update(now, now - last, &qh)?;
         last = now;
         let timeout = state.rest(now);
-        let is_sent = is_done(queue.flush())?;
-        let Some(reading) = queue.prepare_read() else {
-            continue;
-        };
-        let connection = reading.connection_fd();
-        let mut news = PollFlags::IN;
-        news.set(PollFlags::OUT, !is_sent);
-        let mut waiting = vec![PollFd::new(&connection, news)];
-        let others = state.clock.iter().flat_map(Clock::fds);
-        let others = others.chain(state.checker.fd());
-        waiting.extend(others.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
-        let timeout = timeout.map(|time| Timespec {
-            tv_sec: time.as_secs() as i64,
-            tv_nsec: i64::from(time.subsec_nanos()),
-        });
-        drop(pass);
-        match poll(&mut waiting, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(err) => return Err(err.into()),
-        }
-        let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
-        drop(waiting);
-        if is_there {
-            is_done(reading.read().map(drop))?;
-        }
-    }
-}
-
-/// Whether something was sent or received. `false` means that this has to wait.
-fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(err) => Err(err),
+        let mut others = Vec::new();
+        others.extend(state.clock.iter().flat_map(Clock::fds));
+        others.extend(state.checker.fd());
+        tapdraw::wayland::poll_queue(&mut queue, &others, timeout, || drop(pass))?;
     }
 }
 

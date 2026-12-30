@@ -75,10 +75,7 @@ pub struct Sources {
 
 /// Something that programs may keep between sessions.
 fn state_dir() -> Option<PathBuf> {
-    let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    path("XDG_STATE_HOME")
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| Some(path("HOME")?.join(".local/state")))
+    tapdraw::state_dir()
 }
 
 impl Default for Sources {

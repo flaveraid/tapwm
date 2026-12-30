@@ -4,7 +4,7 @@
 use std::{
     error::Error,
     fs::File,
-    io::{self, ErrorKind},
+    io,
     os::{fd::AsFd, unix::fs::FileExt},
     path::PathBuf,
     sync::mpsc,
@@ -13,12 +13,12 @@ use std::{
 };
 
 use rustix::{
-    event::{poll, PollFd, PollFlags, Timespec},
+    event::{poll, PollFd, PollFlags},
     fs::{memfd_create, MemfdFlags},
     io::Errno,
 };
+use tapdraw::wayland::{new_shm_buffer, poll_queue, ShmBuffers};
 use wayland_client::{
-    backend::WaylandError,
     delegate_noop,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
@@ -67,8 +67,6 @@ use crate::{
     theme,
 };
 
-/// One on screen, one on its way there and one to draw in.
-const BUFFERS: usize = 3;
 const HIDE_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait before the first drawing to hear whether the desktop is light. After
 /// that the keyboard shows in dark colors until the answer comes.
@@ -82,16 +80,6 @@ const SETTLE: Duration = Duration::from_millis(50);
 enum Touch {
     Finger(i32),
     Mouse,
-}
-
-struct Buffer {
-    file: File,
-    buffer: WlBuffer,
-    size: (u32, u32),
-    /// The rows of pixels that changed since it was last written, first and end.
-    stale: (u32, u32),
-    /// The compositor may still be reading it.
-    busy: bool,
 }
 
 /// The menu of a held key. It is a surface of its own, because it can reach above the keyboard.
@@ -184,7 +172,7 @@ struct State {
     is_light: bool,
     /// What the desktop says, once it was asked.
     desktop_is_light: Option<bool>,
-    buffers: Vec<Buffer>,
+    buffers: ShmBuffers,
     /// Logical size. Not known until the compositor says so.
     size: Option<(u32, u32)>,
     needs_draw: bool,
@@ -294,7 +282,7 @@ pub fn run(
         light: config.light_colors,
         is_light: light,
         desktop_is_light: (config.theme == Theme::Auto).then_some(light),
-        buffers: Vec::new(),
+        buffers: ShmBuffers::default(),
         size: None,
         needs_draw: true,
         frame_pending: false,
@@ -345,41 +333,12 @@ fn dispatch(
     if queue.dispatch_pending(state)? > 0 {
         return Ok(());
     }
-    let is_sent = is_done(queue.flush())?;
-    let Some(reading) = queue.prepare_read() else {
-        return Ok(());
-    };
-    let connection = reading.connection_fd();
-    let mut news = PollFlags::IN;
-    news.set(PollFlags::OUT, !is_sent);
-    let mut waiting = [PollFd::new(&connection, news)];
-    let timeout = until.map(|until| {
-        let time = until.saturating_duration_since(Instant::now());
-        Timespec {
-            tv_sec: time.as_secs() as i64,
-            tv_nsec: i64::from(time.subsec_nanos()),
-        }
-    });
-    match poll(&mut waiting, timeout.as_ref()) {
-        Ok(_) | Err(Errno::INTR) => {}
-        Err(err) => return Err(err.into()),
-    }
-    let is_there = !(waiting[0].revents() - PollFlags::OUT).is_empty();
-    if is_there {
-        is_done(reading.read().map(drop))?;
+    let timeout = until.map(|until| until.saturating_duration_since(Instant::now()));
+    if poll_queue(queue, &[], timeout, || {})? {
         let _span = tap_profile::span("events");
         queue.dispatch_pending(state)?;
     }
     Ok(())
-}
-
-/// Whether something was sent or received. `false` means that this has to wait.
-fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(err) => Err(err),
-    }
 }
 
 /// How much of the screen windows have to leave free.
@@ -725,25 +684,17 @@ impl State {
         let scale = self.scale();
         let wanted = (size.0 * scale, size.1 * scale);
         // Buffers of an old size are no use once they are free.
-        self.buffers.retain(|buffer| {
-            let keep = buffer.busy || buffer.size == wanted;
-            if !keep {
-                buffer.buffer.destroy();
-            }
-            keep
-        });
-        let free = self
-            .buffers
-            .iter()
-            .position(|b| !b.busy && b.size == wanted);
-        let index = match free {
-            Some(index) => index,
-            None if self.buffers.len() < BUFFERS => {
-                self.buffers.push(new_buffer(&self.shm, wanted, qh)?);
-                self.buffers.len() - 1
-            }
+        let Some(index) = self.buffers.free(
+            &self.shm,
+            "tapboard",
+            wl_shm::Format::Argb8888,
+            wanted,
+            qh,
+            (),
+        )?
+        else {
             // Try again when the compositor returns one.
-            None => return Ok(()),
+            return Ok(());
         };
         self.needs_draw = false;
         let _span = tap_profile::span("keyboard");
@@ -751,26 +702,17 @@ impl State {
             .canvas
             .draw(&self.board, size, scale, self.started.elapsed());
         if !damage.is_empty() {
+            let mut spans = Vec::with_capacity(damage.len());
             for part in &damage {
-                let rows = (part.y as u32, (part.y + part.height) as u32);
-                for buffer in &mut self.buffers {
-                    let (start, end) = buffer.stale;
-                    buffer.stale = (start.min(rows.0), end.max(rows.1));
-                }
+                spans.push((part.y as u32, (part.y + part.height) as u32));
                 self.surface
                     .damage_buffer(part.x, part.y, part.width, part.height);
             }
-            let buffer = &mut self.buffers[index];
-            let row = wanted.0 as usize * 4;
-            // A buffer of another size is about to go, and its rows mean nothing here.
-            let start = buffer.stale.0.min(wanted.1) as usize * row;
-            let end = buffer.stale.1.min(wanted.1) as usize * row;
-            let rows = &self.canvas.pixels()[start..end];
-            buffer.file.write_all_at(rows, start as u64)?;
-            buffer.stale = FRESH;
-            buffer.busy = true;
+            let buffer = self
+                .buffers
+                .write_rows(index, self.canvas.pixels(), &spans)?;
             self.surface.set_buffer_scale(scale as i32);
-            self.surface.attach(Some(&buffer.buffer), 0, 0);
+            self.surface.attach(Some(&buffer), 0, 0);
             self.say_what_is_solid(size, qh);
         } else if !self.canvas.is_fading() {
             return Ok(());
@@ -823,12 +765,19 @@ impl State {
         };
         let picture = on.painter.draw(&on.shown, self.canvas.colors());
         let (width, height) = picture.size();
-        let buffer = new_buffer(&self.shm, (width, height), qh)?;
-        buffer.file.write_all_at(picture.pixels(), 0)?;
-        on.surface.attach(Some(&buffer.buffer), 0, 0);
+        let (file, buffer) = new_shm_buffer(
+            &self.shm,
+            "tapboard",
+            (width, height),
+            wl_shm::Format::Argb8888,
+            qh,
+            (),
+        )?;
+        file.write_all_at(picture.pixels(), 0)?;
+        on.surface.attach(Some(&buffer), 0, 0);
         on.surface.damage_buffer(0, 0, width as i32, height as i32);
         on.surface.commit();
-        on.buffers.push(buffer.buffer);
+        on.buffers.push(buffer);
         Ok(())
     }
 
@@ -851,30 +800,6 @@ impl State {
         solid.destroy();
         touched.destroy();
     }
-}
-
-/// A buffer that has everything.
-const FRESH: (u32, u32) = (u32::MAX, 0);
-
-fn new_buffer(
-    shm: &WlShm,
-    (width, height): (u32, u32),
-    qh: &QueueHandle<State>,
-) -> Result<Buffer, Box<dyn Error>> {
-    let bytes = u64::from(width) * u64::from(height) * 4;
-    let file = File::from(memfd_create("tapboard", MemfdFlags::CLOEXEC)?);
-    file.set_len(bytes)?;
-    let pool = shm.create_pool(file.as_fd(), i32::try_from(bytes)?, qh, ());
-    let (w, h) = (width as i32, height as i32);
-    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
-    pool.destroy();
-    Ok(Buffer {
-        file,
-        buffer,
-        size: (width, height),
-        stale: (0, height),
-        busy: false,
-    })
 }
 
 impl Dispatch<WlTouch, ()> for State {
@@ -1126,11 +1051,7 @@ impl Dispatch<WlBuffer, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
-            for known in &mut state.buffers {
-                if known.buffer == *buffer {
-                    known.busy = false;
-                }
-            }
+            state.buffers.released(buffer);
             if let Some(menu) = &mut state.menu {
                 if let Some(index) = menu.buffers.iter().position(|known| known == buffer) {
                     menu.buffers.swap_remove(index).destroy();

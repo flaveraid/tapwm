@@ -72,7 +72,7 @@ use smithay::{
         wayland_server::{
             backend::ClientId,
             protocol::{wl_buffer::WlBuffer, wl_shm},
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+            Client, DataInit, Dispatch, DisplayHandle, New, Resource, WEnum,
         },
     },
     utils::{Buffer, IsAlive, Physical, Point, Rectangle, Size, Transform},
@@ -928,32 +928,12 @@ pub struct WlrFrame {
     used: AtomicBool,
 }
 
-/// The managers have nothing to say when a program connects.
-macro_rules! plain_global {
-    ($($interface:ty),*) => {$(
-        impl GlobalDispatch<$interface, ()> for App {
-            fn bind(
-                _app: &mut Self,
-                _display: &DisplayHandle,
-                _client: &Client,
-                resource: New<$interface>,
-                _data: &(),
-                data_init: &mut DataInit<'_, Self>,
-            ) {
-                data_init.init(resource, ());
-            }
-
-            fn can_view(client: Client, _data: &()) -> bool {
-                may(&client, Feature::Screenshots)
-            }
-        }
-    )*};
-}
-plain_global!(
+crate::state::plain_global!(
     ZwlrScreencopyManagerV1,
     ExtImageCopyCaptureManagerV1,
     ExtOutputImageCaptureSourceManagerV1,
     ExtForeignToplevelImageCaptureSourceManagerV1
+    => |client| may(&client, Feature::Screenshots)
 );
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {

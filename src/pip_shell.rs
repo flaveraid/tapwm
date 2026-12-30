@@ -17,7 +17,7 @@ use smithay::{
             backend::{ClientId, ObjectId},
             delegate_dispatch, delegate_global_dispatch,
             protocol::wl_surface::WlSurface,
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            Client, DataInit, Dispatch, DisplayHandle, Resource,
         },
     },
     utils::Rectangle,
@@ -91,18 +91,7 @@ pub fn create_global(display: &DisplayHandle) {
     display.create_global::<App, XxPipShellV1, _>(1, ());
 }
 
-impl GlobalDispatch<XxPipShellV1, ()> for App {
-    fn bind(
-        _app: &mut Self,
-        _display: &DisplayHandle,
-        _client: &Client,
-        resource: New<XxPipShellV1>,
-        _data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+crate::state::plain_global!(XxPipShellV1);
 
 impl Dispatch<XxPipShellV1, ()> for App {
     fn request(

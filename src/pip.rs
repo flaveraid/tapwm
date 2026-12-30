@@ -236,14 +236,6 @@ pub struct Shown<'a> {
     pub handle: &'a [Id; 2],
 }
 
-/// One that is gone but still showing.
-#[derive(Debug)]
-struct Closing {
-    surface: WlSurface,
-    place: Rectangle<f64, Logical>,
-    since: Duration,
-}
-
 #[derive(Debug)]
 enum Holding {
     /// From the corner of the window to where it is held.
@@ -308,7 +300,7 @@ impl Drag {
 pub struct Pips {
     /// Topmost last.
     pips: Vec<Pip>,
-    closing: Vec<Closing>,
+    closing: crate::animation::ClosingList<WlSurface>,
     drag: Option<Drag>,
     /// The one that gets the keyboard, and the window that would have it otherwise.
     focused: Option<(WlSurface, Option<WlSurface>)>,
@@ -330,7 +322,7 @@ impl Pips {
     }
 
     pub fn is_closing(&self, surface: &WlSurface) -> bool {
-        self.closing.iter().any(|c| c.surface == *surface)
+        self.closing.contains(surface)
     }
 
     /// Note that an app has seen the size with this serial. Returns false if it was never
@@ -520,7 +512,7 @@ impl App {
             pip.opened = Some(now);
             pip.corner = corner;
             let app_id = pip.app_id.clone();
-            self.pips.closing.retain(|c| c.surface != *root);
+            self.pips.closing.remove(root);
             let program = self.program_of(root);
             info!(app_id, program, ?size, "New picture-in-picture window");
             self.report("Picture-in-picture opened");
@@ -542,11 +534,7 @@ impl App {
             return;
         }
         let place = self.pip_place(pip);
-        self.pips.closing.push(Closing {
-            surface: surface.clone(),
-            place,
-            since: self.now(),
-        });
+        self.pips.closing.push(surface.clone(), place, self.now());
         if let (Some(output), true) = (&self.output, surface.alive()) {
             with_surfaces_surface_tree(surface, |surface, _| output.leave(surface));
         }
@@ -621,10 +609,7 @@ impl App {
     /// Closed ones that are still showing, with how much there is to see of them.
     pub fn closing_pips(&self) -> impl Iterator<Item = (&WlSurface, Rectangle<f64, Logical>, f64)> {
         let timing = self.config.animations.timing(Kind::WindowClose);
-        self.pips.closing.iter().map(move |closing| {
-            let gone = timing.progress(closing.since, self.pips.now);
-            (&closing.surface, closing.place, 1.0 - gone)
-        })
+        self.pips.closing.iter(timing, self.pips.now)
     }
 
     /// The surface under a point on screen, and where it starts.
@@ -973,8 +958,7 @@ impl App {
     pub fn tick_pips(&mut self, now: Duration) {
         let timing = self.config.animations.timing(Kind::WindowClose);
         self.pips.now = now;
-        let closing = &mut self.pips.closing;
-        closing.retain(|closing| !timing.is_over(closing.since, now));
+        self.pips.closing.tick(timing, now);
     }
 }
 

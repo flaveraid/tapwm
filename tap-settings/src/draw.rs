@@ -1,16 +1,21 @@
 //! Draws the window into memory.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use tapdraw::{
     tiny_skia::{
         Color as Ink, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder,
         Pattern, Pixmap, PixmapPaint, SpreadMode, Stroke, Transform,
     },
-    Font, Library, Painter,
+    Library,
 };
+pub use tapui::labels::is_light;
 use tapui::{
+    canvas::{fill_flat_rect, fill_rounded_fast, rounded_path as rounded},
     config::{Color, Colors},
+    labels::{
+        behind_colors as behind, ink, mix, spaced, Label, Labels, BACK, CROSS, LIGHTNING, UNDO,
+    },
     rect::Rect,
 };
 
@@ -24,8 +29,6 @@ use crate::{
     },
 };
 
-/// So many texts are remembered.
-const MOST_TEXTS: usize = 700;
 /// How much less secondary text stands out.
 const DIM: f64 = 0.68;
 const HIGHLIGHT: f64 = 0.1;
@@ -50,7 +53,7 @@ fn symbol(page: Page) -> &'static str {
         Page::Windows => "M4 5h16v14H4zM12 5v14",
         Page::Animations => "M4 12h9M4 7h5M4 17h5M12 6l6 6-6 6",
         Page::Screen => "M4 4h16v12H4zM9 20h6M12 16v4",
-        Page::Power => "M13 3L5 14h6l-1 7 9-11h-7z",
+        Page::Power => LIGHTNING,
         Page::Touchpad => "M4 5h16v14H4zM4 14h16M12 14v5",
         Page::Typing => "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8",
         Page::Size => "M3 6h18v12H3zM12 6v12M7 12h.01M17 12h.01",
@@ -60,220 +63,50 @@ fn symbol(page: Page) -> &'static str {
     }
 }
 
-const CROSS: &str = "M6 6l12 12M18 6L6 18";
 /// Before the reason why something cannot be used.
 const OFF: &str = "M12 3a9 9 0 100 18 9 9 0 000-18zM6 6l12 12";
 
-/// A text as a picture.
-#[derive(Clone)]
-struct Label {
-    picture: Arc<Pixmap>,
-    width: f64,
-}
-
-/// Text, size and weight, color and scale.
-type Key = (String, Style, Color, u32);
-
-/// Paints texts and keeps them.
-pub struct Texts {
-    library: Library,
-    painter: Option<Painter>,
-    labels: HashMap<Key, Option<Label>>,
-    widths: HashMap<(String, Style), f64>,
-    /// Cut to a room.
-    cut: HashMap<(String, Style, i32), String>,
-    /// By path, size in pixels and color.
-    symbols: HashMap<(&'static str, u32, Color), Option<Arc<Pixmap>>>,
-}
+/// Paints texts and keeps them, backed by `tapui::labels::Labels`.
+pub struct Texts(Labels);
 
 impl Texts {
     pub fn new(library: Library) -> Self {
-        Self {
-            library,
-            painter: None,
-            labels: HashMap::new(),
-            widths: HashMap::new(),
-            cut: HashMap::new(),
-            symbols: HashMap::new(),
-        }
+        Self(Labels::with_library(&library))
     }
 
     /// Give the memory for fonts and texts back until there is something new to paint.
     pub fn rest(&mut self) {
-        self.painter.iter_mut().for_each(Painter::rest);
-        self.labels.clear();
-        self.symbols.clear();
+        self.0.rest();
+        self.0.clear_symbols();
     }
 
-    fn symbol(&mut self, path: &'static str, size: u32, color: Color) -> Option<Arc<Pixmap>> {
-        let new = || tapdraw::symbol(path, size, color).map(Arc::new);
-        let known = self.symbols.entry((path, size, color));
-        known.or_insert_with(new).clone()
+    fn symbol(
+        &mut self,
+        path: &'static str,
+        size: f64,
+        color: Color,
+        scale: u32,
+    ) -> Option<std::rc::Rc<Pixmap>> {
+        self.0.symbol(path, size, color, scale)
     }
 
-    fn painter(&mut self) -> &mut Painter {
-        self.painter
-            .get_or_insert_with(|| Painter::new(self.library.clone()))
-    }
-
-    pub fn width(&mut self, text: &str, (size, weight): Style) -> f64 {
-        let key = (text.to_string(), (size, weight));
-        if let Some(width) = self.widths.get(&key) {
-            return *width;
-        }
-        let font = Font {
-            size,
-            weight,
-            color: [0; 3],
-        };
-        let text = self.painter().fit(text, font, f64::INFINITY);
-        let width = text.map_or(0.0, |text| text.width);
-        if self.widths.len() > 4 * MOST_TEXTS {
-            self.widths.clear();
-        }
-        self.widths.insert(key, width);
-        width
+    pub fn width(&mut self, text: &str, style: Style) -> f64 {
+        self.0.width(text, style)
     }
 
     /// The same, but with the spaces at the end.
     fn length(&mut self, text: &str, style: Style) -> f64 {
-        self.width(&format!("{}.", spaced(text)), style) - self.width(".", style)
+        self.0.length(text, style)
     }
 
     /// What fits into a room.
     fn within(&mut self, text: &str, style: Style, room: f64) -> String {
-        if self.width(text, style) <= room {
-            return text.into();
-        }
-        let key = (text.to_string(), style, room as i32);
-        if let Some(cut) = self.cut.get(&key) {
-            return cut.clone();
-        }
-        let letters: Vec<char> = text.chars().collect();
-        let (mut fits, mut too_many) = (0, letters.len());
-        let shorter = |count: usize| {
-            let start: String = letters[..count].iter().collect();
-            format!("{}…", start.trim_end())
-        };
-        while too_many - fits > 1 {
-            let middle = (fits + too_many) / 2;
-            if self.width(&shorter(middle), style) <= room {
-                fits = middle;
-            } else {
-                too_many = middle;
-            }
-        }
-        if self.cut.len() > MOST_TEXTS {
-            self.cut.clear();
-        }
-        self.cut.insert(key, shorter(fits));
-        shorter(fits)
+        self.0.within(text, style, room)
     }
 
     fn label(&mut self, text: &str, style: Style, color: Color, scale: u32) -> Option<Label> {
-        let key = (text.to_string(), style, color, scale);
-        if let Some(label) = self.labels.get(&key) {
-            return label.clone();
-        }
-        let label = self.paint(text, style, color, scale);
-        if self.labels.len() > MOST_TEXTS {
-            self.labels.clear();
-        }
-        self.labels.insert(key, label.clone());
-        label
+        self.0.text(text, style, color, scale)
     }
-
-    fn paint(
-        &mut self,
-        text: &str,
-        (size, weight): Style,
-        color: Color,
-        scale: u32,
-    ) -> Option<Label> {
-        let [r, g, b] = color;
-        let font = Font {
-            size,
-            weight,
-            // Screens want red and blue the other way around.
-            color: [b, g, r],
-        };
-        let text = self.painter().fit(text, font, f64::INFINITY)?;
-        let factor = f64::from(scale);
-        // Letters can reach a little outside.
-        let width = ((text.width + 2.0) * factor).ceil() as u32;
-        let height = f64::from(size) * 1.6;
-        let mut picture = Pixmap::new(width, (height * factor).ceil() as u32)?;
-        let line = height / 2.0 + f64::from(size) * 0.35;
-        text.draw(&mut picture.as_mut(), 1.0, line, factor);
-        Some(Label {
-            picture: Arc::new(picture),
-            width: text.width,
-        })
-    }
-}
-
-/// Several spaces would become one otherwise.
-fn spaced(text: &str) -> String {
-    text.replace(' ', "\u{a0}")
-}
-
-fn mix(a: Color, b: Color, part: f64) -> Color {
-    std::array::from_fn(|i| {
-        let (a, b) = (f64::from(a[i]), f64::from(b[i]));
-        (a + (b - a) * part.clamp(0.0, 1.0)).round() as u8
-    })
-}
-
-pub fn is_light(colors: &Colors) -> bool {
-    let sum = |color: Color| color.iter().map(|part| u32::from(*part)).sum::<u32>();
-    sum(colors.text) < sum(colors.piece)
-}
-
-/// The color of the window, which is that of the panel of tap-shell.
-fn behind(colors: &Colors) -> Color {
-    let away = if is_light(colors) { [255; 3] } else { [0; 3] };
-    mix(colors.piece, away, 0.35)
-}
-
-fn ink([r, g, b]: Color, alpha: f64) -> Ink {
-    let part = |value: u8| f32::from(value) / 255.0;
-    Ink::from_rgba(part(b), part(g), part(r), alpha.clamp(0.0, 1.0) as f32).unwrap_or(Ink::BLACK)
-}
-
-/// A shape with corners as large as they are said to be, if there is room for them.
-fn rounded(place: Rect, corners: [f64; 4]) -> Option<Path> {
-    let most = (place.w / 2.0).min(place.h / 2.0).max(0.0);
-    outline(place, corners.map(|corner| corner.min(most)))
-}
-
-fn outline(place: Rect, [a, b, c, d]: [f64; 4]) -> Option<Path> {
-    /// How far the handles of a curve are from its ends, for a quarter of a circle.
-    const HANDLE: f64 = 0.552_284_8;
-    let mut path = PathBuilder::new();
-    let (l, t, r, e) = (place.x, place.y, place.right(), place.y + place.h);
-    let at = |x: f64, y: f64| (x as f32, y as f32);
-    let curve = |path: &mut PathBuilder, from: (f64, f64), corner: (f64, f64), to: (f64, f64)| {
-        let near = |p: (f64, f64)| {
-            at(
-                p.0 + (corner.0 - p.0) * HANDLE,
-                p.1 + (corner.1 - p.1) * HANDLE,
-            )
-        };
-        let ((x1, y1), (x2, y2), (x, y)) = (near(from), near(to), at(to.0, to.1));
-        path.cubic_to(x1, y1, x2, y2, x, y);
-    };
-    let line = |path: &mut PathBuilder, x: f64, y: f64| path.line_to(x as f32, y as f32);
-    path.move_to((l + a) as f32, t as f32);
-    line(&mut path, r - b, t);
-    curve(&mut path, (r - b, t), (r, t), (r, t + b));
-    line(&mut path, r, e - c);
-    curve(&mut path, (r, e - c), (r, e), (r - c, e));
-    line(&mut path, l + d, e);
-    curve(&mut path, (l + d, e), (l, e), (l, e - d));
-    line(&mut path, l, t + a);
-    curve(&mut path, (l, t + a), (l, t), (l + a, t));
-    path.close();
-    path.finish()
 }
 
 /// Where the text of a line starts.
@@ -328,32 +161,9 @@ impl Canvas {
             .fill_path(&path, &paint, FillRule::Winding, to, None);
     }
 
-    /// To the edge of a pixel.
-    fn snap(&self, length: f64) -> f64 {
-        let scale = f64::from(self.scale);
-        (length * scale).round() / scale
-    }
-
     /// A block without round corners. In whole pixels, this is a lot quicker than a path.
     fn flat(&mut self, place: Rect, color: Color) {
-        let scale = f64::from(self.scale);
-        let [left, top, right, bottom] =
-            [place.x, place.y, place.right(), place.y + place.h].map(|at| (at * scale).round());
-        let rect = tapdraw::tiny_skia::Rect::from_ltrb(
-            left as f32,
-            top as f32,
-            right as f32,
-            bottom as f32,
-        );
-        let mut paint = Paint {
-            anti_alias: false,
-            ..Paint::default()
-        };
-        paint.set_color(ink(color, 1.0));
-        if let Some(rect) = rect.filter(|rect| rect.width() > 0.0 && rect.height() > 0.0) {
-            self.pixels
-                .fill_rect(rect, &paint, Transform::identity(), None);
-        }
+        fill_flat_rect(&mut self.pixels, self.scale, place, ink(color, 1.0));
     }
 
     fn block(&mut self, place: Rect, corner: f64, color: Color) {
@@ -362,49 +172,13 @@ impl Canvas {
 
     /// A block with round corners, from the top left one on. Only those are drawn as a path.
     fn shape(&mut self, place: Rect, corners: [f64; 4], color: Color) {
-        let (x, y) = (self.snap(place.x), self.snap(place.y));
-        let place = Rect {
-            x,
-            y,
-            w: self.snap(place.right()) - x,
-            h: self.snap(place.y + place.h) - y,
-        };
-        let largest = corners.into_iter().fold(0.0, f64::max);
-        let edge = largest.ceil();
-        let color_of = ink(color, 1.0);
-        if place.w <= 4.0 * edge || place.h <= 2.0 * edge {
-            self.fill(rounded(place, corners), color_of);
-            return;
-        }
-        let [a, b, c, d] = corners;
-        let middle = Rect {
-            y: place.y + edge,
-            h: place.h - 2.0 * edge,
-            ..place
-        };
-        self.flat(middle, color);
-        let bottom = place.y + place.h - edge;
-        for (y, left, right) in [
-            (place.y, [a, 0.0, 0.0, 0.0], [0.0, b, 0.0, 0.0]),
-            (bottom, [0.0, 0.0, 0.0, d], [0.0, 0.0, c, 0.0]),
-        ] {
-            let between = Rect {
-                x: place.x + 2.0 * edge,
-                y,
-                w: place.w - 4.0 * edge,
-                h: edge,
-            };
-            self.flat(between, color);
-            for (x, corners) in [(place.x, left), (place.right() - 2.0 * edge, right)] {
-                let end = Rect {
-                    x,
-                    y,
-                    w: 2.0 * edge,
-                    h: edge,
-                };
-                self.fill(outline(end, corners), color_of);
-            }
-        }
+        fill_rounded_fast(
+            &mut self.pixels,
+            self.scale,
+            place,
+            corners,
+            ink(color, 1.0),
+        );
     }
 
     fn stroke(&mut self, path: Option<Path>, width: f64, color: Color) {
@@ -455,10 +229,9 @@ impl Canvas {
         path: &'static str,
         size: f64,
         (x, y): (f64, f64),
-        [r, g, b]: Color,
+        color: Color,
     ) {
-        let pixels = (size * f64::from(self.scale)).round() as u32;
-        if let Some(symbol) = texts.symbol(path, pixels, [b, g, r]) {
+        if let Some(symbol) = texts.symbol(path, size, color, self.scale) {
             self.put(&symbol, (x - size / 2.0, y - size / 2.0));
         }
     }
@@ -466,7 +239,7 @@ impl Canvas {
     pub fn draw(&mut self, texts: &mut Texts, scene: &Scene) {
         let view = scene.view;
         let colors = scene.colors;
-        let behind = behind(&colors);
+        let behind = behind(colors);
         self.pixels.fill(ink(behind, 1.0));
         if view.shows_page() {
             self.page(texts, scene, behind);
@@ -667,7 +440,7 @@ impl Canvas {
             return;
         };
         let colors = &scene.colors;
-        let behind = behind(colors);
+        let behind = behind(*colors);
         self.framed(place, CORNERS.0, mix(behind, colors.text, FADED), behind);
         let (x, y) = (place.x + PAD.0, place.y + PAD.0);
         let title = format!("{} is not installed", part.program());
@@ -726,13 +499,7 @@ impl Canvas {
                 };
                 self.block(round, 22.0, mix(behind, colors.text, HIGHLIGHT));
             }
-            self.symbol(
-                texts,
-                "M15 5l-7 7 7 7",
-                26.0,
-                (back.x + 28.0, y),
-                colors.text,
-            );
+            self.symbol(texts, BACK, 26.0, (back.x + 28.0, y), colors.text);
             x = back.right();
         }
         let title = view.page.title();
@@ -776,7 +543,7 @@ impl Canvas {
         else {
             return;
         };
-        let mut color = mix(behind(&scene.colors), scene.colors.piece, 0.75);
+        let mut color = mix(behind(scene.colors), scene.colors.piece, 0.75);
         let plain = scene.colors;
         let mut scene = scene.clone();
         if cell.off.is_some() {
@@ -844,8 +611,7 @@ impl Canvas {
             if scene.view.lit() == Some(Thing::Revert(index)) {
                 self.block(revert, revert.h / 2.0, mix(color, colors.text, HIGHLIGHT));
             }
-            let arrow = "M9 14L4 9l5-5M4 9h10a5.500 5.500 0 010 11h-3";
-            self.symbol(texts, arrow, 16.0, middle, dim);
+            self.symbol(texts, UNDO, 16.0, middle, dim);
         }
         if handle.w > 0.0 {
             let middle = (handle.x + PAD.0 + 12.0, handle.y + handle.h / 2.0);
@@ -942,7 +708,7 @@ impl Canvas {
             w: w + 8.0,
             ..track
         };
-        let row = mix(behind(colors), colors.piece, 0.75);
+        let row = mix(behind(*colors), colors.piece, 0.75);
         self.flat(gap, row);
         let handle = Rect {
             x: x - w / 2.0,
@@ -955,7 +721,7 @@ impl Canvas {
 
     /// A region on a small picture of the screen, with something to hold in its corners.
     fn area(&mut self, screen: Rect, area: Area, held: bool, colors: &Colors) {
-        let row = mix(behind(colors), colors.piece, 0.75);
+        let row = mix(behind(*colors), colors.piece, 0.75);
         self.block(screen, 6.0, mix(row, colors.text, 0.12));
         let place = Rect {
             x: screen.x + screen.w * area.x / 100.0,
@@ -1029,7 +795,7 @@ impl Canvas {
         (path, chosen, index): (Option<&PathBuf>, bool, usize),
     ) {
         let colors = &scene.colors;
-        let row = mix(behind(colors), colors.piece, 0.75);
+        let row = mix(behind(*colors), colors.piece, 0.75);
         let shape = rounded(place, [PICTURE_CORNER; 4]);
         let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
         let known = path.and_then(|path| scene.pictures.get(path));
@@ -1219,7 +985,7 @@ impl Canvas {
             w: place.w - 4.0,
             h: place.h - 4.0,
         };
-        let back = mix(card, behind(colors), 0.8);
+        let back = mix(card, behind(*colors), 0.8);
         self.block(inside, 12.0, back);
         self.typed(texts, (text, cursor), inside, colors);
     }
@@ -1271,6 +1037,6 @@ impl Canvas {
         self.block(place, 16.0, colors.text);
         let text = texts.within(problem, NOTE, w - 40.0);
         let at = (place.x + 20.0, place.y + place.h / 2.0);
-        self.write(texts, (&text, NOTE, behind(colors)), at, Align::Left);
+        self.write(texts, (&text, NOTE, behind(*colors)), at, Align::Left);
     }
 }

@@ -257,13 +257,7 @@ impl Library {
 
     /// The one of this system.
     pub fn system() -> Self {
-        let path = |name: &str| {
-            let value = env::var_os(name).map(PathBuf::from);
-            value.filter(|path| path.is_absolute())
-        };
-        let home = path("HOME");
-        let below_home = |rest: &str| Some(home.as_ref()?.join(rest));
-        let own = path("XDG_DATA_HOME").or_else(|| below_home(".local/share"));
+        let own = crate::folders::data_dir();
         let shared = env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
         let shared = shared.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
         let mut data: Vec<PathBuf> = own.iter().cloned().collect();
@@ -276,7 +270,7 @@ impl Library {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()));
-        let settings = path("XDG_CONFIG_HOME").or_else(|| below_home(".config"));
+        let settings = crate::folders::config_dir();
         Self::new(data, settings, languages(&locale.unwrap_or_default()))
     }
 

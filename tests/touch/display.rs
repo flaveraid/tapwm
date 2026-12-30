@@ -114,15 +114,15 @@ fn screen_turns_only_without_a_keyboard_and_unless_it_is_locked() {
     rig.until("the keyboard to be back", |rig| !turned(rig));
 
     // Turned by hand, it stays that way.
-    rig.command(Command::Rotate);
+    rig.command(Command::Action(ActionKind::Rotate));
     assert!(turned(&rig));
     rig.app.keyboard_removed("cover");
     rig.settle();
     rig.app.tablet_turned("normal");
     assert!(turned(&rig));
-    rig.command(Command::RotationLock);
+    rig.command(Command::Action(ActionKind::RotationLock));
     assert!(!turned(&rig));
-    rig.command(Command::RotationLock);
+    rig.command(Command::Action(ActionKind::RotationLock));
     rig.app.tablet_turned("left-up");
     assert!(!turned(&rig));
 }
@@ -140,13 +140,13 @@ fn everything_fits_a_screen_that_turns_meanwhile() {
     assert_eq!(green.size(), (HEIGHT, WIDTH));
 
     // In the overview.
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.until("both small windows", |rig| {
         let pixels = rig.pixels();
         [RED, GREEN].iter().all(|c| pixels.contains(c))
     });
     rig.app.tablet_turned("normal");
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.until("the window to fill the screen", |rig| rig.all(GREEN));
     assert_eq!(
         (red.size(), green.size()),
@@ -337,7 +337,7 @@ fn recordings_of_two_screens_are_kept_apart() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);
     let monitor = backend::headless::connect(&mut rig.app, "A", (WIDTH, HEIGHT)).unwrap();
-    rig.command(Command::NextMonitor);
+    rig.command(Command::Action(ActionKind::NextMonitor));
     let green = Client::start(&rig.app, GREEN);
     let has_only = |pixels: Vec<u32>, color: u32| pixels.iter().all(|c| *c == color);
     rig.until("the window on the monitor", |rig| {
@@ -607,7 +607,7 @@ fn touches_show_during_gestures_and_on_mirrors() {
     rig.down(0, 200.0, 200.0);
     rig.settle();
     assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
-    rig.command(Command::Mirror);
+    rig.command(Command::Action(ActionKind::Mirror));
     rig.until("the dot on the mirror", |rig| {
         // It is a little larger there, so the colors are not quite the same.
         let mut pixels = rig.pixels_of(monitor).into_iter();

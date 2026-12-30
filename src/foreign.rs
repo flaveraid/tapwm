@@ -11,7 +11,7 @@ use smithay::{
         wayland_protocols::xdg::foreign::{zv1::server as v1, zv2::server as v2},
         wayland_server::{
             backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-            DisplayHandle, GlobalDispatch, New, Resource,
+            DisplayHandle, Resource,
         },
     },
     wayland::{
@@ -185,31 +185,7 @@ macro_rules! version {
         $importer:ident :: $Importer:ident :: $Import:ident,
         $Exported:ident, $imported:ident :: $Imported:ident, $refuse:expr
     ) => {
-        impl GlobalDispatch<$Exporter, ()> for App {
-            fn bind(
-                _app: &mut Self,
-                _display: &DisplayHandle,
-                _client: &Client,
-                resource: New<$Exporter>,
-                _data: &(),
-                data_init: &mut DataInit<'_, Self>,
-            ) {
-                data_init.init(resource, ());
-            }
-        }
-
-        impl GlobalDispatch<$Importer, ()> for App {
-            fn bind(
-                _app: &mut Self,
-                _display: &DisplayHandle,
-                _client: &Client,
-                resource: New<$Importer>,
-                _data: &(),
-                data_init: &mut DataInit<'_, Self>,
-            ) {
-                data_init.init(resource, ());
-            }
-        }
+        crate::state::plain_global!($Exporter, $Importer);
 
         impl Dispatch<$Exporter, ()> for App {
             fn request(

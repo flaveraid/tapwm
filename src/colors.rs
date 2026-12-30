@@ -83,8 +83,7 @@ pub fn path(settings: &Path) -> PathBuf {
 }
 
 fn parse(text: &str) -> Option<Color32F> {
-    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
-    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    let [r, g, b] = tapdraw::parse_hex_color(text)?;
     let part = |byte| f32::from(byte) / 255.0;
     Some(Color32F::new(part(r), part(g), part(b), 1.0))
 }

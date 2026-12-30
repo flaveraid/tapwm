@@ -14,7 +14,7 @@ use std::{collections::HashMap, hash::Hash, time::Duration};
 
 use tap_gesture::VelocityTracker;
 
-use crate::config::{Command, Direction, Edge, Gestures, Pinch, Place, Trigger};
+use crate::config::{ActionKind, Command, Direction, Edge, Gestures, Pinch, Place, Trigger};
 
 /// Fingers needed for the compositor to take over anywhere on the screen.
 const FINGERS: usize = 3;
@@ -245,35 +245,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
     }
 
     pub fn down(&mut self, slot: S, pos: Position, time: Duration) -> GestureEvent {
-        debug_assert_eq!(self.source, Source::Touchscreen);
-        self.record_down(slot, pos, time, false);
-        let count = self.fingers.len();
-        match self.phase {
-            Phase::Forwarding if count == 1 && self.gestures.may_start(1, &self.places) => {
-                self.phase = Phase::Held;
-                GestureEvent::Hold
-            }
-            Phase::Forwarding if count < FINGERS => GestureEvent::Forward,
-            Phase::Forwarding | Phase::Shadow if count >= FINGERS => {
-                self.capture();
-                GestureEvent::TakeOver
-            }
-            Phase::Shadow if !self.gestures.may_start(count, &self.places) => {
-                self.phase = Phase::Forwarding;
-                GestureEvent::Forward
-            }
-            Phase::Forwarding | Phase::Shadow => GestureEvent::Forward,
-            Phase::Held if count >= FINGERS => {
-                self.capture();
-                GestureEvent::Swallow
-            }
-            Phase::Held if !self.gestures.may_start(count, &self.places) => self.release(),
-            Phase::Captured if count > 4 => {
-                self.phase = Phase::Draining;
-                GestureEvent::Swallow
-            }
-            _ => GestureEvent::Swallow,
-        }
+        self.route_down(slot, pos, time, false, false)
     }
 
     /// Track a finger that landed on the bar without holding it back.
@@ -287,17 +259,34 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         time: Duration,
         extra_bottom: bool,
     ) -> GestureEvent {
+        self.route_down(slot, pos, time, true, extra_bottom)
+    }
+
+    fn route_down(
+        &mut self,
+        slot: S,
+        pos: Position,
+        time: Duration,
+        on_bar: bool,
+        extra_bottom: bool,
+    ) -> GestureEvent {
         debug_assert_eq!(self.source, Source::Touchscreen);
         self.record_down(slot, pos, time, extra_bottom);
         let count = self.fingers.len();
         match self.phase {
+            Phase::Forwarding if count == 1 && self.gestures.may_start(1, &self.places) => {
+                if on_bar {
+                    self.phase = Phase::Shadow;
+                    GestureEvent::Forward
+                } else {
+                    self.phase = Phase::Held;
+                    GestureEvent::Hold
+                }
+            }
+            Phase::Forwarding if count < FINGERS => GestureEvent::Forward,
             Phase::Forwarding | Phase::Shadow if count >= FINGERS => {
                 self.capture();
                 GestureEvent::TakeOver
-            }
-            Phase::Forwarding if count == 1 && self.gestures.may_start(1, &self.places) => {
-                self.phase = Phase::Shadow;
-                GestureEvent::Forward
             }
             Phase::Shadow if !self.gestures.may_start(count, &self.places) => {
                 self.phase = Phase::Forwarding;
@@ -643,7 +632,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
             return GestureEvent::Swallow;
         };
         self.report = Some(self.describe("hold", Some(&command)));
-        if command != Command::Previews {
+        if command != Command::Action(ActionKind::Previews) {
             self.phase = Phase::Draining;
             return GestureEvent::Trigger(command);
         }
@@ -817,7 +806,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
     fn begin_pinch(&mut self, command: &Command) -> GestureEvent {
         let pinch = self.pinch();
         self.report = Some(self.describe(pinch_name(pinch), Some(command)));
-        if *command != Command::Overview {
+        if *command != Command::Action(ActionKind::Overview) {
             self.phase = Phase::Pinched(pinch);
             return GestureEvent::Swallow;
         }
@@ -888,19 +877,19 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         // Measure from here so that nothing jumps by the slop.
         let (phase, action) = match (command, direction) {
             // It opens before the fingers lift, so that they can go on in it.
-            (Some(command @ Command::Overview), _)
+            (Some(command @ Command::Action(ActionKind::Overview)), _)
                 if self.phase == Phase::Captured && dx.hypot(dy) >= SWIPE_DISTANCE =>
             {
                 (Phase::Turning, GestureEvent::Trigger(command.clone()))
             }
-            (Some(Command::Scroll), Direction::Left | Direction::Right) => (
+            (Some(Command::Action(ActionKind::Scroll)), Direction::Left | Direction::Right) => (
                 Phase::Scrolling { origin: dx },
                 GestureEvent::continuous(
                     ContinuousKind::Scroll,
                     GesturePhase::Begin { anchor: None },
                 ),
             ),
-            (Some(Command::ControlPanel), Direction::Down) => {
+            (Some(Command::Action(ActionKind::ControlPanel)), Direction::Down) => {
                 let anchor = (!is_touchpad)
                     .then(|| self.landed.first().map(|(_, landed)| landed.0 + dx))
                     .flatten();
@@ -956,7 +945,7 @@ impl<S: Copy + Eq + Hash> Recognizer<S> {
         }
         match found? {
             // Scrolling happens along the way, not at the end.
-            Command::Scroll => None,
+            Command::Action(ActionKind::Scroll) => None,
             command => Some(GestureEvent::Trigger(command.clone())),
         }
     }
@@ -1125,7 +1114,10 @@ mod tests {
         for i in 0..4 {
             r.down(i, (100.0 * f64::from(i), 100.0), ms(0));
         }
-        assert_eq!(r.held_still(), GestureEvent::Trigger(Command::Lock));
+        assert_eq!(
+            r.held_still(),
+            GestureEvent::Trigger(Command::Action(ActionKind::Lock))
+        );
         // Once is enough.
         assert_eq!(r.held_still(), GestureEvent::Swallow);
         for i in 0..4 {
@@ -1216,7 +1208,7 @@ mod tests {
             r.touchpad_motion((0.0, -distance), ms(50));
             r.touchpad_end(cancelled, ms(60))
         };
-        let done = GestureEvent::Trigger(Command::Split);
+        let done = GestureEvent::Trigger(Command::Action(ActionKind::Split));
         assert_eq!(swipe_up(&mut r, 80.0, false), done);
         assert_eq!(swipe_up(&mut r, 80.0, true), GestureEvent::Swallow);
         assert_eq!(swipe_up(&mut r, 5.0, false), GestureEvent::Swallow);
@@ -1231,7 +1223,10 @@ mod tests {
             GestureEvent::Swallow
         );
         let opened = r.touchpad_motion((0.0, 40.0), ms(20));
-        assert_eq!(opened, GestureEvent::Trigger(Command::Overview));
+        assert_eq!(
+            opened,
+            GestureEvent::Trigger(Command::Action(ActionKind::Overview))
+        );
         // Once is enough, and a swipe down is never quite straight.
         for step in 0..20 {
             let moved = r.touchpad_motion((6.0, 20.0), ms(30 + step));
@@ -1279,7 +1274,7 @@ mod tests {
         // Triggers mid-swipe as soon as average travel crosses SWIPE_DISTANCE (on finger 1).
         assert_eq!(
             drag_events(&mut r, 0.0, 80.0, 20),
-            [GestureEvent::Trigger(Command::Overview)]
+            [GestureEvent::Trigger(Command::Action(ActionKind::Overview))]
         );
         // Continuing down does nothing more.
         assert_eq!(drag_events(&mut r, 6.0, 110.0, 30), []);
@@ -1304,7 +1299,7 @@ mod tests {
         let mut r = three_down();
         assert_eq!(
             drag_events(&mut r, 0.0, 80.0, 20),
-            [GestureEvent::Trigger(Command::Overview)]
+            [GestureEvent::Trigger(Command::Action(ActionKind::Overview))]
         );
         assert_eq!(lift(&mut r, 30), GestureEvent::Swallow);
     }
@@ -1313,7 +1308,7 @@ mod tests {
     fn briefly_resting_four_fingers_on_the_touchpad_is_a_tap() {
         let mut r = touchpad();
         r.touchpad_begin(4, false, ms(0));
-        let tap = GestureEvent::Trigger(Command::Terminal);
+        let tap = GestureEvent::Trigger(Command::Action(ActionKind::Terminal));
         assert_eq!(r.touchpad_end(false, ms(100)), tap);
         r.touchpad_begin(4, false, ms(0));
         assert_eq!(r.touchpad_end(false, ms(900)), GestureEvent::Swallow);
@@ -1405,7 +1400,10 @@ mod tests {
         let mut r = lift_down();
         assert_eq!(drag(&mut r, 5.0, 60.0, 10), GestureEvent::Swallow);
         assert_eq!(drag(&mut r, 40.0, 300.0, 400), GestureEvent::Swallow);
-        assert_eq!(lift(&mut r, 410), GestureEvent::Trigger(Command::Launcher));
+        assert_eq!(
+            lift(&mut r, 410),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
 
         let mut r = lift_down();
         drag(&mut r, 5.0, 200.0, 10);
@@ -1435,7 +1433,7 @@ mod tests {
         assert_eq!(drag(&mut r, 200.0, 0.0, 20), GestureEvent::Swallow);
         assert_eq!(r.motion(3, (600.0, 100.0), ms(20)), GestureEvent::Swallow);
         lift(&mut r, 400);
-        let done = GestureEvent::Trigger(Command::MoveToMonitor);
+        let done = GestureEvent::Trigger(Command::Action(ActionKind::MoveToMonitor));
         assert_eq!(r.up(3, ms(400)), done);
     }
 
@@ -1447,7 +1445,7 @@ mod tests {
         };
         assert_eq!(
             tap(&mut four_down(), 120),
-            GestureEvent::Trigger(Command::Terminal)
+            GestureEvent::Trigger(Command::Action(ActionKind::Terminal))
         );
         assert_eq!(tap(&mut four_down(), 900), GestureEvent::Swallow);
         let mut r = four_down();
@@ -1466,7 +1464,10 @@ mod tests {
             );
         }
         assert_eq!(r.give_up(), GestureEvent::Swallow, "too late to give up");
-        assert_eq!(r.up(0, ms(400)), GestureEvent::Trigger(Command::Launcher));
+        assert_eq!(
+            r.up(0, ms(400)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
     }
 
     #[test]
@@ -1518,7 +1519,7 @@ mod tests {
             r.motion(1, (600.0, y.into()), ms(30));
         }
         assert_eq!(r.up(0, ms(400)), GestureEvent::Swallow);
-        let done = GestureEvent::Trigger(Command::OnScreenKeyboard);
+        let done = GestureEvent::Trigger(Command::Action(ActionKind::OnScreenKeyboard));
         assert_eq!(r.up(1, ms(410)), done);
     }
 
@@ -1622,7 +1623,7 @@ mod tests {
 
     #[test]
     fn uneven_swipes_are_not_pinches() {
-        let launcher = GestureEvent::Trigger(Command::Launcher);
+        let launcher = GestureEvent::Trigger(Command::Action(ActionKind::Launcher));
         // Fingers curl on the way, and the thumb does not go as far.
         let mut r = hand("");
         let up = [
@@ -1653,7 +1654,7 @@ mod tests {
             }
         }
         r.up(0, ms(40));
-        let keyboard = GestureEvent::Trigger(Command::OnScreenKeyboard);
+        let keyboard = GestureEvent::Trigger(Command::Action(ActionKind::OnScreenKeyboard));
         assert_eq!(r.up(1, ms(40)), keyboard);
 
         // One finger drops out and comes back.
@@ -1683,7 +1684,10 @@ mod tests {
         let quit = "[[gesture]]\nfingers = 4\npinch = 'in'\naction = 'quit'";
         let mut r = hand(quit);
         assert_eq!(spread(&mut r, PINCH_IN), []);
-        assert_eq!(lift_hand(&mut r), GestureEvent::Trigger(Command::Quit));
+        assert_eq!(
+            lift_hand(&mut r),
+            GestureEvent::Trigger(Command::Action(ActionKind::Quit))
+        );
         let mut r = hand(quit);
         spread(&mut r, PINCH_IN);
         for (i, at) in (0..).zip(HAND) {
@@ -1710,7 +1714,10 @@ mod tests {
         let mut r = with(region);
         assert_eq!(pinch(&mut r, 300.0, 40.0), GestureEvent::Swallow);
         r.up(0, ms(40));
-        assert_eq!(r.up(1, ms(50)), GestureEvent::Trigger(Command::Float));
+        assert_eq!(
+            r.up(1, ms(50)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Float))
+        );
         assert_eq!(
             pinch(&mut with(region), 300.0, -40.0),
             GestureEvent::Release
@@ -1888,7 +1895,7 @@ mod tests {
         assert_eq!(r.up(0, ms(140)), GestureEvent::Swallow);
         assert_eq!(
             r.up(1, ms(150)),
-            GestureEvent::Trigger(Command::OnScreenKeyboard)
+            GestureEvent::Trigger(Command::Action(ActionKind::OnScreenKeyboard))
         );
     }
 
@@ -1966,7 +1973,10 @@ mod tests {
         assert_eq!(r.motion(0, (500.0, 550.0), ms(10)), GestureEvent::Swallow);
         assert!(r.is_captured());
         assert_eq!(r.motion(0, (500.0, 490.0), ms(20)), GestureEvent::Swallow);
-        assert_eq!(r.up(0, ms(30)), GestureEvent::Trigger(Command::Launcher));
+        assert_eq!(
+            r.up(0, ms(30)),
+            GestureEvent::Trigger(Command::Action(ActionKind::Launcher))
+        );
 
         // Default 2-finger up triggers OnScreenKeyboard.
         let mut r = recognizer();
@@ -1987,7 +1997,7 @@ mod tests {
         assert_eq!(r.up(0, ms(30)), GestureEvent::Swallow);
         assert_eq!(
             r.up(1, ms(35)),
-            GestureEvent::Trigger(Command::OnScreenKeyboard)
+            GestureEvent::Trigger(Command::Action(ActionKind::OnScreenKeyboard))
         );
 
         // action = "none" lets swipe-up stay Forward without triggering anything.
@@ -2014,7 +2024,7 @@ mod tests {
         );
         assert_eq!(
             r.motion(0, (100.0, 510.0), ms(10)),
-            GestureEvent::Trigger(Command::Overview)
+            GestureEvent::Trigger(Command::Action(ActionKind::Overview))
         );
         assert!(r.is_captured());
         assert_eq!(r.up(0, ms(20)), GestureEvent::Swallow);

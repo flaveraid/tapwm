@@ -2399,6 +2399,7 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "tracing",
+ "wayland-client",
  "xkbcommon",
 ]
 
@@ -2411,6 +2412,7 @@ dependencies = [
  "libc",
  "rustix 1.1.7",
  "serde",
+ "tap-gesture",
  "tap-profile",
  "tapdraw",
  "tempfile",
@@ -2426,6 +2428,7 @@ version = "0.8.0"
 dependencies = [
  "libc",
  "nix",
+ "rustix 1.1.7",
  "serde",
  "smithay",
  "tap-gesture",

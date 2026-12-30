@@ -186,11 +186,49 @@ impl Default for Config {
 }
 
 /// Read a file. Returns an empty one and adds to `problems` if something is wrong with it.
-fn parse<T: for<'a> Deserialize<'a> + Default>(text: &str, problems: &mut Vec<String>) -> T {
+pub fn parse_toml<T: for<'a> Deserialize<'a> + Default>(
+    text: &str,
+    problems: &mut Vec<String>,
+) -> T {
     toml::from_str(text).unwrap_or_else(|err| {
         problems.push(err.to_string().trim_end().to_string());
         T::default()
     })
+}
+
+/// Read a settings file and the `colors.toml` next to it, ignoring missing files.
+pub fn load_pair(path: Option<&Path>) -> (String, String, Vec<String>) {
+    let mut unreadable = Vec::new();
+    let mut read = |path: PathBuf| {
+        std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                unreadable.push(format!("{}: {err}", path.display()));
+            }
+            String::new()
+        })
+    };
+    let (settings, colors) = match path {
+        Some(path) => (
+            read(path.to_path_buf()),
+            read(path.with_file_name("colors.toml")),
+        ),
+        None => Default::default(),
+    };
+    (settings, colors, unreadable)
+}
+
+/// Parse optional `#RRGGBB` fields and apply valid values, recording errors in `problems`.
+pub fn apply_color_fields<'a>(
+    fields: impl IntoIterator<Item = (&'a mut Color, Option<String>)>,
+    problems: &mut Vec<String>,
+) {
+    for (color, text) in fields {
+        let Some(text) = text else { continue };
+        match tapdraw::parse_hex_color(&text) {
+            Some(new) => *color = new,
+            None => problems.push(format!("{text:?} is not a color like \"#1a2b3c\"")),
+        }
+    }
 }
 
 impl Config {
@@ -243,30 +281,15 @@ impl Config {
     pub fn parse(settings: &str, colors: &str) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut config = Self::default();
-        config.apply(parse(settings, &mut problems), &mut problems);
-        let file: ColorFile = parse(colors, &mut problems);
+        config.apply(parse_toml(settings, &mut problems), &mut problems);
+        let file: ColorFile = parse_toml(colors, &mut problems);
         config.colors.apply(file.colors, &mut problems);
         (config, problems)
     }
 
     /// Read the settings file and the color file next to it. Missing ones are fine.
     pub fn load(path: Option<&Path>) -> (Self, Vec<String>) {
-        let mut unreadable = Vec::new();
-        let mut read = |path: PathBuf| {
-            std::fs::read_to_string(&path).unwrap_or_else(|err| {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    unreadable.push(format!("{}: {err}", path.display()));
-                }
-                String::new()
-            })
-        };
-        let (settings, colors) = match path {
-            Some(path) => (
-                read(path.to_path_buf()),
-                read(path.with_file_name("colors.toml")),
-            ),
-            None => Default::default(),
-        };
+        let (settings, colors, mut unreadable) = load_pair(path);
         let (config, problems) = Self::parse(&settings, &colors);
         unreadable.extend(problems);
         (config, unreadable)
@@ -275,36 +298,22 @@ impl Config {
 
 impl Colors {
     fn apply(&mut self, raw: RawColors, problems: &mut Vec<String>) {
-        let all = [
-            (&mut self.piece, raw.piece),
-            (&mut self.text, raw.text),
-            (&mut self.active, raw.active),
-            (&mut self.active_text, raw.active_text),
-            (&mut self.outline, raw.outline),
-        ];
-        for (color, text) in all {
-            let Some(text) = text else { continue };
-            match parse_color(&text) {
-                Some(new) => *color = new,
-                None => problems.push(format!("{text:?} is not a color like \"#1a2b3c\"")),
-            }
-        }
+        apply_color_fields(
+            [
+                (&mut self.piece, raw.piece),
+                (&mut self.text, raw.text),
+                (&mut self.active, raw.active),
+                (&mut self.active_text, raw.active_text),
+                (&mut self.outline, raw.outline),
+            ],
+            problems,
+        );
     }
-}
-
-fn parse_color(text: &str) -> Option<Color> {
-    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
-    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
 }
 
 /// `~/.config/tap-shell/config.toml`, or its equivalent.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("tap-shell/config.toml"))
+    Some(tapdraw::config_dir()?.join("tap-shell/config.toml"))
 }
 
 #[cfg(test)]

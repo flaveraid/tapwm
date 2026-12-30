@@ -1,9 +1,7 @@
 //! Lets the lock screen of tap-shell say when it needs the on-screen keyboard, by a protocol
 //! of their own. Others get the on-screen keyboard as it was before locking.
 
-use smithay::reexports::wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
-};
+use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle};
 
 use crate::{
     limits::{may, Feature},
@@ -77,22 +75,7 @@ impl App {
     }
 }
 
-impl GlobalDispatch<TapwmLockV1, ()> for App {
-    fn bind(
-        _app: &mut Self,
-        _display: &DisplayHandle,
-        _client: &Client,
-        resource: New<TapwmLockV1>,
-        _data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-
-    fn can_view(client: Client, _data: &()) -> bool {
-        may(&client, Feature::Lock)
-    }
-}
+crate::state::plain_global!(TapwmLockV1 => |client| may(&client, Feature::Lock));
 
 impl Dispatch<TapwmLockV1, ()> for App {
     fn request(

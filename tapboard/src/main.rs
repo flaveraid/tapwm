@@ -114,9 +114,9 @@ fn lock(path: &Path) -> Result<Lock, Box<dyn Error>> {
 }
 
 fn run(args: Args) -> Result<(), Box<dyn Error>> {
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    let runtime_dir = tapdraw::runtime_dir().ok_or("XDG_RUNTIME_DIR is not set")?;
     let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-    let _lock = match (lock(&lock_path(runtime_dir.as_ref(), &display))?, args.mode) {
+    let _lock = match (lock(&lock_path(&runtime_dir, &display))?, args.mode) {
         (Lock::Running(_), Mode::Show) => return Err("already running".into()),
         (Lock::Running(pid), _) => {
             let pid = pid.ok_or("could not tell which process to stop")?;

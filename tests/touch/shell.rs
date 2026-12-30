@@ -462,7 +462,7 @@ fn the_clock_can_show_in_tablet_mode() {
     });
     // The shortcut has no place, so it still comes from the top.
     rig.wait(Duration::from_millis(300));
-    rig.command(Command::ControlPanel);
+    rig.command(Command::Action(ActionKind::ControlPanel));
     rig.until("the panel", |rig| rig.color_at(300, 20) != RED);
 }
 
@@ -582,8 +582,8 @@ fn shortcuts_on_the_bar_go_to_the_window_in_use() {
     assert_eq!(send(&mut rig, &app, paste), own);
 
     // Home has nothing to send them to.
-    rig.command(Command::FocusRight);
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("only the bar", |rig| !is_there(rig));
 }
 
@@ -994,9 +994,9 @@ fn the_clock_opens_the_control_panel() {
         click(&mut rig);
         rig.until("no panel", |rig| above_bar(rig) == bare);
     }
-    rig.command(Command::ControlPanel);
+    rig.command(Command::Action(ActionKind::ControlPanel));
     rig.until("the panel", is_open);
-    rig.command(Command::ControlPanel);
+    rig.command(Command::Action(ActionKind::ControlPanel));
     rig.until("no panel", |rig| above_bar(rig) == bare);
 }
 
@@ -1024,7 +1024,7 @@ fn notifications_come_out_of_the_bar() {
     assert_eq!(app.hear(), ("NotificationClosed".into(), first, "2".into()));
 
     // From elsewhere, it brings its window, which has a dot until then.
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("the empty screen", |rig| {
         rig.colors() == [BACKGROUND] && !rig.app.is_moving()
     });
@@ -1167,7 +1167,7 @@ fn the_empty_screen_has_apps_to_start() {
     let red = rig.open(RED);
     rig.until("the window", |rig| rig.colors() == [RED] && red.focused());
     rig.wait(Duration::from_millis(300));
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("the list", |rig| has_list(rig) && !rig.app.is_moving());
     rig.wait(Duration::from_millis(300));
     rig.down(0, 200.0, 230.0);
@@ -1190,7 +1190,10 @@ fn home_keeps_up_with_the_windows() {
     // It gets ready while nobody sees it.
     rig.wait(Duration::from_millis(500));
     rig.animate("[animations.slide]\nenabled = true");
-    for command in [Command::FocusRight, Command::FocusLeft] {
+    for command in [
+        Command::Action(ActionKind::FocusRight),
+        Command::Action(ActionKind::FocusLeft),
+    ] {
         rig.command(command);
         let mut frames = 0;
         while rig.app.is_moving() {
@@ -1284,8 +1287,8 @@ fn two_apps_open_side_by_side() {
 
     // From Home, they only come back.
     rig.wait(Duration::from_millis(300));
-    rig.command(Command::FocusRight);
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("Home", |rig| {
         !rig.app.is_moving() && rig.windows_at(100).is_empty()
     });
@@ -1299,7 +1302,7 @@ fn two_apps_open_side_by_side() {
     let recent = || std::fs::read_to_string(dir.path().join("recent")).unwrap_or_default();
     rig.until("the note", |_| recent().starts_with("Alpha\t"));
     rig.until("the other", |rig| rig.windows_at(100) == [RED]);
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("Home", |rig| {
         !rig.app.is_moving() && rig.windows_at(100).is_empty()
     });
@@ -1332,7 +1335,7 @@ fn pairs_can_be_pinned_in_the_overview() {
         windows.push(Client::start_as(&rig.app, color, kind));
         rig.until("the window", |rig| rig.windows_at(100) == [color]);
     }
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.app.overview.step(-2.0);
     rig.app.needs_redraw = true;
     rig.settle();
@@ -1348,9 +1351,9 @@ fn pairs_can_be_pinned_in_the_overview() {
     rig.until("the pin again", |_| pinned().contains("Alpha"));
 
     // It is still pinned when the overview opens the next time.
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.settle();
-    rig.command(Command::Overview);
+    rig.command(Command::Action(ActionKind::Overview));
     rig.until("the button", |rig| {
         let mut buttons = rig.app.overview_buttons().into_iter();
         buttons.any(|shown| shown.button == Button::UnpinPair)
@@ -1397,11 +1400,11 @@ fn search_finds_windows_and_apps() {
 
     // As the launcher of tapwm, which closes with a second time or beside it.
     for close in 0..3 {
-        rig.command(Command::Launcher);
+        rig.command(Command::Action(ActionKind::Launcher));
         rig.until("the search", is_open);
         rig.wait(Duration::from_millis(200));
         match close {
-            0 => rig.command(Command::Launcher),
+            0 => rig.command(Command::Action(ActionKind::Launcher)),
             1 => rig.tap((300.0, 20.0)),
             // Escape.
             _ => rig.press(1),
@@ -1409,7 +1412,7 @@ fn search_finds_windows_and_apps() {
         rig.until("the window", |rig| rig.colors() == [GREEN]);
     }
     // By the title of its window: F, F, 0 and Enter.
-    rig.command(Command::Launcher);
+    rig.command(Command::Action(ActionKind::Launcher));
     rig.until("the search", is_open);
     rig.until("the keyboard", |rig| rig.app.exclusive_layer().is_some());
     rig.wait(Duration::from_millis(300));
@@ -1434,7 +1437,7 @@ fn each_monitor_has_its_own_bar() {
     };
     rig.until("a bar on the monitor", shows);
     let _green = rig.open(GREEN);
-    rig.command(Command::MoveToMonitor);
+    rig.command(Command::Action(ActionKind::MoveToMonitor));
     rig.until("the window to move", |rig| {
         rig.colors_of(monitor) == [GREEN] && rig.colors() == [RED]
     });

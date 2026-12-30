@@ -690,7 +690,7 @@ fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
     let red = rig.open(RED);
     let green = rig.open(GREEN);
     tap_at(&mut rig, &green, 300.0, 200.0);
-    rig.command(Command::FocusLeft);
+    rig.command(Command::Action(ActionKind::FocusLeft));
     rig.until("the red window", |rig| rig.colors() == [RED]);
     rig.until("focus", |_| red.focused());
     // Like the console of Proxmox in Firefox, it does not give up.
@@ -702,7 +702,7 @@ fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
     }
 
     // Nor does it close the overview, where no window has the keyboard.
-    rig.command(Command::FocusRight);
+    rig.command(Command::Action(ActionKind::FocusRight));
     rig.until("the green window", |rig| rig.colors() == [GREEN]);
     tap_at(&mut rig, &green, 300.0, 200.0);
     open_overview(&mut rig);
@@ -739,7 +739,7 @@ fn a_touch_can_bring_another_window_to_the_front() {
     rig.until("focus to move", |_| other.focused());
     let token = ask_for_token(&mut rig, other);
     // The keyboard may go elsewhere before the token is used.
-    rig.command(Command::FocusLeft);
+    rig.command(Command::Action(ActionKind::FocusLeft));
     rig.settle();
     come_to_the_front(&mut rig, &blue, token);
     assert!(blue.focused());
@@ -814,7 +814,7 @@ fn split_windows_slide_apart_without_a_hole() {
     let red = rig.open(RED);
     let green = rig.open(GREEN);
     for wanted in [299, WIDTH] {
-        rig.command(Command::Split);
+        rig.command(Command::Action(ActionKind::Split));
         let mut places = Vec::new();
         rig.until("the new places", |rig| {
             let row = rig.row_at(9);
@@ -835,7 +835,7 @@ fn what_is_behind_glass_is_blurred() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
     let mut green = rig.open(GREEN);
-    rig.command(Command::Split);
+    rig.command(Command::Action(ActionKind::Split));
     let is_split = |rig: &mut Rig, y: i32| {
         let row = rig.row_at(y);
         row[..290].iter().all(|c| *c == RED) && row[310..].iter().all(|c| *c == GREEN)
@@ -937,8 +937,8 @@ fn apps_open_on_the_empty_screen_after_the_last_window() {
         panel.events().last().is_some_and(|e| e == "1 2*")
     });
     // There is nothing to close or to split.
-    rig.command(Command::CloseWindow);
-    rig.command(Command::Split);
+    rig.command(Command::Action(ActionKind::CloseWindow));
+    rig.command(Command::Action(ActionKind::Split));
 
     let green = rig.open(GREEN);
     rig.until("focus", |_| green.focused());
@@ -982,14 +982,14 @@ fn dialogs_float_over_the_window_they_opened_from() {
     rig.until("the empty screen", |rig| rig.all(BACKGROUND));
     let blue = rig.open(BLUE);
     assert!(blue.focused());
-    rig.command(Command::FocusLeft);
+    rig.command(Command::Action(ActionKind::FocusLeft));
     rig.until("the dialog to come back", |rig| {
         dialog.focused() && rig.color_at(300, 200) == GREEN
     });
     rig.settle();
     assert_eq!(rig.app.strip.items().count(), 2);
 
-    rig.command(Command::CloseWindow);
+    rig.command(Command::Action(ActionKind::CloseWindow));
     rig.until("the dialog to be asked", |_| {
         dialog.events().contains(&"close".to_string())
     });
@@ -1048,13 +1048,13 @@ fn windows_float_if_they_say_so_or_the_user_does() {
     let mut plain = Client::start_as(&rig.app, BLUE, Kind::Dialog(Dialog::Named));
     rig.until("a normal window", |rig| rig.all(BLUE));
     for _ in 0..2 {
-        rig.command(Command::Float);
+        rig.command(Command::Action(ActionKind::Float));
         rig.until("it to float", |rig| {
             rig.color_at(100, 200) == RED && place_of(rig, BLUE) == [200, 399, 150, 249]
         });
         rig.settle();
         assert!(plain.focused());
-        rig.command(Command::Float);
+        rig.command(Command::Action(ActionKind::Float));
         rig.until("it to stop", |rig| rig.all(BLUE) && plain.focused());
         rig.settle();
     }
