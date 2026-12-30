@@ -9,6 +9,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+# Desktop color scheme through the settings portal
+portal = ["dep:zbus"]
 # Shared Wayland client polling and SHM buffer helpers
 wayland = ["dep:wayland-client"]
 
@@ -19,6 +21,7 @@ toml_edit.workspace = true
 tracing.workspace = true
 wayland-client = { workspace = true, optional = true }
 xkbcommon.workspace = true
+zbus = { workspace = true, features = ["async-io", "blocking-api"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

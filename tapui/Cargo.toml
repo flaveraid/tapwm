@@ -9,12 +9,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["buffers", "clock", "keys", "profiles", "portal"]
+default = ["buffers", "clock", "keys", "profiles"]
 buffers = ["dep:wayland-client", "tapdraw/wayland"]
 clock = ["dep:jiff", "dep:rustix"]
 keys = ["dep:xkbcommon"]
 profiles = ["dep:futures-util", "dep:zbus"]
-portal = ["dep:futures-util", "dep:zbus"]
 
 [dependencies]
 futures-util = { workspace = true, optional = true }

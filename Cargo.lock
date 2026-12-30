@@ -2258,7 +2258,6 @@ dependencies = [
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "xkbcommon",
- "zbus",
 ]
 
 [[package]]
@@ -2272,6 +2271,7 @@ dependencies = [
  "tracing",
  "wayland-client",
  "xkbcommon",
+ "zbus",
 ]
 
 [[package]]

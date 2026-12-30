@@ -1,5 +1,5 @@
-//! Finds out whether the desktop is dark or light, from the settings portal
-//! (org.freedesktop.portal.Settings). Desktop shells and GNOME announce it there.
+//! Whether the desktop is light or dark, from the settings portal
+//! (`org.freedesktop.portal.Settings`).
 
 use zbus::{
     blocking::{Connection, Proxy},
@@ -12,10 +12,9 @@ const INTERFACE: &str = "org.freedesktop.portal.Settings";
 const GROUP: &str = "org.freedesktop.appearance";
 const KEY: &str = "color-scheme";
 
-/// Tell `changed` whether the desktop is light, now and whenever that changes. This
-/// waits for changes, so it needs a thread. It ends if there is nobody to ask, or once
-/// `changed` returns false.
-pub fn watch(mut changed: impl FnMut(bool) -> bool) -> zbus::Result<()> {
+/// Tell `changed` whether the desktop is light, now and on each change. Blocks, so it needs
+/// its own thread. Ends without a portal, or once `changed` returns `false`.
+pub fn watch_color_scheme(mut changed: impl FnMut(bool) -> bool) -> zbus::Result<()> {
     let bus = Connection::session()?;
     let settings = Proxy::new(&bus, SERVICE, PATH, INTERFACE)?;
     // Listen first, so that no change is missed.
@@ -28,7 +27,7 @@ pub fn watch(mut changed: impl FnMut(bool) -> bool) -> zbus::Result<()> {
     }
     for change in changes {
         let body = change.body();
-        let Ok((group, key, value)) = body.deserialize::<(&str, &str, Value)>() else {
+        let Ok((group, key, value)) = body.deserialize::<(&str, &str, Value<'_>)>() else {
             continue;
         };
         if (group, key) != (GROUP, KEY) {
@@ -43,11 +42,10 @@ pub fn watch(mut changed: impl FnMut(bool) -> bool) -> zbus::Result<()> {
     Ok(())
 }
 
-/// 1 is dark and 2 is light. 0 is no preference, which apps show as light, and which
-/// GNOME uses for its light style.
-fn is_light(value: &Value) -> Option<bool> {
+/// `1` is dark, `2` is light, and `0` (no preference) is treated as light to match GTK/GNOME.
+fn is_light(value: &Value<'_>) -> Option<bool> {
     match value {
-        // `Read` wraps its answer twice.
+        // `Read` wraps its answer in an extra variant.
         Value::Value(inner) => is_light(inner),
         Value::U32(scheme) => Some(*scheme != 1),
         _ => None,
@@ -59,7 +57,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_wish_for_dark_is_dark() {
+    fn decodes_color_scheme_values() {
         let read = |scheme: u32| is_light(&Value::Value(Box::new(Value::U32(scheme))));
         assert_eq!([0, 1, 2].map(read), [Some(true), Some(false), Some(true)]);
         assert_eq!(is_light(&Value::U32(1)), Some(false));

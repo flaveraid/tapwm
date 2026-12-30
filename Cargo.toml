@@ -56,7 +56,7 @@ publish.workspace = true
 rustix = { workspace = true, features = ["time"] }
 serde.workspace = true
 tap-gesture = { workspace = true, features = ["serde"] }
-tapdraw.workspace = true
+tapdraw = { workspace = true, features = ["portal"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

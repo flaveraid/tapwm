@@ -265,7 +265,7 @@ fn start_theme_watch() -> Option<bus::Inbox<bool>> {
     std::thread::Builder::new()
         .name("theme".into())
         .spawn(move || {
-            let _ = tapui::portal::watch_color_scheme(|light| outbox.try_send(light));
+            let _ = tapdraw::portal::watch_color_scheme(|light| outbox.try_send(light));
         })
         .ok()?;
     Some(inbox)

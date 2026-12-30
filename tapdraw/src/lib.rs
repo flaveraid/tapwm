@@ -18,6 +18,8 @@ mod folders;
 mod fonts;
 mod icons;
 mod keys;
+#[cfg(feature = "portal")]
+pub mod portal;
 pub mod settings;
 mod watch;
 #[cfg(feature = "wayland")]

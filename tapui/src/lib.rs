@@ -10,8 +10,6 @@ pub mod config;
 pub mod keys;
 pub mod labels;
 pub mod motion;
-#[cfg(feature = "portal")]
-pub mod portal;
 #[cfg(feature = "profiles")]
 pub mod profiles;
 pub mod rect;
