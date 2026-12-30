@@ -1,28 +1,28 @@
 [package]
 name = "tapdraw"
-version = "0.8.0"
-edition = "2021"
-rust-version = "1.87"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "What tapwm and its programs share: icons, names, keyboard shortcuts and changing settings files"
-repository = "https://github.com/flaveraid/tapwm"
-license = "MIT"
-publish = false
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [features]
 # Reading pictures, for those that show the wallpaper
 picture = ["dep:image"]
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
-rustix = { version = "1", features = ["event", "fs"] }
-tap-profile = { path = "../tap-profile" }
-toml_edit = "0.25"
-tracing = "0.1"
-xkbcommon = { version = "0.8", default-features = false }
+image = { workspace = true, optional = true }
+resvg.workspace = true
+rustix = { workspace = true, features = ["event", "fs"] }
+tap-profile.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+xkbcommon.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

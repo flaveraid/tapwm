@@ -1,29 +1,29 @@
 [package]
 name = "tapboard"
-version = "0.8.0"
-edition = "2021"
-rust-version = "1.87"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "An on-screen keyboard for Wayland compositors"
-repository = "https://github.com/flaveraid/tapwm"
-license = "MIT"
-publish = false
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-rustix = { version = "1", features = ["event", "fs", "process"] }
-serde = { version = "1.0.230", features = ["derive"] }
-tap-keyboard = { path = "../tap-keyboard" }
-tap-profile = { path = "../tap-profile" }
-tapdraw = { path = "../tapdraw" }
-toml = "1.2.3"
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client"] }
-wayland-protocols-misc = { version = "0.3", features = ["client"] }
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+serde.workspace = true
+tap-keyboard.workspace = true
+tap-profile.workspace = true
+tapdraw.workspace = true
+toml.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-misc.workspace = true
+wayland-protocols-wlr.workspace = true
+zbus = { workspace = true, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
-tempfile = "3"
-xkbcommon = "0.8"
+tempfile.workspace = true
+xkbcommon = { workspace = true, features = ["wayland"] }
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true
