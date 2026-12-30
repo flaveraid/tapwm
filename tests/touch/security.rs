@@ -162,10 +162,13 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     tap(&mut rig, "hide");
     rig.until("the keyboard to go", |rig| rig.all(RED));
 
+    // It reserves space at the bottom, as a bar does.
+    let bar = Client::start_as(&rig.app, GREEN, Kind::Keys);
+    rig.until("the bar", |rig| rig.color_at(300, 398) == GREEN);
     let nosy = Client::start_as(&rig.app, GREEN, Kind::InputMethod);
     let locker = lock(&mut rig);
     rig.app.toggle_on_screen_keyboard();
-    // The password field may be at the bottom, so it has to move up.
+    // The password field may be at the bottom, so it has to move up, but not for the bar.
     rig.until("the keyboard", |rig| {
         shows_tapboard(rig) && locker.size() == (WIDTH, HEIGHT - 200)
     });
@@ -182,7 +185,7 @@ fn only_the_on_screen_keyboard_of_tapwm_works_on_the_lock_screen() {
     rig.until("the typing", |_| codes(&locker) >= 4);
     rig.settle();
     assert!(!made.exists(), "a shortcut worked");
-    assert_eq!((codes(&red), codes(&nosy)), (0, 0));
+    assert_eq!((codes(&red), codes(&bar), codes(&nosy)), (0, 0, 0));
     rig.app.toggle_on_screen_keyboard();
     rig.until("the keyboard to go", |rig| rig.all(BLUE));
     assert_eq!(locker.size(), (WIDTH, HEIGHT));
