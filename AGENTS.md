@@ -11,9 +11,8 @@ layouts and architecture details, see [docs/development.md](docs/development.md)
 | `tap-shell` | `tap-shell/` | Bar, Home, control panel, notifications |
 | `tapboard` | `tapboard/` | On-screen keyboard |
 | `tapdraw` | `tapdraw/` | Shared fonts, icons, shortcuts, config file editing |
-| `tapui` | `tapui/` | Shared settings, painting, keys, clock |
+| `tapui` | `tapui/` | Settings, painting, keys and clock of `tap-shell` |
 | `tap-gesture` | `tap-gesture/` | Shared gesture schema, validation, and touch physics |
-| `tap-keyboard` | `tap-keyboard/` | Default keyboard settings and layouts |
 
 ## Verification workflow
 

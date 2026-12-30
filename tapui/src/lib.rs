@@ -1,4 +1,4 @@
-//! What the programs of tapwm share to look and work alike: settings, painting, keys and the clock.
+//! What tap-shell is built on: settings, painting, keys and the clock.
 
 #[cfg(feature = "buffers")]
 pub mod buffers;
