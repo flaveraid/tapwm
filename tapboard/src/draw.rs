@@ -36,12 +36,6 @@ const HINT_GAP: f64 = 0.12;
 const HINT_ROOM: f64 = 0.9;
 /// How much its color is that of the text.
 const HINT_TEXT: f64 = 0.65;
-/// How high the suggestions above the keys are, in logical pixels.
-const STRIP: u32 = 44;
-/// Sizes as a part of that, and how much the lines between them have the color of the text.
-const SUGGESTION: f64 = 0.4;
-const DIVIDER: f64 = 0.45;
-const DIVIDER_TEXT: f64 = 0.25;
 /// How much the menu of a held key, and the edge around it, have the color of keys that are on.
 const MENU: f64 = 0.12;
 const MENU_EDGE: f64 = 0.4;
@@ -114,14 +108,6 @@ enum Light {
     Fading(Duration),
 }
 
-/// The words above the keys.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Strip {
-    pub words: Vec<String>,
-    /// The one with a finger on it.
-    pub pressed: Option<usize>,
-}
-
 pub struct Canvas {
     colors: Colors,
     /// Logical size.
@@ -138,11 +124,7 @@ pub struct Canvas {
     page: Page,
     /// All that can be on the keys.
     shapes: HashMap<(Face, Fit), Shape>,
-    /// `None` if there is no room for one.
-    strip: Option<Strip>,
-    drawn_strip: Option<Strip>,
-    /// Keeps the list of fonts, which takes long to make. The files of fonts stay only as long
-    /// as there are suggestions, because each of them has to be painted.
+    /// Keeps the list of fonts, which takes long to make, but not the files of fonts.
     painter: Option<Painter>,
 }
 
@@ -159,22 +141,7 @@ impl Canvas {
             lights: Vec::new(),
             page: Page::default(),
             shapes: HashMap::new(),
-            strip: None,
-            drawn_strip: None,
             painter: None,
-        }
-    }
-
-    /// What to show above the keys from the next drawing on. The keyboard gets higher by
-    /// [`Canvas::strip_height`].
-    pub fn set_strip(&mut self, strip: Option<Strip>) {
-        if self.strip.is_some() != strip.is_some() {
-            // The keys move.
-            self.forget_keys();
-        }
-        self.strip = strip;
-        if self.strip.is_none() {
-            self.painter.iter_mut().for_each(Painter::rest);
         }
     }
 
@@ -184,9 +151,7 @@ impl Canvas {
 
     /// Done with it for now.
     fn keep_painter(&mut self, mut painter: Painter) {
-        if self.strip.is_none() {
-            painter.rest();
-        }
+        painter.rest();
         self.painter = Some(painter);
     }
 
@@ -201,10 +166,6 @@ impl Canvas {
     /// The keys are not the ones that were there at the last drawing.
     pub fn forget_keys(&mut self) {
         self.size = (0, 0);
-    }
-
-    pub fn strip_height(&self) -> u32 {
-        self.strip.as_ref().map_or(0, |_| STRIP)
     }
 
     /// Use other colors from the next drawing on.
@@ -234,7 +195,6 @@ impl Canvas {
         Size {
             width: f64::from(width),
             height: f64::from(height),
-            strip: f64::from(self.strip_height()),
             side_margin: f64::from(self.side_margin),
             half: f64::from(self.half),
         }
@@ -261,7 +221,7 @@ impl Canvas {
     pub fn corner(&self) -> f64 {
         self.looks.first().map_or(0.0, |look| {
             let key = inside(look.area);
-            key.height * CORNER + key.y - f64::from(self.strip_height())
+            key.height * CORNER + key.y
         })
     }
 
@@ -300,9 +260,6 @@ impl Canvas {
         }
 
         let mut damage = Vec::new();
-        if everything || self.strip != self.drawn_strip {
-            damage.extend(self.draw_strip(board.layout().parts()));
-        }
         for (index, look) in looks.iter().enumerate() {
             if everything || before[index] != *look {
                 damage.push(self.draw_key(look));
@@ -469,59 +426,6 @@ impl Canvas {
             self.picture
                 .fill_rounded(card, radius, self.colors.background());
         }
-    }
-
-    /// The suggestions, each in its part of the width, with lines in between.
-    fn draw_strip(&mut self, parts: &[Part]) -> Vec<Damage> {
-        self.drawn_strip = self.strip.clone();
-        let Some(strip) = self.strip.clone() else {
-            return Vec::new();
-        };
-        let places = self.key_space(self.size).suggestions(parts);
-        let scale = f64::from(self.scale);
-        let background = self.colors.background();
-        let mut painter = self.take_painter();
-        let mut damage = Vec::new();
-        for (index, area) in places.iter().enumerate() {
-            let place = self.pixels_of(inside(*area));
-            self.picture.fill_rounded(place, 0.0, background);
-            damage.push(place);
-            let is_pressed = strip.pressed == Some(index);
-            if is_pressed {
-                let corner = CORNER * f64::from(place.height);
-                self.picture
-                    .fill_rounded(place, corner, self.colors.pressed());
-            }
-            let Some(word) = strip.words.get(index) else {
-                continue;
-            };
-            let size = (area.height * SUGGESTION * scale).round() as u32;
-            let room = f64::from(place.width) * ROOM;
-            if let Some(shape) = paint_text(&mut painter, word, size, room) {
-                let pressed = self.colors.pressed_text.filter(|_| is_pressed);
-                let color = pressed.unwrap_or(self.colors.text);
-                self.picture.draw_centered(&shape, place, color);
-            }
-        }
-        // They are between neighbors, and not beside the gap of a split keyboard.
-        for pair in places.windows(2) {
-            let (left, right) = (pair[0], pair[1]);
-            let height = left.height * DIVIDER;
-            let line = Area {
-                x: right.x - 0.5,
-                y: left.y + (left.height - height) / 2.0,
-                width: 1.0,
-                height,
-            };
-            if (left.x + left.width - right.x).abs() < 1.0 {
-                let color = mix(background, self.colors.text, DIVIDER_TEXT);
-                let line = self.pixels_of(line);
-                self.picture.fill_rounded(line, 0.0, color);
-                damage.push(line);
-            }
-        }
-        self.keep_painter(painter);
-        damage
     }
 
     /// Where something is in physical pixels.
@@ -783,52 +687,6 @@ mod tests {
         board.press(0, tab, 0.0);
         canvas.draw(&board, (1250, 300), 1, START);
         assert_eq!(canvas.looks[tab].text, config.colors.text);
-    }
-
-    #[test]
-    fn suggestions_are_drawn_above_the_keys() {
-        let config = Config::default();
-        let mut board: Board<u32> = Board::new(config.layouts, 0, false);
-        let mut canvas = Canvas::new(config.colors.clone(), 30, 470);
-        canvas.draw(&board, (1250, 300), 1, START);
-        let q = find(&board, "q");
-        let (before, corner) = (canvas.looks[q].area, canvas.corner());
-
-        let strip = |words: &[&str], pressed| {
-            let words = words.iter().map(|word| word.to_string()).collect();
-            Some(Strip { words, pressed })
-        };
-        canvas.set_strip(strip(&[], None));
-        let size = (1250, 300 + canvas.strip_height());
-        assert_eq!(canvas.draw(&board, size, 1, START)[0].height, size.1 as i32);
-        // The keys are as large as before.
-        let after = canvas.looks[q].area;
-        assert_eq!((after.height, after.y), (before.height, before.y + 44.0));
-        assert!((canvas.corner() - corner).abs() < 0.001);
-
-        let light = config.colors.pressed();
-        let count = |canvas: &Canvas, color| {
-            let rows = &canvas.pixels()[..1250 * 48 * 4];
-            rows.chunks(4).filter(|pixel| *pixel == color).count()
-        };
-        assert_eq!(count(&canvas, config.colors.text), 0);
-        canvas.set_strip(strip(&["the", "this"], None));
-        let damage = canvas.draw(&board, size, 1, START);
-        assert!(!damage.is_empty() && damage.iter().all(|part| part.y + part.height <= 48));
-        assert!(count(&canvas, config.colors.text) > 10);
-        assert_eq!(count(&canvas, light), 0);
-        assert_eq!(canvas.draw(&board, size, 1, START), []);
-        canvas.set_strip(strip(&["the", "this"], Some(1)));
-        canvas.draw(&board, size, 1, START);
-        assert!(count(&canvas, light) > 1000);
-
-        // They have a place on halves, too, and go away without a trace.
-        board.set_split(true);
-        canvas.draw(&board, size, 1, START);
-        assert!(count(&canvas, config.colors.text) > 10);
-        canvas.set_strip(None);
-        assert_eq!(canvas.draw(&board, (1250, 300), 1, START).len(), 1);
-        assert_eq!(count(&canvas, light), 0);
     }
 
     #[test]

@@ -48,20 +48,15 @@ use crate::{
     home::Pins,
     keys::Keys,
     launch::Recent,
-    map::Window,
     notices::{Board, Notices},
     page::Page,
     panel::{Panel, Plan},
-    popup::Anchor,
     system::{Levels, Sources, System},
-    tray::{self, Entry, Item, Tray, Update},
     view::{Ask, Part, View, MOUSE},
 };
 
 /// The fonts are forgotten after nothing happened for this long.
 const LABELS_REST: Duration = Duration::from_secs(5);
-/// How long a menu waits for what the app puts in it.
-const MENU_WAIT: Duration = Duration::from_millis(700);
 
 /// What the compositor offers.
 pub struct Globals {
@@ -87,13 +82,6 @@ pub struct State {
     mouse_on: Option<(u32, Part)>,
     mouse_at: (f64, f64),
     clock: Option<Clock>,
-    tray: Option<Tray>,
-    items: Vec<Item>,
-    /// Those on the bar.
-    tray_pins: tray::Pins,
-    waiting: Option<Waiting>,
-    /// The tray icon that was clicked last.
-    clicked: Option<Clicked>,
     panel: Option<Panel>,
     notices: Option<Notices>,
     board: Board,
@@ -124,25 +112,6 @@ pub struct State {
 
 /// The installed apps, and what tells whether these are still all.
 type Installed = (Vec<Option<SystemTime>>, Rc<Vec<App>>);
-
-/// A menu that opens as soon as its app has told what is in it.
-struct Waiting {
-    view: u32,
-    window: Option<u32>,
-    anchor: Anchor,
-    key: String,
-    /// Then it opens without that.
-    until: Duration,
-}
-
-/// The last click on a tray icon.
-struct Clicked {
-    view: u32,
-    key: String,
-    anchor: Anchor,
-    /// The windows that there were, as in `panel::windows`.
-    windows: Vec<(u32, Vec<u32>)>,
-}
 
 /// The settings files, and what tells that they changed.
 struct Files {
@@ -219,11 +188,6 @@ pub fn run(
         mouse_on: None,
         mouse_at: (0.0, 0.0),
         clock: None,
-        tray: None,
-        items: Vec::new(),
-        tray_pins: tray::Pins::load(sources.tray.clone()),
-        waiting: None,
-        clicked: None,
         panel: None,
         notices: None,
         board: Board::default(),
@@ -245,11 +209,6 @@ pub fn run(
         is_untidy: false,
         started: Instant::now(),
     };
-    if state.config.tray {
-        state.tray = Tray::start(state.sources.session_bus.as_deref())
-            .inspect_err(|err| eprintln!("tap-shell: there are no tray icons: {err}"))
-            .ok();
-    }
     if state.config.notifications {
         let sources = &state.sources;
         state.notices = Notices::start(sources.session_bus.as_deref(), sources.others)
@@ -271,7 +230,7 @@ pub fn run(
         state.update_theme();
         let now = state.now();
         state.update_clock();
-        state.update_tray(now, &qh)?;
+        state.answer_bars(now, &qh);
         state.update_notes(now, &qh)?;
         state.update_panel(now, &qh)?;
         state.repeat_keys(now, &qh);
@@ -287,9 +246,6 @@ pub fn run(
         }
         if let Some(clock) = &state.clock {
             waiting.extend(clock.fds());
-        }
-        if let Some(tray) = &state.tray {
-            waiting.extend(tray.fds());
         }
         if let Some(notices) = &state.notices {
             waiting.push(notices.as_fd());
@@ -313,12 +269,6 @@ fn start_theme_watch() -> Option<bus::Inbox<bool>> {
         })
         .ok()?;
     Some(inbox)
-}
-
-/// The tray icons of the app that a window is from.
-fn items_of<'a>(items: &'a [Item], window: &'a Window) -> impl Iterator<Item = &'a Item> {
-    let is_own = |item: &&Item| item.owner.has_window(&window.app_id, window.process);
-    items.iter().filter(is_own)
 }
 
 mod notes;
@@ -433,178 +383,32 @@ impl State {
         }
     }
 
-    /// Take what is new in the tray, and do what the bars want from it.
-    fn update_tray(&mut self, now: Duration, qh: &QueueHandle<Self>) -> Result<(), Box<dyn Error>> {
-        for update in self.tray.as_mut().map(Tray::updates).unwrap_or_default() {
-            match update {
-                Update::Items(items) => {
-                    self.items = items;
-                    self.mark_windows();
-                }
-                Update::Menu(key, entries) => self.menu_changed(&key, entries, qh)?,
-                Update::WantsMenu(key) => {
-                    if let Some(clicked) = self.clicked.take_if(|clicked| clicked.key == key) {
-                        let to = (None, clicked.anchor);
-                        self.menu_wanted(clicked.view, to, Some(key), now, qh)?;
-                    }
-                }
-            }
-        }
+    /// Do what the bars want.
+    fn answer_bars(&mut self, now: Duration, qh: &QueueHandle<Self>) {
         let mut asks = Vec::new();
         for view in &mut self.views {
             asks.extend(view.asks.drain(..).map(|ask| (view.id, ask)));
         }
-        for (view, ask) in asks {
+        for (id, ask) in asks {
             match ask {
                 Ask::Menu(window, anchor) => {
-                    let key = self.tray_icon_of(view, window);
-                    self.menu_wanted(view, (Some(window), anchor), key, now, qh)?;
-                    continue;
-                }
-                Ask::Panel => {
-                    self.toggle_panel(view, panel::Opener::Clock, now, qh);
-                    continue;
-                }
-                Ask::TrayMenu(key, anchor) => {
-                    self.menu_wanted(view, (None, anchor), Some(key), now, qh)?;
-                    continue;
-                }
-                Ask::Activate(key, anchor) => {
-                    self.click(view, key, anchor);
-                    continue;
-                }
-                Ask::PinTray(key) => {
-                    if let Some(item) = self.items.iter().find(|item| item.key == key) {
-                        self.tray_pins.flip(item);
-                        self.mark_windows();
+                    for view in &mut self.views {
+                        view.close_popup();
                     }
-                    continue;
-                }
-                Ask::Search => {
-                    self.toggle_search(view, true, qh);
-                    continue;
-                }
-                _ => {}
-            }
-            let is_open = self.waiting.is_some() || self.views.iter().any(|v| v.popup.is_some());
-            let Some(tray) = &self.tray else { continue };
-            match ask {
-                Ask::Choose(key, entry) => {
-                    tray.choose(&key, entry);
-                    if let Some(panel) = &mut self.panel {
-                        panel.close();
+                    if let Some(view) = self.views.iter_mut().find(|view| view.id == id) {
+                        view.open_popup(window, anchor, &self.globals, qh);
                     }
                 }
-                Ask::Prepare(key, entry) => tray.prepare(&key, entry),
-                Ask::Closed if !is_open => tray.close_menu(),
-                _ => {}
+                Ask::Panel => self.toggle_panel(id, panel::Opener::Clock, now, qh),
+                Ask::Search => self.toggle_search(id, true, qh),
             }
         }
-        if let Some(late) = self.waiting.take_if(|waiting| now >= waiting.until) {
-            let to = (late.window, late.anchor);
-            self.open_popup(late.view, to, Some(late.key), Vec::new(), qh)?;
-        }
-        Ok(())
-    }
-
-    /// Click on a tray icon. `anchor` is for its menu, in case that it has nothing else.
-    fn click(&mut self, view: u32, key: String, anchor: Anchor) {
-        if let Some(tray) = &self.tray {
-            tray.activate(&key);
-            self.clicked = Some(Clicked {
-                view,
-                key,
-                anchor,
-                windows: panel::windows(&self.views),
-            });
-        }
-    }
-
-    /// Open the menu of a window or of a tray icon, or ask its app for what is in it first.
-    fn menu_wanted(
-        &mut self,
-        id: u32,
-        to: (Option<u32>, Anchor),
-        key: Option<String>,
-        now: Duration,
-        qh: &QueueHandle<Self>,
-    ) -> Result<(), Box<dyn Error>> {
-        self.waiting = None;
-        for view in &mut self.views {
-            view.close_popup();
-        }
-        let (Some(key), Some(tray)) = (key, &self.tray) else {
-            return self.open_popup(id, to, None, Vec::new(), qh);
-        };
-        tray.open_menu(&key);
-        self.waiting = Some(Waiting {
-            view: id,
-            window: to.0,
-            anchor: to.1,
-            key,
-            until: now + MENU_WAIT,
-        });
-        Ok(())
-    }
-
-    fn open_popup(
-        &mut self,
-        view: u32,
-        to: (Option<u32>, Anchor),
-        key: Option<String>,
-        entries: Vec<Entry>,
-        qh: &QueueHandle<Self>,
-    ) -> Result<(), Box<dyn Error>> {
-        let view = self.views.iter_mut().find(|known| known.id == view);
-        let item = self
-            .items
-            .iter()
-            .find(|item| Some(&item.key) == key.as_ref());
-        let is_pinned = item.map(|item| self.tray_pins.has(item));
-        view.map_or(Ok(()), |view| {
-            view.open_popup(to, key, entries, is_pinned, &self.globals, qh)
-        })
-    }
-
-    /// An app has told what is in its menu, or that there is nothing any more.
-    fn menu_changed(
-        &mut self,
-        key: &str,
-        entries: Option<Vec<Entry>>,
-        qh: &QueueHandle<Self>,
-    ) -> Result<(), Box<dyn Error>> {
-        let entries = entries.unwrap_or_default();
-        if let Some(waiting) = self.waiting.take_if(|waiting| waiting.key == key) {
-            let to = (waiting.window, waiting.anchor);
-            return self.open_popup(waiting.view, to, Some(waiting.key), entries, qh);
-        }
-        let mut popups = self.views.iter_mut().filter_map(|view| view.popup.as_mut());
-        if let Some(popup) = popups.find(|popup| popup.key.as_deref() == Some(key)) {
-            popup.sheet.set_entries(entries);
-            popup.resized();
-        }
-        Ok(())
-    }
-
-    /// The tray icon that belongs to a window, with a menu if there is such a one.
-    fn tray_icon_of(&self, view: u32, window: u32) -> Option<String> {
-        let view = self.views.iter().find(|known| known.id == view)?;
-        let window = view.strip.windows.iter().find(|w| w.id == window)?;
-        let own = items_of(&self.items, window);
-        own.max_by_key(|item| item.has_menu)
-            .map(|item| item.key.clone())
     }
 
     /// Show on the bars what is new about the apps of the windows.
     fn mark_windows(&mut self) {
         for view in &mut self.views {
-            view.set_tray(self.tray_pins.shown(&self.items));
-            view.mark_windows(|window| {
-                let own = || items_of(&self.items, window);
-                let wants = |item: &Item| item.status == tray::Status::NeedsAttention;
-                let is_wanted = own().any(wants) || self.board.has_new(window);
-                (own().next().is_some(), is_wanted)
-            });
+            view.mark_windows(|window| self.board.has_new(window));
         }
     }
 
@@ -625,13 +429,12 @@ impl State {
         if is_over || self.views.iter().any(|view| !view.is_quiet()) {
             self.busy = now;
         }
-        deadlines.extend(self.waiting.as_ref().map(|waiting| waiting.until));
         self.is_untidy |= self.labels.is_awake() || self.pages.iter().any(Page::has_canvas);
         if self.is_untidy {
             let rest = self.busy + LABELS_REST;
             if now >= rest {
                 self.is_untidy = false;
-                self.labels.rest(&self.tray_pins.shown(&self.items));
+                self.labels.rest();
                 self.pages.iter_mut().for_each(Page::rest);
             } else {
                 deadlines.push(rest);
@@ -736,7 +539,7 @@ impl Dispatch<WlTouch, ()> for State {
                 }
                 if is_panel(part) {
                     let down = |plan: &mut Plan| plan.down(id, (x, y), time.into(), now);
-                    return state.on_panel(part, now, qh, down);
+                    return state.on_panel(part, down);
                 }
                 if is_page(part) {
                     let down = |page: &mut Page| page.down(id, (x, y), time.into(), now);
@@ -753,7 +556,7 @@ impl Dispatch<WlTouch, ()> for State {
                     }
                     if part == Part::Panel {
                         let motion = |plan: &mut Plan| plan.motion(id, (x, y), time.into());
-                        return state.on_panel(part, now, qh, motion);
+                        return state.on_panel(part, motion);
                     }
                     if is_page(part) {
                         let motion = |page: &mut Page| page.motion(id, (x, y), time.into());
@@ -771,7 +574,7 @@ impl Dispatch<WlTouch, ()> for State {
                         return state.bubble_used(act);
                     }
                     if part == Part::Panel {
-                        return state.on_panel(part, now, qh, |plan| plan.up(id, time.into()));
+                        return state.on_panel(part, |plan| plan.up(id, time.into()));
                     }
                     if is_page(part) {
                         return state.on_page(view, part, qh, |page| page.up(id, time.into()));
@@ -799,7 +602,6 @@ impl Dispatch<WlPointer, ()> for State {
         /// From linux/input-event-codes.h.
         const LEFT_BUTTON: u32 = 0x110;
         const RIGHT_BUTTON: u32 = 0x111;
-        const MIDDLE_BUTTON: u32 = 0x112;
         let now = state.now();
         let config = state.config.clone();
         match event {
@@ -829,7 +631,7 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 if let Some((_, part @ Part::Panel)) = state.mouse_on {
                     let motion = |plan: &mut Plan| plan.motion(MOUSE, pos, time.into());
-                    return state.on_panel(part, now, qh, motion);
+                    return state.on_panel(part, motion);
                 }
                 if let Some((view, part)) = state.mouse_on.filter(|(_, part)| is_page(*part)) {
                     let motion = |page: &mut Page| page.motion(MOUSE, pos, time.into());
@@ -871,11 +673,10 @@ impl Dispatch<WlPointer, ()> for State {
                         (LEFT_BUTTON, true) => plan.down(MOUSE, pos, at, now),
                         (LEFT_BUTTON, false) => plan.up(MOUSE, at),
                         (RIGHT_BUTTON, true) => plan.second_button(),
-                        (MIDDLE_BUTTON, true) => plan.middle_button(),
                         _ => Vec::new(),
                     };
                     if part == Part::Panel || pressed {
-                        state.on_panel(part, now, qh, what);
+                        state.on_panel(part, what);
                     }
                     return;
                 }
@@ -900,7 +701,7 @@ impl Dispatch<WlPointer, ()> for State {
                     _ => {}
                 }
             }
-            wl_pointer::Event::Axis { value, axis, .. } => {
+            wl_pointer::Event::Axis { value, .. } => {
                 let Some((view, part)) = state.mouse_on else {
                     return;
                 };
@@ -909,11 +710,7 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 match (part, state.view(view)) {
                     (Part::Bar, Some(view)) => view.wheel(value, now),
-                    (Part::Menu, Some(view)) => view.wheel_on_menu(value),
-                    (Part::Panel, _) => {
-                        let is_sideways = axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll);
-                        state.on_panel(part, now, qh, |plan| plan.wheel(value, is_sideways));
-                    }
+                    (Part::Panel, _) => state.on_panel(part, |plan| plan.wheel(value)),
                     _ => {}
                 }
             }

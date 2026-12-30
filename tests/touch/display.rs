@@ -524,7 +524,7 @@ fn touches_show_only_if_the_user_wants_it() {
 }
 
 #[test]
-fn touches_show_during_gestures_and_on_mirrors() {
+fn touches_show_during_gestures() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
     rig.app.config.show_touches = true;
@@ -533,12 +533,6 @@ fn touches_show_during_gestures_and_on_mirrors() {
     rig.down(0, 200.0, 200.0);
     rig.settle();
     assert_eq!(rig.colors_of(monitor), [BACKGROUND]);
-    rig.command(Command::Action(ActionKind::Mirror));
-    rig.until("the dot on the mirror", |rig| {
-        // It is a little larger there, so the colors are not quite the same.
-        let mut pixels = rig.pixels_of(monitor).into_iter();
-        pixels.any(|pixel| mix(pixel).iter().all(|part| *part > 85))
-    });
     for finger in 1..3 {
         rig.down(finger, 200.0 + 80.0 * f64::from(finger), 200.0);
     }

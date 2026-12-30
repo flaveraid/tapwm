@@ -173,7 +173,6 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
-        strip: 0.0,
         side_margin: f64::from(config.side_margin),
         half: f64::from(config.split_width),
     };
@@ -858,80 +857,16 @@ fn keys_held_since_before_the_input_method_are_let_go_in_the_app() {
     assert_eq!(keys(&method), Vec::<String>::new());
 }
 
-/// Say what is in the text field, with the cursor at its end.
-fn write(client: &Client, text: &'static str, purpose: ContentPurpose) {
-    client.run(move |state, _| {
-        let input = state.shell.text.as_ref().unwrap();
-        let end = text.len() as i32;
-        input.enable();
-        input.set_surrounding_text(text.into(), end, end);
-        input.set_content_type(ContentHint::None, purpose);
-        input.commit();
-    });
-}
-
 #[test]
-fn tapboard_suggests_words_where_people_write_them() {
+fn a_second_input_method_does_not_take_the_place_of_the_first() {
     let mut rig = Rig::new(1);
     let writer = Client::start_as(&rig.app, RED, Kind::Writer);
     rig.until("focus", |_| writer.focused());
     start_tapboard(&mut rig);
-    let with_suggestions = |rig: &mut Rig| rig.app.monitor.usable.size.h == HEIGHT - 244;
-    let without = |rig: &mut Rig| rig.app.monitor.usable.size.h == HEIGHT - 200;
-    // The app has not said what is in the text field.
-    rig.settle();
-    assert!(without(&mut rig));
-    write(&writer, "say keyb", ContentPurpose::Normal);
-    rig.until("room for suggestions", with_suggestions);
-    // Chromium says nothing more without an answer to this.
-    assert!(writer.events().contains(&"done 2".to_string()));
-
-    let first = (f64::from(WIDTH) / 6.0, f64::from(HEIGHT) - 220.0);
-    let tap_first = |rig: &mut Rig| {
-        rig.settle();
-        rig.down(0, first.0, first.1);
-        rig.up(0);
-    };
-    tap_first(&mut rig);
-    // The writer said something twice.
-    let typed = ["insert Some(\"oard \")".to_string(), "done 2".into()];
-    rig.until("the word", |_| writer.events().ends_with(&typed));
-    // The space makes way for a comma.
-    write(&writer, "say keyboard ,", ContentPurpose::Normal);
-    let comma = ["delete 2", "insert Some(\",\")", "done 3"].map(String::from);
-    rig.until("the comma", |_| writer.events().ends_with(&comma));
-
-    write(&writer, "say becuase", ContentPurpose::Normal);
-    tap_first(&mut rig);
-    let word = ["delete 4", "insert Some(\"ause \")", "done 4"].map(String::from);
-    rig.until("the correction", |_| writer.events().ends_with(&word));
-
-    // Passwords are nobody's business.
-    write(&writer, "say keyb", ContentPurpose::Password);
-    rig.until("the suggestions to go", without);
-    write(&writer, "say keyb", ContentPurpose::Normal);
-    rig.until("room for suggestions", with_suggestions);
-    let green = Client::start(&rig.app, GREEN);
-    rig.until("the suggestions to go", without);
-    drop(green);
-    rig.until("the text field", |_| writer.focused());
-}
-
-#[test]
-fn an_input_method_goes_before_the_suggestions_of_tapboard() {
-    let mut rig = Rig::new(1);
-    let writer = Client::start_as(&rig.app, RED, Kind::Writer);
-    rig.until("focus", |_| writer.focused());
-    start_tapboard(&mut rig);
-    let height = |rig: &Rig| HEIGHT - rig.app.monitor.usable.size.h;
-    write(&writer, "say keyb", ContentPurpose::Normal);
-    rig.until("room for suggestions", |rig| height(rig) == 244);
     let mut method = Client::start_as(&rig.app, BLUE, Kind::InputMethod);
-    rig.until("the suggestions to go", |rig| height(rig) == 200);
-    write(&writer, "say keyb", ContentPurpose::Normal);
     rig.until("the input method", |rig| rig.pixels().contains(&BLUE));
 
-    // A second one does not take its place, not even when it ends.
+    // Not even when it ends.
     let mut second = Client::start_as(&rig.app, GREEN, Kind::InputMethod);
     rig.settle();
     second.kill();

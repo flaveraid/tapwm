@@ -11,7 +11,7 @@ use smithay::{
                 solid::SolidColorRenderElement,
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 texture::TextureRenderElement,
-                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+                utils::{CropRenderElement, RescaleRenderElement},
                 AsRenderElements, Element, Id, Kind as ElementKind,
             },
             utils::CommitCounter,
@@ -51,45 +51,6 @@ render_elements! {
         RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
     >,
     Handle = SolidColorRenderElement,
-}
-
-/// Anything that a monitor shows which mirrors the tablet.
-pub type Mirrored<R> = CropRenderElement<RelocateRenderElement<RescaleRenderElement<Drawable<R>>>>;
-
-/// Fit what is on this screen into the middle of one of size `to`.
-pub fn mirror<R>(app: &App, elements: Vec<Drawable<R>>, to: Size<i32, Physical>) -> Vec<Mirrored<R>>
-where
-    R: Renderer + ImportAll + ImportMem,
-    R::TextureId: Clone + Send + 'static,
-{
-    let Some((output, mode)) = app
-        .monitor
-        .output
-        .as_ref()
-        .and_then(|output| Some((output, output.current_mode()?)))
-    else {
-        return Vec::new();
-    };
-    let scale = Scale::from(output.current_scale().fractional_scale());
-    // The tablet may be turned.
-    let from = output.current_transform().transform_size(mode.size);
-    let place = fit(from, to);
-    let zoom = f64::from(place.size.w) / f64::from(from.w.max(1));
-    let fitted = elements.into_iter().filter_map(|element| {
-        let element = RescaleRenderElement::from_element(element, Point::default(), zoom);
-        let element = RelocateRenderElement::from_element(element, place.loc, Relocate::Relative);
-        CropRenderElement::from_element(element, scale, place)
-    });
-    fitted.collect()
-}
-
-/// The largest place in the middle of `to` with the shape of `from`.
-fn fit(from: Size<i32, Physical>, to: Size<i32, Physical>) -> Rectangle<i32, Physical> {
-    let ratio = |to: i32, from: i32| f64::from(to) / f64::from(from.max(1));
-    let zoom = ratio(to.w, from.w).min(ratio(to.h, from.h));
-    let size = from.to_f64().upscale(zoom).to_i32_round();
-    let corner = (to - size).downscale(2).to_point();
-    Rectangle::new(corner, size)
 }
 
 /// What to do with the mouse pointer.
@@ -1095,21 +1056,5 @@ impl Cursor {
 impl Default for Cursor {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_mirror_shows_everything_in_the_right_shape() {
-        let place = |to: (i32, i32)| {
-            let place = fit((2736, 1824).into(), to.into());
-            (place.loc.x, place.loc.y, place.size.w, place.size.h)
-        };
-        assert_eq!(place((1920, 1080)), (150, 0, 1620, 1080));
-        assert_eq!(place((1000, 1000)), (0, 166, 1000, 667));
-        assert_eq!(place((5472, 3648)), (0, 0, 5472, 3648));
     }
 }

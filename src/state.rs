@@ -79,7 +79,7 @@ use crate::{
     labels::Labels,
     layers::{is_empty_page, ABOVE, BELOW},
     lock::Lock,
-    monitors::{Away, Mirror, Monitor, MonitorId, Side},
+    monitors::{Away, Monitor, MonitorId, Side},
     overview::{self, Group},
     problems::Problems,
     render::{Cursor, OverviewParts},
@@ -90,8 +90,6 @@ use crate::{
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
-    typing_help::TypingHelp,
-    workspaces::Workspaces,
 };
 use smithay::{
     desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
@@ -160,7 +158,6 @@ pub struct App {
     /// The screen whose turn it is. The others wait in `parked`, see `monitors.rs`.
     pub monitor: Monitor,
     pub parked: Vec<Monitor>,
-    pub mirrors: Vec<Mirror>,
     /// The number for the next monitor.
     pub next_monitor: MonitorId,
     /// The screen that has the keyboard and gets new windows.
@@ -175,7 +172,6 @@ pub struct App {
     pub pressed_on: Option<MonitorId>,
     /// The one that a swipe on a touchpad is for.
     pub touchpad_on: MonitorId,
-    pub mirroring: bool,
     /// Windows of monitors that are unplugged.
     pub away: Vec<Away>,
 
@@ -196,13 +192,11 @@ pub struct App {
     pub modifiers_from: Option<ClientId>,
     pub input_method: InputMethod,
     pub text_fields: TextFields,
-    pub typing_help: TypingHelp,
     /// Active touchscreen slots and which subsystem owns each one.
     pub touch_slots: HashMap<TouchSlot, TrackedTouch>,
     /// The dots that show where fingers are.
     pub touches: Touches,
     pub toplevels: Toplevels,
-    pub workspaces: Workspaces,
     pub screen: Screen,
     pub capture: Capture,
     pub lock: Lock,
@@ -327,11 +321,9 @@ impl App {
             modifiers_from: None,
             input_method: InputMethod::default(),
             text_fields: TextFields::default(),
-            typing_help: TypingHelp::default(),
             touch_slots: HashMap::new(),
             touches: Touches::default(),
             toplevels: Toplevels::new(&dh),
-            workspaces: Workspaces::new(&dh),
             screen: Screen::default(),
             capture: Capture::default(),
             lock: Lock::new(&dh),
@@ -346,7 +338,6 @@ impl App {
             backend: None,
             monitor: Monitor::blank(0, separator_width),
             parked: Vec::new(),
-            mirrors: Vec::new(),
             next_monitor: 1,
             in_use: 0,
             tablet: 0,
@@ -354,7 +345,6 @@ impl App {
             pointer_corner: None,
             pressed_on: None,
             touchpad_on: 0,
-            mirroring: false,
             away: Vec::new(),
             x11: X11::default(),
             overview_parts: OverviewParts::default(),
@@ -1068,7 +1058,6 @@ impl App {
         });
         self.update_focus();
         self.update_toplevels();
-        self.update_workspaces();
         self.update_shortcut_target();
         self.on_each(Self::update_bar);
         let stale = |app: &mut Self| app.monitor.needs_redraw && !app.monitor.strip.is_dragging();
@@ -1078,7 +1067,6 @@ impl App {
         self.update_lock();
         self.update_idle();
         self.on_each(Self::draw_if_needed);
-        self.draw_mirrors();
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
@@ -1119,11 +1107,6 @@ impl App {
             return;
         };
         self.monitor.needs_redraw = false;
-        if self.monitor.id == self.tablet {
-            for mirror in &mut self.mirrors {
-                mirror.needs_redraw = true;
-            }
-        }
         self.arrange_overview(now);
         self.update_labels();
         self.update_problems();

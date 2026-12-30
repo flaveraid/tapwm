@@ -5,12 +5,11 @@ mod board;
 mod characters;
 pub mod config;
 mod draw;
-mod field;
 pub mod layout;
 mod menu;
 mod picture;
 mod theme;
 mod wayland;
 
-pub use tap_keyboard::{languages, words};
+pub use tap_keyboard::languages;
 pub use wayland::run;

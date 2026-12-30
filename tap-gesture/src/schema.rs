@@ -156,7 +156,6 @@ pub enum ActionKind {
     Previews,
     NextMonitor,
     MoveToMonitor,
-    Mirror,
     Rotate,
     RotationLock,
     OnScreenKeyboard,
@@ -170,7 +169,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Ordered list matching the settings UI display order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::Scroll,
         Self::FocusLeft,
         Self::FocusRight,
@@ -188,7 +187,6 @@ impl ActionKind {
         Self::RotationLock,
         Self::NextMonitor,
         Self::MoveToMonitor,
-        Self::Mirror,
         Self::Quit,
         Self::Sleep,
         Self::PowerMenu,
@@ -211,7 +209,6 @@ impl ActionKind {
             Self::Previews => "previews",
             Self::NextMonitor => "next-monitor",
             Self::MoveToMonitor => "move-to-monitor",
-            Self::Mirror => "mirror",
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
@@ -249,7 +246,6 @@ impl ActionKind {
             Self::RotationLock => "Toggle rotation lock",
             Self::NextMonitor => "Focus next monitor",
             Self::MoveToMonitor => "Move window to next monitor",
-            Self::Mirror => "Toggle screen mirroring",
             Self::Quit => "Quit tapwm",
             Self::Sleep => "Sleep",
             Self::PowerMenu => "Power menu",
@@ -268,13 +264,6 @@ impl ActionKind {
 
     pub const fn allowed_on_key(self) -> bool {
         validate_action(self, None).is_ok()
-    }
-
-    pub const fn is_power_action(self) -> bool {
-        matches!(
-            self,
-            Self::Sleep | Self::PowerMenu | Self::ScreenOff | Self::PowerOff
-        )
     }
 
     pub const fn default_when_locked(self) -> bool {
@@ -413,11 +402,6 @@ mod tests {
         assert!(!ActionKind::Previews.allowed_on_key());
 
         assert!(ActionKind::Overview.allowed_on_key());
-        assert!(ActionKind::Sleep.is_power_action());
-        assert!(ActionKind::PowerMenu.is_power_action());
-        assert!(ActionKind::ScreenOff.is_power_action());
-        assert!(ActionKind::PowerOff.is_power_action());
-        assert!(!ActionKind::Lock.is_power_action());
 
         for locked in [
             ActionKind::OnScreenKeyboard,

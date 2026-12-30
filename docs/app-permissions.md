@@ -11,7 +11,7 @@ anything important.**
 | Take screenshots or record the screen | Through a [portal](programs.md#file-pickers-dark-mode-and-screen-sharing) | Yes |
 | Type or press shortcuts | No | Yes |
 | Act as an input method, which sees what you type | No | Yes |
-| List, switch and close other windows or workspaces | No | Yes |
+| List, switch and close other windows | No | Yes |
 | Draw over everything, like a panel | No | Yes |
 | Lock and unlock the screen | No | Yes |
 | Turn off the screen, or change its scale, rotation or colors | No | Yes |

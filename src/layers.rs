@@ -93,8 +93,8 @@ pub fn is_self_animated(surface: &WlSurface) -> bool {
 #[derive(Default)]
 struct Retired(AtomicBool);
 
-/// Lets programs use a surface after taking it off its layer, as Dux does with its
-/// launcher. Smithay goes on checking the size, which is 0 by then, and would
+/// Lets programs use a surface after taking it off its layer, as some launchers do.
+/// Smithay goes on checking the size, which is 0 by then, and would
 /// disconnect the program. Must be called before the surface gets its role, so that
 /// this runs before that check.
 pub fn allow_retired_layers(surface: &WlSurface) {

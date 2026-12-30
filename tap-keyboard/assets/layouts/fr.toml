@@ -4,7 +4,6 @@ rows = [
     "q s d f g gap h j k l m",
     "w x c v b gap n , . / -",
 ]
-space-before = "?!:;"
 
 [hold]
 a = "à â æ"

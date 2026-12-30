@@ -49,35 +49,6 @@ fn locked_screen_hides_everything_and_blocks_input() {
     assert!(!rig.app.lock.is_locked());
 }
 
-/// Dux does this, and it must not be disconnected for it.
-#[test]
-fn a_shell_may_empty_its_lock_screen_after_unlocking() {
-    let mut rig = Rig::new(1);
-    let _red = rig.open(RED);
-    let locker = lock(&mut rig);
-    rig.until("the lock screen", |rig| rig.all(BLUE));
-    locker.run(|state, _| {
-        state.lock.take().unwrap().unlock_and_destroy();
-        state.lock_surfaces.remove(0).0.destroy();
-        let surface = state.surface.as_ref().unwrap();
-        surface.attach(None, 0, 0);
-        surface.commit();
-    });
-    rig.until("the window", |rig| rig.all(RED));
-    // It gets a new surface when it locks again.
-    locker.run(|state, qh| {
-        let lock = state.lock_manager.as_ref().unwrap().lock(qh, ());
-        let surface = state.compositor.as_ref().unwrap().create_surface(qh, ());
-        let lock_surface = lock.get_lock_surface(&surface, &state.outputs[0], qh, ());
-        state.lock_surfaces.push((lock_surface, surface.clone()));
-        state.lock = Some(lock);
-        state.surface = Some(surface);
-    });
-    rig.until("the second lock", |rig| {
-        locker.events() == ["locked", "locked"] && rig.all(BLUE)
-    });
-}
-
 #[test]
 fn screen_stays_locked_when_the_lock_program_dies() {
     let dir = tempfile::tempdir().unwrap();
@@ -319,7 +290,6 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "ext_image_copy_capture_manager_v1",
             "ext_output_image_capture_source_manager_v1",
             "ext_session_lock_manager_v1",
-            "ext_workspace_manager_v1",
             "tapwm_bar_manager_v1",
             "wp_security_context_manager_v1",
             "zwlr_data_control_manager_v1",

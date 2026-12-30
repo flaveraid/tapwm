@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 
 use crate::{
     characters::{capital, Characters},
@@ -70,8 +70,6 @@ pub struct Config {
     pub layouts: Vec<Layouts>,
     /// Which of them to show.
     pub layout_in_use: usize,
-    /// Show words that go with what is typed.
-    pub suggestions: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -88,7 +86,9 @@ struct File {
     theme: Option<Theme>,
     layouts: Option<Vec<String>>,
     layout_in_use: Option<String>,
-    suggestions: Option<bool>,
+    /// Files from when there were word suggestions can still have this.
+    #[serde(rename = "suggestions")]
+    _suggestions: Option<IgnoredAny>,
     #[serde(default)]
     colors: RawColors,
     #[serde(default)]
@@ -241,10 +241,6 @@ impl Config {
             light_colors,
             layouts,
             layout_in_use,
-            suggestions: file
-                .suggestions
-                .or(defaults.suggestions)
-                .unwrap_or_default(),
         };
         (config, problems)
     }
@@ -343,8 +339,6 @@ impl LayoutSettings {
             split_symbols: layout(&defaults.split_symbols, &user.split_symbols, true, false),
             shortcut_letters: None,
             characters: Characters::new([]),
-            space_before: language.space_before.clone(),
-            words: language.words.clone(),
         };
         let has_key = |c: char| layouts.letters.find(&c.to_string()).is_some();
         if !('a'..='z').all(has_key) {
@@ -665,6 +659,9 @@ mod tests {
         let (config, problems) = Config::parse("side-margin = 1001");
         assert_eq!((config.side_margin, problems.len()), (30, 1));
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
+        // From older versions.
+        let (config, problems) = Config::parse("suggestions = false\nheight = 250");
+        assert_eq!((config.height, problems.len()), (250, 0));
         let (config, problems) = Config::parse("hold-delay = 1");
         assert_eq!((config.hold_delay.as_millis(), problems.len()), (400, 1));
         assert_eq!(Config::parse("layout.symbols = ['a']").1.len(), 1);
@@ -703,12 +700,6 @@ mod tests {
             for c in reached.chars() {
                 assert!(layouts.characters.stroke(c).is_some(), "{id}: {c}");
             }
-            let words = &layouts.words.as_ref().unwrap().0;
-            let missing: Vec<_> = words
-                .chars()
-                .filter(|c| *c != '\n' && !reached.contains(*c))
-                .collect();
-            assert_eq!(missing, Vec::<char>::new(), "{id}");
         }
     }
 

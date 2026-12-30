@@ -121,7 +121,14 @@ fn key_name(code: u32) -> &'static str {
         .expect("the built-in keymap has all these keys")
 }
 
-pub use tap_keyboard::words::capital;
+/// The capital letter, if there is one.
+pub fn capital(character: char) -> char {
+    let mut capital = character.to_uppercase();
+    match (capital.next(), capital.next()) {
+        (Some(capital), None) => capital,
+        _ => character,
+    }
+}
 
 #[cfg(test)]
 mod tests {

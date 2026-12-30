@@ -20,7 +20,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Monitors | Monitors on a second graphics card, as in some docks | Not supported |
 | Monitors | Using a monitor with the cover closed, or turning off one screen | Not supported |
 | Monitors | Touching a monitor with a touchscreen acts on the tablet | Open |
-| Monitors | Two monitors of the same model can swap windows after unplugging | Open |
+| Monitors | Two monitors of the same model without serial numbers swap windows if their cables are swapped | Open |
 | Monitors | More than one monitor | Untested on hardware |
 | Recording | Processor use | Measured in a virtual machine only |
 | Night light | Does not work when tapwm runs in a window | Not supported |
@@ -29,7 +29,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 
 | Area | Issue | Status |
 |---|---|---|
-| Bar | Running next to a desktop shell | Untested on a tablet |
 | Shortcuts | Terminals inside other apps, such as code editors, get the normal keys. Workaround: set keys for that app | Open |
 | Shortcuts | Keys missing from the keyboard layout do nothing | Open |
 | Search | File and web search, hiding apps, opening private windows | Not supported |
@@ -37,8 +36,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
 | Notifications | Everyday apps | Untested |
-| Tray | Some apps are matched to the wrong window or to none | Open |
-| Tray | Apps that signal only by changing their icon get no dot | Open |
 
 ## Keyboard
 
@@ -47,19 +44,13 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | On-screen keyboard | [Some apps](on-screen-keyboard.md#when-it-shows) do not report text fields | Upstream |
 | On-screen keyboard | Autocorrect | Not supported |
 | On-screen keyboard | Languages written from right to left | Not supported |
-| On-screen keyboard | Layouts and words have not been checked by native speakers | Untested |
-| On-screen keyboard | Some words are missing or odd, and some names lack a capital letter | Open |
-| Suggestions | Terminals and X11 apps | Not supported |
-| Suggestions | Firefox and Qt apps | Untested |
+| On-screen keyboard | Layouts have not been checked by native speakers | Untested |
 | Input methods | Anything other than pinyin with fcitx5 | Untested |
 
 ## Configuration
 
 | Area | Issue | Status |
 |---|---|---|
-| Themes | tap-shell colors with Noctalia | Untested |
-| Desktop shells | Features that Noctalia and Dux offer only for compositors they know | Upstream |
-| Desktop shells | Noctalia on a tablet | Untested |
 
 ## Security
 

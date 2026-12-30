@@ -6,7 +6,6 @@ use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
 use crate::{
     capture::{Shot, Source, Taken},
-    monitors::MonitorId,
     state::App,
 };
 
@@ -30,16 +29,6 @@ impl Backend {
             Backend::Winit(b) => b.draw(app),
             Backend::Tty(b) => b.draw(app),
             Backend::Headless(b) => b.draw(app),
-        }
-    }
-
-    /// Show what the tablet shows on a monitor that mirrors it. This has to be the tablet's turn.
-    pub fn draw_mirror(&mut self, app: &mut App, id: MonitorId) -> Result<(), Box<dyn Error>> {
-        match self {
-            // This has one screen only.
-            Backend::Winit(_) => Ok(()),
-            Backend::Tty(b) => b.draw_mirror(app, id),
-            Backend::Headless(b) => b.draw_mirror(app, id),
         }
     }
 

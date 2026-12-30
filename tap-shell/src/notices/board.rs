@@ -92,7 +92,7 @@ pub fn is_from(note: &Note, window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tray::Owner;
+    use crate::notices::Owner;
 
     fn note(id: u32, app: &str) -> Note {
         Note {

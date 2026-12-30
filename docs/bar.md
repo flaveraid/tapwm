@@ -1,7 +1,7 @@
 # Bar
 
-tap-shell is the touch shell of tapwm: this bar, [Home](home.md), the [control panel](control-panel.md),
-[notifications](notifications.md) and the [tray](tray.md). It is optional and requires tapwm (`tapwm-bar-v1`,
+tap-shell is the touch shell of tapwm: this bar, [Home](home.md), the [control panel](control-panel.md)
+and [notifications](notifications.md). It is optional and requires tapwm (`tapwm-bar-v1`,
 `wlr-layer-shell` v4, `wp-viewporter`, `wl-seat` v5, `wl-compositor` v4; optional `text-input` v3).
 
 The bar is a map of the strip. Each item is a window; the last one is Home. The two windows of a split pair touch.
@@ -14,8 +14,6 @@ The bar is a map of the strip. Each item is a window; the last one is Home. The 
    ```toml
    startup = ["tap-shell"]
    ```
-
-If you also run a [desktop shell](programs.md#desktop-shells), turn off its bottom bar and its notifications.
 
 ## Gestures
 
@@ -35,8 +33,7 @@ two-finger region pinches, and three- or four-finger gestures starting on the ba
 ## Previews
 
 Hold the bar or hold three fingers anywhere. Slide to a window and lift, or lift and tap one. The search
-field above finds [apps and windows](home.md#search). The button with three dots opens the [tray menu](tray.md) of the
-app.
+field above finds [apps and windows](home.md#search).
 
 ## Desktop layout
 
@@ -46,7 +43,7 @@ Active while a keyboard is attached. Items show window names, and the time and b
 |---|---|
 | Point at an item | Preview |
 | Scroll | Move between windows |
-| Right-click an item | Window and [tray menu](tray.md) |
+| Right-click an item | Menu to close the window |
 | Click the time | [Control panel](control-panel.md) |
 
 ## Shortcuts

@@ -19,7 +19,6 @@ mod sheet;
 mod show_keys;
 pub mod system;
 mod touch;
-pub mod tray;
 mod view;
 mod wayland;
 

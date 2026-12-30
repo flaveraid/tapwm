@@ -6,7 +6,6 @@ No dates. See also [Known issues](known-issues.md).
 
 | Area | Feature |
 |---|---|
-| On-screen keyboard | Next-word suggestions, English first |
 | Bar | Drag an app onto the screen to pair it with the current window |
 
 ## Considering

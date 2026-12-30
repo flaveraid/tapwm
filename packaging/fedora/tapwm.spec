@@ -24,7 +24,7 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  cargo-rpm-macros >= 25
 # The tests paint names, which needs a font
 BuildRequires:  default-fonts-core-sans
-# And some talk to apps with a tray icon
+# And some use D-Bus, such as those for notifications
 BuildRequires:  dbus-daemon
 BuildRequires:  gcc
 BuildRequires:  xkeyboard-config
@@ -71,8 +71,8 @@ is an early prototype.
 
 %package -n tapboard
 Summary:        On-screen keyboard for Wayland compositors
-# The font that is built into it is DejaVu Sans, and the word lists are from wordfreq
-License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain AND CC-BY-SA-4.0
+# The font that is built into it is DejaVu Sans
+License:        %{libraries_license} AND Bitstream-Vera AND LicenseRef-Fedora-Public-Domain
 Requires:       xkeyboard-config
 # What is on its keys looks better than in the built-in one
 Recommends:     default-fonts-core-sans
@@ -130,7 +130,6 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tapboard
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %license tapboard/assets/DejaVuSans-LICENSE.txt
-%license tap-keyboard/assets/words/LICENSE.md
 %doc tapboard/README.md
 %{_bindir}/tapboard
 

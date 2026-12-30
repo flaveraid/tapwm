@@ -813,24 +813,6 @@ impl Tty {
         screen.show(app, renderer, &elements, app.colors.background)?;
         Ok(true)
     }
-
-    pub fn draw_mirror(&mut self, app: &mut App, id: MonitorId) -> Result<(), Box<dyn Error>> {
-        if !self.active {
-            return Ok(());
-        }
-        if app.screen.is_off() {
-            return find(&mut self.screens, id)?.turn_off();
-        }
-        let screens = &mut self.screens;
-        let renderer = &mut self.renderer;
-        let pictures = &mut find(screens, app.monitor.id)?.pictures;
-        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
-        let output = app.output_of(id).and_then(|output| output.current_mode());
-        let size = output.ok_or("the monitor is gone")?.size;
-        let elements = render::mirror(app, elements, size);
-        let screen = find(screens, id)?;
-        screen.show(app, renderer, &elements, Color32F::BLACK)
-    }
 }
 
 fn find(screens: &mut [Screen], id: MonitorId) -> Result<&mut Screen, &'static str> {

@@ -8,13 +8,10 @@
 //!
 //! Places on a screen are measured from its own corner. Only the mouse pointer goes from one
 //! to the other, so its place is measured from the corner of the tablet's screen.
-//!
-//! A monitor that mirrors the tablet has no windows and apps do not know about it, so it is a
-//! [`Mirror`] and not one of these.
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 use smithay::{
     desktop::{layer_map_for_output, space::SpaceElement, Window, WindowSurfaceType},
     output::{Mode, Output, PhysicalProperties, Scale},
@@ -50,17 +47,6 @@ pub type MonitorId = usize;
 /// Programs may still ask for a monitor for this long after it is gone.
 const GLOBAL_TIME: Duration = Duration::from_secs(5);
 
-/// What to do with a monitor that is plugged in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Use {
-    /// It has windows of its own.
-    #[default]
-    Extend,
-    /// It shows the same as the tablet.
-    Mirror,
-}
-
 /// Where something is, as seen from something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -92,7 +78,9 @@ impl Side {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
-    pub mode: Use,
+    /// Files from when monitors could mirror the tablet can still have this.
+    #[serde(rename = "mode")]
+    _mode: Option<IgnoredAny>,
     /// Which side of the tablet they are on.
     pub position: Side,
     /// Chosen to suit each when not set.
@@ -131,16 +119,6 @@ pub struct Monitor {
     pub lock_screen: LockScreen,
 }
 
-/// A monitor that shows the same as the tablet.
-#[derive(Debug)]
-pub struct Mirror {
-    pub id: MonitorId,
-    /// Programs are not told about it.
-    pub output: Output,
-    pub needs_redraw: bool,
-    pub frame_pending: bool,
-}
-
 /// Windows that share a page, with those that float over them.
 pub struct Screenful {
     page: Option<Page<Window>>,
@@ -149,10 +127,41 @@ pub struct Screenful {
 
 struct MonitorSerial(String);
 
+/// What tells a monitor from others when it is plugged in again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    connector: String,
+    model: String,
+    serial: Option<String>,
+}
+
+impl Identity {
+    fn of(output: &Output) -> Self {
+        let serial = output.user_data().get::<MonitorSerial>();
+        Self {
+            connector: output.name(),
+            model: output.physical_properties().model,
+            serial: serial.map(|serial| serial.0.clone()),
+        }
+    }
+
+    /// Which of these it is. Without a serial number, only the connector tells it from others of
+    /// the same model. Some models have the same number on each, so the connector counts first.
+    fn find<'a>(&self, known: impl Iterator<Item = &'a Self> + Clone) -> Option<usize> {
+        let is_moved = |other: &Self| {
+            self.serial.is_some() && (&self.model, &self.serial) == (&other.model, &other.serial)
+        };
+        known
+            .clone()
+            .position(|other| other == self)
+            .or_else(|| known.clone().position(is_moved))
+    }
+}
+
 /// The windows that a monitor had when it was unplugged, from left to right.
 #[derive(Debug)]
 pub struct Away {
-    key: String,
+    identity: Identity,
     windows: Vec<Window>,
 }
 
@@ -259,10 +268,7 @@ impl App {
 
     pub fn output_of(&self, id: MonitorId) -> Option<&Output> {
         let output = self.outputs().find(|(monitor, _)| *monitor == id);
-        let mirror = || self.mirrors.iter().find(|mirror| mirror.id == id);
-        output
-            .map(|(_, output)| output)
-            .or_else(|| mirror().map(|mirror| &mirror.output))
+        output.map(|(_, output)| output)
     }
 
     /// The screen that a program means.
@@ -441,26 +447,13 @@ impl App {
         let id = self.next_monitor;
         self.next_monitor += 1;
         self.report(&format!("Monitor connected: {}", monitor_name(&output)));
-        if self.mirroring {
-            self.add_mirror(id, output);
-        } else {
-            self.add_monitor(id, output);
-        }
+        self.add_monitor(id, output);
         id
-    }
-
-    fn add_mirror(&mut self, id: MonitorId, output: Output) {
-        self.mirrors.push(Mirror {
-            id,
-            output,
-            needs_redraw: true,
-            frame_pending: false,
-        });
     }
 
     /// Give a monitor a strip of its own, with the windows that it had before.
     fn add_monitor(&mut self, id: MonitorId, output: Output) {
-        let key = monitor_key(&output);
+        let identity = Identity::of(&output);
         self.parked.push(Monitor {
             global: Some(output.create_global::<App>(&self.display)),
             output: Some(output),
@@ -471,7 +464,7 @@ impl App {
             app.set_timings();
             app.output_resized();
         });
-        let away = self.away.iter().position(|away| away.key == key);
+        let away = identity.find(self.away.iter().map(|away| &away.identity));
         let Some(away) = away.map(|index| self.away.swap_remove(index)) else {
             return;
         };
@@ -494,18 +487,6 @@ impl App {
 
     /// A screen was unplugged. Returns false if it is the only one, which is kept.
     pub fn remove_output(&mut self, id: MonitorId) -> bool {
-        if let Some(index) = self.mirrors.iter().position(|mirror| mirror.id == id) {
-            let mirror = self.mirrors.remove(index);
-            self.report(&format!(
-                "Monitor disconnected: {}",
-                monitor_name(&mirror.output)
-            ));
-            return true;
-        }
-        if self.parked.is_empty() && !self.mirrors.is_empty() {
-            // There is nothing left to mirror.
-            self.set_mirroring(false);
-        }
         let Some(output) = self.remove_monitor(id) else {
             return false;
         };
@@ -578,9 +559,9 @@ impl App {
             map.unmap_layer(&layer);
         }
         drop(map);
-        let key = monitor_key(&output);
-        self.away.retain(|away| away.key != key);
-        self.away.push(Away { key, windows });
+        let identity = Identity::of(&output);
+        self.away.retain(|away| away.identity != identity);
+        self.away.push(Away { identity, windows });
         Some(output)
     }
 
@@ -598,52 +579,9 @@ impl App {
         }
     }
 
-    // ---- Mirroring ----
-
-    pub fn toggle_mirroring(&mut self) {
-        self.set_mirroring(!self.mirroring);
-        self.report(if self.mirroring {
-            "Monitors mirror the tablet"
-        } else {
-            "Monitors have their own windows"
-        });
-    }
-
-    pub fn set_mirroring(&mut self, on: bool) {
-        self.mirroring = on;
-        if on {
-            for id in self.monitor_ids() {
-                if id == self.tablet {
-                    continue;
-                }
-                if let Some(output) = self.remove_monitor(id) {
-                    self.add_mirror(id, output);
-                }
-            }
-        } else {
-            for mirror in std::mem::take(&mut self.mirrors) {
-                let scale = self.config.monitors.scale;
-                let mode = mirror.output.current_mode();
-                let physical = mirror.output.physical_properties().size;
-                let scale = scale.or_else(|| Some(monitor_scale(physical, mode?.size)));
-                // It had that of the tablet in the meantime.
-                let scale = scale.map(exact);
-                mirror.output.change_current_state(None, None, scale, None);
-                self.add_monitor(mirror.id, mirror.output);
-                self.set_frame_pending(mirror.id, mirror.frame_pending);
-            }
-        }
-    }
-
     /// The settings may put the monitors elsewhere.
     pub fn use_monitor_settings(&mut self, before: &config::Config) {
         let (old, new) = (&before.monitors, self.config.monitors.clone());
-        if old.mode != new.mode {
-            let mirror = new.mode == Use::Mirror;
-            if mirror != self.mirroring {
-                self.set_mirroring(mirror);
-            }
-        }
         if old.scale != new.scale {
             for id in self.monitor_ids() {
                 if id == self.tablet {
@@ -674,40 +612,10 @@ impl App {
         }
     }
 
-    /// Note whether a frame is on its way to a screen, which may be a mirror.
+    /// Note whether a frame is on its way to a screen.
     pub fn set_frame_pending(&mut self, id: MonitorId, pending: bool) {
-        let monitors = std::iter::once(&mut self.monitor).chain(&mut self.parked);
-        if let Some(monitor) = monitors.into_iter().find(|m| m.id == id) {
+        if let Some(monitor) = self.monitors_mut().find(|m| m.id == id) {
             monitor.frame_pending = pending;
-        } else if let Some(mirror) = self.mirrors.iter_mut().find(|m| m.id == id) {
-            mirror.frame_pending = pending;
-        }
-    }
-
-    /// Show what the tablet shows on the monitors that mirror it.
-    pub fn draw_mirrors(&mut self) {
-        for index in 0..self.mirrors.len() {
-            let mirror = &mut self.mirrors[index];
-            if mirror.frame_pending || !std::mem::take(&mut mirror.needs_redraw) {
-                continue;
-            }
-            let (id, output) = (mirror.id, mirror.output.clone());
-            let drawn = self.on(self.tablet, |app| {
-                let scale = app.monitor.output.as_ref()?.current_scale();
-                if output.current_scale().fractional_scale() != scale.fractional_scale() {
-                    // Everything is prepared for the tablet and then shrunk or enlarged.
-                    output.change_current_state(None, None, Some(scale), None);
-                }
-                let mut backend = app.backend.take()?;
-                let drawn = backend.draw_mirror(app, id);
-                app.backend = Some(backend);
-                Some(drawn)
-            });
-            if let Some(Some(Err(err))) = drawn {
-                warn!(%err, "could not draw a mirrored frame");
-                self.mirrors[index].needs_redraw = true;
-                self.wait_one_frame(id);
-            }
         }
     }
 
@@ -896,19 +804,6 @@ pub fn monitor_name(output: &Output) -> String {
     }
 }
 
-/// Identity key for restoring unplugged monitor windows without colliding on shared model names.
-fn monitor_key(output: &Output) -> String {
-    let connector = output.name();
-    let serial = output
-        .user_data()
-        .get::<MonitorSerial>()
-        .filter(|serial| !serial.0.is_empty());
-    match serial {
-        Some(serial) => format!("{connector}:{}", serial.0),
-        None => connector,
-    }
-}
-
 /// A place of this size on one side of another, with the middles in line.
 fn beside(
     other: Rectangle<i32, Logical>,
@@ -1002,32 +897,26 @@ mod tests {
     }
 
     #[test]
-    fn identical_monitors_get_distinct_away_keys() {
-        let make = |connector: &str, serial: Option<&str>| {
-            let output = Output::new(
-                connector.into(),
-                PhysicalProperties {
-                    size: (600, 340).into(),
-                    subpixel: smithay::output::Subpixel::Unknown,
-                    make: "Dell".into(),
-                    model: "DELL U2720Q".into(),
-                },
-            );
-            if let Some(serial) = serial {
-                output
-                    .user_data()
-                    .insert_if_missing_threadsafe(|| MonitorSerial(serial.into()));
-            }
-            output
+    fn monitors_are_known_again() {
+        let monitor = |connector: &str, model: &str, serial: Option<&str>| Identity {
+            connector: connector.into(),
+            model: model.into(),
+            serial: serial.map(Into::into),
         };
-        let a = make("DP-1", None);
-        let b = make("DP-2", None);
-        assert_ne!(monitor_key(&a), monitor_key(&b));
-        assert_eq!(monitor_key(&a), "DP-1");
-
-        let s1 = make("DP-1", Some("SN-1"));
-        let s2 = make("DP-1", Some("SN-2"));
-        assert_ne!(monitor_key(&s1), monitor_key(&s2));
-        assert_eq!(monitor_key(&s1), "DP-1:SN-1");
+        let known = [
+            monitor("DP-1", "Same", Some("1")),
+            monitor("DP-2", "Same", Some("1")),
+            monitor("DP-3", "Own", Some("7")),
+            monitor("DP-4", "None", None),
+        ];
+        let find = |connector, model, serial| monitor(connector, model, serial).find(known.iter());
+        assert_eq!(find("DP-2", "Same", Some("1")), Some(1));
+        // On another connector, if it has a number.
+        assert_eq!(find("DP-9", "Own", Some("7")), Some(2));
+        assert_eq!(find("DP-4", "None", None), Some(3));
+        assert_eq!(find("DP-9", "None", None), None);
+        // Others on a connector that was in use.
+        assert_eq!(find("DP-3", "Own", Some("8")), None);
+        assert_eq!(find("DP-4", "Other", None), None);
     }
 }

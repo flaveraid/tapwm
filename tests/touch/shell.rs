@@ -9,17 +9,11 @@ struct Bar {
 
 impl Bar {
     fn start(rig: &mut Rig, settings: &str) -> Self {
-        // There can be a real tray where this runs.
-        let sources = Self::sources(None);
         Self::with_sources(
             rig,
-            &format!("tray = false\nnotifications = false\nsearch = false\n{settings}"),
-            sources,
+            &format!("notifications = false\nsearch = false\n{settings}"),
+            Self::sources(None),
         )
-    }
-
-    fn with_tray(rig: &mut Rig, settings: &str, bus: Option<&pretend::Bus>) -> Self {
-        Self::with_sources(rig, settings, Self::sources(bus))
     }
 
     /// Nothing of the computer that this runs on.
@@ -32,7 +26,6 @@ impl Bar {
             batteries: "/nowhere".into(),
             mixer: "/nowhere".into(),
             show_keys: None,
-            tray: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),
             recent: None,
@@ -580,18 +573,12 @@ fn shortcuts_on_the_bar_go_to_the_window_in_use() {
 }
 
 #[test]
-fn windows_have_the_menu_of_their_tray_icon() {
-    let bus = pretend::Bus::new();
+fn windows_have_a_menu_to_close_them() {
     let mut rig = Rig::new(1);
     // With a clock, the bar could change at any time.
     let settings = "mode = 'desktop'\nclock = false\nshortcuts = []";
-    let _bar = Bar::with_tray(&mut rig, settings, Some(&bus));
-    let app = pretend::App::start(&bus);
+    let _bar = Bar::start(&mut rig, settings);
     let red = rig.open(RED);
-    let bare = rig.pixels();
-    app.sign_up();
-    // Its dot. The app wants to be looked at, and has the same process as the window.
-    rig.until("the dot", |rig| rig.pixels() != bare);
 
     let on_piece = (300.0, ON_BAR);
     let elsewhere = (300.0, 100.0);
@@ -620,20 +607,6 @@ fn windows_have_the_menu_of_their_tray_icon() {
     rig.mouse_to(elsewhere.0, elsewhere.1);
     rig.until("the bar as before", |rig| bar(rig) == plain);
 
-    // From the bottom: a gap, "Close window", "Pin tray icon to bar", a line and "Quit".
-    let quit = ON_BAR - 124.0;
-    open(&mut rig);
-    rig.mouse_to(on_piece.0, quit);
-    rig.mouse_button(ButtonState::Pressed);
-    rig.mouse_button(ButtonState::Released);
-    rig.until("the click", |_| app.events() == ["clicked 7"]);
-    rig.until("no menu", |rig| !has_menu(rig));
-    assert!(red.focused());
-
-    // Without the app there is still something to do.
-    rig.mouse_to(elsewhere.0, elsewhere.1);
-    rig.until("the bar as before", |rig| bar(rig) == plain);
-    app.quit();
     open(&mut rig);
     rig.mouse_to(on_piece.0, ON_BAR - 45.0);
     rig.mouse_button(ButtonState::Pressed);
@@ -641,66 +614,6 @@ fn windows_have_the_menu_of_their_tray_icon() {
     rig.until("it to close", |_| {
         red.events().contains(&"close".to_string())
     });
-}
-
-#[test]
-fn tray_icons_can_be_pinned_to_the_bar() {
-    let bus = pretend::Bus::new();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("pinned");
-    let mut rig = Rig::new(1);
-    rig.app.config.on_screen_keyboard.clear();
-    let sources = tap_shell::Sources {
-        tray: Some(file.clone()),
-        ..Bar::sources(Some(&bus))
-    };
-    let _bar = Bar::with_sources(&mut rig, "search = false\nshortcuts = []", sources);
-    let app = pretend::App::start(&bus);
-    let _red = rig.open(RED);
-    let bare = rig.pixels();
-    app.sign_up();
-    rig.until("the dot", |rig| rig.pixels() != bare);
-    let has_menu = |rig: &mut Rig| {
-        let row = rig.row_at(330);
-        row.iter().filter(|color| **color != RED).count() > 100
-    };
-    let icon = |rig: &mut Rig| {
-        let row = rig.row_at(ON_BAR as i32);
-        row[WIDTH as usize - 14 - 40..WIDTH as usize - 14].to_vec()
-    };
-    let empty = icon(&mut rig);
-
-    // Pin it from the menu of its window, below "Quit" and a line.
-    rig.open_previews();
-    let row = rig.row_at(PREVIEWS);
-    let right = row.iter().rposition(|color| *color == RED).unwrap() as f64;
-    let whole = row.iter().filter(|color| **color == RED).count();
-    rig.tap((right - 12.0, 373.0));
-    rig.until("the menu", |rig| {
-        let row = rig.row_at(PREVIEWS);
-        (1..whole).contains(&row.iter().filter(|color| **color == RED).count())
-    });
-    rig.tap((190.0, 356.0 - 8.0 - 46.0 - 23.0));
-    rig.until("large windows", |rig| rig.app.shrunk().is_none());
-    rig.until("the icon", |rig| icon(rig) != empty);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "example\n");
-    rig.wait(Duration::from_millis(500));
-
-    // A tap is a click, and holding opens its menu instead of the previews.
-    let on_icon = (WIDTH as f64 - 36.0, ON_BAR);
-    rig.tap(on_icon);
-    rig.until("the click", |_| app.events() == ["activate"]);
-    rig.down(0, on_icon.0, on_icon.1);
-    rig.until("the menu", has_menu);
-    rig.wait(Duration::from_millis(300));
-    rig.up(0);
-    rig.wait(Duration::from_millis(100));
-    assert!(has_menu(&mut rig) && rig.app.shrunk().is_none());
-    // "Unpin" is the last one there.
-    rig.tap((WIDTH as f64 - 60.0, 356.0 - 8.0 - 23.0));
-    rig.until("no icon", |rig| icon(rig) == empty);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
-    assert_eq!(app.events(), ["activate"]);
 }
 
 /// The colors of the bar's right end, where the clock is.
@@ -712,21 +625,18 @@ fn clock(rig: &mut Rig) -> Vec<u32> {
 #[test]
 fn the_control_panel_comes_down_with_a_finger() {
     let bus = pretend::Bus::new();
-    let app = pretend::App::start(&bus);
     let dir = tempfile::tempdir().unwrap();
     let light = dir.path().join("panel");
     std::fs::create_dir(&light).unwrap();
     std::fs::write(light.join("max_brightness"), "100").unwrap();
     std::fs::write(light.join("brightness"), "25").unwrap();
     let mut rig = Rig::new(1);
-    // Everything has to fit on this small screen.
     rig.app.config.on_screen_keyboard.clear();
     let sources = tap_shell::Sources {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
     };
     let _bar = Bar::with_sources(&mut rig, "search = false\nnotifications = false", sources);
-    app.sign_up();
     let bare = rig.pixels();
     // Rows with something of the panel on them. Everything beside it is darker.
     let height = |rig: &mut Rig| {
@@ -737,11 +647,11 @@ fn the_control_panel_comes_down_with_a_finger() {
 
     // It stays with the finger, and goes back up without a push.
     rig.down(0, 300.0, 2.0);
-    rig.slide((300.0, 2.0), (300.0, 112.0));
-    rig.until("part of it", |rig| (80..105).contains(&height(rig)));
+    rig.slide((300.0, 2.0), (300.0, 72.0));
+    rig.until("part of it", |rig| (45..70).contains(&height(rig)));
     rig.wait(Duration::from_millis(200));
     let now = height(&mut rig);
-    assert!((80..105).contains(&now), "{now}");
+    assert!((45..70).contains(&now), "{now}");
     rig.time += Duration::from_millis(500);
     rig.up(0);
     rig.until("nothing", |rig| rig.pixels() == bare);
@@ -750,7 +660,7 @@ fn the_control_panel_comes_down_with_a_finger() {
         rig.down(0, 300.0, 2.0);
         rig.slide((300.0, 2.0), (300.0, 200.0));
         rig.up(0);
-        rig.until("all of it", |rig| height(rig) > 330);
+        rig.until("all of it", |rig| height(rig) > 230);
         rig.until_still();
     };
     open(&mut rig);
@@ -764,58 +674,8 @@ fn the_control_panel_comes_down_with_a_finger() {
     rig.tap((300.0, 182.0));
     rig.until("the rotation lock", |rig| rig.app.is_rotation_locked());
 
-    // Its app has no window, so this is the place for its icon.
-    let icon = (121.0, 284.0);
-    rig.down(0, icon.0, icon.1);
-    rig.wait(Duration::from_millis(800));
-    rig.up(0);
-    // There is more room above it; "Quit" is above "Pin tray icon to bar" and a line.
-    rig.wait(Duration::from_millis(300));
-    rig.tap((icon.0, 256.0 - 6.0 - 8.0 - 46.0 - 9.0 - 23.0));
-    rig.until("the click", |_| app.events() == ["clicked 7"]);
-    rig.until("nothing", |rig| rig.pixels() == bare);
-    open(&mut rig);
-    // Clicks and the wheel leave the panel open.
-    let all = height(&mut rig);
-    rig.tap(icon);
-    rig.until("the app", |_| app.events().last().unwrap() == "activate");
-    rig.mouse_to(icon.0, icon.1);
-    let turn = AxisFrame::new(0)
-        .source(AxisSource::Wheel)
-        .value(Axis::Vertical, -15.0);
-    let pointer = rig.app.pointer.clone();
-    pointer.axis(&mut rig.app, turn);
-    pointer.frame(&mut rig.app);
-    let turned = "scroll 120 vertical";
-    rig.until("the wheel", |_| app.events().last().unwrap() == turned);
-    rig.button(0x112, ButtonState::Pressed);
-    rig.button(0x112, ButtonState::Released);
-    let other = "activate other";
-    rig.until("the other", |_| app.events().last().unwrap() == other);
-    rig.wait(Duration::from_millis(500));
-    assert_eq!(height(&mut rig), all);
-    // An app that has only a menu refuses the click, which opens that.
-    app.only_menu
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    let before = rig.pixels();
-    rig.tap(icon);
-    rig.until("the menu", |rig| rig.pixels() != before);
-    rig.wait(Duration::from_millis(300));
     rig.tap((20.0, 200.0));
-    rig.wait(Duration::from_millis(300));
-    assert_eq!(height(&mut rig), all);
-    // It does not stay in front of a window that the app opens.
-    app.only_menu
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    rig.tap(icon);
-    let clicks = |app: &pretend::App| app.events().iter().filter(|it| *it == "activate").count();
-    rig.until("the click", |_| clicks(&app) == 2);
-    let red = rig.open(RED);
-    rig.until("only the window", |rig| rig.color_at(300, 200) == RED);
-    drop(red);
-    rig.until("nothing", |rig| {
-        rig.color_at(300, 200) == bare[(200 * WIDTH + 300) as usize]
-    });
+    rig.until("nothing", |rig| rig.pixels() == bare);
 
     // A push up closes it, and so does a tap beside it.
     open(&mut rig);
@@ -847,7 +707,7 @@ fn the_power_button_can_open_a_menu() {
     rig.press_power_button();
     rig.until("sleep", |_| has("suspend false"));
 
-    let settings = "tray = false\nnotifications = false\nsearch = false";
+    let settings = "notifications = false\nsearch = false";
     let _bar = Bar::with_sources(&mut rig, settings, Bar::sources(Some(&bus)));
     let _red = rig.open(RED);
     rig.until("the window", |rig| rig.colors() == [RED]);
@@ -924,7 +784,7 @@ fn the_clock_opens_the_control_panel() {
 fn notifications_come_out_of_the_bar() {
     let bus = pretend::Bus::new();
     let mut rig = Rig::new(1);
-    let _bar = Bar::with_tray(&mut rig, "search = false", Some(&bus));
+    let _bar = Bar::with_sources(&mut rig, "search = false", Bar::sources(Some(&bus)));
     let mut app = pretend::Sender::new(&bus);
     let red = rig.open(RED);
     let hint = |name: &'static str, value: zbus::zvariant::Value<'static>| [(name, value)].into();
@@ -1011,7 +871,7 @@ fn some_apps(dir: &Path, names: &[&str]) -> tap_shell::Sources {
 }
 
 /// Without what would look for the real ones.
-const ONLY_SEARCH: &str = "tray = false\nnotifications = false";
+const ONLY_SEARCH: &str = "notifications = false";
 
 /// The second app in the list over the windows.
 const SECOND_APP: (f64, f64) = (300.0, 230.0);

@@ -437,40 +437,6 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
 }
 
 #[test]
-fn panels_show_one_workspace_for_each_screenful() {
-    let mut rig = Rig::new(1);
-    let panel = Client::start_as(&rig.app, 0, Kind::Indicators);
-    let shows = |rig: &mut Rig, wanted: &str| {
-        rig.until(wanted, |_| {
-            panel.events().last().is_some_and(|e| e == wanted)
-        });
-    };
-    shows(&mut rig, "1*");
-    let _red = rig.open(RED);
-    let _green = rig.open(GREEN);
-    let blue = rig.open(BLUE);
-    shows(&mut rig, "1 2 3*");
-
-    open_overview(&mut rig);
-    panel.run(|state, _| {
-        state.shell.indicators[0].0.activate();
-        state.shell.workspaces.as_ref().unwrap().commit();
-    });
-    shows(&mut rig, "1* 2 3");
-    rig.until("the red window", |rig| rig.all(RED));
-
-    // Two windows side by side are one screenful.
-    rig.app.monitor.strip.toggle_split(rig.app.now());
-    shows(&mut rig, "1* 2");
-    rig.app.monitor.strip.toggle_split(rig.app.now());
-    drop(blue);
-    shows(&mut rig, "1* 2");
-    // One that starts later gets the same.
-    let late = Client::start_as(&rig.app, 0, Kind::Indicators);
-    rig.until("the late panel", |_| late.events().contains(&"1* 2".into()));
-}
-
-#[test]
 fn overview_shows_dialogs_over_their_window() {
     let colors = [RED, GREEN, BLUE];
     let mut rig = Rig::new(1);
@@ -719,60 +685,6 @@ fn windows_return_when_a_monitor_does() {
 }
 
 #[test]
-fn monitors_can_mirror_the_tablet() {
-    let mut rig = Rig::new(1);
-    let red = rig.open(RED);
-    let monitor = rig.plug("A");
-    rig.settle();
-    rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.until("the window to move", |rig| rig.colors_of(monitor) == [RED]);
-
-    rig.command(Command::Action(ActionKind::Mirror));
-    // The tablet has another shape, so there is black at the sides.
-    let mirrored = |color| [0, color, 0];
-    rig.until("the picture on both", |rig| {
-        rig.colors() == [RED] && rig.colors_of(monitor) == mirrored(RED)
-    });
-    assert_eq!(red.size(), (WIDTH, HEIGHT));
-    // It is as high as the monitor and in the middle.
-    let row = &rig.pixels_of(monitor)[..MONITOR.0 as usize];
-    let red_ones = row.iter().filter(|c| **c == RED).count();
-    assert!((448..=450).contains(&red_ones), "{red_ones}");
-    assert_eq!((row[224], row[226]), (0, RED));
-
-    // It follows, and there is nowhere to move windows to.
-    let green = rig.open(GREEN);
-    rig.until("the new window", |rig| {
-        rig.colors_of(monitor) == mirrored(GREEN)
-    });
-    rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.command(Command::Action(ActionKind::NextMonitor));
-    rig.settle();
-    assert_eq!(rig.colors(), [GREEN]);
-    assert!(green.focused());
-    let locker = lock(&mut rig);
-    rig.until("the lock screen on both", |rig| {
-        rig.colors_of(monitor) == mirrored(BLUE)
-    });
-    unlock(&locker);
-    rig.until("the window", |rig| rig.all(GREEN));
-
-    // The window that was there goes back.
-    rig.command(Command::Action(ActionKind::Mirror));
-    rig.until("the monitor's own window", |rig| {
-        rig.colors_of(monitor) == [RED] && rig.colors() == [GREEN]
-    });
-    assert_eq!(red.size(), MONITOR);
-
-    rig.command(Command::Action(ActionKind::Mirror));
-    backend::headless::disconnect(&mut rig.app, monitor);
-    let monitor = rig.plug("A");
-    rig.until("the mirror after plugging it in again", |rig| {
-        rig.colors_of(monitor) == mirrored(GREEN)
-    });
-}
-
-#[test]
 fn monitor_settings_apply_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -793,14 +705,6 @@ fn monitor_settings_apply_at_once() {
     // It is still on the monitor.
     let at = rig.app.pointer.current_location();
     assert!(at.y < 0.0, "{at:?}");
-
-    std::fs::write(&path, "[monitors]\nmode = 'mirror'").unwrap();
-    // This also hides the mouse pointer.
-    rig.until("the setting", |rig| !rig.app.mirrors.is_empty());
-    rig.tap((100.0, 100.0));
-    rig.until("the mirror", |rig| {
-        rig.colors_of(monitor) == [0, GREEN, 0] && green.size() == (WIDTH, HEIGHT)
-    });
 }
 
 #[test]
@@ -819,7 +723,6 @@ fn the_lock_screen_covers_every_monitor() {
     assert_eq!(rig.colors_of(monitor), [BLUE]);
     rig.until("focus", |_| locker.focused() && !green.focused());
     rig.command(Command::Action(ActionKind::MoveToMonitor));
-    rig.command(Command::Action(ActionKind::Mirror));
     rig.tap((100.0, 100.0));
     rig.settle();
     assert_eq!(rig.colors_of(monitor), [BLUE]);
@@ -884,14 +787,7 @@ fn panels_and_dialogs_open_on_the_right_monitor() {
     assert!(rig.all(RED));
     assert_eq!(panel.size(), (MONITOR.0, 40));
     // It is closed together with the monitor.
-    let indicators = Client::start_as(&rig.app, 0, Kind::Indicators);
-    rig.until("the workspaces of both", |_| {
-        indicators.events().last().is_some_and(|e| e == "1* 1*")
-    });
     backend::headless::disconnect(&mut rig.app, monitor);
     rig.until("the panel to go", |_| panel.events() == ["closed"]);
-    rig.until("the workspaces of the tablet", |_| {
-        indicators.events().last().is_some_and(|e| e == "1 2*")
-    });
     assert_eq!(red.size(), (WIDTH, HEIGHT));
 }

@@ -4,32 +4,14 @@ use std::{error::Error, time::Duration};
 
 use wayland_client::QueueHandle;
 
-use super::{is_panel, Clicked, State};
+use super::{is_panel, State};
 use crate::{
     notices::Entry,
     panel::{Act, Deed, Line, Page, Panel, Place, Plan, Status},
     show_keys,
     system::{Change, System},
-    tray::{self, Item},
-    view::{Part, View},
+    view::Part,
 };
-
-/// The active window of each screen, and all that there are.
-pub(super) fn windows(views: &[View]) -> Vec<(u32, Vec<u32>)> {
-    let of = |view: &View| {
-        let ids = view.strip.windows.iter().map(|window| window.id);
-        (view.strip.active, ids.collect())
-    };
-    views.iter().map(of).collect()
-}
-
-/// Whether there is a window that was not there `before`, or another one is active.
-fn has_new_window(before: &[(u32, Vec<u32>)], views: &[View]) -> bool {
-    let known = |id: &u32| before.iter().any(|(_, ids)| ids.contains(id));
-    let was_active = |id: &u32| before.iter().any(|(active, _)| active == id);
-    let mut now = windows(views).into_iter();
-    now.any(|(active, ids)| active != 0 && !was_active(&active) || !ids.iter().all(known))
-}
 
 /// What opens the panel.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,7 +56,6 @@ impl State {
     ) {
         self.drop_panel();
         self.drop_search();
-        self.clicked = None;
         for view in &mut self.views {
             view.close_popup();
         }
@@ -148,27 +129,10 @@ impl State {
                 self.levels = Some(panel.plan.status.levels.clone());
             }
         }
-        // The panel would be in front of a window that an app opened after a click on its icon.
-        let is_in_front = |clicked: &mut Clicked| has_new_window(&clicked.windows, &self.views);
-        if self.clicked.take_if(is_in_front).is_some() {
-            panel.close();
-        }
         if self.levels.is_some() {
             panel.is_ready();
         }
         if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
-            let windows = || self.views.iter().flat_map(|view| &view.strip.windows);
-            let has_window = |item: &Item| {
-                windows().any(|window| item.owner.has_window(&window.app_id, window.process))
-            };
-            let items = self.items.iter();
-            let items = items.filter(|item| item.status != tray::Status::Passive);
-            // What is on the panel stays there if its app opens something. It may be in use.
-            let old = &panel.plan.status.running;
-            let is_shown = |item: &Item| old.iter().any(|it| it.key == item.key);
-            let belongs = |item: &&Item| is_shown(item) || !has_window(item);
-            let mut running: Vec<Item> = items.filter(belongs).cloned().collect();
-            running.sort_by_key(|item| item.title.to_lowercase());
             panel.scale = view.scale;
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
@@ -176,7 +140,6 @@ impl State {
                 rotation_locked: view.strip.rotation_locked,
                 show_keys: view.strip.show_keys,
                 keyboard: view.strip.keyboard,
-                running,
                 notes,
                 is_quiet: self.board.is_quiet,
                 can_rotate: true,
@@ -184,7 +147,7 @@ impl State {
             });
         }
         let acts = panel.plan.wait(now);
-        self.perform(acts, now, qh)?;
+        self.perform(acts);
         if let Some(panel) = &mut self.panel {
             panel.draw(now, &mut self.labels, &self.globals, qh)?;
         }
@@ -195,18 +158,11 @@ impl State {
     }
 
     /// Do what a finger on the panel wants.
-    pub(super) fn perform(
-        &mut self,
-        acts: Vec<Act>,
-        now: Duration,
-        qh: &QueueHandle<Self>,
-    ) -> Result<(), Box<dyn Error>> {
+    fn perform(&mut self, acts: Vec<Act>) {
         let Some(panel) = &mut self.panel else {
-            return Ok(());
+            return;
         };
         let id = panel.view;
-        let view = self.views.iter().find(|view| view.id == id);
-        let screen = view.map_or((0.0, 0.0), View::screen);
         for act in panel.follow(acts) {
             let Some(panel) = &mut self.panel else { break };
             match act {
@@ -253,45 +209,18 @@ impl State {
                 }
                 Act::Dismiss(id) => self.dismiss(id),
                 Act::Clear => self.dismiss_all(),
-                Act::Activate(key, place) => {
-                    let anchor = panel.anchor(place, screen);
-                    self.click(id, key, anchor);
-                }
-                Act::ActivateOther(key) => {
-                    if let Some(tray) = &self.tray {
-                        tray.activate_other(&key);
-                    }
-                }
-                Act::Turn(key, turn) => {
-                    if let Some(tray) = &self.tray {
-                        tray.scroll(&key, turn);
-                    }
-                }
-                Act::Menu(key, place) => {
-                    let anchor = panel.anchor(place, screen);
-                    self.menu_wanted(id, (None, anchor), Some(key), now, qh)?;
-                }
                 Act::Redraw | Act::Pull(_) | Act::LetGo(_) => {}
             }
         }
-        Ok(())
     }
 
     /// A finger on the panel, or beside it.
-    pub(super) fn on_panel(
-        &mut self,
-        part: Part,
-        now: Duration,
-        qh: &QueueHandle<Self>,
-        what: impl FnOnce(&mut Plan) -> Vec<Act>,
-    ) {
+    pub(super) fn on_panel(&mut self, part: Part, what: impl FnOnce(&mut Plan) -> Vec<Act>) {
         let Some(panel) = &mut self.panel else { return };
         if part == Part::PanelCover {
             return panel.close();
         }
         let acts = what(&mut panel.plan);
-        if let Err(err) = self.perform(acts, now, qh) {
-            eprintln!("tap-shell: could not open a menu: {err}");
-        }
+        self.perform(acts);
     }
 }

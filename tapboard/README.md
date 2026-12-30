@@ -39,21 +39,9 @@ bindsym $mod+k exec tapboard --toggle
 | Globe | Next [language](#languages) |
 | Last key | Close |
 
-## Word suggestions
-
-Up to three words appear above the keys, two per half on the split keyboard. Tap one to use it. Nothing changes by
-itself.
-
-- Requires an app that reports its text, and a compositor with input-method, such as tapwm or Sway.
-- None for passwords and numbers, if the app marks the field as such.
-- What you type is not stored or sent.
-- Input methods such as fcitx5 take precedence.
-- Turn off: `suggestions = false`.
-
 ## Settings
 
-With tapwm, use the [settings app](../docs/settings-app.md), or `~/.config/tapboard/config.toml`. Changes apply
-immediately. Print the defaults, with an explanation of every setting:
+In `~/.config/tapboard/config.toml`. Changes apply immediately. Print the defaults, with an explanation of every setting:
 
 ```sh
 mkdir -p ~/.config/tapboard
@@ -93,8 +81,6 @@ rows = [
     "a o e u i gap d h t n s",
     "; q j k x gap b m w v z -",
 ]
-# Word list of this language, or your own dvorak.txt: one word per line, most common first.
-words = "en"
 
 [hold]
 n = "ñ"
@@ -127,4 +113,3 @@ See [Known issues](../docs/known-issues.md#keyboard).
 MIT, except:
 
 - `assets/DejaVuSans.ttf`, the fallback font: [license](assets/DejaVuSans-LICENSE.txt)
-- `../tap-keyboard/assets/words/`: [CC BY-SA 4.0](../tap-keyboard/assets/words/LICENSE.md). Made by `../tools/word-lists.py`

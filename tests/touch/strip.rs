@@ -810,16 +810,12 @@ fn panels_come_and_go_gently_but_are_not_in_the_way_of_screenshots() {
 #[test]
 fn apps_open_on_the_empty_screen_after_the_last_window() {
     let mut rig = Rig::new(1);
-    let panel = Client::start_as(&rig.app, 0, Kind::Indicators);
     let red = rig.open(RED);
     rig.until("focus", |_| red.focused());
     rig.three_finger_drag(-200.0);
     rig.lift();
     rig.until("the empty screen", |rig| rig.all(BACKGROUND));
     rig.until("the keyboard to be free", |_| !red.focused());
-    rig.until("the indicator", |_| {
-        panel.events().last().is_some_and(|e| e == "1 2*")
-    });
     // There is nothing to close or to split.
     rig.command(Command::Action(ActionKind::CloseWindow));
     rig.command(Command::Action(ActionKind::Split));

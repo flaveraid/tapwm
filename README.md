@@ -41,7 +41,7 @@ Other distributions: [build from source](docs/install.md#from-source).
 [Overview](docs/overview.md) · [Displays](docs/displays.md) · [Power](docs/power.md)
 
 **Shell:** [Bar](docs/bar.md) · [Home](docs/home.md) · [Control panel](docs/control-panel.md) ·
-[Notifications](docs/notifications.md) · [Tray](docs/tray.md)
+[Notifications](docs/notifications.md)
 
 **Keyboard:** [On-screen keyboard](docs/on-screen-keyboard.md) · [tapboard](tapboard/README.md) ·
 [Input methods](docs/input-methods.md)
@@ -58,5 +58,4 @@ Other distributions: [build from source](docs/install.md#from-source).
 [MIT](LICENSE), except:
 
 - [Font of tapboard](tapboard/assets/DejaVuSans-LICENSE.txt)
-- [Word lists of tapboard](tap-keyboard/assets/words/LICENSE.md)
 - [Wallpaper](assets/README.md)

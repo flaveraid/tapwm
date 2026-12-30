@@ -336,11 +336,10 @@ impl Library {
         })
     }
 
-    /// The same for an icon that does not belong to an app. `dir` can have it as well.
+    /// The same for an icon that does not belong to an app.
     pub(crate) fn other_icon(
         &self,
         name: &str,
-        dir: &str,
         themes: &Themes,
         size: u32,
     ) -> Option<(Vec<u8>, bool)> {
@@ -349,15 +348,7 @@ impl Library {
             let path = Path::new(name);
             return Some((read(path)?, is_svg(path)));
         }
-        if !is_plain(name) {
-            return None;
-        }
-        let own = Some(Path::new(dir)).filter(|dir| dir.is_absolute());
-        let own = own.and_then(|dir| {
-            let files = ["svg", "png"].map(|kind| dir.join(format!("{name}.{kind}")));
-            files.into_iter().find(|path| path.is_file())
-        });
-        let path = own.or_else(|| self.find(name, themes, size))?;
+        let path = self.find(name, themes, size)?;
         Some((read(&path)?, is_svg(&path)))
     }
 

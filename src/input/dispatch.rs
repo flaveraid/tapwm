@@ -30,7 +30,6 @@ fn leaves_monitor(command: &Command) -> bool {
         command,
         Command::Action(ActionKind::OnScreenKeyboard)
             | Command::Action(ActionKind::NextMonitor)
-            | Command::Action(ActionKind::Mirror)
             | Command::Action(ActionKind::Lock)
     )
 }
@@ -348,7 +347,6 @@ impl App {
             Command::Action(ActionKind::ControlPanel) => self.toggle_control_panel(),
             Command::Action(ActionKind::NextMonitor) => self.go_to_next_monitor(),
             Command::Action(ActionKind::MoveToMonitor) => self.move_to_next_monitor(),
-            Command::Action(ActionKind::Mirror) => self.toggle_mirroring(),
             Command::Action(ActionKind::Rotate) => self.rotate_right(),
             Command::Action(ActionKind::RotationLock) => self.toggle_rotation_lock(),
             Command::Action(ActionKind::OnScreenKeyboard) => self.toggle_on_screen_keyboard(),
