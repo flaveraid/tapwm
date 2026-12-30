@@ -17,7 +17,7 @@ use tapui::{
 
 use tapdraw::{
     tidy,
-    tiny_skia::{Color as Ink, FilterQuality, PathBuilder, Pixmap, PixmapPaint, Transform},
+    tiny_skia::{FilterQuality, PathBuilder, Pixmap, PixmapPaint, Transform},
     App, Font, Library,
 };
 
@@ -25,9 +25,9 @@ use crate::{
     clock::Now,
     config::{Color, Colors, Config, Icons},
     map::{self, Corner, Look, Piece, Rect, Strip, Window, FOOT, RIM},
+    notices::Icon,
     pills::{Face, Pill},
-    sheet::{Action, Row, Sheet, LINE, PADDING},
-    tray::{Icon, Item, Mark, Status},
+    sheet::{self, Sheet},
 };
 
 mod finder;
@@ -146,14 +146,11 @@ const HOVER_GAP: f64 = 8.0;
 
 /// The symbol on the button for the on-screen keyboard.
 const KEYS: f64 = 20.0;
-/// Tray icons on the bar.
-const TRAY: f64 = 20.0;
 
-/// Menus: how wide they can be, and what a row needs beside its name.
-const SHEET: (f64, f64) = (190.0, 330.0);
+/// Menus: how wide they are at least, and the space beside the text.
+const SHEET: f64 = 190.0;
 const SHEET_ENDS: f64 = 18.0;
-const SHEET_MARK: f64 = 26.0;
-/// How much of an entry shows that cannot be chosen.
+/// How much of something shows that does nothing now.
 const FAINT: f64 = 0.45;
 
 /// The preview of a window under the mouse.
@@ -228,8 +225,6 @@ pub struct Scene<'a> {
     pub hover: Option<Hover>,
     pub now: Option<&'a Now>,
     pub pills: &'a [Pill],
-    /// Tray icons that are pinned.
-    pub tray: &'a [Item],
     /// What has a finger on it.
     pub pressed: Option<Corner>,
 }
@@ -242,7 +237,7 @@ pub struct Labels {
     icon_theme: String,
     app_names: HashMap<String, String>,
     names: HashMap<LabelKey, Option<Label>>,
-    /// Icons from the tray, by size.
+    /// Icons of notifications, by size.
     others: HashMap<(Icon, u32), Option<Rc<Pixmap>>>,
     /// Longest names that fit, by name and room.
     cut: HashMap<(String, i32), Option<String>>,
@@ -325,11 +320,10 @@ impl Labels {
     }
 
     /// Give memory back until there is something new to paint. What the bar shows stays, so that
-    /// a new minute does not read any files. `pinned` are the tray icons on it.
-    pub fn rest(&mut self, pinned: &[Item]) {
+    /// a new minute does not read any files.
+    pub fn rest(&mut self) {
         self.base.rest();
-        self.others
-            .retain(|(icon, _), _| pinned.iter().any(|item| item.icon == *icon));
+        self.others.clear();
         self.scaled.clear();
     }
 
@@ -337,15 +331,6 @@ impl Labels {
     pub fn pill_width(&mut self, text: &str, scale: u32) -> f64 {
         let text = self.mark(text, NORMAL, scale);
         (text.map_or(0.0, |text| text.width) + 2.0 * ENDS).ceil()
-    }
-
-    /// The icon of an app in the tray.
-    fn tray_icon(&mut self, item: &Item, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
-        let owner = &item.owner;
-        let names = [owner.sandbox.as_deref(), owner.program.as_deref()];
-        let app = names.into_iter().flatten().next().unwrap_or(&owner.id);
-        self.loose_icon(&item.icon, size, scale)
-            .or_else(|| self.icon(app, size, scale, false))
     }
 
     fn loose_icon(&mut self, icon: &Icon, size: f64, scale: u32) -> Option<Rc<Pixmap>> {
@@ -356,10 +341,7 @@ impl Labels {
         }
         let theme = self.icon_theme.clone();
         let named = (!icon.name.is_empty())
-            .then(|| {
-                self.painter()
-                    .other_icon(&icon.name, &icon.theme_path, &theme, size)
-            })
+            .then(|| self.painter().other_icon(&icon.name, &theme, size))
             .flatten();
         let mut painted = named.or_else(|| {
             let picture = icon.picture.as_ref()?;
@@ -459,37 +441,11 @@ impl Labels {
         widths.collect()
     }
 
-    /// A name that is cut if it is longer than `room`.
-    fn within(&mut self, name: &str, room: f64) -> Option<String> {
-        let key = (name.to_string(), room as i32);
-        if let Some(known) = self.cut.get(&key) {
-            return known.clone();
-        }
-        let font = Font {
-            size: TEXT,
-            weight: WEIGHT,
-            color: [0; 3],
-        };
-        let whole = self.painter().fit(name, font, f64::INFINITY);
-        let fitting = match whole {
-            Some(whole) if whole.width > room => self.shorten(name, font, (room, whole.width)),
-            whole => whole.map(|_| name.to_string()),
-        };
-        self.cut.insert(key, fitting.clone());
-        fitting
-    }
-
-    /// The width that a menu needs.
-    pub fn sheet_width(&mut self, sheet: &Sheet, scale: u32) -> f64 {
-        let color = self.colors.text;
-        let most = SHEET.1 - beside(&sheet.rows);
-        let widths = sheet.rows.iter().map(|row| {
-            let name = self.within(&tidy(&row.label), most);
-            let label = name.and_then(|name| self.name(&name, color, scale));
-            label.map_or(0.0, |label| label.width)
-        });
-        let widest = widths.fold(0.0, f64::max);
-        (widest + beside(&sheet.rows)).ceil().max(SHEET.0)
+    /// The width that the menu of a window needs.
+    pub fn sheet_width(&mut self, scale: u32) -> f64 {
+        let label = self.name(sheet::LABEL, self.colors.text, scale);
+        let width = label.map_or(0.0, |label| label.width);
+        (width + 2.0 * SHEET_ENDS).ceil().max(SHEET)
     }
 
     /// Whether `listed_icon` has it at once.
@@ -609,24 +565,6 @@ impl Labels {
     }
 }
 
-/// What the rows of a menu need besides their names.
-fn beside(rows: &[Row]) -> f64 {
-    let left = if has_marks(rows) { SHEET_MARK } else { 0.0 };
-    let has_more = |row: &Row| matches!(row.action, Some(Action::Into(_)));
-    let right = if rows.iter().any(has_more) {
-        SHEET_MARK
-    } else {
-        0.0
-    };
-    2.0 * SHEET_ENDS + left + right
-}
-
-/// Those that have one, and the way back, which has an arrow there.
-fn has_marks(rows: &[Row]) -> bool {
-    let is_marked = |row: &Row| row.mark != Mark::None || row.action == Some(Action::Back);
-    rows.iter().any(is_marked)
-}
-
 const HOME: &str = "Home";
 const SEARCH: &str = "Search apps";
 
@@ -667,18 +605,12 @@ impl Canvas {
         }
         let corners = map::corners(look, scene.pills);
         let shown = map::corner_shown(look);
-        if let Some(place) = map::tray(&corners) {
-            self.corner_piece(place, labels.colors.piece, shown);
-        }
         for (corner, place) in corners {
             let is_pressed = scene.pressed == Some(corner);
             match (corner, scene.now) {
                 (Corner::Clock, Some(now)) => self.clock(labels, place, now, shown),
                 (Corner::Clock, None) => self.corner_piece(place, labels.colors.piece, shown),
                 (Corner::Keys, _) => self.keys_button(labels, place, shown),
-                (Corner::Tray(index), _) => {
-                    self.tray_button(labels, &scene.tray[index], (place, is_pressed), shown);
-                }
                 (Corner::Pill(index), _) => {
                     let shown = shown * look.pills_shown;
                     self.pill(labels, &scene.pills[index], (place, is_pressed), shown);
@@ -740,9 +672,7 @@ impl Canvas {
         };
         let is_open = look.open > 0.5;
         let (name, shown) = if is_open {
-            let button = map::menu_button(place).filter(|_| window.in_tray);
-            let ends = 2.0 * ENDS + button.map_or(0.0, |button| button.w - ENDS);
-            let room = width - ends - ICON_FOOT - BETWEEN;
+            let room = width - 2.0 * ENDS - ICON_FOOT - BETWEEN;
             let settled = ((piece.glow - 0.5).abs() * 2.0).min(1.0);
             let shown = (look.open - 0.5) * 2.0 * settled;
             (labels.title(window, room.floor()), shown)
@@ -763,21 +693,7 @@ impl Canvas {
             glow: piece.glow,
             icon,
         };
-        let button = map::menu_button(place).filter(|_| window.in_tray && is_open);
-        let inner = Rect {
-            w: place.w - button.map_or(0.0, |button| button.w - ENDS),
-            ..place
-        };
-        self.icon_and_name(labels, &window.app_id, inner, &content);
-        let text = mix(colors.text, colors.active_text, piece.glow);
-        if let Some(button) = button {
-            let mut dots = PathBuilder::new();
-            for step in [-5.0, 0.0, 5.0] {
-                let (x, y) = (button.x + button.w / 2.0, middle + step);
-                dots.push_circle(x as f32, y as f32, 1.7);
-            }
-            self.fill(dots.finish(), ink(text, (look.open - 0.5) * 2.0));
-        }
+        self.icon_and_name(labels, &window.app_id, place, &content);
         if window.attention {
             let radius = 4.0;
             let inset = corner * 0.3 + radius;
@@ -906,50 +822,6 @@ impl Canvas {
         self.corner_piece(place, color, shown);
     }
 
-    fn tray_button(
-        &mut self,
-        labels: &mut Labels,
-        item: &Item,
-        (place, is_pressed): (Rect, bool),
-        shown: f64,
-    ) {
-        // The pill that it is in is there already.
-        if is_pressed {
-            self.corner_button(labels, place, true, shown);
-        }
-        self.tray_picture(labels, item, place, (TRAY, shown));
-    }
-
-    /// The icon of an app in the tray, or else the first letter of its name, and a dot if it wants
-    /// to be looked at.
-    fn tray_picture(
-        &mut self,
-        labels: &mut Labels,
-        item: &Item,
-        place: Rect,
-        (size, shown): (f64, f64),
-    ) {
-        let colors = labels.colors;
-        let middle = (place.x + place.w / 2.0, place.y + place.h / 2.0);
-        if let Some(icon) = labels.tray_icon(item, size, self.scale) {
-            self.put(&icon, middle, Some(size), shown);
-        } else {
-            let letter = item.title.trim().chars().next().unwrap_or('?');
-            let letter = letter.to_uppercase().to_string();
-            let style = ((size * 0.8) as u32, 600);
-            if let Some(label) = labels.text(&letter, style, colors.text, self.scale) {
-                self.put(&label.picture, middle, None, shown);
-            }
-        }
-        if item.status == Status::NeedsAttention {
-            let mut dot = PathBuilder::new();
-            let inset = (place.h * 0.23).round();
-            let (x, y) = (place.right() - inset, place.y + inset);
-            dot.push_circle(x as f32, y as f32, (place.h * 0.09) as f32);
-            self.fill(dot.finish(), ink(colors.active, shown));
-        }
-    }
-
     /// A shortcut, which is faint if the app in use does not have it.
     fn pill(
         &mut self,
@@ -1036,7 +908,7 @@ impl Canvas {
         let width = f64::from(self.size().0) / f64::from(self.scale);
         let whole = Rect {
             w: width,
-            h: sheet.height(),
+            h: sheet::HEIGHT,
             ..Rect::default()
         };
         let mut path = PathBuilder::new();
@@ -1055,75 +927,21 @@ impl Canvas {
         let mut edge = PathBuilder::new();
         add_rounded(&mut edge, inner, [CORNERS.2 - 0.5; 4]);
         self.stroke(edge.finish(), 1.0, ink(colors.text, 0.18));
-        let left = if has_marks(&sheet.rows) {
-            SHEET_ENDS + SHEET_MARK
-        } else {
-            SHEET_ENDS
-        };
-        let room = width - beside(&sheet.rows);
-        for (index, (row, (top, height))) in sheet.rows.iter().zip(sheet.places()).enumerate() {
-            if top + height < 0.0 || top > whole.h {
-                continue;
-            }
-            let middle = top + height / 2.0;
-            if row.line {
-                let mut line = PathBuilder::new();
-                line.move_to(SHEET_ENDS as f32, middle as f32);
-                line.line_to((width - SHEET_ENDS) as f32, middle as f32);
-                debug_assert_eq!(height, LINE);
-                self.stroke(line.finish(), 1.0, ink(colors.text, 0.2));
-                continue;
-            }
-            if sheet.lit == Some(index) {
-                let light = Rect {
-                    x: PADDING,
-                    y: top,
-                    w: width - 2.0 * PADDING,
-                    h: height,
-                };
-                let mut path = PathBuilder::new();
-                add_rounded(&mut path, light, [CORNERS.0; 4]);
-                self.fill(path.finish(), ink(colors.text, HIGHLIGHT));
-            }
-            let shown = if row.action.is_some() { 1.0 } else { FAINT };
-            let color = ink(colors.text, shown);
-            let mark = ((SHEET_ENDS + 6.0) as f32, middle as f32);
-            match (row.mark, &row.action) {
-                (_, Some(Action::Back)) => self.arrow(mark, -1.0, color),
-                (Mark::Check(true), _) => {
-                    let mut check = PathBuilder::new();
-                    check.move_to(mark.0 - 5.0, mark.1);
-                    check.line_to(mark.0 - 1.5, mark.1 + 4.0);
-                    check.line_to(mark.0 + 5.5, mark.1 - 4.0);
-                    self.stroke(check.finish(), 2.0, color);
-                }
-                (Mark::Choice(true), _) => {
-                    let mut dot = PathBuilder::new();
-                    dot.push_circle(mark.0, mark.1, 4.0);
-                    self.fill(dot.finish(), color);
-                }
-                _ => {}
-            }
-            if matches!(row.action, Some(Action::Into(_))) {
-                let at = ((width - SHEET_ENDS - 4.0) as f32, middle as f32);
-                self.arrow(at, 1.0, color);
-            }
-            let name = labels.within(&tidy(&row.label), room);
-            let label = name.and_then(|name| labels.name(&name, colors.text, self.scale));
-            if let Some(label) = label {
-                let at = (left + label.width / 2.0, middle);
-                self.put(&label.picture, at, None, shown);
-            }
+        if sheet.is_lit {
+            let light = Rect {
+                x: sheet::PADDING,
+                y: sheet::PADDING,
+                w: width - 2.0 * sheet::PADDING,
+                h: sheet::ROW,
+            };
+            let mut path = PathBuilder::new();
+            add_rounded(&mut path, light, [CORNERS.0; 4]);
+            self.fill(path.finish(), ink(colors.text, HIGHLIGHT));
         }
-    }
-
-    /// `way` is 1 for one that points to the right.
-    fn arrow(&mut self, (x, y): (f32, f32), way: f32, color: Ink) {
-        let mut arrow = PathBuilder::new();
-        arrow.move_to(x - 2.5 * way, y - 5.0);
-        arrow.line_to(x + 2.5 * way, y);
-        arrow.line_to(x - 2.5 * way, y + 5.0);
-        self.stroke(arrow.finish(), 1.8, color);
+        if let Some(label) = labels.name(sheet::LABEL, colors.text, self.scale) {
+            let at = (SHEET_ENDS + label.width / 2.0, sheet::HEIGHT / 2.0);
+            self.put(&label.picture, at, None, 1.0);
+        }
     }
 
     fn hover(&mut self, labels: &mut Labels, window: &Window, at: &HoverPlaces, on_close: bool) {
@@ -1262,17 +1080,7 @@ mod tests {
         }
         labels.keep(std::iter::empty());
         labels.keep_listed(&[app("a"), app("b")], &[34.0], 2);
-        let tray = |name: &str| {
-            let mut item = Item::default();
-            item.icon.name = name.into();
-            item
-        };
-        for name in ["pinned", "loose"] {
-            labels.loose_icon(&tray(name).icon, 16.0, 2);
-        }
-        labels.rest(&[tray("pinned")]);
-        let kept: Vec<_> = labels.others.keys().map(|(icon, _)| &*icon.name).collect();
-        assert_eq!(kept, ["pinned"]);
+        labels.rest();
         assert!(labels.has_listed_icon("a", 34.0, 2));
         assert!(!labels.has_listed_icon("a", 28.0, 2));
         assert!(!labels.has_listed_icon("gone", 34.0, 2));

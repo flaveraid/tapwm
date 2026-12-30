@@ -1,4 +1,4 @@
-//! Shows a menu, for a window or a tray icon without one.
+//! Shows the menu of a window.
 
 use std::error::Error;
 
@@ -14,36 +14,22 @@ use crate::{
     card::{Card, Cover, Screen},
     draw::Labels,
     map::SIDE,
-    sheet::Sheet,
+    sheet::{self, Sheet},
     view::Part,
     wayland::{Globals, State},
 };
 
-/// The edge that a menu goes by, and how far away from that it begins.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Side {
-    /// Above the space that the bar keeps free.
-    Above(f64),
-    /// Below the upper edge of the screen.
-    Below(f64),
-}
-
 /// Where a menu goes, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anchor {
-    /// Its middle, or its right end.
+    /// Its middle.
     pub x: f64,
-    pub is_end: bool,
-    pub side: Side,
-    /// It was opened with the mouse, which does not need as much space.
-    pub mouse: bool,
+    /// Its lower end, above the space that the bar keeps free.
+    pub bottom: f64,
 }
 
 pub struct Popup {
-    /// `None` for an app without a window.
-    pub window: Option<u32>,
-    /// The tray icon that it is from.
-    pub key: Option<String>,
+    pub window: u32,
     pub sheet: Sheet,
     anchor: Anchor,
     /// Of the screen.
@@ -55,9 +41,7 @@ pub struct Popup {
 
 impl Popup {
     pub fn new(
-        window: Option<u32>,
-        key: Option<String>,
-        sheet: Sheet,
+        window: u32,
         anchor: Anchor,
         (screen, width): (Screen, f64),
         globals: &Globals,
@@ -67,18 +51,10 @@ impl Popup {
         let about = (Layer::Overlay, "tap-shell-menu-cover", Part::MenuCover);
         let cover = Cover::new(about, screen, (-1, 0), globals, qh);
         let about = (Layer::Overlay, "tap-shell-menu", Part::Menu);
-        let edge = match anchor.side {
-            Side::Above(_) => Edge::Bottom,
-            Side::Below(_) => Edge::Top,
-        };
-        let card = Card::new(about, screen, edge | Edge::Left, globals, qh);
-        if edge == Edge::Top {
-            card.layer.set_exclusive_zone(-1);
-        }
+        let card = Card::new(about, screen, Edge::Bottom | Edge::Left, globals, qh);
         Self {
             window,
-            key,
-            sheet,
+            sheet: Sheet::default(),
             anchor,
             width,
             cover,
@@ -108,12 +84,6 @@ impl Popup {
         self.card.buffer_released(buffer);
     }
 
-    /// There is something else in it.
-    pub fn resized(&mut self) {
-        self.is_placed = false;
-        self.card.needs_draw = true;
-    }
-
     pub fn draw(
         &mut self,
         labels: &mut Labels,
@@ -124,15 +94,11 @@ impl Popup {
         self.cover.draw(globals, qh)?;
         if !self.is_placed {
             self.is_placed = true;
-            let width = labels.sheet_width(&self.sheet, scale);
+            let width = labels.sheet_width(scale);
             let most = (self.width - width - SIDE).max(SIDE);
-            let share = if self.anchor.is_end { 1.0 } else { 0.5 };
-            let left = (self.anchor.x - width * share).clamp(SIDE, most);
-            let margins = match self.anchor.side {
-                Side::Above(bottom) => [0, 0, bottom as i32, left as i32],
-                Side::Below(top) => [top as i32, 0, 0, left as i32],
-            };
-            self.card.place((width, self.sheet.height()), margins);
+            let left = (self.anchor.x - width / 2.0).clamp(SIDE, most);
+            let margins = [0, 0, self.anchor.bottom as i32, left as i32];
+            self.card.place((width, sheet::HEIGHT), margins);
         }
         let sheet = &self.sheet;
         let paint = |canvas: &mut crate::draw::Canvas| canvas.sheet(labels, sheet);

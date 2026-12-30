@@ -24,7 +24,7 @@ Changes apply when you save, except:
 
 - **tapwm:** `scale` and `startup` require a new login; `ignore-keyboards` applies to keyboards connected afterward,
   and `x11-command` needs a new login if it was empty at start or an X11 app has already connected.
-- **tap-shell:** `tray` and `notifications` require a restart of tap-shell.
+- **tap-shell:** `notifications` requires a restart of tap-shell.
 
 ## Errors
 

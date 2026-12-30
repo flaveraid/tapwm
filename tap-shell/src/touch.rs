@@ -65,8 +65,6 @@ pub enum Act {
     New(usize),
     /// Look for an app or a window.
     Search,
-    /// Open the menu of a window, by its number.
-    Menu(u32),
 }
 
 /// From the settings and backend capabilities.
@@ -411,9 +409,6 @@ impl Touch {
                 Way::Sideways => vec![Act::Page(finger.to.round() as usize), Act::Close],
                 // A finger that only opened them can let go.
                 Way::None if finger.was_open => {
-                    if let Some(window) = menu_at(finger.landed, scene) {
-                        return vec![Act::Menu(window)];
-                    }
                     let mut acts = tapped(finger.landed, scene);
                     acts.insert(acts.len().min(1), Act::Close);
                     acts
@@ -502,14 +497,6 @@ fn aim(finger: &mut Finger, x: f64, scene: &Scene) -> f64 {
     }
     finger.to = to.clamp(0.0, scene.last());
     finger.to
-}
-
-/// The window whose menu button is here. Those are only on previews.
-fn menu_at(pos: (f64, f64), scene: &Scene) -> Option<u32> {
-    let piece = &scene.pieces[map::piece_at(scene.pieces, pos)?];
-    let window = &scene.strip.windows[piece.window?];
-    let button = map::menu_button(piece.place)?;
-    (window.in_tray && button.contains(pos)).then_some(window.id)
 }
 
 /// Go to what is under a finger. The empty screen is for opening something.

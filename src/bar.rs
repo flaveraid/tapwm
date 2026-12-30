@@ -435,7 +435,7 @@ impl App {
         self.change_setting("on-screen-keyboard-auto", value);
     }
 
-    /// Which process a window is from, or 0. This helps to find its tray icon.
+    /// Which process a window is from, or 0. This helps to find what its app has to say.
     fn process_of(&self, window: &Window) -> u32 {
         let client = window.wl_surface().and_then(|surface| surface.client());
         let process = client.and_then(|client| ClientState::process_of(&client));

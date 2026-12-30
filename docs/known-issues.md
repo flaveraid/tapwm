@@ -36,8 +36,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
 | Notifications | Everyday apps | Untested |
-| Tray | Some apps are matched to the wrong window or to none | Open |
-| Tray | Apps that signal only by changing their icon get no dot | Open |
 
 ## Keyboard
 

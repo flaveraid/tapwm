@@ -23,16 +23,15 @@ use zbus::{
     Connection,
 };
 
-use crate::{
-    bus::{self, new_owner, owner_changes, process_of, Inbox, Outbox},
-    tray::Owner,
-};
+use crate::bus::{self, new_owner, owner_changes, process_of, Inbox, Outbox};
 pub use board::{is_from, Board, Entry};
 use note::Message;
-pub use note::{Action, Note, Urgency, DEFAULT};
+pub use note::{Action, Icon, Note, Urgency, DEFAULT};
+pub use owner::Owner;
 
 mod board;
 mod note;
+mod owner;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";

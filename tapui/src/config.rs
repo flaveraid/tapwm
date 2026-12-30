@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 
 /// The built-in settings, which double as the documentation for the file.
 pub const DEFAULT: &str = include_str!("../assets/shell.toml");
@@ -88,7 +88,6 @@ pub struct Config {
     pub shortcut_labels: ShortcutLabels,
     pub desktop_shortcuts: bool,
     pub hours: Hours,
-    pub tray: bool,
     pub notifications: bool,
     pub search: bool,
     pub terminal: String,
@@ -112,7 +111,9 @@ struct File {
     shortcut_labels: Option<ShortcutLabels>,
     desktop_shortcuts: Option<bool>,
     hours: Option<Hours>,
-    tray: Option<bool>,
+    /// Files from when there were tray icons can still have this.
+    #[serde(rename = "tray")]
+    _tray: Option<IgnoredAny>,
     notifications: Option<bool>,
     search: Option<bool>,
     terminal: Option<String>,
@@ -162,7 +163,6 @@ impl Default for Config {
             shortcut_labels: ShortcutLabels::Keys,
             desktop_shortcuts: true,
             hours: Hours::Auto,
-            tray: true,
             notifications: true,
             search: true,
             terminal: String::new(),
@@ -261,7 +261,6 @@ impl Config {
         self.shortcut_labels = file.shortcut_labels.unwrap_or(self.shortcut_labels);
         self.desktop_shortcuts = file.desktop_shortcuts.unwrap_or(self.desktop_shortcuts);
         self.hours = file.hours.unwrap_or(self.hours);
-        self.tray = file.tray.unwrap_or(self.tray);
         self.notifications = file.notifications.unwrap_or(self.notifications);
         self.search = file.search.unwrap_or(self.search);
         self.theme = file.theme.unwrap_or(self.theme);
@@ -362,6 +361,8 @@ mod tests {
         assert_eq!(config.colors.piece, [1, 2, 3]);
         assert_eq!(config.colors.text, Config::default().colors.text);
         assert_eq!(Config::parse("shortslides = true", "").1.len(), 1);
+        // An old setting is no mistake.
+        assert_eq!(Config::parse("tray = false", "").1.len(), 0);
     }
 
     #[test]

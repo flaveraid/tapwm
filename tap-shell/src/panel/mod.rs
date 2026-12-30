@@ -14,9 +14,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     card::{Card, Cover},
     draw::{Canvas, Labels},
-    map::{Rect, RESERVED},
+    map::RESERVED,
     motion::Spring,
-    popup::{Anchor, Side},
     view::Part,
     wayland::{Globals, State},
 };
@@ -27,8 +26,6 @@ mod plan;
 
 /// Space between the panel and the edge of the screen.
 const EDGE: f64 = 8.0;
-/// Between something on the panel and its menu.
-const MENU_GAP: f64 = 6.0;
 /// How dark the rest of the screen gets, and with a panel at the clock.
 const SHADE: f64 = 0.55;
 const SHADE_CORNER: f64 = 0.0;
@@ -145,32 +142,6 @@ impl Panel {
         if self.plan.status != status {
             self.plan.status = status;
             self.redraw();
-        }
-    }
-
-    /// Where a menu for something at this place on the panel goes.
-    pub fn anchor(&self, place: Rect, screen: (f64, f64)) -> Anchor {
-        let (width, height) = self.card.size();
-        if self.plan.is_corner() {
-            Anchor {
-                x: screen.0 - EDGE - width + place.right(),
-                is_end: true,
-                side: Side::Above(EDGE + height - place.y + MENU_GAP),
-                mouse: self.plan.is_dense(),
-            }
-        } else {
-            let top = EDGE + place.y;
-            let below = top + place.h + MENU_GAP;
-            Anchor {
-                x: self.left + place.x + place.w / 2.0,
-                is_end: false,
-                side: if below < 0.6 * screen.1 {
-                    Side::Below(below)
-                } else {
-                    Side::Above(screen.1 - RESERVED - top + MENU_GAP)
-                },
-                mouse: false,
-            }
         }
     }
 

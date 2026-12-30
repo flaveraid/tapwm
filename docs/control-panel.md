@@ -16,7 +16,7 @@ Controls only appear if the hardware and software for them are present:
 | [Power profile](power.md#power-profiles) | power-profiles-daemon or TuneD |
 | [Power menu](#power-menu) | tapwm (Lock, Log out) and/or logind or elogind (Sleep, Reboot, Power off) |
 
-Below them are apps [running in the background](tray.md) and [notifications](notifications.md).
+Below them are [notifications](notifications.md).
 
 - **Auto keyboard:** turns [showing by itself](on-screen-keyboard.md#when-it-shows) on or off.
 

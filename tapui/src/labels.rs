@@ -312,11 +312,6 @@ impl Labels {
         label
     }
 
-    pub fn normal_width(&mut self, text: &str, scale: u32) -> f64 {
-        let label = self.mark(text, NORMAL, scale);
-        label.map_or(0.0, |label| label.width)
-    }
-
     pub fn is_awake(&self) -> bool {
         self.is_awake
     }

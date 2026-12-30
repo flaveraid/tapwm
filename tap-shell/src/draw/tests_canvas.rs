@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use tapdraw::{App, Library};
+use tapdraw::{tiny_skia::Color as Ink, App, Library};
 
 use super::*;
 use crate::{

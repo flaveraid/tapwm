@@ -80,10 +80,6 @@ impl Canvas {
         } else {
             self.header(labels, plan, places.header);
         }
-        if let Some(place) = places.running {
-            let at = (place.x + 4.0, place.y + place.h / 2.0);
-            self.write(labels, ("Running in the background", SMALL), at, DIM);
-        }
         if let (Some(place), Some(notes)) = (places.notes, &plan.status.notes) {
             let at = (place.x + 4.0, place.y + place.h / 2.0);
             let text = if notes.is_empty() {
@@ -138,14 +134,6 @@ impl Canvas {
                     let name = active.map_or("Power profile", Profile::title);
                     let on = active.is_some_and(|active| active != Profile::Balanced);
                     self.switch(labels, *place, (name, symbol), on, is_lit);
-                }
-                Thing::App(index) => {
-                    let item = &plan.status.running[*index];
-                    let light = if is_lit { HIGHLIGHT } else { 0.0 };
-                    let color = mix(colors.piece, colors.text, light);
-                    self.block(*place, [place.h * 0.32; 4], color);
-                    let size = (place.h / 2.0).round();
-                    self.tray_picture(labels, item, *place, (size, 1.0));
                 }
                 Thing::Quiet => {
                     let on = plan.status.is_quiet;

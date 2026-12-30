@@ -15,8 +15,8 @@ use futures_util::{
 use rustix::event::{eventfd, EventfdFlags};
 use zbus::{connection::Builder, message::Message, Connection, MatchRule, MessageStream};
 
-pub const BUS: &str = "org.freedesktop.DBus";
-pub const BUS_PATH: &str = "/org/freedesktop/DBus";
+const BUS: &str = "org.freedesktop.DBus";
+const BUS_PATH: &str = "/org/freedesktop/DBus";
 /// An app that does not answer for this long is stuck.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -152,24 +152,4 @@ pub async fn owner_changes(connection: &Connection, name: &str) -> zbus::Result<
 pub fn new_owner(change: &zbus::Result<Message>) -> Option<String> {
     let (_, _, new): (String, String, String) = change.as_ref().ok()?.body().deserialize().ok()?;
     Some(new).filter(|new| !new.is_empty())
-}
-
-pub fn is_gone(change: &zbus::Result<Message>) -> bool {
-    new_owner(change).is_none()
-}
-
-/// `None` if `task` takes longer than `time`.
-pub async fn within<T>(time: Duration, task: impl Future<Output = T>) -> Option<T> {
-    pin_mut!(task);
-    match future::select(task, async_io::Timer::after(time)).await {
-        Either::Left((result, _)) => Some(result),
-        Either::Right(_) => None,
-    }
-}
-
-/// Whether `name` currently has an owner on D-Bus (without activating it).
-pub async fn has_owner(connection: &Connection, name: &str) -> bool {
-    let call = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "NameHasOwner", &name);
-    call.await
-        .is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
 }

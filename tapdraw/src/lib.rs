@@ -180,12 +180,11 @@ impl Painter {
     }
 
     /// An icon that is not the one of an app, by its name in the theme or the path of its file.
-    /// `dir` is another directory that can have it, or is empty.
-    pub fn other_icon(&mut self, name: &str, dir: &str, theme: &str, size: u32) -> Option<Pixmap> {
+    pub fn other_icon(&mut self, name: &str, theme: &str, size: u32) -> Option<Pixmap> {
         let library = &self.library;
         let themes = self.themes.entry(theme.into());
         let themes = themes.or_insert_with(|| library.themes(theme));
-        let (bytes, svg) = library.other_icon(name, dir, themes, size)?;
+        let (bytes, svg) = library.other_icon(name, themes, size)?;
         if svg {
             paint_svg(&bytes, &self.options, size)
         } else {

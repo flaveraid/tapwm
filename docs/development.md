@@ -5,7 +5,7 @@
 | Path | Contents |
 |---|---|
 | `src/` | tapwm, the compositor |
-| `tap-shell/` | Bar, Home, control panel, notifications, tray |
+| `tap-shell/` | Bar, Home, control panel, notifications |
 | `tapboard/` | On-screen keyboard |
 | `tapdraw/` | Shared code: fonts, icons, installed apps, editing and watching settings files |
 | `tapui/` | Shared code: settings of tap-shell, painting, keys, clock |
@@ -76,7 +76,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `system.rs` | Brightness, volume, power profiles, power off |
 | `show_keys.rs` | Auto keyboard |
 | `notices/`, `bubble.rs` | Notifications |
-| `tray/`, `bus.rs` | Tray icons, menus and pins; shared D-Bus code |
+| `bus.rs` | Shared D-Bus code |
 
 ### tapboard
 

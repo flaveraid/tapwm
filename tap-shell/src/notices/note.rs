@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use tapdraw::tidy;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::tray::{Icon, Owner, Picture};
+use super::Owner;
 
 /// Longer texts are cut.
 const LONGEST: usize = 500;
@@ -17,6 +17,23 @@ const LARGEST: i32 = 4096;
 const MOST_ACTIONS: usize = 3;
 /// What a tap on the notification itself does.
 pub const DEFAULT: &str = "default";
+
+/// A picture that came over D-Bus.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// Red, green, blue and alpha, not multiplied.
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Icon {
+    /// In the icon theme, or the path of a file. May be empty.
+    pub name: String,
+    /// For when there is no such icon.
+    pub picture: Option<Picture>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Urgency {
@@ -108,7 +125,6 @@ impl Note {
                 } else {
                     unescape(name.strip_prefix("file://").unwrap_or(&name))
                 },
-                theme_path: String::new(),
                 picture,
             },
             owner: Owner {
