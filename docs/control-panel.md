@@ -8,7 +8,7 @@ Controls only appear if the hardware and software for them are present:
 
 | Control | Requires |
 |---|---|
-| [Brightness](#brightness) | logind or elogind, or write access to `/sys/class/backlight` |
+| [Brightness](#brightness) | logind or elogind, or write access to `/sys/class/backlight`. Monitors need DDC/CI |
 | [Volume and microphone](#sound) | PipeWire with `pipewire-pulse`, or PulseAudio |
 | [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
 | [Bluetooth](#bluetooth) | Bluetooth and BlueZ |
@@ -25,6 +25,14 @@ Below them are [notifications](notifications.md).
 ## Brightness
 
 The slider is for the built-in screen, and follows the brightness buttons and other programs.
+
+- **Tap the arrow:** list the screens, to set the brightness of a monitor instead. It only appears if there is a choice.
+
+Monitors do not tell about changes, so their brightness is read each time the panel opens. A monitor is not listed if:
+
+- DDC/CI is off in its own menu, or the monitor, dock or adapter does not support it.
+- Your user may not use `/dev/i2c-*`. The `60-tap-shell.rules` file for udev allows it, with logind or elogind. It
+  works after a restart. With only seatd, your user needs access in another way, such as an `i2c` group.
 
 ## Sound
 

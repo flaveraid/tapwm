@@ -81,6 +81,7 @@ sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/
     assets/tapwm-session -t /usr/bin
 sudo install -Dm644 assets/tapwm.desktop -t /usr/share/wayland-sessions
 sudo install -Dm644 assets/tapwm-portals.conf -t /usr/share/xdg-desktop-portal
+sudo install -Dm644 assets/60-tap-shell.rules -t /usr/lib/udev/rules.d
 sudo install -Dm644 assets/wallpaper.jpg -t /usr/share/tapwm
 sudo install -Dm644 assets/matugen/* tapui/assets/matugen/* tapboard/assets/matugen/* \
     -t /usr/share/tapwm/matugen
@@ -93,6 +94,7 @@ Run this before installing the packages, not after: some of the paths are the sa
 ```sh
 sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell /usr/bin/tapwm-session \
     /usr/share/wayland-sessions/tapwm.desktop \
-    /usr/share/xdg-desktop-portal/tapwm-portals.conf
+    /usr/share/xdg-desktop-portal/tapwm-portals.conf \
+    /usr/lib/udev/rules.d/60-tap-shell.rules
 sudo rm -rf /usr/share/tapwm
 ```

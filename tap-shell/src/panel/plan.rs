@@ -3,13 +3,14 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
-use std::{rc::Rc, time::Duration};
+use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use tap_gesture::{duration_from_millis, Axis, Momentum, VelocityTracker, SLOP};
 
 use crate::{
     backend::ShowKeys,
     bluetooth::Bluetooth,
+    brightness::{News, Screens},
     clock::Now,
     map::Rect,
     notices::Note,
@@ -38,8 +39,7 @@ pub enum Page {
 pub struct Status {
     pub now: Option<Now>,
     pub levels: Levels,
-    /// From 0 to 1, for the tablet's own screen. `None` if nothing controls it.
-    pub brightness: Option<f64>,
+    pub screens: Screens,
     pub sound: Sound,
     pub bluetooth: Option<Bluetooth>,
     pub rotation_locked: bool,
@@ -55,6 +55,41 @@ pub struct Status {
     pub can_rotate: bool,
     /// tapwm supports locking the screen and logging out.
     pub can_session: bool,
+}
+
+impl Status {
+    /// What a slider can be for, if there is anything.
+    pub fn choices(&self, slider: Slider) -> Vec<Choice<'_>> {
+        match slider {
+            Slider::Brightness => {
+                let screens = &self.screens;
+                let active = screens.active().map(|screen| screen.id);
+                let all = screens.all.iter().map(|screen| Choice {
+                    id: screen.id,
+                    name: screens.title(screen),
+                    is_active: active == Some(screen.id),
+                });
+                all.collect()
+            }
+            Slider::Volume(kind) => {
+                let devices = self.sound.of(kind);
+                let all = devices.choices().map(|device| Choice {
+                    id: device.index,
+                    name: device.title.as_str().into(),
+                    is_active: device.name == devices.active,
+                });
+                all.collect()
+            }
+        }
+    }
+}
+
+/// A screen or a sound device in the list of its slider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice<'a> {
+    pub id: u32,
+    pub name: Cow<'a, str>,
+    pub is_active: bool,
 }
 
 /// What the page behind the power button does.
@@ -74,19 +109,24 @@ impl Deed {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slider {
+    Brightness,
+    /// The volume of the output or the input in use.
+    Volume(Kind),
+}
+
 /// Something to touch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thing {
     PowerMenu,
-    Brightness,
-    /// The volume of the output or the input in use.
-    Volume(Kind),
-    /// At the start of that slider.
+    Slider(Slider),
+    /// At the start of a slider for sound.
     Mute(Kind),
-    /// Shows or hides the list of devices.
-    Devices(Kind),
-    /// A device in that list, by its index.
-    Device(Kind, u32),
+    /// Shows or hides the list of what the slider can be for.
+    Choices(Slider),
+    /// Something in that list.
+    Choice(Slider, u32),
     Rotation,
     /// Whether the on-screen keyboard comes up by itself.
     ShowKeys,
@@ -107,10 +147,6 @@ pub enum Thing {
 }
 
 impl Thing {
-    fn is_slider(self) -> bool {
-        matches!(self, Self::Brightness | Self::Volume(_))
-    }
-
     fn is_in_list(self) -> bool {
         matches!(self, Self::Note(_))
     }
@@ -197,7 +233,8 @@ pub struct Places {
 pub enum Act {
     Redraw,
     Change(Change),
-    Brightness(f64),
+    /// The level of a screen.
+    Brightness(u32, f64),
     Sound(sound::Change),
     Deed(Deed),
     Rotation,
@@ -213,7 +250,7 @@ pub enum Act {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Grab {
-    Slider(Thing),
+    Slider(Slider),
     Tap(Option<Thing>),
     Hold(Deed, Duration),
     Pull,
@@ -253,8 +290,8 @@ pub struct Plan {
     pub held_for: Option<(Deed, f64)>,
     pub pointed: Option<Thing>,
     opened: Page,
-    /// Whose devices are listed.
-    pub listed: Option<Kind>,
+    /// Whose choices are listed.
+    pub listed: Option<Slider>,
 }
 
 impl Plan {
@@ -356,12 +393,9 @@ impl Plan {
             w: room,
             h: sizes.slider,
         };
-        if self.status.brightness.is_some() {
-            places.things.push((Thing::Brightness, row));
-            y += sizes.slider + sizes.gap;
-        }
-        for kind in [Kind::Output, Kind::Input] {
-            y = self.sound(kind, Rect { y, ..row }, &mut places.things);
+        let sound = [Kind::Output, Kind::Input].map(Slider::Volume);
+        for slider in [Slider::Brightness].into_iter().chain(sound) {
+            y = self.slider(slider, Rect { y, ..row }, &mut places.things);
         }
         let toggles = [
             (Thing::Wifi, levels.wifi.is_some()),
@@ -467,32 +501,32 @@ impl Plan {
         places
     }
 
-    /// The slider for the volume, and a list of devices if there is a choice. Returns where it ends.
-    fn sound(&self, kind: Kind, row: Rect, things: &mut Vec<(Thing, Rect)>) -> f64 {
-        let devices = self.status.sound.of(kind);
-        if devices.active().is_none() {
+    /// A slider, and what it can be for if there is a choice. Returns where it ends.
+    fn slider(&self, slider: Slider, row: Rect, things: &mut Vec<(Thing, Rect)>) -> f64 {
+        let choices = self.status.choices(slider);
+        if !choices.iter().any(|choice| choice.is_active) {
             return row.y;
         }
         let gap = self.sizes().gap;
         let end = row.y + row.h + gap;
-        if devices.choices().count() < 2 {
-            things.push((Thing::Volume(kind), row));
+        if choices.len() < 2 {
+            things.push((Thing::Slider(slider), row));
             return end;
         }
         let w = row.w - row.h;
-        things.push((Thing::Volume(kind), Rect { w, ..row }));
+        things.push((Thing::Slider(slider), Rect { w, ..row }));
         let button = Rect {
             x: row.x + w,
             w: row.h,
             ..row
         };
-        things.push((Thing::Devices(kind), button));
-        if self.listed != Some(kind) {
+        things.push((Thing::Choices(slider), button));
+        if self.listed != Some(slider) {
             return end;
         }
         let mut y = end;
-        for device in devices.choices() {
-            things.push((Thing::Device(kind, device.index), Rect { y, ..row }));
+        for choice in choices {
+            things.push((Thing::Choice(slider, choice.id), Rect { y, ..row }));
             y += row.h;
         }
         y + gap
@@ -554,7 +588,9 @@ impl Plan {
             .into_iter()
             .find(|(thing, place)| (in_list || !thing.is_in_list()) && place.contains(pos))
             .map(|(thing, place)| match thing {
-                Thing::Volume(kind) if pos.0 < place.x + SYMBOL_PART * place.h => Thing::Mute(kind),
+                Thing::Slider(Slider::Volume(kind)) if pos.0 < place.x + SYMBOL_PART * place.h => {
+                    Thing::Mute(kind)
+                }
                 thing => thing,
             })
     }
@@ -569,24 +605,29 @@ impl Plan {
     }
 
     /// The slider that a finger is on.
-    fn held_slider(&self) -> Option<Thing> {
+    fn held_slider(&self) -> Option<Slider> {
         match self.finger.as_ref()?.grab {
-            Grab::Slider(thing) => Some(thing),
+            Grab::Slider(slider) => Some(slider),
             _ => None,
         }
     }
 
-    /// A new brightness, except while a finger is on its slider.
-    pub fn set_brightness(&mut self, level: f64) {
-        if self.held_slider() != Some(Thing::Brightness) {
-            self.status.brightness = Some(level);
+    /// News of a screen, except its brightness while a finger is on the slider.
+    pub fn set_screen(&mut self, mut news: News) {
+        let is_held = self.held_slider() == Some(Slider::Brightness);
+        let held = self.status.screens.active().filter(|_| is_held);
+        if let (Some(old), News::Is(new)) = (held, &mut news) {
+            if old.id == new.id {
+                new.level = old.level;
+            }
         }
+        self.status.screens.apply(news);
     }
 
     /// The same for sound.
     pub fn set_sound(&mut self, sound: Sound) {
         let before = std::mem::replace(&mut self.status.sound, sound);
-        let Some(Thing::Volume(kind)) = self.held_slider() else {
+        let Some(Slider::Volume(kind)) = self.held_slider() else {
             return;
         };
         let now = self.status.sound.of_mut(kind).active_mut();
@@ -610,17 +651,23 @@ impl Plan {
         self.change_sound(kind, What::Mute(!is_muted))
     }
 
-    fn slide(&mut self, thing: Thing, x: f64) -> Vec<Act> {
+    fn slide(&mut self, slider: Slider, x: f64) -> Vec<Act> {
         let places = self.places().things;
-        let Some((_, place)) = places.iter().find(|(known, _)| *known == thing) else {
+        let Some((_, place)) = places
+            .iter()
+            .find(|(known, _)| *known == Thing::Slider(slider))
+        else {
             return Vec::new();
         };
         let level = ((x - place.x) / place.w).clamp(0.0, 1.0);
-        if let Thing::Volume(kind) = thing {
+        if let Slider::Volume(kind) = slider {
             return self.change_sound(kind, What::Level(level));
         }
-        self.status.brightness = Some(level);
-        vec![Act::Redraw, Act::Brightness(level)]
+        let Some(screen) = self.status.screens.active_mut() else {
+            return Vec::new();
+        };
+        screen.level = level;
+        vec![Act::Redraw, Act::Brightness(screen.id, level)]
     }
 
     fn next_profile(&mut self) -> Vec<Act> {
@@ -650,22 +697,21 @@ impl Plan {
         // On a list that still moves, a finger only stops it.
         let stops = self.speed.stop() != 0.0;
         let thing = self.at(pos).filter(|thing| !(stops && thing.is_in_list()));
-        let slider = thing.filter(|thing| thing.is_slider());
         let mut trail = VelocityTracker::new();
         trail.push(duration_from_millis(at), pos.1);
         self.finger = Some(Finger {
             id,
             start: pos,
             grab: match thing {
-                Some(slider) if slider.is_slider() => Grab::Slider(slider),
+                Some(Thing::Slider(slider)) => Grab::Slider(slider),
                 Some(Thing::Deed(deed)) if deed.takes_a_hold() => Grab::Hold(deed, now),
                 thing => Grab::Tap(thing),
             },
             trail,
         });
-        match slider {
-            Some(thing) => self.slide(thing, pos.0),
-            None => vec![Act::Redraw],
+        match thing {
+            Some(Thing::Slider(slider)) => self.slide(slider, pos.0),
+            _ => vec![Act::Redraw],
         }
     }
 
@@ -687,11 +733,11 @@ impl Plan {
             self.held_for = None;
         }
         match finger.grab {
-            Grab::Slider(thing) => self.slide(thing, pos.0),
+            Grab::Slider(slider) => self.slide(slider, pos.0),
             // A slide can begin at the symbol as well.
             Grab::Tap(Some(Thing::Mute(kind))) if way.0.abs() > SLOP.max(way.1.abs()) => {
-                finger.grab = Grab::Slider(Thing::Volume(kind));
-                self.slide(Thing::Volume(kind), pos.0)
+                finger.grab = Grab::Slider(Slider::Volume(kind));
+                self.slide(Slider::Volume(kind), pos.0)
             }
             Grab::Tap(Some(Thing::Note(id))) if way.0.abs() > SLOP.max(way.1.abs()) => {
                 finger.grab = Grab::Swipe(id);
@@ -784,17 +830,19 @@ impl Plan {
             Thing::Wifi => return self.flip_wifi(),
             Thing::Profile => return self.next_profile(),
             Thing::Mute(kind) => return self.flip_mute(kind),
-            Thing::Devices(kind) => {
-                self.listed = (self.listed != Some(kind)).then_some(kind);
+            Thing::Choices(slider) => {
+                self.listed = (self.listed != Some(slider)).then_some(slider);
                 return vec![Act::Redraw];
             }
-            Thing::Device(kind, index) => {
+            Thing::Choice(slider, id) => {
                 self.listed = None;
-                return self.change_sound(kind, What::Use(index));
+                if let Slider::Volume(kind) = slider {
+                    return self.change_sound(kind, What::Use(id));
+                }
+                self.status.screens.choose(id);
+                return vec![Act::Redraw];
             }
-            Thing::Brightness | Thing::Volume(_) | Thing::Grip | Thing::Deed(_) => {
-                return vec![Act::Redraw]
-            }
+            Thing::Slider(_) | Thing::Grip | Thing::Deed(_) => return vec![Act::Redraw],
         };
         vec![Act::Redraw, act]
     }
@@ -859,7 +907,10 @@ mod tests {
     use libpulse_binding::volume::{ChannelVolumes, Volume};
 
     use super::*;
-    use crate::sound::{Device, Devices};
+    use crate::{
+        brightness::Screen,
+        sound::{Device, Devices},
+    };
 
     fn line(id: u32) -> Line {
         Line {
@@ -889,9 +940,23 @@ mod tests {
         }
     }
 
+    fn screen(id: u32, level: f64) -> News {
+        News::Is(Screen {
+            id,
+            level,
+            ..Screen::default()
+        })
+    }
+
+    fn screens(count: u32) -> Screens {
+        let mut screens = Screens::default();
+        (0..count).for_each(|id| screens.apply(screen(id, 0.5)));
+        screens
+    }
+
     fn plan() -> Plan {
         let status = Status {
-            brightness: Some(0.5),
+            screens: screens(1),
             sound: Sound {
                 outputs: devices(2),
                 inputs: devices(1),
@@ -922,7 +987,8 @@ mod tests {
             ] {
                 let mut plan = plan();
                 (plan.screen.0, plan.place) = (screen, place);
-                plan.listed = Some(Kind::Output);
+                plan.status.screens = screens(2);
+                plan.listed = Some(Slider::Brightness);
                 let places = plan.places();
                 let inside = |place: &Rect| {
                     place.x >= 0.0
@@ -961,7 +1027,7 @@ mod tests {
     #[test]
     fn sliders_follow_the_finger_and_nothing_else() {
         let mut plan = plan();
-        let volume = Thing::Volume(Kind::Output);
+        let volume = Thing::Slider(Slider::Volume(Kind::Output));
         let level = |plan: &Plan| plan.status.sound.outputs.active().unwrap().level();
         let (x, y) = middle(&plan, volume);
         plan.down(1, (x, y), 0.0, START);
@@ -986,23 +1052,29 @@ mod tests {
         });
         assert!((level(&plan) - 0.5).abs() < 0.01);
 
-        plan.down(1, middle(&plan, Thing::Brightness), 0.0, START);
+        let light = |plan: &Plan| plan.status.screens.active().unwrap().level;
+        plan.down(
+            1,
+            middle(&plan, Thing::Slider(Slider::Brightness)),
+            0.0,
+            START,
+        );
         assert_eq!(
             plan.motion(1, (450.0, y), 10.0),
-            [Act::Redraw, Act::Brightness(1.0)]
+            [Act::Redraw, Act::Brightness(0, 1.0)]
         );
-        plan.set_brightness(0.2);
-        assert_eq!(plan.status.brightness, Some(1.0));
+        plan.set_screen(screen(0, 0.2));
+        assert_eq!(light(&plan), 1.0);
         plan.up(1, 20.0);
-        plan.set_brightness(0.2);
-        assert_eq!(plan.status.brightness, Some(0.2));
+        plan.set_screen(screen(0, 0.2));
+        assert_eq!(light(&plan), 0.2);
     }
 
     #[test]
     fn a_tap_on_the_symbol_mutes_and_a_slide_does_not() {
         let mut plan = plan();
         let kind = Kind::Input;
-        let y = middle(&plan, Thing::Volume(kind)).1;
+        let y = middle(&plan, Thing::Slider(Slider::Volume(kind))).1;
         for is_muted in [true, false] {
             plan.down(1, (30.0, y), 0.0, START);
             let what = What::Mute(is_muted);
@@ -1023,10 +1095,12 @@ mod tests {
             let things = plan.places().things;
             things.iter().any(|(thing, _)| *thing == wanted)
         };
-        assert!(!has(&plan, Thing::Devices(Kind::Input)));
-        let (kind, second) = (Kind::Output, Thing::Device(Kind::Output, 1));
+        assert!(!has(&plan, Thing::Choices(Slider::Volume(Kind::Input))));
+        let kind = Kind::Output;
+        let slider = Slider::Volume(kind);
+        let second = Thing::Choice(slider, 1);
         for is_open in [true, false, true] {
-            assert_eq!(tap(&mut plan, Thing::Devices(kind)), [Act::Redraw]);
+            assert_eq!(tap(&mut plan, Thing::Choices(slider)), [Act::Redraw]);
             assert_eq!(has(&plan, second), is_open);
         }
         let what = What::Use(1);
@@ -1034,6 +1108,30 @@ mod tests {
         assert_eq!(tap(&mut plan, second), [Act::Redraw, change]);
         assert_eq!(plan.status.sound.outputs.active, "1");
         assert!(!has(&plan, second));
+    }
+
+    #[test]
+    fn the_slider_is_for_the_chosen_screen() {
+        let mut plan = plan();
+        let slider = Slider::Brightness;
+        let button = Thing::Choices(slider);
+        let has_button = |plan: &Plan| {
+            let things = plan.places().things;
+            things.iter().any(|(thing, _)| *thing == button)
+        };
+        assert!(!has_button(&plan));
+        plan.set_screen(screen(8, 0.7));
+        assert!(has_button(&plan));
+        tap(&mut plan, button);
+        assert_eq!(tap(&mut plan, Thing::Choice(slider, 8)), [Act::Redraw]);
+        let at = middle(&plan, Thing::Slider(slider));
+        let acts = plan.down(1, at, 0.0, START);
+        assert_eq!(acts, [Act::Redraw, Act::Brightness(8, 0.5)]);
+        plan.up(1, 10.0);
+        // Without it, the other one is left.
+        plan.set_screen(News::Gone(8));
+        assert!(!has_button(&plan));
+        assert_eq!(plan.status.choices(slider)[0].id, 0);
     }
 
     #[test]

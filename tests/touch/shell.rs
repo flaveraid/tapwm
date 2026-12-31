@@ -23,6 +23,8 @@ impl Bar {
             session_bus: address.clone(),
             system_bus: address.or(Some("unix:path=/nowhere".into())),
             backlights: "/nowhere".into(),
+            connectors: "/nowhere".into(),
+            devices: "/nowhere".into(),
             batteries: "/nowhere".into(),
             show_keys: None,
             others: Duration::ZERO,

@@ -22,6 +22,7 @@ Packs the last commit, without uncommitted changes. The build runs the tests.
 | Session wrapper | `/usr/bin/tapwm-session` |
 | Login screen entry | `/usr/share/wayland-sessions/tapwm.desktop` |
 | Portal settings | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
+| Access to monitors for their brightness (`tap-shell`) | `/usr/lib/udev/rules.d/60-tap-shell.rules` |
 | Wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
 | matugen templates | `/usr/share/tapwm/matugen/` |
 
