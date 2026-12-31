@@ -151,7 +151,6 @@ pub struct Bar {
     previews: Vec<Preview>,
     told: Option<Told>,
     shortcuts: Option<Vec<Known>>,
-    x11: Option<String>,
     /// Whether it knows that the overview is open.
     knows_overview: bool,
     position: Option<f64>,
@@ -329,11 +328,6 @@ impl App {
             }
             link.bar.shortcuts();
             self.monitor.bar.shortcuts = Some(shortcuts);
-        }
-        let x11 = self.x11.display_in_use();
-        if self.monitor.bar.x11 != x11 {
-            link.bar.x11(x11.clone().unwrap_or_default());
-            self.monitor.bar.x11 = x11;
         }
         let is_open = self.monitor.overview.is_open();
         if self.monitor.bar.knows_overview != is_open {
