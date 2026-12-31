@@ -65,7 +65,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     activation::Activation,
-    backend::Backend,
+    backend::{Backend, Drawn},
     bar,
     capture::Capture,
     colors::{self, Colors},
@@ -784,13 +784,6 @@ impl App {
         }
     }
 
-    /// Whether another window that shares the screen with this one is below it.
-    pub fn is_above_another(&self, window: &Window) -> bool {
-        self.monitors
-            .iter()
-            .any(|monitor| monitor.strip.is_above_another(window))
-    }
-
     fn arrange_overview(&mut self, id: MonitorId, now: Duration) {
         let monitor = self.monitors.get(id);
         let Some(monitor) = monitor.filter(|monitor| monitor.overview.is_showing()) else {
@@ -979,25 +972,27 @@ impl App {
             self.touches.tick(now);
             self.shortcut_label.tick(now);
         }
-        // Taken out so the backend can borrow the rest of the state.
-        let Some(mut backend) = self.backend.take() else {
-            return;
-        };
         monitor.needs_redraw = false;
         self.arrange_overview(id, now);
         self.update_labels(id);
         self.update_problems(id);
-        let drawn = backend.draw(self, id);
-        self.backend = Some(backend);
-        match drawn {
-            Ok(true) => {
+        let Some((backend, scene)) = self.scene(id, now) else {
+            return;
+        };
+        match backend.draw(&scene) {
+            Ok(Drawn::Not) => {}
+            Ok(drawn) => {
+                if drawn == Drawn::Queued {
+                    self.monitors.set_frame_pending(id, true);
+                } else {
+                    self.wait_one_frame(id);
+                }
                 if let Some(monitor) = self.monitors.get_mut(id) {
                     monitor.lock_screen.drawn = self.lock.is_covered();
                 }
                 self.capture.drawn(id);
                 self.send_visible_frames(id);
             }
-            Ok(false) => {}
             Err(err) => {
                 warn!(%err, "could not draw a frame");
                 self.monitors.redraw(id);
@@ -1007,7 +1002,7 @@ impl App {
     }
 
     /// Hold off drawing for one refresh, for when the display will not tell us.
-    pub fn wait_one_frame(&mut self, id: MonitorId) {
+    fn wait_one_frame(&mut self, id: MonitorId) {
         let refresh = self
             .monitors
             .output_of(id)

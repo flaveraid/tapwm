@@ -143,6 +143,14 @@ impl Monitors {
         self.iter().flat_map(Monitor::windows_here)
     }
 
+    /// The windows that share a page with another one below them.
+    pub fn above_another(&self) -> impl Iterator<Item = &Window> {
+        self.iter().flat_map(|monitor| {
+            let windows = monitor.windows_here();
+            windows.filter(|window| monitor.strip.is_above_another(window))
+        })
+    }
+
     // ---- Frames ----
 
     pub fn redraw(&mut self, id: MonitorId) {

@@ -5,9 +5,8 @@ use std::error::Error;
 use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
 use crate::{
-    capture::{Shot, Source, Taken},
-    monitors::MonitorId,
-    state::App,
+    capture::{Shot, Taken},
+    scene::Scene,
 };
 
 pub mod headless;
@@ -23,36 +22,33 @@ pub enum Backend {
     Headless(Box<headless::Headless>),
 }
 
-impl Backend {
-    /// Draw one frame of a screen. Returns false if the screen cannot be drawn to now.
-    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
-        match self {
-            Backend::Winit(b) => b.draw(app, id),
-            Backend::Tty(b) => b.draw(app, id),
-            Backend::Headless(b) => b.draw(app, id),
-        }
-    }
+/// What became of a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drawn {
+    /// The screen cannot be drawn to now.
+    Not,
+    /// It is on its way, and the display tells when it shows.
+    Queued,
+    /// The display will not tell when it is time for the next one.
+    Unannounced,
+}
 
-    /// Draw something into memory, as rows of blue, green, red, unused bytes.
-    pub fn capture(
-        &mut self,
-        app: &App,
-        source: &Source,
-        pointer: bool,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
+impl Backend {
+    /// Draw one frame of a screen.
+    pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         match self {
-            Backend::Winit(b) => b.capture(app, source, pointer),
-            Backend::Tty(b) => b.capture(app, source, pointer),
-            Backend::Headless(b) => b.capture(app, source, pointer),
+            Backend::Winit(b) => b.draw(scene),
+            Backend::Tty(b) => b.draw(scene),
+            Backend::Headless(b) => b.draw(scene),
         }
     }
 
     /// Take the next picture of a recording, or none if nothing changed.
-    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+    pub fn record(&mut self, scene: &Scene, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
         match self {
-            Backend::Winit(b) => b.record(app, shot),
-            Backend::Tty(b) => b.record(app, shot),
-            Backend::Headless(b) => b.record(app, shot),
+            Backend::Winit(b) => b.record(scene, shot),
+            Backend::Tty(b) => b.record(scene, shot),
+            Backend::Headless(b) => b.record(scene, shot),
         }
     }
 

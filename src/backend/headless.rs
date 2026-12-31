@@ -18,12 +18,13 @@ use smithay::{
     utils::{Physical, Rectangle, Size},
 };
 
-use super::Backend;
+use super::{Backend, Drawn};
 use crate::{
-    capture::{self, Canvases, Shot, Source, Taken},
+    capture::{self, Canvases, Shot, Taken},
     closing::Pictures,
     monitors::MonitorId,
     render::{self, PointerIn},
+    scene::Scene,
     state::{virtual_output, App},
 };
 
@@ -93,34 +94,19 @@ fn screen(screens: &mut [Screen], id: MonitorId) -> Result<&mut Screen, &'static
 }
 
 impl Headless {
-    pub fn capture(
-        &mut self,
-        app: &App,
-        source: &Source,
-        pointer: bool,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let monitor = source.monitor(app).ok_or("it is gone")?;
-        let pictures = &mut screen(&mut self.screens, monitor.id)?.pictures;
+    pub fn record(&mut self, scene: &Scene, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let pictures = &mut screen(&mut self.screens, scene.monitor.id)?.pictures;
         let renderer = &mut self.renderer;
-        capture::draw::<_, Image<'static, 'static>>(app, renderer, pictures, source, pointer)
+        capture::record(scene, renderer, pictures, &mut self.canvases, shot)
     }
 
-    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let monitor = shot.source.monitor(app).ok_or("it is gone")?;
-        let pictures = &mut screen(&mut self.screens, monitor.id)?.pictures;
-        let renderer = &mut self.renderer;
-        capture::record(app, renderer, pictures, &mut self.canvases, shot)
-    }
-
-    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
-        let monitor = app.monitors.get(id).ok_or("no such screen")?;
-        let screen = screen(&mut self.screens, id)?;
+    pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
+        let screen = screen(&mut self.screens, scene.monitor.id)?;
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
-        let elements = render::elements(app, monitor, renderer, pictures, PointerIn::Picture, true);
-        screen.show(renderer, &elements, app.colors.background)?;
-        app.wait_one_frame(id);
-        Ok(true)
+        let elements = render::elements(scene, renderer, pictures, PointerIn::Picture, true);
+        screen.show(renderer, &elements, scene.colors.background)?;
+        Ok(Drawn::Unannounced)
     }
 
     /// The last frame drawn, as rows of blue, green, red, unused bytes.

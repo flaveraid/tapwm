@@ -140,7 +140,9 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for App {
             } => {
                 let source = source.data::<ExtSource>().cloned().flatten();
                 let resource = data_init.init(session, ());
-                let size = source.as_ref().and_then(|source| source.size(app));
+                let size = source
+                    .as_ref()
+                    .and_then(|source| source.size(&app.monitors));
                 let Some(size) = size else {
                     resource.stopped();
                     return;

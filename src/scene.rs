@@ -1,0 +1,107 @@
+//! What a screen shows: all that drawing may know about the rest of the state.
+
+use std::time::Duration;
+
+use smithay::{
+    backend::renderer::element::{memory::MemoryRenderBuffer, Id},
+    desktop::{LayerSurface, Window},
+    input::pointer::CursorImageStatus,
+    utils::{Logical, Point},
+};
+
+use crate::{
+    animation::Animations,
+    backend::Backend,
+    colors::Colors,
+    labels::{Labels, Style},
+    monitors::{Monitor, MonitorId},
+    render::{Cursor, OverviewParts},
+    state::App,
+};
+
+/// A screen at one moment. Nothing here can be changed.
+pub struct Scene<'a> {
+    pub monitor: &'a Monitor,
+    pub now: Duration,
+    /// Nothing shows at all.
+    pub is_off: bool,
+    /// Panels that show over the lock screen, topmost first. `None` while the windows show.
+    pub over_lock: Option<Vec<(LayerSurface, Point<f64, Logical>)>>,
+    /// Shown above all else but the mouse pointer, topmost first.
+    pub notes: Vec<Note<'a>>,
+
+    /// Where the mouse pointer is, if it is on this screen and not hidden.
+    pub pointer: Option<Point<f64, Logical>>,
+    pub cursor: &'a Cursor,
+    /// What the app below the mouse pointer wants it to look like.
+    pub cursor_status: &'a CursorImageStatus,
+
+    pub colors: &'a Colors,
+    pub animations: &'a Animations,
+    pub separator_width: i32,
+    pub active_line_width: i32,
+    /// Marks the active one of two windows.
+    pub active_line: &'a Id,
+
+    /// How the overview looks.
+    pub overview: &'a Style,
+    pub overview_parts: &'a OverviewParts,
+    pub labels: &'a Labels,
+    /// Windows in the overview with another one of the same page below them.
+    pub above_another: Vec<&'a Window>,
+}
+
+/// A small picture of tapwm's own, such as a dot below a finger.
+pub struct Note<'a> {
+    pub picture: &'a MemoryRenderBuffer,
+    /// Its top left corner.
+    pub corner: Point<f64, Logical>,
+    pub alpha: f64,
+}
+
+impl App {
+    /// What a screen shows, and the backend to draw it with. `None` if the screen is gone or
+    /// there is no backend yet.
+    pub fn scene(&mut self, id: MonitorId, now: Duration) -> Option<(&mut Backend, Scene<'_>)> {
+        let monitor = self.monitors.get(id)?;
+        let is_covered = self.lock.is_covered();
+        let over_lock = is_covered.then(|| self.layers_over_lock(monitor));
+
+        let mut notes = Vec::new();
+        // Locking takes them away, but make sure.
+        if !self.lock.is_locked() {
+            if id == self.monitors.tablet().id {
+                notes.extend(self.touches.shown(now));
+                notes.extend(self.shortcut_label.shown(monitor, now));
+            }
+            notes.extend(self.problems.shown(monitor));
+        }
+
+        let has_pointer = self.cursor.visible && self.monitors.with_pointer().id == id;
+        let above_another = if monitor.overview.is_showing() {
+            self.monitors.above_another().collect()
+        } else {
+            Vec::new()
+        };
+        let scene = Scene {
+            monitor,
+            now,
+            is_off: self.screen.is_off(),
+            over_lock,
+            notes,
+            pointer: has_pointer.then(|| self.pointer.current_location() - monitor.origin()),
+            cursor: &self.cursor,
+            cursor_status: &self.cursor_status,
+            colors: &self.colors,
+            animations: &self.config.animations,
+            separator_width: self.config.separator_width,
+            active_line_width: self.config.active_line_width,
+            active_line: &self.active_line,
+            overview: &self.config.overview,
+            overview_parts: &self.overview_parts,
+            labels: &self.labels,
+            above_another,
+        };
+        Some((self.backend.as_mut()?, scene))
+    }
+}

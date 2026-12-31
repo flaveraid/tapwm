@@ -20,12 +20,12 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use super::Backend;
+use super::{Backend, Drawn};
 use crate::{
-    capture::{self, Canvases, Shot, Source, Taken},
+    capture::{self, Canvases, Shot, Taken},
     closing::Pictures,
-    monitors::MonitorId,
     render::{self, PointerIn},
+    scene::Scene,
     state::{virtual_output, App},
 };
 
@@ -119,25 +119,20 @@ impl App {
 }
 
 impl Winit {
-    pub fn capture(
-        &mut self,
-        app: &App,
-        source: &Source,
-        pointer: bool,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
+    pub fn record(&mut self, scene: &Scene, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
         let renderer = self.graphics.renderer();
-        capture::draw::<_, GlesTexture>(app, renderer, &mut self.pictures, source, pointer)
+        capture::record(
+            scene,
+            renderer,
+            &mut self.pictures,
+            &mut self.canvases,
+            shot,
+        )
     }
 
-    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let renderer = self.graphics.renderer();
-        capture::record(app, renderer, &mut self.pictures, &mut self.canvases, shot)
-    }
-
-    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
-        let monitor = app.monitors.get(id).ok_or("no such screen")?;
+    pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         let window = self.graphics.window();
-        match &app.cursor_status {
+        match scene.cursor_status {
             CursorImageStatus::Named(icon) => {
                 window.set_cursor_visible(true);
                 window.set_cursor(*icon);
@@ -153,9 +148,8 @@ impl Winit {
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
             let (pictures, tracker) = (&mut self.pictures, &mut self.damage);
-            let elements =
-                render::elements(app, monitor, renderer, pictures, PointerIn::Host, true);
-            let background = app.colors.background;
+            let elements = render::elements(scene, renderer, pictures, PointerIn::Host, true);
+            let background = scene.colors.background;
             tracker
                 .render_output(renderer, &mut target, age, &elements, background)
                 .map(|drawn| drawn.damage.cloned())?
@@ -165,7 +159,6 @@ impl Winit {
                 warn!(%err, "could not show the frame");
             }
         }
-        app.wait_one_frame(id);
-        Ok(true)
+        Ok(Drawn::Unannounced)
     }
 }

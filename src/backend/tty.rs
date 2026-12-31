@@ -48,14 +48,15 @@ use smithay::{
 use tapdraw::edid;
 use tracing::{info, warn};
 
-use super::Backend;
+use super::{Backend, Drawn};
 use crate::{
-    capture::{self, Canvases, Shot, Source, Taken},
+    capture::{self, Canvases, Shot, Taken},
     closing::Pictures,
     config::{RightClick, Touchpad},
     monitors::MonitorId,
     power_button,
     render::{self, Drawable, PointerIn},
+    scene::Scene,
     screen::plain_ramps,
     state::App,
 };
@@ -751,24 +752,11 @@ impl Tty {
         Ok(device.set_gamma(screen.drm.crtc(), red, green, blue)?)
     }
 
-    pub fn capture(
-        &mut self,
-        app: &App,
-        source: &Source,
-        pointer: bool,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let monitor = source.monitor(app).ok_or("it is gone")?;
-        let screen = find(&mut self.screens, monitor.id)?;
-        let renderer = &mut self.renderer;
-        capture::draw::<_, GlesTexture>(app, renderer, &mut screen.pictures, source, pointer)
-    }
-
-    pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let monitor = shot.source.monitor(app).ok_or("it is gone")?;
-        let screen = find(&mut self.screens, monitor.id)?;
+    pub fn record(&mut self, scene: &Scene, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
+        let screen = find(&mut self.screens, scene.monitor.id)?;
         let renderer = &mut self.renderer;
         capture::record(
-            app,
+            scene,
             renderer,
             &mut screen.pictures,
             &mut self.canvases,
@@ -776,21 +764,19 @@ impl Tty {
         )
     }
 
-    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
-        let monitor = app.monitors.get(id).ok_or("no such screen")?;
-        let screen = find(&mut self.screens, id)?;
+    pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
+        let screen = find(&mut self.screens, scene.monitor.id)?;
         if !self.active {
-            return Ok(false);
+            return Ok(Drawn::Not);
         }
-        if app.screen.is_off() {
+        if scene.is_off {
             screen.turn_off()?;
-            return Ok(false);
+            return Ok(Drawn::Not);
         }
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
-        let elements = render::elements(app, monitor, renderer, pictures, PointerIn::Picture, true);
-        screen.show(app, renderer, &elements, app.colors.background)?;
-        Ok(true)
+        let elements = render::elements(scene, renderer, pictures, PointerIn::Picture, true);
+        screen.show(renderer, &elements, scene.colors.background)
     }
 }
 
@@ -814,11 +800,10 @@ impl Screen {
 
     fn show(
         &mut self,
-        app: &mut App,
         renderer: &mut GlesRenderer,
         elements: &[impl RenderElement<GlesRenderer>],
         background: Color32F,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<Drawn, Box<dyn Error>> {
         self.off = false;
         let drm = &mut self.drm;
         let frame = drm
@@ -837,11 +822,9 @@ impl Screen {
         drop(frame);
         if empty {
             // Nothing visible changed, so the display will not report back.
-            app.wait_one_frame(self.id);
-        } else {
-            self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
-            app.monitors.set_frame_pending(self.id, true);
+            return Ok(Drawn::Unannounced);
         }
-        Ok(())
+        self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
+        Ok(Drawn::Queued)
     }
 }
