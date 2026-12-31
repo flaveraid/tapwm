@@ -2337,7 +2337,6 @@ dependencies = [
 name = "tapui"
 version = "0.8.0"
 dependencies = [
- "futures-util",
  "jiff",
  "rustix 1.1.7",
  "serde",
@@ -2347,7 +2346,6 @@ dependencies = [
  "toml",
  "wayland-client",
  "xkbcommon",
- "zbus",
 ]
 
 [[package]]

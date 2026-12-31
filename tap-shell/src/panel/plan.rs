@@ -14,6 +14,7 @@ use crate::{
     clock::Now,
     map::Rect,
     notices::Note,
+    profiles::Profiles,
     sound::{self, Kind, Sound, What},
     system::{Change, Levels},
     wifi::Wifi,
@@ -42,6 +43,7 @@ pub struct Status {
     pub screens: Screens,
     pub sound: Sound,
     pub bluetooth: Option<Bluetooth>,
+    pub profiles: Option<Profiles>,
     pub rotation_locked: bool,
     /// When the on-screen keyboard comes up by itself. `None` if there is none.
     pub show_keys: Option<ShowKeys>,
@@ -242,6 +244,7 @@ pub enum Act {
     Pull(f64),
     Quiet,
     Bluetooth,
+    Profile,
     Open(u32),
     Dismiss(u32),
     Clear,
@@ -409,7 +412,7 @@ impl Plan {
                 Thing::ShowKeys,
                 !self.status.keyboard && self.status.show_keys.is_some(),
             ),
-            (Thing::Profile, levels.profiles.is_some()),
+            (Thing::Profile, self.status.profiles.is_some()),
         ];
         let toggles: Vec<Thing> = toggles
             .into_iter()
@@ -670,15 +673,6 @@ impl Plan {
         vec![Act::Redraw, Act::Brightness(screen.id, level)]
     }
 
-    fn next_profile(&mut self) -> Vec<Act> {
-        let next = self.status.levels.profiles.as_mut().and_then(|profiles| {
-            profiles.active = profiles.next();
-            profiles.active
-        });
-        let change = next.map(|profile| Act::Change(Change::Profile(profile)));
-        [Act::Redraw].into_iter().chain(change).collect()
-    }
-
     /// Shows the change right away. The next levels tell what came of it.
     fn flip_wifi(&mut self) -> Vec<Act> {
         let wifi = &mut self.status.levels.wifi;
@@ -828,7 +822,7 @@ impl Plan {
             Thing::Clear => Act::Clear,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
             Thing::Wifi => return self.flip_wifi(),
-            Thing::Profile => return self.next_profile(),
+            Thing::Profile => Act::Profile,
             Thing::Mute(kind) => return self.flip_mute(kind),
             Thing::Choices(slider) => {
                 self.listed = (self.listed != Some(slider)).then_some(slider);
@@ -1218,6 +1212,22 @@ mod tests {
             tap(&mut plan, Thing::Bluetooth),
             [Act::Redraw, Act::Bluetooth]
         );
+    }
+
+    #[test]
+    fn power_profiles_show_if_there_are_any() {
+        let mut plan = plan();
+        let is_there = |plan: &Plan| {
+            let things = plan.places().things;
+            things.iter().any(|(thing, _)| *thing == Thing::Profile)
+        };
+        assert!(!is_there(&plan));
+        plan.status.profiles = Some(Profiles {
+            all: Vec::new(),
+            active: None,
+        });
+        assert!(is_there(&plan));
+        assert_eq!(tap(&mut plan, Thing::Profile), [Act::Redraw, Act::Profile]);
     }
 
     #[test]

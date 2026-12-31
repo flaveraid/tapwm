@@ -1,45 +1,56 @@
-//! Power profiles, with a pretend service that switches them.
+//! The power profile button, with a pretend service that switches them.
 
-use std::{sync::mpsc, thread, time::Duration};
-
-use tap_shell::profiles::{self, Profile, Profiles};
+use tap_shell::profiles::{Profile, Profiles, Service};
 
 mod pretend;
 
 use pretend::{
-    profiles::{start, NEW, OLD},
-    Bus,
+    profiles::{set, start, NEW, OLD},
+    until, Bus,
 };
 
+fn wait_for(service: &mut Service, active: Option<Profile>) {
+    let wanted = active.map(|active| Profiles {
+        all: vec![Profile::PowerSaver, Profile::Balanced],
+        active: Some(active),
+    });
+    until(&format!("{wanted:?}"), || {
+        (service.state() == wanted.as_ref()).then_some(())
+    });
+}
+
 #[test]
-fn a_change_is_made_and_noticed() {
-    for service in [OLD, NEW] {
+fn it_follows_what_the_service_tells() {
+    for which in [OLD, NEW] {
         let bus = Bus::new();
-        let (active, _service) = start(&bus, service);
-        let (sender, told) = mpsc::channel();
-        let address = bus.address.clone();
-        // It ends along with the bus.
-        thread::spawn(move || {
-            profiles::watch(Some(&address), |now| drop(sender.send(now)));
-        });
-        let next = || told.recv_timeout(Duration::from_secs(8)).unwrap();
-        let wanted = |active| {
-            let all = vec![Profile::PowerSaver, Profile::Balanced];
-            let active = Some(active);
-            Some(Profiles { all, active })
-        };
-        assert_eq!(next(), wanted(Profile::Balanced));
-        profiles::set(Some(&bus.address), Profile::PowerSaver).unwrap();
-        assert_eq!(*active.lock().unwrap(), "power-saver");
-        assert_eq!(next(), wanted(Profile::PowerSaver));
+        let mut service = Service::start(Some(&bus.address)).unwrap();
+        assert_eq!(service.state(), None);
+        // It can start later, stop, and start again.
+        for _ in 0..2 {
+            let (_active, pretend) = start(&bus, which);
+            wait_for(&mut service, Some(Profile::Balanced));
+            set(&bus, which, "power-saver");
+            wait_for(&mut service, Some(Profile::PowerSaver));
+            drop(pretend);
+            wait_for(&mut service, None);
+        }
     }
 }
 
 #[test]
-fn without_a_service_there_are_none() {
+fn a_tap_switches_to_the_next() {
     let bus = Bus::new();
-    let (sender, told) = mpsc::channel();
-    profiles::watch(Some(&bus.address), |now| sender.send(now).unwrap());
-    assert_eq!(told.recv().unwrap(), None);
-    assert!(profiles::set(Some(&bus.address), Profile::Balanced).is_err());
+    let (active, _pretend) = start(&bus, NEW);
+    let mut service = Service::start(Some(&bus.address)).unwrap();
+    wait_for(&mut service, Some(Profile::Balanced));
+    for (name, wanted) in [
+        ("power-saver", Profile::PowerSaver),
+        ("balanced", Profile::Balanced),
+    ] {
+        service.advance();
+        assert_eq!(service.state().unwrap().active, Some(wanted));
+        until("the change", || {
+            (*active.lock().unwrap() == name).then_some(())
+        });
+    }
 }

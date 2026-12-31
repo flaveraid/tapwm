@@ -16,6 +16,7 @@ mod page;
 pub mod panel;
 pub mod pills;
 mod popup;
+pub mod profiles;
 mod protocol;
 mod sheet;
 mod show_keys;
@@ -27,5 +28,5 @@ mod wayland;
 pub mod wifi;
 
 pub use system::Sources;
-pub use tapui::{buffers, clock, config, keys, motion, profiles};
+pub use tapui::{buffers, clock, config, keys, motion};
 pub use wayland::run;

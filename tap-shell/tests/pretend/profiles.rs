@@ -75,3 +75,11 @@ pub fn start(bus: &Bus, (name, path): (&'static str, &'static str)) -> (Active, 
     let connection = block_on(builder.unwrap().name(name).unwrap().build()).unwrap();
     (active, connection)
 }
+
+/// As another program does it.
+pub fn set(bus: &Bus, (name, path): (&str, &str), profile: &str) {
+    let connection = bus.connect();
+    let properties = Some("org.freedesktop.DBus.Properties");
+    let body = (name, "ActiveProfile", Value::from(profile));
+    block_on(connection.call_method(Some(name), path, properties, "Set", &body)).unwrap();
+}

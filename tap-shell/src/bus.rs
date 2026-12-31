@@ -23,7 +23,7 @@ use zbus::{
 
 const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+pub const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const OBJECTS: &str = "org.freedesktop.DBus.ObjectManager";
 /// An app that does not answer for this long is stuck.
 const PATIENCE: Duration = Duration::from_secs(5);

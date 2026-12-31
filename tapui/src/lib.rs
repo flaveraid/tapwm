@@ -10,7 +10,5 @@ pub mod config;
 pub mod keys;
 pub mod labels;
 pub mod motion;
-#[cfg(feature = "profiles")]
-pub mod profiles;
 pub mod rect;
 pub mod text;
