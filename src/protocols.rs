@@ -23,6 +23,7 @@ use smithay::{
             xdg::{decoration::XdgDecorationState, dialog::XdgDialogState, XdgShellState},
         },
         shm::ShmState,
+        tablet_manager::TabletManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
     },
@@ -46,6 +47,7 @@ pub struct Protocols {
     // Never read again, but dropping these would remove the globals' state.
     _fractional_scale: FractionalScaleManagerState,
     _cursor_shape: CursorShapeManagerState,
+    _tablet_manager: TabletManagerState,
     _output_manager: OutputManagerState,
     _decoration: XdgDecorationState,
     _viewporter: ViewporterState,
@@ -72,6 +74,7 @@ impl Protocols {
             _dialog: XdgDialogState::new::<App>(dh),
             _fractional_scale: FractionalScaleManagerState::new::<App>(dh),
             _cursor_shape: CursorShapeManagerState::new::<App>(dh),
+            _tablet_manager: TabletManagerState::new::<App>(dh),
             data_device: DataDeviceState::new::<App>(dh),
             primary_selection,
             _output_manager: OutputManagerState::new_with_xdg_output::<App>(dh),

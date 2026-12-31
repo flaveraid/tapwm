@@ -66,10 +66,7 @@ impl App {
     fn take_button(&mut self, id: MonitorId, pressed: bool, at: Point<f64, Logical>) -> bool {
         let mouse = Holder::Mouse;
         if pressed {
-            self.press_problems(id, mouse, at)
-                || self.press_overview(id, mouse, at)
-                || self.grab_float(id, mouse, at)
-                || self.grab_separator(id, mouse, at)
+            self.press_control(id, mouse, at)
         } else {
             self.release_problems(mouse)
                 || self.release_overview(id, mouse)

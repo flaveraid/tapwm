@@ -7,7 +7,6 @@
 use std::time::{Duration, Instant};
 
 use smithay::{
-    backend::input::TouchSlot,
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
@@ -26,7 +25,7 @@ use smithay::{
     wayland::text_input::{TextInputManagerState, TextInputUserData},
 };
 
-use crate::{config::ShowKeys, state::App};
+use crate::{config::ShowKeys, input::Holder, state::App};
 
 /// How long apps get after a tap to say whether there is still a text field. Some do not repeat
 /// it when the same field is tapped again, and others turn it on and off once more.
@@ -106,17 +105,17 @@ fn can_ask(input: &ZwpTextInputV3) -> bool {
     input.version() >= 2
 }
 
-/// A touch that may be a tap on an app.
+/// A touch of a finger or a pen that may be a tap on an app.
 #[derive(Debug, Default)]
 pub struct Tap {
-    finger: Option<Finger>,
+    press: Option<Press>,
     /// Whose window was last touched, and when.
     touched: Option<(ClientId, Instant)>,
 }
 
 #[derive(Debug)]
-struct Finger {
-    slot: TouchSlot,
+struct Press {
+    holder: Holder,
     pos: Point<f64, Logical>,
     time: Duration,
     /// Whose window it is on.
@@ -126,38 +125,38 @@ struct Finger {
 impl Tap {
     pub fn down(
         &mut self,
-        slot: TouchSlot,
+        holder: Holder,
         pos: Point<f64, Logical>,
         time: Duration,
         client: Option<ClientId>,
     ) {
-        let finger = |client| Finger {
-            slot,
+        let press = |client| Press {
+            holder,
             pos,
             time,
             client,
         };
         // The last one counts, as fingers of the other hand can rest somewhere.
         self.touched = client.clone().map(|client| (client, Instant::now()));
-        self.finger = client.map(finger);
+        self.press = client.map(press);
     }
 
-    pub fn moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
-        self.finger.take_if(|finger| {
-            let way = pos - finger.pos;
-            finger.slot == slot && way.x.hypot(way.y) > MOST_MOVE
+    pub fn moved(&mut self, holder: Holder, pos: Point<f64, Logical>) {
+        self.press.take_if(|press| {
+            let way = pos - press.pos;
+            press.holder == holder && way.x.hypot(way.y) > MOST_MOVE
         });
     }
 
     /// Returns whose window was tapped, if it was a tap.
-    pub fn up(&mut self, slot: TouchSlot, time: Duration) -> Option<ClientId> {
-        let finger = self.finger.take_if(|finger| finger.slot == slot)?;
-        (time.saturating_sub(finger.time) <= LONGEST_TAP).then_some(finger.client)
+    pub fn up(&mut self, holder: Holder, time: Duration) -> Option<ClientId> {
+        let press = self.press.take_if(|press| press.holder == holder)?;
+        (time.saturating_sub(press.time) <= LONGEST_TAP).then_some(press.client)
     }
 
     /// It became a gesture.
     pub fn cancel(&mut self) {
-        self.finger = None;
+        self.press = None;
     }
 
     /// Whether a program may be doing something because of a touch on its window.
@@ -204,20 +203,7 @@ impl App {
         let Some(client) = surface.client() else {
             return;
         };
-        // Smithay keeps them to itself, so look for them.
-        let mut ids = Vec::new();
-        let display = &self.display;
-        let _ = display
-            .backend_handle()
-            .with_all_objects_for(client.id(), |id| {
-                if id.interface().name == ZwpTextInputV3::interface().name {
-                    ids.push(id);
-                }
-            });
-        for id in ids {
-            let Ok(input) = ZwpTextInputV3::from_id(display, id) else {
-                continue;
-            };
+        for input in self.objects_of::<ZwpTextInputV3>(&client.id()) {
             let entered = &mut self.text_fields.entered;
             if entered.iter().all(|(known, _)| *known != input) {
                 input.enter(surface);
@@ -273,7 +259,7 @@ impl App {
         }
     }
 
-    /// A finger tapped a window of this program.
+    /// A finger or a pen tapped a window of this program.
     pub fn tapped_app(&mut self, client: ClientId) {
         let focus = self.input.keyboard.current_focus();
         let focused = focus.and_then(|surface| surface.client());

@@ -259,9 +259,10 @@ impl App {
         if !monitor.is_some_and(|monitor| monitor.turn(transform)) {
             return;
         }
-        // What the fingers were doing makes no sense any more.
+        // What the fingers or a pen were doing makes no sense any more.
         if id == self.monitors.tablet().id {
             self.touch_cancelled();
+            self.pen_left(self.now());
         }
         self.output_resized(id);
         self.report(&format!(

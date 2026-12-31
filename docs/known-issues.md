@@ -22,6 +22,7 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Monitors | Touching a monitor with a touchscreen acts on the tablet | Open |
 | Monitors | Two monitors of the same model without serial numbers swap windows if their cables are swapped | Open |
 | Monitors | More than one monitor | Untested on hardware |
+| Pen | Pressure curves, and settings for the buttons | Not supported |
 | Recording | Processor use | Measured in a virtual machine only |
 | Night light | Does not work when tapwm runs in a window | Not supported |
 

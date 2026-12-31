@@ -133,7 +133,7 @@ impl Winit {
 
     pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         let window = self.graphics.window();
-        match &scene.cursor.status {
+        match scene.cursor_image {
             CursorImageStatus::Named(icon) => {
                 window.set_cursor_visible(true);
                 window.set_cursor(*icon);

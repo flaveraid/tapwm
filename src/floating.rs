@@ -174,7 +174,7 @@ const MOUSE_REACH: (f64, f64) = (34.0, 6.0);
 pub fn is_on_handle(holder: Holder, away: Point<f64, Logical>) -> bool {
     let reach = match holder {
         Holder::Finger(_) => FINGER_REACH,
-        Holder::Mouse => MOUSE_REACH,
+        Holder::Mouse | Holder::Pen => MOUSE_REACH,
     };
     away.x.abs() <= reach.0 && away.y.abs() <= reach.1
 }
@@ -753,7 +753,7 @@ impl App {
         true
     }
 
-    /// An app wants its window to follow the finger or mouse that is on its title bar.
+    /// An app wants its window to follow the finger, mouse or pen that is on its title bar.
     pub fn move_requested(&mut self, surface: &WlSurface, serial: Serial) {
         let Some(window) = self.window_for(surface).cloned() else {
             return;
@@ -780,7 +780,7 @@ impl App {
         }
     }
 
-    /// Take the finger or mouse button with this serial away from the app that it is on, for
+    /// Take the finger, pen or mouse button with this serial away from the app that it is on, for
     /// dragging. The places are on the screen of the app, whose corner is at `origin`.
     fn take_app_drag(
         &mut self,
@@ -808,6 +808,11 @@ impl App {
                     start: start.location,
                     pos,
                 });
+            }
+        }
+        if let Some((focus, landed)) = self.input.pen.app_below_tip() {
+            if ours(Some(focus), landed == serial) {
+                return self.take_pen_drag();
             }
         }
         let start = self.input.pointer.grab_start_data()?;
