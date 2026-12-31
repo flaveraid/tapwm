@@ -40,6 +40,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
+    bluetooth,
     bubble::Bubble,
     bus,
     clock::Clock,
@@ -95,6 +96,7 @@ pub struct State {
     typing: Typing,
     /// Only there along with the panel.
     system: Option<System>,
+    bluetooth: Option<bluetooth::Service>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
     sources: Sources,
@@ -199,6 +201,9 @@ pub fn run(
         keys: Keys::default(),
         typing: Typing::default(),
         system: None,
+        bluetooth: bluetooth::Service::start(sources.system_bus.as_deref())
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
+            .ok(),
         levels: None,
         labels: Labels::new(&config, &sources.apps),
         sources,
@@ -252,6 +257,9 @@ pub fn run(
         }
         if let Some(system) = &state.system {
             waiting.push(system.as_fd());
+        }
+        if let Some(bluetooth) = &state.bluetooth {
+            waiting.push(bluetooth.as_fd());
         }
         if let Some(inbox) = &state.theme_inbox {
             waiting.push(inbox.as_fd());

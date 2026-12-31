@@ -117,6 +117,7 @@ impl State {
             age: entry.age(now),
         };
         let has_notes = self.has_notes();
+        let bluetooth = self.bluetooth.as_mut().and_then(|it| it.state().cloned());
         let notes = has_notes.then(|| self.board.entries.iter().map(line).collect());
         let Some(panel) = &mut self.panel else {
             return Ok(());
@@ -137,6 +138,7 @@ impl State {
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels.clone(),
+                bluetooth,
                 rotation_locked: view.strip.rotation_locked,
                 show_keys: view.strip.show_keys,
                 keyboard: view.strip.keyboard,
@@ -201,6 +203,11 @@ impl State {
                     }
                 }
                 Act::Quiet => self.board.is_quiet ^= true,
+                Act::Bluetooth => {
+                    if let Some(bluetooth) = &mut self.bluetooth {
+                        bluetooth.flip();
+                    }
+                }
                 Act::Open(id) => {
                     panel.close();
                     if let Some(note) = self.board.get(id).map(|entry| entry.note.clone()) {

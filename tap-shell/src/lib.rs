@@ -1,6 +1,7 @@
 //! tap-shell, a gesture bar for tapwm: a map of the windows on the strip.
 
 pub mod backend;
+pub mod bluetooth;
 mod bubble;
 mod bus;
 mod card;

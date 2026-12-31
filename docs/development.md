@@ -74,6 +74,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `panel/` | Control panel and power menu |
 | `system.rs` | Brightness, volume, Wi-Fi, power profiles, power off |
 | `wifi.rs` | Wi-Fi, through NetworkManager |
+| `bluetooth.rs` | Bluetooth, through BlueZ |
 | `show_keys.rs` | Auto keyboard |
 | `notices/`, `bubble.rs` | Notifications |
 | `bus.rs` | Shared D-Bus code |

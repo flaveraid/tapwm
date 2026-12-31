@@ -15,7 +15,7 @@ use std::{
 };
 
 use tapdraw::Library;
-use zbus::{block_on, connection::Builder, Connection};
+use zbus::{block_on, Connection};
 
 use crate::{
     bus::{self, Inbox, Outbox},
@@ -241,11 +241,8 @@ struct Bus(Connection);
 
 impl Bus {
     fn connect(address: Option<&str>) -> Option<Self> {
-        let builder = match address {
-            Some(address) => Builder::address(address),
-            None => Builder::system(),
-        };
-        let connection = block_on(builder.ok()?.method_timeout(PATIENCE).build());
+        let builder = bus::system(address).ok()?;
+        let connection = block_on(builder.method_timeout(PATIENCE).build());
         connection.ok().map(Self)
     }
 
