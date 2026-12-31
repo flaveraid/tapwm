@@ -91,7 +91,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `card.rs`, `popup.rs`, `sheet.rs` | Temporary surfaces, and window menus |
 | `home/` | Home: search bar, pinned apps, and all-apps grid |
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
-| `panel/` | Control panel and power menu |
+| `panel/` | Control panel and power menu; `services.rs` starts the services below and passes their news and changes on |
 | `sound.rs` | Volume, microphones and their devices, through libpulse |
 | `brightness/` | Brightness of the built-in screen through the kernel's backlight files, and of monitors over DDC/CI |
 | `system.rs` | Sleep, restart and power off, through logind |

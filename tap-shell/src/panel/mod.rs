@@ -23,8 +23,10 @@ use crate::{
 pub use plan::{
     Act, Choice, Deed, Line, Page, Place, Places, Plan, Slider, Status, Thing, SYMBOL_PART,
 };
+pub use services::{Change, Services};
 
 mod plan;
+mod services;
 
 /// Space between the panel and the edge of the screen.
 const EDGE: f64 = 8.0;
