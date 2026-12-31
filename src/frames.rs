@@ -1,0 +1,152 @@
+//! When screens are drawn, and when windows are told to draw their next frame.
+
+use std::time::Duration;
+
+use smithay::{
+    desktop::{utils::send_frames_surface_tree, Window},
+    input::pointer::CursorImageStatus,
+    reexports::calloop::timer::{TimeoutAction, Timer},
+};
+use tracing::warn;
+
+use crate::{
+    backend::Drawn,
+    layers::{ABOVE, BELOW},
+    monitors::{Monitor, MonitorId},
+    state::{has_caught_up, App},
+};
+
+/// Windows that are off screen are told to draw this long after they last did, so that apps
+/// which wait for a frame before doing anything else do not hang.
+const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+impl App {
+    /// Whether the next frame of a screen will differ even if nothing else happens.
+    pub fn is_moving(&self, monitor: &Monitor) -> bool {
+        monitor.is_moving(&self.settings.config.animations)
+            || (monitor.id == self.monitors.tablet().id
+                && (self.input.touches.is_fading() || self.shortcut_label.is_fading()))
+    }
+
+    pub fn draw_if_needed(&mut self, id: MonitorId) {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        if monitor.frame_pending || !(monitor.needs_redraw || self.is_moving(monitor)) {
+            return;
+        }
+        let now = self.now();
+        self.update_panels(id, now);
+        let is_tablet = id == self.monitors.tablet().id;
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        if monitor.strip.waiting_for().all(has_caught_up) {
+            monitor.strip.stop_waiting(now);
+        }
+        monitor.strip.tick(now);
+        monitor.tick_bar(&self.settings.config.animations, now);
+        monitor.tick_floats(now);
+        if is_tablet {
+            self.input.touches.tick(now);
+            self.shortcut_label.tick(now);
+        }
+        monitor.needs_redraw = false;
+        self.arrange_overview(id, now);
+        self.update_labels(id);
+        self.update_problems(id);
+        let Some((backend, scene)) = self.scene(id, now) else {
+            return;
+        };
+        match backend.draw(&scene) {
+            Ok(Drawn::Not) => {}
+            Ok(drawn) => {
+                if drawn == Drawn::Queued {
+                    self.monitors.set_frame_pending(id, true);
+                } else {
+                    self.wait_one_frame(id);
+                }
+                if let Some(monitor) = self.monitors.get_mut(id) {
+                    monitor.lock_screen.drawn = self.lock.is_covered();
+                }
+                self.capture.drawn(id);
+                self.send_visible_frames(id);
+            }
+            Err(err) => {
+                warn!(%err, "could not draw a frame");
+                self.monitors.redraw(id);
+                self.wait_one_frame(id);
+            }
+        }
+    }
+
+    /// Hold off drawing for one refresh, for when the display will not tell us.
+    fn wait_one_frame(&mut self, id: MonitorId) {
+        let refresh = self
+            .monitors
+            .output_of(id)
+            .and_then(|o| o.current_mode())
+            .map_or(60_000, |mode| mode.refresh.max(1_000));
+        let frame = Duration::from_secs_f64(1_000.0 / f64::from(refresh));
+        let timer =
+            self.loop_handle
+                .insert_source(Timer::from_duration(frame), move |_, _, app| {
+                    app.monitors.set_frame_pending(id, false);
+                    TimeoutAction::Drop
+                });
+        self.monitors.set_frame_pending(id, timer.is_ok());
+    }
+
+    /// Tell windows on a screen that it is time to draw their next frame.
+    fn send_visible_frames(&self, id: MonitorId) {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        let Some(output) = &monitor.output else {
+            return;
+        };
+        let now = self.now();
+        if self.lock.is_covered() {
+            self.send_lock_frames(monitor, output, now);
+            return;
+        }
+        let placed = monitor.strip.placed().map(|placed| placed.item);
+        let on_strip = placed.filter(|window| monitor.shows_on_strip(window));
+        let floats = monitor.visible_floats().map(|float| float.window);
+        for window in on_strip.chain(floats) {
+            window.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
+        let above = monitor.layers(&ABOVE).into_iter();
+        for (layer, _) in above.chain(monitor.layers(&BELOW)) {
+            layer.send_frame(output, now, None, |_, _| Some(output.clone()));
+        }
+        let has_pointer = self.monitors.with_pointer().id == id;
+        if let (CursorImageStatus::Surface(surface), true) = (&self.cursor.status, has_pointer) {
+            send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
+        }
+    }
+
+    /// Whether a screen, or a recording, changes when a window of that screen draws.
+    pub fn shows_window(&self, monitor: &Monitor, window: &Window) -> bool {
+        self.capture.records(window)
+            || (!self.lock.is_covered()
+                && (monitor.floats.contains(window) || monitor.shows_on_strip(window)))
+    }
+
+    /// Something has drawn. If it cannot be seen, let it do so again after a while.
+    pub fn plan_hidden_frames(&mut self) {
+        if self.hidden_frames_planned {
+            return;
+        }
+        let timer = Timer::from_duration(HIDDEN_FRAME_INTERVAL);
+        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.hidden_frames_planned = false;
+            let now = app.now();
+            for monitor in app.monitors.iter() {
+                monitor.send_hidden_frames(now);
+            }
+            TimeoutAction::Drop
+        });
+        self.hidden_frames_planned = timer.is_ok();
+    }
+}

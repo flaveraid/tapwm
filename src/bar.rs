@@ -22,11 +22,12 @@ use smithay::{
 
 use crate::{
     animation::{Animations, Kind},
+    client::ClientState,
     config::{ActionKind, Command, ShowKeys},
     layers::{set_layer_role, LayerRole, ABOVE},
     monitors::{Monitor, MonitorId},
     sandbox::is_trusted,
-    state::{app_id, window_title, App, ClientState},
+    state::{app_id, window_title, App},
 };
 pub use protocol::tapwm_bar_v1::GestureKind;
 use protocol::{

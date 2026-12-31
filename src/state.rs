@@ -1,56 +1,40 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
-use std::{
-    error::Error,
-    ffi::OsString,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::{error::Error, ffi::OsString, sync::Arc, time::Duration};
 
 use smithay::{
     backend::renderer::element::Id,
     desktop::{
-        layer_map_for_output,
-        space::SpaceElement,
-        utils::{send_frames_surface_tree, with_surfaces_surface_tree},
-        LayerSurface, PopupGrab, PopupManager, PopupUngrabStrategy, Window,
+        layer_map_for_output, space::SpaceElement, utils::with_surfaces_surface_tree, LayerSurface,
+        PopupGrab, PopupManager, PopupUngrabStrategy, Window,
     },
-    input::{pointer::CursorImageStatus, SeatState},
+    input::SeatState,
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
-            EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
+            generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode,
+            PostAction,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle, Resource,
-        },
+        wayland_server::{protocol::wl_surface::WlSurface, Display, DisplayHandle},
     },
     utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
-        compositor::{with_states, CompositorClientState},
+        compositor::with_states,
         seat::WaylandFocus,
         shell::xdg::{XdgToplevelSurfaceData, XdgToplevelSurfaceRoleAttributes},
         socket::ListeningSocketSource,
     },
 };
-use tapdraw::Watch;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::{
     activation::Activation,
-    backend::{Backend, Drawn},
+    backend::Backend,
     bar,
     capture::Capture,
-    colors,
-    config::{Config, Pinch},
+    client::ClientState,
+    config::Pinch,
     foreign::Foreign,
     idle::Idle,
     input::Input,
@@ -70,20 +54,12 @@ use crate::{
     shortcut_label::ShortcutLabel,
     shortcuts::Shortcuts,
     sleep::Sleep,
-    start::Purpose,
     text_input::{self, TextFields},
     toplevels::Toplevels,
     virtual_keyboard::VirtualKeyboards,
     wallpaper::Wallpaper,
     x11::X11,
 };
-
-/// Windows that are off screen are told to draw this long after they last did, so that apps
-/// which wait for a frame before doing anything else do not hang.
-const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
-
-/// How long to wait for the rest when a settings file changes.
-const SETTLING_TIME: Duration = Duration::from_millis(50);
 
 /// Connects the parts of tapwm. What belongs to one job is in the type for that job.
 pub struct App {
@@ -122,7 +98,7 @@ pub struct App {
     /// Marks the active one of two windows.
     pub active_line: Id,
     /// Windows that are off screen are told to draw in a moment.
-    hidden_frames_planned: bool,
+    pub hidden_frames_planned: bool,
 
     pub screen: Screen,
     pub capture: Capture,
@@ -223,19 +199,6 @@ impl App {
         Ok(app)
     }
 
-    /// A program has connected.
-    pub fn add_client(&mut self, stream: UnixStream, state: Arc<ClientState>) {
-        match self.display.insert_client(stream, state.clone()) {
-            Ok(client) => {
-                if let Ok(credentials) = client.get_credentials(&self.display) {
-                    let _ = state.program.set(program_name(credentials.pid));
-                    let _ = state.process.set(credentials.pid);
-                }
-            }
-            Err(err) => warn!(%err, "could not accept client"),
-        }
-    }
-
     pub fn now(&self) -> Duration {
         self.clock.now().into()
     }
@@ -288,114 +251,6 @@ impl App {
                 monitor.configure_new(window, &self.settings.config.floating_apps);
             }
         }
-    }
-
-    /// Use this settings file and the color file next to it, now and whenever they change.
-    pub fn watch_config(&mut self, path: PathBuf) {
-        let color_path = colors::path(&path);
-        if let Err(err) = self.watch_files(vec![path.clone(), color_path.clone()]) {
-            warn!(%err, "changes to the settings are not noticed until the next start");
-        }
-        self.settings.use_files(path, color_path);
-        self.reload_config();
-    }
-
-    fn watch_files(&self, paths: Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
-        let source = Generic::new(Watch::new(paths)?, Interest::READ, PollMode::Level);
-        self.loop_handle
-            .insert_source(source, |_, watch, app| {
-                app.plan_reload();
-                Ok(match watch.read() {
-                    Ok(()) => PostAction::Continue,
-                    Err(err) => {
-                        warn!(%err, "changes to the settings are no longer noticed");
-                        PostAction::Remove
-                    }
-                })
-            })
-            .map_err(|err| err.error)?;
-        Ok(())
-    }
-
-    fn plan_reload(&mut self) {
-        if self.settings.reload_planned {
-            return;
-        }
-        let timer = Timer::from_duration(SETTLING_TIME);
-        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
-            app.settings.reload_planned = false;
-            app.reload_config();
-            TimeoutAction::Drop
-        });
-        self.settings.reload_planned = timer.is_ok();
-    }
-
-    /// Change something in the settings file, and use it.
-    pub fn change_setting(&mut self, name: &str, value: &str) {
-        if self.settings.write(name, value) {
-            self.reload_config();
-        }
-    }
-
-    fn reload_config(&mut self) {
-        let changes = self.settings.read_changes();
-        if let Some(text) = &changes.config {
-            self.use_settings(text);
-        }
-        if changes.config.is_some() || changes.colors {
-            self.use_colors();
-        }
-    }
-
-    pub fn desktop_theme_changed(&mut self, light: bool) {
-        if self.settings.prefer_light(light) {
-            self.use_colors();
-        }
-    }
-
-    fn use_colors(&mut self) {
-        self.settings.mix_colors();
-        self.monitors.redraw_all();
-    }
-
-    fn use_settings(&mut self, text: &str) {
-        let path = self.settings.path().map(Path::to_owned);
-        let (config, mut problems) = Config::parse(text);
-        problems.extend(self.wallpaper_problem(&config));
-        for problem in &problems {
-            warn!(?path, "problem in settings: {problem}");
-        }
-        if let Some(path) = &path {
-            self.show_problems(path, problems);
-        }
-        info!(?path, "settings loaded");
-        self.input.set_gestures(&config.gestures);
-        let before = std::mem::replace(&mut self.settings.config, config);
-        if self.settings.config.when_unused != before.when_unused {
-            self.plan_steps_anew();
-        }
-        if self.settings.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
-            self.show_keys_as_newly_set(before.on_screen_keyboard_auto);
-        }
-        if !self.settings.config.show_touches {
-            self.input.touches.clear();
-        }
-        for monitor in self.monitors.iter_mut() {
-            monitor.strip.set_gap(self.settings.config.separator_width);
-            monitor.set_timings(&self.settings.config.animations);
-            if let Some(output) = &monitor.output {
-                layer_map_for_output(output).arrange();
-            }
-        }
-        for id in self.monitors.ids() {
-            self.resize_windows(id);
-        }
-        self.use_monitor_settings(&before);
-        self.update_wallpaper();
-        if let Some(Backend::Tty(tty)) = &mut self.backend {
-            tty.configure_touchpads(&self.settings.config.touchpad);
-        }
-        self.follow_tablet();
     }
 
     /// Tell all windows and panels on a screen how finely to draw.
@@ -590,7 +445,7 @@ impl App {
         }
     }
 
-    fn arrange_overview(&mut self, id: MonitorId, now: Duration) {
+    pub fn arrange_overview(&mut self, id: MonitorId, now: Duration) {
         let monitor = self.monitors.get(id);
         let Some(monitor) = monitor.filter(|monitor| monitor.overview.is_showing()) else {
             return;
@@ -748,150 +603,6 @@ impl App {
         }
     }
 
-    /// Whether the next frame of a screen will differ even if nothing else happens.
-    pub fn is_moving(&self, monitor: &Monitor) -> bool {
-        monitor.is_moving(&self.settings.config.animations)
-            || (monitor.id == self.monitors.tablet().id
-                && (self.input.touches.is_fading() || self.shortcut_label.is_fading()))
-    }
-
-    fn draw_if_needed(&mut self, id: MonitorId) {
-        let Some(monitor) = self.monitors.get(id) else {
-            return;
-        };
-        if monitor.frame_pending || !(monitor.needs_redraw || self.is_moving(monitor)) {
-            return;
-        }
-        let now = self.now();
-        self.update_panels(id, now);
-        let is_tablet = id == self.monitors.tablet().id;
-        let Some(monitor) = self.monitors.get_mut(id) else {
-            return;
-        };
-        if monitor.strip.waiting_for().all(has_caught_up) {
-            monitor.strip.stop_waiting(now);
-        }
-        monitor.strip.tick(now);
-        monitor.tick_bar(&self.settings.config.animations, now);
-        monitor.tick_floats(now);
-        if is_tablet {
-            self.input.touches.tick(now);
-            self.shortcut_label.tick(now);
-        }
-        monitor.needs_redraw = false;
-        self.arrange_overview(id, now);
-        self.update_labels(id);
-        self.update_problems(id);
-        let Some((backend, scene)) = self.scene(id, now) else {
-            return;
-        };
-        match backend.draw(&scene) {
-            Ok(Drawn::Not) => {}
-            Ok(drawn) => {
-                if drawn == Drawn::Queued {
-                    self.monitors.set_frame_pending(id, true);
-                } else {
-                    self.wait_one_frame(id);
-                }
-                if let Some(monitor) = self.monitors.get_mut(id) {
-                    monitor.lock_screen.drawn = self.lock.is_covered();
-                }
-                self.capture.drawn(id);
-                self.send_visible_frames(id);
-            }
-            Err(err) => {
-                warn!(%err, "could not draw a frame");
-                self.monitors.redraw(id);
-                self.wait_one_frame(id);
-            }
-        }
-    }
-
-    /// Hold off drawing for one refresh, for when the display will not tell us.
-    fn wait_one_frame(&mut self, id: MonitorId) {
-        let refresh = self
-            .monitors
-            .output_of(id)
-            .and_then(|o| o.current_mode())
-            .map_or(60_000, |mode| mode.refresh.max(1_000));
-        let frame = Duration::from_secs_f64(1_000.0 / f64::from(refresh));
-        let timer =
-            self.loop_handle
-                .insert_source(Timer::from_duration(frame), move |_, _, app| {
-                    app.monitors.set_frame_pending(id, false);
-                    TimeoutAction::Drop
-                });
-        self.monitors.set_frame_pending(id, timer.is_ok());
-    }
-
-    /// Tell windows on a screen that it is time to draw their next frame.
-    fn send_visible_frames(&self, id: MonitorId) {
-        let Some(monitor) = self.monitors.get(id) else {
-            return;
-        };
-        let Some(output) = &monitor.output else {
-            return;
-        };
-        let now = self.now();
-        if self.lock.is_covered() {
-            self.send_lock_frames(monitor, output, now);
-            return;
-        }
-        let placed = monitor.strip.placed().map(|placed| placed.item);
-        let on_strip = placed.filter(|window| monitor.shows_on_strip(window));
-        let floats = monitor.visible_floats().map(|float| float.window);
-        for window in on_strip.chain(floats) {
-            window.send_frame(output, now, None, |_, _| Some(output.clone()));
-        }
-        let above = monitor.layers(&ABOVE).into_iter();
-        for (layer, _) in above.chain(monitor.layers(&BELOW)) {
-            layer.send_frame(output, now, None, |_, _| Some(output.clone()));
-        }
-        let has_pointer = self.monitors.with_pointer().id == id;
-        if let (CursorImageStatus::Surface(surface), true) = (&self.cursor.status, has_pointer) {
-            send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
-        }
-    }
-
-    /// Whether a screen, or a recording, changes when a window of that screen draws.
-    pub fn shows_window(&self, monitor: &Monitor, window: &Window) -> bool {
-        self.capture.records(window)
-            || (!self.lock.is_covered()
-                && (monitor.floats.contains(window) || monitor.shows_on_strip(window)))
-    }
-
-    /// Something has drawn. If it cannot be seen, let it do so again after a while.
-    pub fn plan_hidden_frames(&mut self) {
-        if self.hidden_frames_planned {
-            return;
-        }
-        let timer = Timer::from_duration(HIDDEN_FRAME_INTERVAL);
-        let timer = self.loop_handle.insert_source(timer, |_, _, app| {
-            app.hidden_frames_planned = false;
-            let now = app.now();
-            for monitor in app.monitors.iter() {
-                monitor.send_hidden_frames(now);
-            }
-            TimeoutAction::Drop
-        });
-        self.hidden_frames_planned = timer.is_ok();
-    }
-
-    /// Start a program as a client of this compositor.
-    pub fn spawn(&self, command: &str) {
-        match self.start(command, Purpose::Other) {
-            Ok((child, _)) => wait_for(child),
-            Err(err) => warn!(command, %err, "could not start program"),
-        }
-    }
-
-    pub fn run_in_background(&self, command: &mut Command) {
-        match command.spawn() {
-            Ok(child) => wait_for(child),
-            Err(err) => warn!(?command, %err, "could not start program"),
-        }
-    }
-
     /// Note that something happened, in the log and to the command that the
     /// settings file has for it.
     pub fn report(&self, event: &str) {
@@ -901,15 +612,6 @@ impl App {
         }
         let command = &self.settings.config.event_command;
         self.run_in_background(self.shell(command).env("TAPWM_EVENT", event));
-    }
-
-    /// The name and process id of the program that a surface comes from, for the log.
-    pub fn program_of(&self, surface: &WlSurface) -> String {
-        let client = self.display.get_client(surface.id());
-        let client = client.ok();
-        let state = client.as_ref().and_then(|c| c.get_data::<ClientState>());
-        let program = state.and_then(|state| state.program.get());
-        program.cloned().unwrap_or_default()
     }
 
     pub fn quit(&self) {
@@ -927,12 +629,6 @@ fn dispatch_clients(
     // SAFETY: the display is not dropped here, only dispatched.
     unsafe { display.get_mut() }.dispatch_clients(app)?;
     Ok(())
-}
-
-/// The name and process id of a program, for the log.
-fn program_name(pid: i32) -> String {
-    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    format!("{} ({pid})", name.trim_end())
 }
 
 /// Whether the window has been told its size yet.
@@ -1009,61 +705,6 @@ pub fn virtual_output() -> PhysicalProperties {
         make: "tapwm".into(),
         model: "virtual".into(),
     }
-}
-
-#[derive(Default)]
-pub struct ClientState {
-    pub compositor_state: CompositorClientState,
-    /// For the log.
-    program: OnceLock<String>,
-    /// Asking the system each time is slow.
-    process: OnceLock<i32>,
-    /// Whether the client connected through a security-context sandbox socket.
-    pub sandboxed: bool,
-}
-
-impl ClientState {
-    pub fn new(sandboxed: bool) -> Self {
-        Self {
-            sandboxed,
-            ..Self::default()
-        }
-    }
-
-    /// Say which program this is, for one that tapwm made the connection for. The system would
-    /// answer that tapwm is at the other end.
-    pub fn started(&self, command: &str, process: u32) {
-        let name = command.split_whitespace().next().unwrap_or(command);
-        let _ = self.program.set(name.into());
-        let _ = self.process.set(process as i32);
-    }
-
-    /// The process id of a program.
-    pub fn process_of(client: &Client) -> Option<i32> {
-        client.get_data::<Self>()?.process.get().copied()
-    }
-}
-
-impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
-        let program = self.program.get().map_or("unknown", String::as_str);
-        match reason {
-            DisconnectReason::ConnectionClosed => debug!(program, "Program disconnected"),
-            DisconnectReason::ProtocolError(err) => warn!(
-                program,
-                object = err.object_interface,
-                code = err.code,
-                "Disconnected a program that broke the rules: {}",
-                err.message
-            ),
-        }
-    }
-}
-
-/// Wait on a thread so finished programs do not linger as zombies.
-fn wait_for(mut child: std::process::Child) {
-    std::thread::spawn(move || child.wait());
 }
 
 /// Implements trivial `GlobalDispatch<I, ()>` for `App`, optionally gating `can_view`.

@@ -83,10 +83,8 @@ use smithay::{
 };
 
 use crate::{
-    backend::Backend,
-    layers::allow_retired_layers,
-    monitors::Monitor,
-    state::{App, ClientState},
+    backend::Backend, client::ClientState, layers::allow_retired_layers, monitors::Monitor,
+    state::App,
 };
 
 /// Walk up subsurfaces to the root `WlSurface`.

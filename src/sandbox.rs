@@ -23,7 +23,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::state::{App, ClientState};
+use crate::{client::ClientState, state::App};
 
 /// Whether a program is outside a sandbox, and so may use privileged globals.
 pub fn is_trusted(client: &Client) -> bool {
