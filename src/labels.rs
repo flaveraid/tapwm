@@ -262,7 +262,7 @@ impl App {
         Style {
             icons: false,
             names: Names::Title,
-            ..self.config.overview.clone()
+            ..self.settings.config.overview.clone()
         }
     }
 
@@ -284,7 +284,7 @@ impl App {
         if is_open_elsewhere {
             return;
         }
-        let style = &self.config.overview;
+        let style = &self.settings.config.overview;
         if !monitor.overview.is_open() {
             if let Some(worker) = self.labels.worker.take() {
                 self.loop_handle.remove(worker.source);
@@ -341,7 +341,7 @@ impl App {
                     text_size: overview_buttons::TEXT,
                     ..name_style.clone()
                 },
-                shape: Shape::of_button(&self.colors),
+                shape: Shape::of_button(&self.settings.colors),
             };
             (Named::Button(button), wanted)
         });

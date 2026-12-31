@@ -130,7 +130,7 @@ impl Identity {
 
 /// The windows that a monitor had when it was unplugged, from left to right.
 #[derive(Debug)]
-pub struct Away {
+pub(super) struct Away {
     identity: Identity,
     windows: Vec<Window>,
 }
@@ -170,13 +170,13 @@ impl App {
         let has_pointer = self.monitors.with_pointer();
         let pointer = has_pointer
             .place()
-            .map(|place| self.pointer.current_location() - place.loc.to_f64());
+            .map(|place| self.input.pointer.current_location() - place.loc.to_f64());
         let tablet = self.monitors.tablet();
         let Some(place) = tablet.place() else {
             return;
         };
         let mut before = Rectangle::from_size(place.size);
-        let side = self.config.monitors.position;
+        let side = self.settings.config.monitors.position;
         for monitor in self.monitors.iter() {
             let (Some(output), Some(place)) = (&monitor.output, monitor.place()) else {
                 continue;
@@ -193,7 +193,8 @@ impl App {
         }
         // It stays where it is on its screen.
         if let (Some(at), Some(place)) = (pointer, has_pointer.place()) {
-            self.pointer
+            self.input
+                .pointer
                 .set_location(within(place, place.loc.to_f64() + at));
         }
     }
@@ -232,10 +233,10 @@ impl App {
     ) -> MonitorId {
         let is_first = self.monitors.tablet().output.is_none();
         let scale = if is_first {
-            let scale = self.options.scale.or(self.config.scale);
+            let scale = self.settings.scale();
             Scale::Integer(scale.unwrap_or_else(|| default_scale(physical.size, mode.size)))
         } else {
-            let scale = self.config.monitors.scale;
+            let scale = self.settings.config.monitors.scale;
             exact(scale.unwrap_or_else(|| monitor_scale(physical.size, mode.size)))
         };
         info!(%name, model = physical.model, size = ?mode.size, ?scale, "using output");
@@ -253,9 +254,9 @@ impl App {
             self.monitors.tablet_mut()
         } else {
             self.report(&format!("Monitor connected: {}", monitor_name(&output)));
-            self.monitors.add(self.config.separator_width)
+            self.monitors.add(self.settings.config.separator_width)
         };
-        monitor.set_timings(&self.config.animations);
+        monitor.set_timings(&self.settings.config.animations);
         monitor.global = Some(global);
         monitor.output = Some(output.clone());
         let id = monitor.id;
@@ -268,8 +269,7 @@ impl App {
 
     /// Give a monitor the windows that it had before.
     fn return_windows(&mut self, id: MonitorId, identity: &Identity) {
-        let away = identity.find(self.away.iter().map(|away| &away.identity));
-        let Some(away) = away.map(|index| self.away.swap_remove(index)) else {
+        let Some(away) = self.monitors.take_away(identity) else {
             return;
         };
         let now = self.now();
@@ -321,15 +321,13 @@ impl App {
         if let Some(global) = monitor.global {
             self.retire_global(global);
         }
-        if self.pressed_on == Some(id) {
-            self.pressed_on = None;
-        }
+        self.input.pressed_on.take_if(|on| *on == id);
         self.end_gamma(id);
         self.place_monitors();
         if had_pointer {
             let place = self.monitors.tablet().place().unwrap_or_default();
             let middle = place.loc + place.size.downscale(2).to_point();
-            self.pointer.set_location(middle.to_f64());
+            self.input.pointer.set_location(middle.to_f64());
         }
         self.monitors.redraw_all();
         let output = monitor.output?;
@@ -341,8 +339,7 @@ impl App {
         }
         drop(map);
         let identity = Identity::of(&output);
-        self.away.retain(|away| away.identity != identity);
-        self.away.push(Away { identity, windows });
+        self.monitors.remember(Away { identity, windows });
         Some(output)
     }
 
@@ -362,7 +359,7 @@ impl App {
 
     /// The settings may put the monitors elsewhere.
     pub fn use_monitor_settings(&mut self, before: &config::Config) {
-        let (old, new) = (&before.monitors, self.config.monitors.clone());
+        let (old, new) = (&before.monitors, self.settings.config.monitors.clone());
         if old.scale != new.scale {
             let tablet = self.monitors.tablet().id;
             for id in self.monitors.ids() {

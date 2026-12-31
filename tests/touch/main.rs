@@ -1231,11 +1231,11 @@ impl Rig {
         }
         let (config, problems) = Config::parse(&text);
         assert_eq!(problems, Vec::<String>::new());
-        self.app.config.animations = config.animations;
+        self.app.settings.config.animations = config.animations;
         self.app
             .monitors
             .in_use_mut()
-            .set_timings(&self.app.config.animations);
+            .set_timings(&self.app.settings.config.animations);
     }
 
     fn open(&mut self, color: u32) -> Client {
@@ -1464,7 +1464,7 @@ fn tap_button(rig: &mut Rig, wanted: Button) {
             .app
             .monitors
             .in_use()
-            .overview_buttons(&rig.app.config.overview, &rig.app.labels)
+            .overview_buttons(&rig.app.settings.config.overview, &rig.app.labels)
             .into_iter();
         let mut places = shown
             .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
@@ -1544,7 +1544,7 @@ impl Rig {
 
     /// Move the mouse to a place, counted from the corner of the tablet's screen.
     fn mouse_to(&mut self, x: f64, y: f64) {
-        let way = smithay::utils::Point::from((x, y)) - self.app.pointer.current_location();
+        let way = smithay::utils::Point::from((x, y)) - self.app.input.pointer.current_location();
         for _ in 0..10 {
             self.mouse_by(way.x / 10.0, way.y / 10.0);
         }
@@ -1631,13 +1631,13 @@ impl Rig {
         std::fs::create_dir(&apps).unwrap();
         let entry = "[Desktop Entry]\nName=Term\nCategories=System;TerminalEmulator;\n";
         std::fs::write(apps.join("org.example.Term.desktop"), entry).unwrap();
-        self.app.terminals.library = tapdraw::Library::of(vec![dir.into()]);
+        self.app.shortcuts.terminals.library = tapdraw::Library::of(vec![dir.into()]);
         let app = self.open(RED);
         let terminal = Client::start_as(&self.app, GREEN, Kind::Of("org.example.Term"));
         self.until("the terminal", |_| terminal.focused());
         self.until("what it is", |rig| {
             matches!(
-                rig.app.shortcut_target,
+                rig.app.shortcuts.target,
                 Target::App {
                     is_terminal: true,
                     ..

@@ -1,36 +1,30 @@
 //! Compositor state and the per-iteration bookkeeping that ties it together.
 
-use std::collections::HashMap;
 use std::{
     error::Error,
     ffi::OsString,
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use crate::start::Purpose;
 use smithay::{
-    backend::{input::TouchSlot, renderer::element::Id},
+    backend::renderer::element::Id,
     desktop::{
-        layer_map_for_output, space::SpaceElement, LayerSurface, PopupGrab, PopupManager,
-        PopupUngrabStrategy, Window,
+        layer_map_for_output,
+        space::SpaceElement,
+        utils::{send_frames_surface_tree, with_surfaces_surface_tree},
+        LayerSurface, PopupGrab, PopupManager, PopupUngrabStrategy, Window,
     },
-    input::{
-        keyboard::{KeyboardHandle, XkbConfig},
-        pointer::{CursorImageStatus, PointerHandle},
-        touch::TouchHandle,
-        Seat, SeatState,
-    },
+    input::{pointer::CursorImageStatus, SeatState},
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as PollMode, PostAction,
-            RegistrationToken,
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -41,23 +35,10 @@ use smithay::{
     },
     utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
-        compositor::{with_states, CompositorClientState, CompositorState},
-        dmabuf::DmabufState,
-        input_method::InputMethodManagerState,
-        output::OutputManagerState,
+        compositor::{with_states, CompositorClientState},
         seat::WaylandFocus,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::{
-            wlr_layer::WlrLayerShellState,
-            xdg::{
-                decoration::XdgDecorationState, XdgShellState, XdgToplevelSurfaceData,
-                XdgToplevelSurfaceRoleAttributes,
-            },
-        },
-        shm::ShmState,
+        shell::xdg::{XdgToplevelSurfaceData, XdgToplevelSurfaceRoleAttributes},
         socket::ListeningSocketSource,
-        viewporter::ViewporterState,
-        virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
 use tapdraw::Watch;
@@ -68,47 +49,31 @@ use crate::{
     backend::{Backend, Drawn},
     bar,
     capture::Capture,
-    colors::{self, Colors},
-    config::{Config, ConfigFile, Pinch},
+    colors,
+    config::{Config, Pinch},
     foreign::Foreign,
-    gesture::Recognizer,
     idle::Idle,
+    input::Input,
     input_method::InputMethod,
     keyboards::Keyboards,
     labels::Labels,
     layers::{is_empty_page, ABOVE, BELOW},
     lock::Lock,
-    monitors::{Away, Monitor, MonitorId, Monitors, Side},
+    monitors::{Monitor, MonitorId, Monitors, Side},
     overview::{self, Group},
+    power_button::Power,
     problems::Problems,
+    protocols::Protocols,
     render::{Cursor, OverviewParts},
     screen::Screen,
+    settings::{Options, Settings},
     shortcut_label::ShortcutLabel,
-    shortcuts::{Target, Terminals},
+    shortcuts::Shortcuts,
+    sleep::Sleep,
+    start::Purpose,
     text_input::{self, TextFields},
     toplevels::Toplevels,
-    touches::Touches,
-};
-use smithay::{
-    desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
-    wayland::{
-        cursor_shape::CursorShapeManagerState,
-        fractional_scale::FractionalScaleManagerState,
-        security_context::SecurityContextState,
-        selection::{
-            ext_data_control::DataControlState as ExtDataControlState,
-            wlr_data_control::DataControlState as WlrDataControlState,
-        },
-        shell::xdg::dialog::XdgDialogState,
-    },
-};
-
-use crate::{
-    input::{TouchOwner, TrackedTouch},
-    power_button::Power,
-    sandbox::is_trusted,
-    sleep::Sleep,
-    virtual_keyboard::VirtualKeys,
+    virtual_keyboard::VirtualKeyboards,
     wallpaper::Wallpaper,
     x11::X11,
 };
@@ -120,124 +85,53 @@ const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 /// How long to wait for the rest when a settings file changes.
 const SETTLING_TIME: Duration = Duration::from_millis(50);
 
-/// Settings from the command line.
-#[derive(Debug, Clone, Default)]
-pub struct Options {
-    /// Output scale. Chosen from the display's pixel density when not set.
-    pub scale: Option<i32>,
-    /// Program started by the terminal shortcut and gesture.
-    pub terminal: Option<String>,
-}
-
+/// Connects the parts of tapwm. What belongs to one job is in the type for that job.
 pub struct App {
-    /// Command-line settings, which win over the settings file.
-    pub options: Options,
-    pub config: Config,
-    pub wallpaper: Wallpaper,
-    config_file: Option<ConfigFile>,
-    color_file: Option<ConfigFile>,
-    /// What the color file says.
-    color_text: String,
-    /// They changed, and are read in a moment.
-    reload_planned: bool,
-    /// Whether the desktop portal prefers a light color scheme (dark when unknown).
-    desktop_is_light: bool,
-    /// The active palette from the settings and color file.
-    pub colors: Colors,
     pub display: DisplayHandle,
     pub loop_handle: LoopHandle<'static, App>,
     pub loop_signal: LoopSignal,
     pub socket_name: OsString,
     pub clock: Clock<Monotonic>,
-
     pub backend: Option<Backend>,
+    pub settings: Settings,
+    pub protocols: Protocols,
 
     pub monitors: Monitors,
-    /// Where the surface under the mouse pointer began when it was last told about that.
-    pub pointer_corner: Option<Point<f64, Logical>>,
-    /// The screen that the pointer was on when a button was pressed, until that is let go.
-    pub pressed_on: Option<MonitorId>,
-    /// The screen that a swipe on a touchpad is for.
-    pub touchpad_on: MonitorId,
-    /// Windows of monitors that are unplugged.
-    pub away: Vec<Away>,
-
-    pub overview_parts: OverviewParts,
-    pub labels: Labels,
-    pub problems: Problems,
     /// Windows that exist but have not drawn anything yet.
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
     pub popup_grab: Option<PopupGrab<App>>,
     /// A panel that was touched and wants the keyboard.
     pub focused_layer: Option<LayerSurface>,
+    pub toplevels: Toplevels,
+    pub activation: Activation,
+    pub foreign: Foreign,
+
+    pub input: Input,
     pub keyboards: Keyboards,
-    /// Programs that can type, which makes them on-screen keyboards.
-    pub typing_clients: HashMap<ClientId, Option<VirtualKeys>>,
-    /// The on-screen keyboard whose modifiers the focused app has. `None` if it has those of
-    /// the physical one.
-    pub modifiers_from: Option<ClientId>,
+    pub virtual_keyboards: VirtualKeyboards,
     pub input_method: InputMethod,
     pub text_fields: TextFields,
-    /// Active touchscreen slots and which subsystem owns each one.
-    pub touch_slots: HashMap<TouchSlot, TrackedTouch>,
-    /// The dots that show where fingers are.
-    pub touches: Touches,
-    pub toplevels: Toplevels,
+    pub shortcuts: Shortcuts,
+
+    pub cursor: Cursor,
+    pub overview_parts: OverviewParts,
+    pub labels: Labels,
+    pub problems: Problems,
+    pub shortcut_label: ShortcutLabel,
+    /// Marks the active one of two windows.
+    pub active_line: Id,
+    /// Windows that are off screen are told to draw in a moment.
+    hidden_frames_planned: bool,
+
     pub screen: Screen,
     pub capture: Capture,
+    pub wallpaper: Wallpaper,
     pub lock: Lock,
     pub idle: Idle,
     pub sleep: Sleep,
     pub power: Power,
     pub x11: X11,
-
-    pub compositor_state: CompositorState,
-    pub xdg_shell_state: XdgShellState,
-    pub layer_shell_state: WlrLayerShellState,
-    pub shm_state: ShmState,
-    pub dmabuf_state: DmabufState,
-    pub seat_state: SeatState<App>,
-    pub data_device_state: DataDeviceState,
-    pub primary_selection_state: PrimarySelectionState,
-    /// For clipboard managers. The first is the older protocol for the same.
-    pub _data_control_states: (WlrDataControlState, ExtDataControlState),
-    pub activation: Activation,
-    pub foreign: Foreign,
-    // Never read again, but dropping these would remove the globals' state.
-    _fractional_scale_state: FractionalScaleManagerState,
-    _cursor_shape_state: CursorShapeManagerState,
-    _output_manager_state: OutputManagerState,
-    _decoration_state: XdgDecorationState,
-    _viewporter_state: ViewporterState,
-    _dialog_state: XdgDialogState,
-    _input_method_state: InputMethodManagerState,
-    _virtual_keyboard_state: VirtualKeyboardManagerState,
-    _security_context_state: SecurityContextState,
-
-    pub seat: Seat<App>,
-    pub keyboard: KeyboardHandle<App>,
-    pub pointer: PointerHandle<App>,
-    pub touch: TouchHandle<App>,
-    pub recognizer: Recognizer<TouchSlot>,
-    /// The same for swipes on a touchpad.
-    pub touchpad: Recognizer<TouchSlot>,
-    /// Runs out when fingers have been held back from the app for too long.
-    pub hold_timer: Option<RegistrationToken>,
-    pub touch_hold_timer: Option<RegistrationToken>,
-    pub touchpad_hold_timer: Option<RegistrationToken>,
-    pub cursor: Cursor,
-    /// Marks the active one of two windows.
-    pub active_line: Id,
-    pub cursor_status: CursorImageStatus,
-    /// Keys whose press was a shortcut, so the release is not sent to the app.
-    pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
-    pub terminals: Terminals,
-    /// Windows that are off screen are told to draw in a moment.
-    hidden_frames_planned: bool,
-    /// What gets the keys of a shortcut from the bar or a gesture.
-    pub shortcut_target: Target,
-    pub shortcut_label: ShortcutLabel,
 }
 
 impl App {
@@ -246,6 +140,7 @@ impl App {
         event_loop: &EventLoop<'static, App>,
         options: Options,
     ) -> Result<Self, Box<dyn Error>> {
+        let settings = Settings::new(options);
         let display: Display<App> = Display::new()?;
         let dh = display.handle();
         let loop_handle = event_loop.handle();
@@ -270,13 +165,8 @@ impl App {
             },
         )?;
 
-        let primary_selection_state = PrimarySelectionState::new::<App>(&dh);
-        let mut seat_state = SeatState::new();
-        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        // An empty config makes xkbcommon read the usual XKB_DEFAULT_* variables.
-        let keyboard = seat.add_keyboard(XkbConfig::default(), 400, 30)?;
-        let pointer = seat.add_pointer();
-        let touch = seat.add_touch();
+        let mut seats = SeatState::new();
+        let input = Input::new(&dh, &mut seats, &settings.config.gestures)?;
 
         Screen::create_globals(&dh);
         Capture::create_globals(&dh);
@@ -284,96 +174,52 @@ impl App {
         text_input::create_global(&dh);
         bar::create_global(&dh);
 
-        let config = Config::default();
-        let colors = config.colors;
-        let separator_width = config.separator_width;
         let mut app = Self {
-            options,
-            recognizer: Recognizer::new(config.gestures.clone()),
-            touchpad: Recognizer::touchpad(config.gestures.clone()),
-            hold_timer: None,
-            touch_hold_timer: None,
-            touchpad_hold_timer: None,
-            config,
-            wallpaper: Wallpaper::default(),
-            config_file: None,
-            color_file: None,
-            color_text: String::new(),
-            reload_planned: false,
-            desktop_is_light: false,
-            colors,
-            focused_layer: None,
-            keyboards: Keyboards::default(),
-            typing_clients: HashMap::new(),
-            modifiers_from: None,
-            input_method: InputMethod::default(),
-            text_fields: TextFields::default(),
-            touch_slots: HashMap::new(),
-            touches: Touches::default(),
-            toplevels: Toplevels::new(&dh),
-            screen: Screen::default(),
-            capture: Capture::default(),
-            lock: Lock::new(&dh),
-            idle: Idle::new(&dh, loop_handle.clone()),
-            sleep: Sleep::default(),
-            power: Power::default(),
-            layer_shell_state: WlrLayerShellState::new_with_filter::<App, _>(&dh, is_trusted),
-            loop_handle,
             loop_signal: event_loop.get_signal(),
             socket_name,
             clock: Clock::new(),
             backend: None,
-            monitors: Monitors::new(separator_width),
-            pointer_corner: None,
-            pressed_on: None,
-            touchpad_on: 0,
-            away: Vec::new(),
-            x11: X11::default(),
-            overview_parts: OverviewParts::default(),
-            labels: Labels::default(),
-            problems: Problems::default(),
+            monitors: Monitors::new(settings.config.separator_width),
+            settings,
+
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             popup_grab: None,
-            compositor_state: CompositorState::new::<App>(&dh),
-            xdg_shell_state: XdgShellState::new::<App>(&dh),
-            shm_state: ShmState::new::<App>(&dh, Vec::new()),
-            dmabuf_state: DmabufState::new(),
-            _data_control_states: (
-                WlrDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
-                ExtDataControlState::new::<App, _>(&dh, Some(&primary_selection_state), is_trusted),
-            ),
+            focused_layer: None,
+            toplevels: Toplevels::new(&dh),
+            lock: Lock::new(&dh),
+            idle: Idle::new(&dh, loop_handle.clone()),
+            protocols: Protocols::new(&dh, seats),
             activation: Activation::new(&dh),
             foreign: Foreign::default(),
-            _dialog_state: XdgDialogState::new::<App>(&dh),
-            _fractional_scale_state: FractionalScaleManagerState::new::<App>(&dh),
-            _cursor_shape_state: CursorShapeManagerState::new::<App>(&dh),
-            data_device_state: DataDeviceState::new::<App>(&dh),
-            primary_selection_state,
-            _output_manager_state: OutputManagerState::new_with_xdg_output::<App>(&dh),
-            _decoration_state: XdgDecorationState::new::<App>(&dh),
-            _viewporter_state: ViewporterState::new::<App>(&dh),
-            _input_method_state: InputMethodManagerState::new::<App, _>(&dh, is_trusted),
-            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<App, _>(&dh, is_trusted),
-            _security_context_state: SecurityContextState::new::<App, _>(&dh, is_trusted),
-            seat_state,
-            seat,
-            keyboard,
-            pointer,
-            touch,
+
+            input,
+            keyboards: Keyboards::default(),
+            virtual_keyboards: VirtualKeyboards::default(),
+            input_method: InputMethod::default(),
+            text_fields: TextFields::default(),
+            shortcuts: Shortcuts::default(),
+
             cursor: Cursor::new(),
-            active_line: Id::new(),
-            cursor_status: CursorImageStatus::default_named(),
-            suppressed_keys: Vec::new(),
-            terminals: Terminals::default(),
-            hidden_frames_planned: false,
-            shortcut_target: Target::default(),
+            overview_parts: OverviewParts::default(),
+            labels: Labels::default(),
+            problems: Problems::default(),
             shortcut_label: ShortcutLabel::default(),
+            active_line: Id::new(),
+            hidden_frames_planned: false,
+
+            screen: Screen::default(),
+            capture: Capture::default(),
+            wallpaper: Wallpaper::default(),
+            sleep: Sleep::default(),
+            power: Power::default(),
+            x11: X11::default(),
+            loop_handle,
             display: dh,
         };
         app.monitors
             .tablet_mut()
-            .set_timings(&app.config.animations);
+            .set_timings(&app.settings.config.animations);
         Ok(app)
     }
 
@@ -415,8 +261,7 @@ impl App {
         };
         let size = monitor.output_size();
         if id == self.monitors.tablet().id {
-            self.recognizer
-                .set_screen(f64::from(size.w), f64::from(size.h));
+            self.input.set_screen(f64::from(size.w), f64::from(size.h));
         }
         if let Some(output) = &monitor.output {
             layer_map_for_output(output).arrange();
@@ -437,10 +282,10 @@ impl App {
         let Some(monitor) = self.monitors.get_mut(id) else {
             return;
         };
-        monitor.fit_strip(self.config.vertical_split_in_portrait);
+        monitor.fit_strip(self.settings.config.vertical_split_in_portrait);
         if is_in_use {
             for window in self.unmapped.iter().filter(|w| is_configured(w)) {
-                monitor.configure_new(window, &self.config.floating_apps);
+                monitor.configure_new(window, &self.settings.config.floating_apps);
             }
         }
     }
@@ -451,8 +296,7 @@ impl App {
         if let Err(err) = self.watch_files(vec![path.clone(), color_path.clone()]) {
             warn!(%err, "changes to the settings are not noticed until the next start");
         }
-        self.color_file = Some(ConfigFile::new(color_path));
-        self.config_file = Some(ConfigFile::new(path));
+        self.settings.use_files(path, color_path);
         self.reload_config();
     }
 
@@ -474,75 +318,48 @@ impl App {
     }
 
     fn plan_reload(&mut self) {
-        if self.reload_planned {
+        if self.settings.reload_planned {
             return;
         }
         let timer = Timer::from_duration(SETTLING_TIME);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
-            app.reload_planned = false;
+            app.settings.reload_planned = false;
             app.reload_config();
             TimeoutAction::Drop
         });
-        self.reload_planned = timer.is_ok();
+        self.settings.reload_planned = timer.is_ok();
     }
 
     /// Change something in the settings file, and use it.
     pub fn change_setting(&mut self, name: &str, value: &str) {
-        let Some(path) = self.config_file.as_ref().map(ConfigFile::path) else {
-            warn!("there is no settings file to change {name} in");
-            return;
-        };
-        if let Err(err) = tapdraw::settings::set(path, name, value) {
-            // tapwm shows on the screen what is wrong with the file.
-            warn!(%err, "could not change {name}");
-            return;
+        if self.settings.write(name, value) {
+            self.reload_config();
         }
-        self.reload_config();
     }
 
     fn reload_config(&mut self) {
-        let settings = changed(&mut self.config_file);
-        let colors = changed(&mut self.color_file);
-        let any = settings.is_some() || colors.is_some();
-        if let Some(text) = settings {
-            self.use_settings(&text);
+        let changes = self.settings.read_changes();
+        if let Some(text) = &changes.config {
+            self.use_settings(text);
         }
-        if let Some(text) = colors {
-            self.color_text = text;
-        }
-        if any {
+        if changes.config.is_some() || changes.colors {
             self.use_colors();
         }
     }
 
     pub fn desktop_theme_changed(&mut self, light: bool) {
-        if self.desktop_is_light == light {
-            return;
-        }
-        self.desktop_is_light = light;
-        if self.config.theme == crate::colors::Theme::Auto {
+        if self.settings.prefer_light(light) {
             self.use_colors();
         }
     }
 
     fn use_colors(&mut self) {
-        let (colors, problems) = Colors::resolve(
-            self.config.theme,
-            self.desktop_is_light,
-            self.config.colors,
-            self.config.light_colors,
-            &self.color_text,
-        );
-        let path = self.color_file.as_ref().map(ConfigFile::path);
-        for problem in problems {
-            warn!(?path, "problem in colors: {problem}");
-        }
-        self.colors = colors;
+        self.settings.mix_colors();
         self.monitors.redraw_all();
     }
 
     fn use_settings(&mut self, text: &str) {
-        let path = self.config_file.as_ref().map(|file| file.path().to_owned());
+        let path = self.settings.path().map(Path::to_owned);
         let (config, mut problems) = Config::parse(text);
         problems.extend(self.wallpaper_problem(&config));
         for problem in &problems {
@@ -552,21 +369,20 @@ impl App {
             self.show_problems(path, problems);
         }
         info!(?path, "settings loaded");
-        self.recognizer.set_gestures(config.gestures.clone());
-        self.touchpad.set_gestures(config.gestures.clone());
-        let before = std::mem::replace(&mut self.config, config);
-        if self.config.when_unused != before.when_unused {
+        self.input.set_gestures(&config.gestures);
+        let before = std::mem::replace(&mut self.settings.config, config);
+        if self.settings.config.when_unused != before.when_unused {
             self.plan_steps_anew();
         }
-        if self.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
+        if self.settings.config.on_screen_keyboard_auto != before.on_screen_keyboard_auto {
             self.show_keys_as_newly_set(before.on_screen_keyboard_auto);
         }
-        if !self.config.show_touches {
-            self.touches.clear();
+        if !self.settings.config.show_touches {
+            self.input.touches.clear();
         }
         for monitor in self.monitors.iter_mut() {
-            monitor.strip.set_gap(self.config.separator_width);
-            monitor.set_timings(&self.config.animations);
+            monitor.strip.set_gap(self.settings.config.separator_width);
+            monitor.set_timings(&self.settings.config.animations);
             if let Some(output) = &monitor.output {
                 layer_map_for_output(output).arrange();
             }
@@ -577,7 +393,7 @@ impl App {
         self.use_monitor_settings(&before);
         self.update_wallpaper();
         if let Some(Backend::Tty(tty)) = &mut self.backend {
-            tty.configure_touchpads(&self.config.touchpad);
+            tty.configure_touchpads(&self.settings.config.touchpad);
         }
         self.follow_tablet();
     }
@@ -740,17 +556,7 @@ impl App {
 
     /// In the overview, the window of the tablet in the middle of the fingers.
     fn window_between_fingers(&self) -> Option<Window> {
-        let (mut sum, mut count) = (Point::<f64, Logical>::default(), 0);
-        for touch in self.touch_slots.values() {
-            if touch.owner == TouchOwner::Recognizer {
-                sum += touch.pos;
-                count += 1;
-            }
-        }
-        if count == 0 {
-            return None;
-        }
-        let middle = sum.downscale(f64::from(count));
+        let middle = self.input.middle_of_fingers()?;
         let tablet = self.monitors.tablet();
         let window = tablet.overview.item_at(middle, self.now())?;
         tablet.holds(&window).then_some(window)
@@ -813,7 +619,7 @@ impl App {
             size: here.usable.size.to_f64(),
             area,
             header: 0.0,
-            footer: self.config.overview.room_in_row(),
+            footer: self.settings.config.overview.room_in_row(),
             current: here.strip.focused_page(),
         }];
         for (other, area) in others.into_iter().zip(zones) {
@@ -823,7 +629,7 @@ impl App {
                 size: other.usable.size.to_f64(),
                 area,
                 header: self.name_room(),
-                footer: self.config.overview.room(),
+                footer: self.settings.config.overview.room(),
                 current: other.strip.focused_page(),
             });
         }
@@ -890,8 +696,8 @@ impl App {
             }
             self.dismiss_popups();
         }
-        if self.keyboard.current_focus() != surface {
-            let keyboard = self.keyboard.clone();
+        if self.input.keyboard.current_focus() != surface {
+            let keyboard = self.input.keyboard.clone();
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
     }
@@ -944,9 +750,9 @@ impl App {
 
     /// Whether the next frame of a screen will differ even if nothing else happens.
     pub fn is_moving(&self, monitor: &Monitor) -> bool {
-        monitor.is_moving(&self.config.animations)
+        monitor.is_moving(&self.settings.config.animations)
             || (monitor.id == self.monitors.tablet().id
-                && (self.touches.is_fading() || self.shortcut_label.is_fading()))
+                && (self.input.touches.is_fading() || self.shortcut_label.is_fading()))
     }
 
     fn draw_if_needed(&mut self, id: MonitorId) {
@@ -966,10 +772,10 @@ impl App {
             monitor.strip.stop_waiting(now);
         }
         monitor.strip.tick(now);
-        monitor.tick_bar(&self.config.animations, now);
+        monitor.tick_bar(&self.settings.config.animations, now);
         monitor.tick_floats(now);
         if is_tablet {
-            self.touches.tick(now);
+            self.input.touches.tick(now);
             self.shortcut_label.tick(now);
         }
         monitor.needs_redraw = false;
@@ -1042,7 +848,7 @@ impl App {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         let has_pointer = self.monitors.with_pointer().id == id;
-        if let (CursorImageStatus::Surface(surface), true) = (&self.cursor_status, has_pointer) {
+        if let (CursorImageStatus::Surface(surface), true) = (&self.cursor.status, has_pointer) {
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
     }
@@ -1090,10 +896,10 @@ impl App {
     /// settings file has for it.
     pub fn report(&self, event: &str) {
         info!("{event}");
-        if self.config.event_command.is_empty() {
+        if self.settings.config.event_command.is_empty() {
             return;
         }
-        let command = &self.config.event_command;
+        let command = &self.settings.config.event_command;
         self.run_in_background(self.shell(command).env("TAPWM_EVENT", event));
     }
 
@@ -1258,18 +1064,6 @@ impl ClientData for ClientState {
 /// Wait on a thread so finished programs do not linger as zombies.
 fn wait_for(mut child: std::process::Child) {
     std::thread::spawn(move || child.wait());
-}
-
-/// The text of a settings file, if it changed since the last call.
-fn changed(file: &mut Option<ConfigFile>) -> Option<String> {
-    let file = file.as_mut()?;
-    match file.poll()? {
-        Ok(text) => Some(text),
-        Err(err) => {
-            warn!(path = ?file.path(), %err, "could not read settings");
-            None
-        }
-    }
 }
 
 /// Implements trivial `GlobalDispatch<I, ()>` for `App`, optionally gating `can_view`.

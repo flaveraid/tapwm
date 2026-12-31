@@ -209,7 +209,7 @@ impl App {
 
     /// Turn the screen to match the tablet.
     pub fn follow_tablet(&mut self) {
-        if !self.config.auto_rotate {
+        if !self.settings.config.auto_rotate {
             return;
         }
         let has_keyboard = self.keyboards.is_attached();

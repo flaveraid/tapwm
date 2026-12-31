@@ -76,6 +76,7 @@ impl App {
         }
         // A menu may have taken the keys since.
         let has_keys = self
+            .input
             .keyboard
             .with_grab(|_, grab| grab.is::<InputMethodKeyboardGrab>());
         if has_keys != Some(true) {
@@ -115,7 +116,7 @@ impl App {
             return;
         }
         let keymap = self.physical_keymap();
-        let held = self.keyboard.modifier_state().serialized;
+        let held = self.input.keyboard.modifier_state().serialized;
         let modifiers = (
             held.depressed,
             held.latched,
@@ -130,7 +131,7 @@ impl App {
     /// What Smithay has for the physical keyboard, which it does not share.
     pub fn physical_keymap(&self) -> Option<xkb::Keymap> {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        // The same as in `App::new`.
+        // The same as in `Input::new`.
         let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
         xkb::Keymap::new_from_names(&context, "", "", "", "", None, flags)
     }
@@ -206,7 +207,7 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for App {
             {
                 // Smithay would tell the first one to go if there is a second. On-screen keyboards
                 // type already, and must not keep fcitx5 for example from starting.
-                if app.input_method.is_there() || app.typing_clients.contains_key(&client.id()) {
+                if app.input_method.is_there() || app.virtual_keyboards.has(&client.id()) {
                     refuse(input_method, data_init);
                     return;
                 }

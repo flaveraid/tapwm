@@ -102,23 +102,26 @@ impl App {
     /// A finger landed on the tablet's screen.
     pub fn show_touch(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
         let tablet = self.monitors.tablet();
-        if !self.config.show_touches || self.lock.is_locked() || self.is_on_keys(tablet, pos) {
+        if !self.settings.config.show_touches
+            || self.lock.is_locked()
+            || self.is_on_keys(tablet, pos)
+        {
             return;
         }
         let scale = tablet.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
-        let picture = paint(&self.colors, scale);
-        self.touches.land(slot, pos, picture);
+        let picture = paint(&self.settings.colors, scale);
+        self.input.touches.land(slot, pos, picture);
         self.monitors.tablet_mut().needs_redraw = true;
     }
 
     pub fn move_shown_touch(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
-        if self.touches.held(slot).is_none() {
+        if self.input.touches.held(slot).is_none() {
             return;
         }
         if self.is_on_keys(self.monitors.tablet(), pos) {
-            self.touches.forget(slot);
-        } else if let Some(dot) = self.touches.held(slot) {
+            self.input.touches.forget(slot);
+        } else if let Some(dot) = self.input.touches.held(slot) {
             dot.pos = pos;
         }
         self.monitors.tablet_mut().needs_redraw = true;
@@ -126,7 +129,7 @@ impl App {
 
     pub fn fade_shown_touch(&mut self, slot: TouchSlot) {
         let now = self.now();
-        if let Some(dot) = self.touches.held(slot) {
+        if let Some(dot) = self.input.touches.held(slot) {
             dot.lifted = Some(now);
             self.monitors.tablet_mut().needs_redraw = true;
         }

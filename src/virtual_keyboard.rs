@@ -5,6 +5,7 @@
 //! for physical keyboards.
 
 use std::{
+    collections::HashMap,
     fmt,
     fs::File,
     io::{self, Seek, Write},
@@ -46,13 +47,37 @@ use crate::{
 const MAX_KEYMAP: u32 = 4 << 20;
 
 /// What an on-screen keyboard is doing.
-pub struct VirtualKeys {
+struct VirtualKeys {
     state: xkb::State,
     /// Keys whose press was a shortcut, so the app must not see the release.
     suppressed: Vec<u32>,
     /// Keys whose press went to the input method, so the release has to as well.
     with_input_method: Vec<u32>,
     modifiers: Modifiers,
+}
+
+/// Programs that can type, which makes them on-screen keyboards.
+#[derive(Debug, Default)]
+pub struct VirtualKeyboards {
+    /// What they are doing. `None` for one with a keymap that does not work.
+    clients: HashMap<ClientId, Option<VirtualKeys>>,
+    /// The one whose modifiers the focused app has. `None` if it has those of the physical one.
+    modifiers_from: Option<ClientId>,
+}
+
+impl VirtualKeyboards {
+    pub fn has(&self, client: &ClientId) -> bool {
+        self.clients.contains_key(client)
+    }
+
+    /// Smithay has told the app the modifiers of the physical keyboard.
+    pub fn forget_modifiers(&mut self) {
+        self.modifiers_from = None;
+    }
+
+    fn keys_of(&mut self, client: &ClientId) -> Option<&mut VirtualKeys> {
+        self.clients.get_mut(client)?.as_mut()
+    }
 }
 
 impl fmt::Debug for VirtualKeys {
@@ -136,7 +161,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                     if keys.is_none() {
                         warn!("an on-screen keyboard has a keymap that does not work");
                     }
-                    app.typing_clients.insert(client.id(), keys);
+                    app.virtual_keyboards.clients.insert(client.id(), keys);
                     app.forget_keymap_of(&client.id());
                     app.use_physical_modifiers_after(&client.id());
                     Request::Keymap { format, fd, size }
@@ -153,7 +178,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                 group,
             } => {
                 let input_method = app.input_method_for(client);
-                if let Some(Some(keys)) = app.typing_clients.get_mut(&client.id()) {
+                if let Some(keys) = app.virtual_keyboards.keys_of(&client.id()) {
                     keys.state
                         .update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                     keys.modifiers = (mods_depressed, mods_latched, mods_locked, group);
@@ -162,21 +187,22 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
                         app.use_keymap_of(client, &keymap, modifiers);
                         send_modifiers(&input_method, modifiers);
                         // The app hears of them if it gets a key.
-                        app.modifiers_from.take_if(|from| *from == client.id());
+                        app.virtual_keyboards
+                            .modifiers_from
+                            .take_if(|from| *from == client.id());
                         return;
                     }
                 }
-                app.modifiers_from = Some(client.id());
+                app.virtual_keyboards.modifiers_from = Some(client.id());
                 request
             }
             Request::Key { time, key, state } => {
                 let locked = app.lock.is_locked();
                 let nested = matches!(app.backend, Some(Backend::Winit(_)));
-                let bindings = &app.config.keys;
-                let keys = app.typing_clients.get_mut(&client.id());
-                let shortcut = keys
-                    .and_then(Option::as_mut)
-                    .and_then(|keys| keys.key(bindings, key, state == 1, nested, locked));
+                let bindings = &app.settings.config.keys;
+                let keys = app.virtual_keyboards.keys_of(&client.id());
+                let shortcut =
+                    keys.and_then(|keys| keys.key(bindings, key, state == 1, nested, locked));
                 if let Some(shortcut) = shortcut {
                     app.run_shortcut(shortcut);
                     return;
@@ -204,7 +230,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
         resource: &ZwpVirtualKeyboardV1,
         data: &UserData,
     ) {
-        app.typing_clients.remove(&client);
+        app.virtual_keyboards.clients.remove(&client);
         app.forget_keymap_of(&client);
         app.use_physical_modifiers_after(&client);
         <VirtualKeyboardManagerState as Dispatch<ZwpVirtualKeyboardV1, UserData, App>>::destroyed(
@@ -223,7 +249,7 @@ impl App {
         pressed: bool,
     ) -> bool {
         let input_method = self.input_method_for(client);
-        let Some(Some(keys)) = self.typing_clients.get_mut(&client.id()) else {
+        let Some(keys) = self.virtual_keyboards.keys_of(&client.id()) else {
             return false;
         };
         let held = keys.with_input_method.iter().position(|k| *k == key);
@@ -246,12 +272,12 @@ impl App {
     /// The modifiers of this keyboard, if the app has others. Smithay tells every app that
     /// gets the focus those of the physical keyboard, where Caps Lock may be on.
     fn missed_modifiers(&mut self, client: &Client) -> Option<Request> {
-        if self.modifiers_from == Some(client.id()) {
+        if self.virtual_keyboards.modifiers_from == Some(client.id()) {
             return None;
         }
-        let keys = self.typing_clients.get(&client.id())?.as_ref()?;
+        let keys = self.virtual_keyboards.clients.get(&client.id())?.as_ref()?;
         let (mods_depressed, mods_latched, mods_locked, group) = keys.modifiers;
-        self.modifiers_from = Some(client.id());
+        self.virtual_keyboards.modifiers_from = Some(client.id());
         Some(Request::Modifiers {
             mods_depressed,
             mods_latched,
@@ -262,14 +288,14 @@ impl App {
 
     /// An on-screen keyboard starts anew or is gone, so nothing is held on it any more.
     fn use_physical_modifiers_after(&mut self, typing: &ClientId) {
-        if self.modifiers_from.as_ref() == Some(typing) {
+        if self.virtual_keyboards.modifiers_from.as_ref() == Some(typing) {
             self.use_physical_modifiers();
         }
     }
 
     /// Tell the app the modifiers of the physical keyboard, if it has others.
     pub fn use_physical_modifiers(&mut self) {
-        if self.modifiers_from.take().is_some() {
+        if self.virtual_keyboards.modifiers_from.take().is_some() {
             self.send_physical_modifiers();
         }
     }
@@ -277,25 +303,25 @@ impl App {
     /// Turn off Caps Lock on the physical keyboard. It would be a surprise when the keyboard
     /// comes back, which can be hours later.
     pub fn turn_off_caps_lock(&mut self) {
-        let mut modifiers = self.keyboard.modifier_state();
+        let mut modifiers = self.input.keyboard.modifier_state();
         if !modifiers.caps_lock {
             return;
         }
         modifiers.caps_lock = false;
-        self.keyboard.set_modifier_state(modifiers);
+        self.input.keyboard.set_modifier_state(modifiers);
         // Smithay tells nobody.
-        let seat = self.seat.clone();
-        self.led_state_changed(&seat, self.keyboard.led_state());
+        let seat = self.input.seat.clone();
+        self.led_state_changed(&seat, self.input.keyboard.led_state());
         self.forget_physical_modifiers();
-        if self.modifiers_from.is_none() {
+        if self.virtual_keyboards.modifiers_from.is_none() {
             self.send_physical_modifiers();
         }
     }
 
     fn send_physical_modifiers(&mut self) {
-        if let Some(focus) = self.keyboard.current_focus() {
-            let modifiers = self.keyboard.modifier_state();
-            let seat = self.seat.clone();
+        if let Some(focus) = self.input.keyboard.current_focus() {
+            let modifiers = self.input.keyboard.modifier_state();
+            let seat = self.input.seat.clone();
             KeyboardTarget::modifiers(&focus, &seat, self, modifiers, SERIAL_COUNTER.next_serial());
         }
     }

@@ -5,16 +5,13 @@ use std::time::Duration;
 use smithay::{
     backend::{input::KeyState, session::Session},
     input::keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
-    reexports::calloop::{
-        timer::{TimeoutAction, Timer},
-        RegistrationToken,
-    },
+    reexports::calloop::timer::{TimeoutAction, Timer},
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use tapdraw::Modifier;
 use tracing::{debug, warn};
 
-use super::{works_when_locked, Shortcut, TrackedTouch, TOUCHPAD_PAGE};
+use super::{works_when_locked, Shortcut, TOUCHPAD_PAGE};
 use crate::{
     backend::Backend,
     bar::{GestureKind, ON_BAR},
@@ -36,11 +33,12 @@ fn leaves_monitor(command: &Command) -> bool {
 }
 
 impl App {
+    /// Do what fingers on the tablet's screen ask for.
     pub(super) fn gesture(&mut self, action: GestureEvent, time: Duration) {
-        if let Some(report) = self.recognizer.take_report() {
+        if let Some(report) = self.input.recognizer.take_report() {
             self.report(&report);
         }
-        let place = self.recognizer.place().map(Point::from);
+        let place = self.input.recognizer.place().map(Point::from);
         self.act_on(self.monitors.tablet().id, action, place, time);
     }
 
@@ -172,13 +170,12 @@ impl App {
     /// Give the app the fingers it was not told about while they might have
     /// been a gesture.
     pub(super) fn release_held_fingers(&mut self, lifted: bool, time: Duration) {
-        let fingers = self.recognizer.held();
+        let fingers = self.input.recognizer.held();
         for finger in &fingers {
             let landed = finger.landed.into();
             let owner = self.forward_down(finger.slot, landed, time);
             if !lifted {
-                self.touch_slots
-                    .insert(finger.slot, TrackedTouch { pos: landed, owner });
+                self.input.track(finger.slot, landed, owner);
             }
         }
         self.touch_frame();
@@ -187,72 +184,55 @@ impl App {
                 self.forward_up(finger.slot, time);
             } else if finger.current != finger.landed {
                 let current = finger.current.into();
-                if let Some(touch) = self.touch_slots.get_mut(&finger.slot) {
-                    touch.pos = current;
-                }
+                self.input.move_touch(finger.slot, current);
                 self.forward_motion(finger.slot, current, time);
             }
         }
     }
 
     pub(super) fn start_hold_timer(&mut self) {
-        if let Some(timer) = self.hold_timer.take() {
+        if let Some(timer) = self.input.hold_timer.take() {
             self.loop_handle.remove(timer);
         }
         let started = self.now();
         let timer = Timer::from_duration(HOLD_TIME);
         let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-            app.hold_timer = None;
-            let action = app.recognizer.give_up();
+            app.input.hold_timer = None;
+            let action = app.input.recognizer.give_up();
             if action == GestureEvent::Release {
                 app.gesture(action, started + HOLD_TIME);
                 app.touch_frame();
             }
             TimeoutAction::Drop
         });
-        self.hold_timer = timer.ok();
-    }
-
-    pub(super) fn hold_timer_slot(&mut self, on_touchpad: bool) -> &mut Option<RegistrationToken> {
-        if on_touchpad {
-            &mut self.touchpad_hold_timer
-        } else {
-            &mut self.touch_hold_timer
-        }
+        self.input.hold_timer = timer.ok();
     }
 
     /// Fingers that landed may stay where they are, which can be a gesture as well.
     pub(super) fn start_long_hold_timer(&mut self, on_touchpad: bool) {
-        if let Some(timer) = self.hold_timer_slot(on_touchpad).take() {
+        if let Some(timer) = self.input.long_hold_timer(on_touchpad).take() {
             self.loop_handle.remove(timer);
         }
-        let recognizer = if on_touchpad {
-            &self.touchpad
-        } else {
-            &self.recognizer
-        };
-        if !recognizer.may_hold() {
+        if !self.input.recognizer_for(on_touchpad).may_hold() {
             return;
         }
         let timer = Timer::from_duration(LONG_HOLD);
         let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-            *app.hold_timer_slot(on_touchpad) = None;
+            *app.input.long_hold_timer(on_touchpad) = None;
             let now = app.now();
             if on_touchpad {
-                let action = app.touchpad.held_still();
+                let action = app.input.touchpad.held_still();
                 app.touchpad_gesture(action, now);
             } else {
-                let action = app.recognizer.held_still();
+                let action = app.input.recognizer.held_still();
                 app.gesture(action, now);
             }
             TimeoutAction::Drop
         });
-        *self.hold_timer_slot(on_touchpad) = timer.ok();
+        *self.input.long_hold_timer(on_touchpad) = timer.ok();
     }
 
-    /// Touching anything that is not part of the app with an open menu closes
-    /// the menu. Smithay does this for the mouse but not for touch. Touches
-    /// inside the app are left for the app to handle.
+    /// A key was pressed or let go, on a keyboard or by a shortcut.
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
         if self.lock.is_locked() {
             // Something may have asked for the keys since the last batch of events.
@@ -261,7 +241,7 @@ impl App {
         self.use_physical_keymap();
         self.use_physical_modifiers();
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
-        let keyboard = self.keyboard.clone();
+        let keyboard = self.input.keyboard.clone();
         let shortcut = keyboard.input(
             self,
             code,
@@ -270,18 +250,16 @@ impl App {
             time,
             |app, modifiers, key| {
                 if state == KeyState::Released {
-                    return match app.suppressed_keys.iter().position(|k| *k == code) {
-                        Some(index) => {
-                            app.suppressed_keys.swap_remove(index);
-                            FilterResult::Intercept(Shortcut::Nothing)
-                        }
-                        None => FilterResult::Forward,
+                    return if app.input.take_suppressed(code) {
+                        FilterResult::Intercept(Shortcut::Nothing)
+                    } else {
+                        FilterResult::Forward
                     };
                 }
                 let plain = key.raw_latin_sym_or_raw_current_sym();
                 let locked = app.lock.is_locked();
                 match shortcut(
-                    &app.config.keys,
+                    &app.settings.config.keys,
                     modifiers,
                     key.modified_sym(),
                     plain,
@@ -291,7 +269,7 @@ impl App {
                 .filter(|shortcut| !locked || shortcut.works_when_locked())
                 {
                     Some(shortcut) => {
-                        app.suppressed_keys.push(code);
+                        app.input.suppressed_keys.push(code);
                         FilterResult::Intercept(shortcut)
                     }
                     None => FilterResult::Forward,
@@ -328,13 +306,12 @@ impl App {
                 }
             }
             Command::Action(ActionKind::Terminal) => {
-                let configured = &self.config.terminal;
-                self.spawn(self.options.terminal.as_ref().unwrap_or(configured));
+                self.spawn(self.settings.terminal());
             }
-            Command::Action(ActionKind::Launcher) if self.config.launcher == ON_BAR => {
+            Command::Action(ActionKind::Launcher) if self.settings.config.launcher == ON_BAR => {
                 self.toggle_search()
             }
-            Command::Action(ActionKind::Launcher) => self.spawn(&self.config.launcher),
+            Command::Action(ActionKind::Launcher) => self.spawn(&self.settings.config.launcher),
             Command::Action(ActionKind::Split) => {
                 let now = self.now();
                 let monitor = self.monitors.in_use_mut();

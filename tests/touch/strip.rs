@@ -93,7 +93,7 @@ fn touchpad_swipe_changes_window() {
 
     // Scrolling now goes to the window that moved under the pointer.
     rig.app.refresh_pointer_focus();
-    let under = rig.app.pointer.current_focus();
+    let under = rig.app.input.pointer.current_focus();
     let shown = rig
         .app
         .monitors
@@ -948,7 +948,7 @@ fn windows_float_if_they_say_so_or_the_user_does() {
     plain.kill();
     rig.until("only the window again", |rig| rig.all(RED));
 
-    rig.app.config.floating_apps = vec!["org.example.app".into()];
+    rig.app.settings.config.floating_apps = vec!["org.example.app".into()];
     open_dialog(&mut rig, BLUE, Dialog::Named);
 }
 

@@ -49,8 +49,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         size: graphics.window_size(),
         refresh: 60_000,
     };
-    if app.options.scale.or(app.config.scale).is_none() {
-        app.options.scale = Some((graphics.scale_factor().round() as i32).max(1));
+    if app.settings.scale().is_none() {
+        app.settings.options.scale = Some((graphics.scale_factor().round() as i32).max(1));
     }
     app.add_output("winit".into(), virtual_output(), mode);
     let output = app.monitors.tablet().output.as_ref().ok_or("no output")?;
@@ -104,7 +104,8 @@ fn advertise_dmabuf(
             .dmabuf_render_formats()
             .iter(),
     );
-    app.dmabuf_state
+    app.protocols
+        .dmabuf
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
     Ok(())
 }
@@ -132,7 +133,7 @@ impl Winit {
 
     pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         let window = self.graphics.window();
-        match scene.cursor_status {
+        match &scene.cursor.status {
             CursorImageStatus::Named(icon) => {
                 window.set_cursor_visible(true);
                 window.set_cursor(*icon);

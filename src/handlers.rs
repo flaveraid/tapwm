@@ -100,7 +100,7 @@ pub fn surface_root(surface: &WlSurface) -> WlSurface {
 
 impl CompositorHandler for App {
     fn compositor_state(&mut self) -> &mut CompositorState {
-        &mut self.compositor_state
+        &mut self.protocols.compositor
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
@@ -182,7 +182,7 @@ impl CompositorHandler for App {
             (true, false) => self
                 .monitors
                 .in_use()
-                .configure_new(&window, &self.config.floating_apps),
+                .configure_new(&window, &self.settings.config.floating_apps),
             (false, false) => {
                 // The app hid its window. It may show it again later.
                 self.unmap_window(&window);
@@ -205,13 +205,13 @@ impl BufferHandler for App {
 
 impl ShmHandler for App {
     fn shm_state(&self) -> &ShmState {
-        &self.shm_state
+        &self.protocols.shm
     }
 }
 
 impl DmabufHandler for App {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.dmabuf_state
+        &mut self.protocols.dmabuf
     }
 
     fn dmabuf_imported(
@@ -235,7 +235,7 @@ impl DmabufHandler for App {
 
 impl XdgShellHandler for App {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.xdg_shell_state
+        &mut self.protocols.xdg_shell
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -275,14 +275,14 @@ impl XdgShellHandler for App {
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
-        let seat = self.seat.clone();
+        let seat = self.input.seat.clone();
         let Ok(grab) = self.popups.grab_popup(root, popup, &seat, serial) else {
             return;
         };
-        let keyboard = self.keyboard.clone();
+        let keyboard = self.input.keyboard.clone();
         keyboard.set_focus(self, grab.current_grab(), serial);
         keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
-        let pointer = self.pointer.clone();
+        let pointer = self.input.pointer.clone();
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
         self.popup_grab = Some(grab);
     }
@@ -437,15 +437,14 @@ impl SeatHandler for App {
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
-        &mut self.seat_state
+        &mut self.protocols.seats
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
-        // Smithay tells it those of the physical keyboard.
-        self.modifiers_from = None;
+        self.virtual_keyboards.forget_modifiers();
         self.text_focus_changed(focused);
     }
 
@@ -456,7 +455,7 @@ impl SeatHandler for App {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.cursor_status = image;
+        self.cursor.status = image;
         self.monitors.with_pointer_mut().needs_redraw = true;
     }
 }
@@ -467,7 +466,7 @@ impl SelectionHandler for App {
 
 impl DataDeviceHandler for App {
     fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+        &self.protocols.data_device
     }
 }
 
@@ -478,7 +477,7 @@ impl ServerDndGrabHandler for App {
 
 impl PrimarySelectionHandler for App {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.primary_selection_state
+        &self.protocols.primary_selection
     }
 }
 
@@ -523,13 +522,13 @@ impl InputMethodHandler for App {
 
 impl WlrDataControlHandler for App {
     fn data_control_state(&self) -> &WlrDataControlState {
-        &self._data_control_states.0
+        &self.protocols.wlr_data_control
     }
 }
 
 impl ExtDataControlHandler for App {
     fn data_control_state(&self) -> &ExtDataControlState {
-        &self._data_control_states.1
+        &self.protocols.ext_data_control
     }
 }
 

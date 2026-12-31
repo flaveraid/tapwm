@@ -134,7 +134,7 @@ fn caps_lock_does_not_outlast_the_keyboard() {
     rig.until("Caps Lock", |_| modifiers(&red) == 2);
     rig.app.keyboard_removed("cover");
     rig.until("Caps Lock to go", |_| modifiers(&red) == 0);
-    assert_eq!(rig.app.keyboard.led_state().caps, Some(false));
+    assert_eq!(rig.app.input.keyboard.led_state().caps, Some(false));
 
     // It works as before when the keyboard is back.
     rig.app.keyboard_added("cover".into());
@@ -142,7 +142,7 @@ fn caps_lock_does_not_outlast_the_keyboard() {
     rig.until("a", |_| keys(&red).ends_with(&["0 -30".into()]));
     physical(&mut rig, 66);
     rig.until("Caps Lock", |_| modifiers(&red) == 2);
-    assert_eq!(rig.app.keyboard.led_state().caps, Some(true));
+    assert_eq!(rig.app.input.keyboard.led_state().caps, Some(true));
 }
 
 #[test]

@@ -429,7 +429,7 @@ impl App {
             pages: pages.len() as u32,
             focus: monitor.strip.focused_page() as u32,
             active: monitor.strip.focused().map_or(0, number),
-            page_width: usable.size.w + self.config.separator_width,
+            page_width: usable.size.w + self.settings.config.separator_width,
             height: usable.size.h,
             below: monitor.output_size().h - usable.loc.y - usable.size.h,
             keyboard,
@@ -471,9 +471,9 @@ impl App {
     }
 
     fn shortcuts_now(&self) -> Vec<Known> {
-        let differ = self.config.terminal_shortcuts;
-        let known = self.config.shortcuts.iter().map(|shortcut| {
-            let keys = shortcut.keys_for(&self.shortcut_target, differ);
+        let differ = self.settings.config.terminal_shortcuts;
+        let known = self.settings.config.shortcuts.iter().map(|shortcut| {
+            let keys = shortcut.keys_for(&self.shortcuts.target, differ);
             let keys = keys.map_or(String::new(), |keys| keys.to_string());
             (shortcut.name.clone(), keys, shortcut.longest(differ))
         });
@@ -483,10 +483,10 @@ impl App {
     /// When the on-screen keyboard comes up by itself, for the bar.
     fn show_keys_setting(&self) -> tapwm_bar_v1::ShowKeys {
         use tapwm_bar_v1::ShowKeys as Told;
-        if self.config.on_screen_keyboard.is_empty() {
+        if self.settings.config.on_screen_keyboard.is_empty() {
             return Told::Unavailable;
         }
-        match self.config.on_screen_keyboard_auto {
+        match self.settings.config.on_screen_keyboard_auto {
             ShowKeys::Never => Told::Never,
             ShowKeys::Tap => Told::Tap,
             ShowKeys::Focus => Told::Focus,
@@ -518,7 +518,7 @@ impl App {
         {
             return;
         }
-        let separator_width = self.config.separator_width;
+        let separator_width = self.settings.config.separator_width;
         let Some(monitor) = self.monitors.get_mut(id) else {
             return;
         };

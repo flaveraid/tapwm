@@ -141,9 +141,9 @@ impl App {
     /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
     /// there is none under the mouse.
     pub(super) fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
-        let speed = self.config.touchpad.scroll_speed;
+        let speed = self.settings.config.touchpad.scroll_speed;
         let monitor = self.monitors.with_pointer_mut();
-        let at = self.pointer.current_location() - monitor.origin();
+        let at = self.input.pointer.current_location() - monitor.origin();
         if !monitor.overview.is_open() || monitor.layer_surface_under(&ABOVE, at).is_some() {
             return false;
         }
@@ -196,7 +196,7 @@ impl App {
     /// Keys that work in the overview without Super.
     pub(super) fn overview_key(&self, key: Keysym) -> Option<Shortcut> {
         let is_open = self.monitors.in_use().overview.is_open();
-        if !is_open || self.keyboard.current_focus().is_some() {
+        if !is_open || self.input.keyboard.current_focus().is_some() {
             return None;
         }
         Some(match key {
@@ -225,7 +225,7 @@ impl App {
         {
             return false;
         }
-        let width = self.config.separator_width;
+        let width = self.settings.config.separator_width;
         let Some(offset) = monitor.separator_at(holder, pos, width) else {
             return false;
         };

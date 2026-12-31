@@ -227,7 +227,7 @@ impl App {
     }
 
     pub fn enter_focused_text_fields(&mut self) {
-        let focus = self.keyboard.current_focus();
+        let focus = self.input.keyboard.current_focus();
         self.enter_text_fields(focus.as_ref());
     }
 
@@ -247,7 +247,7 @@ impl App {
                 match turn {
                     Some(true) => {
                         // Those of other programs have to wait for the keys.
-                        let focus = self.keyboard.current_focus();
+                        let focus = self.input.keyboard.current_focus();
                         if !focus.is_some_and(|focus| focus.id().same_client_as(&input.id())) {
                             return;
                         }
@@ -275,7 +275,7 @@ impl App {
 
     /// A finger tapped a window of this program.
     pub fn tapped_app(&mut self, client: ClientId) {
-        let focus = self.keyboard.current_focus();
+        let focus = self.input.keyboard.current_focus();
         let focused = focus.and_then(|surface| surface.client());
         if focused.is_none_or(|focused| focused.id() != client) {
             return;
@@ -297,7 +297,7 @@ impl App {
     }
 
     fn check_text_field_after(&mut self, time: Duration) {
-        if !self.config.on_screen_keyboard_auto.is_for_text() {
+        if !self.settings.config.on_screen_keyboard_auto.is_for_text() {
             return;
         }
         if let Some(timer) = self.text_fields.timer.take() {
@@ -314,11 +314,11 @@ impl App {
 
     /// Show or hide the on-screen keyboard as the text field needs it.
     fn check_text_field(&mut self) {
-        let focus = self.keyboard.current_focus();
+        let focus = self.input.keyboard.current_focus();
         let was_tapped = self.text_fields.take_tap(focus.as_ref());
         let is_new = std::mem::take(&mut self.text_fields.is_new);
         let is_called_for =
-            was_tapped || is_new && self.config.on_screen_keyboard_auto == ShowKeys::Focus;
+            was_tapped || is_new && self.settings.config.on_screen_keyboard_auto == ShowKeys::Focus;
         let has_field = if self.lock.is_locked() {
             // Lock screens have nothing else to tap.
             was_tapped || self.is_on_screen_keyboard_wanted()
@@ -349,7 +349,7 @@ impl Dispatch<ZwpTextInputManagerV3, ()> for App {
         <TextInputManagerState as Dispatch<ZwpTextInputManagerV3, (), App>>::request(
             app, client, resource, request, data, display, data_init,
         );
-        let focus = app.keyboard.current_focus();
+        let focus = app.input.keyboard.current_focus();
         if focus.is_some_and(|surface| surface.client().as_ref() == Some(client)) {
             app.enter_focused_text_fields();
         }

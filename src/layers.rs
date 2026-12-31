@@ -125,7 +125,7 @@ fn set_retired(surface: &WlSurface, retired: bool) {
 
 impl WlrLayerShellHandler for App {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.layer_shell_state
+        &mut self.protocols.layer_shell
     }
 
     fn new_layer_surface(
@@ -401,7 +401,7 @@ impl App {
 
     pub fn is_typing_client(&self, surface: &WlSurface) -> bool {
         let client = surface.client().map(|client| client.id());
-        client.is_some_and(|id| self.typing_clients.contains_key(&id))
+        client.is_some_and(|id| self.virtual_keyboards.has(&id))
     }
 
     /// Whether this moves like an on-screen keyboard. Desktop shells can type as well, so
@@ -424,7 +424,7 @@ impl App {
         } else {
             Kind::PanelOpen
         };
-        let animations = &self.config.animations;
+        let animations = &self.settings.config.animations;
         !animations.timing(kind).is_instant()
             && !self.lock.is_locked()
             && ABOVE.contains(&layer.layer())
@@ -434,7 +434,11 @@ impl App {
     /// Whether the on-screen keyboard can slide out of a screen, because the windows have taken its
     /// place. Without an animation it stays until its program has ended.
     pub fn is_keyboard_leaving(&self, monitor: &Monitor) -> bool {
-        let timing = self.config.animations.timing(Kind::OnScreenKeyboard);
+        let timing = self
+            .settings
+            .config
+            .animations
+            .timing(Kind::OnScreenKeyboard);
         self.keyboards.is_hiding()
             && !timing.is_instant()
             && monitor

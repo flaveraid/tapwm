@@ -218,7 +218,7 @@ fn listen(sender: &Sender<Message>, bus: Option<&str>) -> zbus::Result<()> {
 
 impl App {
     fn lock_before_sleep(&mut self) {
-        if self.config.lock_on_sleep {
+        if self.settings.config.lock_on_sleep {
             self.lock_now();
         }
     }

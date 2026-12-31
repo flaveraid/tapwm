@@ -67,7 +67,7 @@ fn screen_turns_with_the_tablet() {
 fn screen_turns_only_without_a_keyboard_and_unless_it_is_locked() {
     let turned = |rig: &Rig| rig.app.monitors.in_use().output_size() == (HEIGHT, WIDTH).into();
     let mut rig = Rig::new(1);
-    rig.app.config.on_screen_keyboard.clear();
+    rig.app.settings.config.on_screen_keyboard.clear();
     rig.app.keyboard_added("cover".into());
     rig.app.check_keyboards();
     rig.app.tablet_turned("left-up");
@@ -532,7 +532,7 @@ fn touches_show_only_if_the_user_wants_it() {
 fn touches_show_during_gestures() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
-    rig.app.config.show_touches = true;
+    rig.app.settings.config.show_touches = true;
     let monitor = rig.plug("A");
     rig.settle();
     rig.down(0, 200.0, 200.0);
@@ -554,14 +554,14 @@ fn touches_show_during_gestures() {
 fn touches_do_not_show_what_is_typed() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
-    rig.app.config.show_touches = true;
+    rig.app.settings.config.show_touches = true;
     let config = start_tapboard(&mut rig);
     rig.settle();
     let at_rest = rig.pixels();
     let (x, y) = key(&config, "g");
     // Letters have the color of the ring as well, so compare with how a key normally looks.
     let press = |rig: &mut Rig, show| {
-        rig.app.config.show_touches = show;
+        rig.app.settings.config.show_touches = show;
         rig.until("the keys at rest", |rig| rig.pixels() == at_rest);
         rig.down(0, x, y);
         rig.settle();
@@ -594,7 +594,7 @@ fn touches_do_not_show_what_is_typed() {
 fn touches_do_not_show_on_the_lock_screen() {
     let mut rig = Rig::new(1);
     let _red = rig.open(RED);
-    rig.app.config.show_touches = true;
+    rig.app.settings.config.show_touches = true;
     // One finger is still down when the screen locks.
     rig.down(0, 120.0, 80.0);
     rig.until("the dot", |rig| dot_at(rig, 120, 80, RED));
@@ -627,10 +627,10 @@ fn the_power_button_does_what_the_settings_say() {
     let last = || calls.lock().unwrap().last().cloned().unwrap_or_default();
 
     let mut rig = Rig::new(1);
-    rig.app.config.lock_on_sleep = false;
+    rig.app.settings.config.lock_on_sleep = false;
     let _red = rig.open(RED);
     // Without logind, this is up to others.
-    assert_eq!(rig.app.config.power_button, PowerButton::Sleep);
+    assert_eq!(rig.app.settings.config.power_button, PowerButton::Sleep);
     rig.press_power_button();
     tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
     rig.until("the button", |_| last() == "block handle-power-key");
@@ -641,7 +641,7 @@ fn the_power_button_does_what_the_settings_say() {
     // The press that wakes the tablet does nothing else, no matter when it arrives.
     announce(true);
     rig.until("sleep to begin", |rig| rig.app.sleep.is_asleep());
-    rig.app.config.power_button = PowerButton::ScreenOff;
+    rig.app.settings.config.power_button = PowerButton::ScreenOff;
     rig.press_power_button();
     announce(false);
     rig.until("it to wake", |rig| !rig.app.sleep.is_asleep());
@@ -661,17 +661,17 @@ fn the_power_button_does_what_the_settings_say() {
     assert!(!rig.app.screen.is_off());
 
     let count = calls.lock().unwrap().len();
-    rig.app.config.power_button = PowerButton::Nothing;
+    rig.app.settings.config.power_button = PowerButton::Nothing;
     rig.press_power_button();
     assert_eq!(calls.lock().unwrap().len(), count);
-    rig.app.config.power_button = PowerButton::PowerOff;
+    rig.app.settings.config.power_button = PowerButton::PowerOff;
     rig.press_power_button();
     rig.until("it to power off", |_| last() == "power off false");
 
     let dir = tempfile::tempdir().unwrap();
     let locked = dir.path().join("locked");
-    rig.app.config.lock_command = format!("touch {}", locked.display());
-    rig.app.config.power_button = PowerButton::Lock;
+    rig.app.settings.config.lock_command = format!("touch {}", locked.display());
+    rig.app.settings.config.power_button = PowerButton::Lock;
     rig.press_power_button();
     rig.until("the lock program", |_| locked.exists());
 }
@@ -688,11 +688,11 @@ fn the_tablet_locks_and_turns_off_by_itself() {
     tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
     rig.until("the button", |_| has("block handle-power-key"));
     rig.settle();
-    rig.app.config.lock_command = format!("touch {}", locked.display());
+    rig.app.settings.config.lock_command = format!("touch {}", locked.display());
     let after = |millis| Some(Duration::from_millis(millis));
-    rig.app.config.when_unused.lock = after(600);
-    rig.app.config.when_unused.screen_off = after(1200);
-    rig.app.config.when_unused.sleep = after(1800);
+    rig.app.settings.config.when_unused.lock = after(600);
+    rig.app.settings.config.when_unused.screen_off = after(1200);
+    rig.app.settings.config.when_unused.sleep = after(1800);
     rig.app.notify_activity();
 
     // Using it puts that off.
@@ -712,7 +712,7 @@ fn the_tablet_locks_and_turns_off_by_itself() {
     rig.app.switch_screen(true);
     rig.wait(Duration::from_millis(800));
     assert!(!locked.exists() && !rig.app.screen.is_off());
-    rig.app.config.when_unused.lock = None;
+    rig.app.settings.config.when_unused.lock = None;
     rig.app.notify_activity();
     rig.until("a dark screen", |rig| rig.app.screen.is_off());
     assert!(!locked.exists());
