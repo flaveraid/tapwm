@@ -256,14 +256,6 @@
       <description summary="that was all of them"/>
     </event>
 
-    <event name="x11">
-      <description summary="whether there have been X11 apps so far">
-        The X server starts along with the first one. Connecting to it before
-        that would start it for nothing.
-      </description>
-      <arg name="display" type="string" summary="what these apps find in DISPLAY, or empty while the X server does not run"/>
-    </event>
-
     <event name="wallpaper">
       <description summary="a picture for the bar to show behind the windows">
         Sent when the settings ask for a wallpaper and tapwm has no other
