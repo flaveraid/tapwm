@@ -83,6 +83,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | File in `tap-shell/src/` | Purpose |
 |---|---|
 | `view.rs` | Combines everything for one screen |
+| `preview.rs` | When the preview under the mouse comes and goes |
 | `backend.rs` | Backend interface, types, and capability flags |
 | `wayland/`, `protocol.rs` | Connection to tapwm (`wayland/tapwm.rs` for `tapwm-bar-v1`) |
 | `map.rs`, `pills.rs` | Positions of bar items and shortcuts |

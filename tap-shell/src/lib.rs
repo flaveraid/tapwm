@@ -16,6 +16,7 @@ mod page;
 pub mod panel;
 pub mod pills;
 mod popup;
+mod preview;
 pub mod profiles;
 mod protocol;
 mod sheet;
