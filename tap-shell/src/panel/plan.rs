@@ -13,6 +13,7 @@ use crate::{
     map::Rect,
     notices::Note,
     system::{Change, Levels},
+    wifi::Wifi,
 };
 
 /// A notification in the list.
@@ -78,6 +79,7 @@ pub enum Thing {
     /// Whether the on-screen keyboard comes up by itself.
     ShowKeys,
     Quiet,
+    Wifi,
     /// To the next power profile.
     Profile,
     /// A notification, by its number.
@@ -347,6 +349,7 @@ impl Plan {
             }
         }
         let toggles = [
+            (Thing::Wifi, levels.wifi.is_some()),
             (Thing::Quiet, self.status.notes.is_some()),
             (
                 Thing::Rotation,
@@ -560,6 +563,17 @@ impl Plan {
         [Act::Redraw].into_iter().chain(change).collect()
     }
 
+    /// Shows the change right away. The next levels tell what came of it.
+    fn flip_wifi(&mut self) -> Vec<Act> {
+        let wifi = &mut self.status.levels.wifi;
+        let on = wifi.as_ref().and_then(Wifi::flipped);
+        if let Some(on) = on {
+            *wifi = Some(if on { Wifi::On(None) } else { Wifi::Off });
+        }
+        let change = on.map(|on| Act::Change(Change::Wifi(on)));
+        [Act::Redraw].into_iter().chain(change).collect()
+    }
+
     pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64, now: Duration) -> Vec<Act> {
         if self.finger.is_some() {
             return Vec::new();
@@ -692,6 +706,7 @@ impl Plan {
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
+            Thing::Wifi => return self.flip_wifi(),
             Thing::Profile => return self.next_profile(),
             Thing::Brightness | Thing::Volume | Thing::Input | Thing::Grip | Thing::Deed(_) => {
                 return vec![Act::Redraw]
@@ -907,6 +922,21 @@ mod tests {
     fn tap(plan: &mut Plan, thing: Thing) -> Vec<Act> {
         plan.down(1, middle(plan, thing), 0.0, START);
         plan.up(1, 9.0)
+    }
+
+    #[test]
+    fn wifi_flips_only_if_it_can() {
+        let mut plan = plan();
+        plan.status.levels.wifi = Some(Wifi::On(Some("Home".into())));
+        for on in [false, true] {
+            let change = Act::Change(Change::Wifi(on));
+            assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw, change]);
+        }
+        for stuck in [Wifi::Blocked, Wifi::Denied { is_on: true }] {
+            plan.status.levels.wifi = Some(stuck.clone());
+            assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw]);
+            assert_eq!(plan.status.levels.wifi, Some(stuck));
+        }
     }
 
     #[test]

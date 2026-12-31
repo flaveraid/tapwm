@@ -1,4 +1,4 @@
-//! Brightness, volume and power profiles, and turning the computer off.
+//! Brightness, volume, Wi-Fi and power profiles, and turning the computer off.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
@@ -19,7 +19,8 @@ use zbus::{block_on, connection::Builder, Connection};
 
 use crate::{
     bus::{self, Inbox, Outbox},
-    profiles::{Profile, Profiles, Service},
+    profiles::{self, Profile, Profiles},
+    wifi::{self, Wifi},
 };
 
 /// How often to look for changes that came from elsewhere.
@@ -83,6 +84,7 @@ pub struct Levels {
     pub volume: Option<f64>,
     /// From 0 to 1, for the default input.
     pub input: Option<f64>,
+    pub wifi: Option<Wifi>,
     pub profiles: Option<Profiles>,
     pub can: Can,
 }
@@ -100,6 +102,7 @@ pub enum Change {
     Brightness(f64),
     Volume(f64),
     Input(f64),
+    Wifi(bool),
     Profile(Profile),
     Sleep,
     Reboot,
@@ -164,7 +167,10 @@ impl AsFd for System {
 fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Levels>) {
     let bus = Bus::connect(sources.system_bus.as_deref());
     let can = bus.as_ref().map(Bus::can).unwrap_or_default();
-    let profiles = bus.as_ref().and_then(|bus| block_on(Service::find(&bus.0)));
+    let profiles = bus
+        .as_ref()
+        .and_then(|bus| block_on(profiles::Service::find(&bus.0)));
+    let wifi = bus.as_ref().map(|bus| block_on(wifi::Service::new(&bus.0)));
     let backlight = Backlight::find(&sources.backlights);
     let mixer = Mixer(&sources.mixer);
     let mut last = None;
@@ -173,6 +179,9 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
             brightness: backlight.as_ref().and_then(Backlight::level),
             volume: mixer.volume(SPEAKER),
             input: mixer.volume(MICROPHONE),
+            wifi: wifi
+                .as_ref()
+                .and_then(|service| block_on(service.read()).ok().flatten()),
             profiles: profiles
                 .as_ref()
                 .and_then(|service| block_on(service.read()).ok()),
@@ -203,6 +212,12 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
                     }
                     Change::Volume(level) => mixer.set(SPEAKER, level),
                     Change::Input(level) => mixer.set(MICROPHONE, level),
+                    Change::Wifi(on) => {
+                        let result = wifi.as_ref().map(|service| block_on(service.set(on)));
+                        if let Some(Err(err)) = result {
+                            eprintln!("tap-shell: could not switch Wi-Fi: {err}");
+                        }
+                    }
                     Change::Profile(profile) => {
                         let result = profiles
                             .as_ref()

@@ -21,6 +21,7 @@ pub mod system;
 mod touch;
 mod view;
 mod wayland;
+pub mod wifi;
 
 pub use system::Sources;
 pub use tapui::{buffers, clock, config, keys, motion, profiles};

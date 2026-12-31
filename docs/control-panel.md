@@ -10,6 +10,7 @@ Controls only appear if the hardware and software for them are present:
 |---|---|
 | Brightness | logind or elogind, or write access to `/sys/class/backlight` |
 | Volume and microphone | PipeWire and `wpctl` (WirePlumber) |
+| [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
 | Do not disturb | tap-shell owns notifications |
 | Rotation lock | tapwm, and no physical keyboard attached |
 | Auto keyboard | tapwm, an on-screen keyboard, and no physical one attached |
@@ -19,6 +20,19 @@ Controls only appear if the hardware and software for them are present:
 Below them are [notifications](notifications.md).
 
 - **Auto keyboard:** turns [showing by itself](on-screen-keyboard.md#when-it-shows) on or off.
+
+## Wi-Fi
+
+Tap to turn it on or off. NetworkManager keeps the choice after a restart, and connects to saved networks by itself. To
+join a new network, use another program, such as `nmtui`.
+
+| Text | Meaning |
+|---|---|
+| Name of a network | Connected |
+| Not connected | On, without a network |
+| Wi-Fi | Off |
+| Wi-Fi blocked | Turned off by a switch on the device or its firmware |
+| Wi-Fi not allowed | Your user may not turn it on or off |
 
 ## Power menu
 
