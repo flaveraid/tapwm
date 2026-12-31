@@ -22,7 +22,7 @@
 | `frames.rs` | When screens are drawn, and when windows draw their next frame |
 | `client.rs` | Programs that are connected |
 | `handlers.rs`, `protocols.rs` | Wayland protocols; what Smithay keeps for them |
-| `input/` | Input routing (`mod.rs`), fingers (`touch.rs`), mouse (`pointer.rs`), touchpad (`touchpad.rs`), grabs (`grabs.rs`), gestures, shortcuts and commands (`dispatch.rs`) |
+| `input/` | Input routing (`mod.rs`), fingers (`touch.rs`), mouse (`pointer.rs`), pen (`pen.rs`), touchpad (`touchpad.rs`), grabs (`grabs.rs`), gestures, shortcuts and commands (`dispatch.rs`) |
 | `gesture/` | Gesture recognition; decides which touches apps get (`mod.rs`), pinches (`pinch.rs`), touchpads (`touchpad.rs`) |
 | `scene.rs` | What a screen shows: all that drawing gets from the rest |
 | `render.rs` | Turns a scene into things to draw |

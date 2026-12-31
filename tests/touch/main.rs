@@ -56,6 +56,13 @@ use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
     wp_security_context_v1::WpSecurityContextV1,
 };
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2::ZwpTabletManagerV2,
+    zwp_tablet_pad_v2::ZwpTabletPadV2,
+    zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
+    zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
+    zwp_tablet_v2::ZwpTabletV2,
+};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -201,6 +208,8 @@ enum Dialog {
     Named,
     /// The same as `Fixed`, but it asks to be moved when a finger moves on it.
     TitleBar,
+    /// The same as `Fixed`, but it asks for pens.
+    Drawing,
     /// 500 by 390 pixels. It belongs to the window of another program.
     Portal,
 }
@@ -399,7 +408,7 @@ fn run_client(
         toplevel.set_app_id("org.example.App".into());
         match kind {
             Kind::Of(app_id) => toplevel.set_app_id(app_id.into()),
-            Kind::Dialog(Dialog::Fixed | Dialog::TitleBar) => {
+            Kind::Dialog(Dialog::Fixed | Dialog::TitleBar | Dialog::Drawing) => {
                 toplevel.set_min_size(200, 100);
                 toplevel.set_max_size(200, 100);
             }
@@ -492,6 +501,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "wl_seat" => {
                 state.seat = Some(registry.bind(name, 5, qh, ()));
+            }
+            "zwp_tablet_manager_v2" if matches!(state.kind, Kind::Dialog(Dialog::Drawing)) => {
+                let manager: ZwpTabletManagerV2 = registry.bind(name, 1, qh, ());
+                manager.get_tablet_seat(state.seat.as_ref().unwrap(), qh, ());
             }
             "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
                 state.toplevels = Some(registry.bind(name, 3, qh, ()));
@@ -738,6 +751,60 @@ impl Dispatch<wl_touch::WlTouch, ()> for ClientState {
             _ => return,
         };
         state.log.lock().unwrap().events.push(entry);
+    }
+}
+
+impl Dispatch<ZwpTabletSeatV2, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpTabletSeatV2,
+        _: zwp_tablet_seat_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(ClientState, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+
+delegate_noop!(ClientState: ZwpTabletManagerV2);
+delegate_noop!(ClientState: ignore ZwpTabletV2);
+delegate_noop!(ClientState: ignore ZwpTabletPadV2);
+
+impl Dispatch<ZwpTabletToolV2, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_tablet_tool_v2::Event;
+        let entry = match event {
+            Event::ProximityIn { .. } => "near".into(),
+            Event::ProximityOut => "far".into(),
+            Event::Down { .. } => "down".into(),
+            Event::Up => "up".into(),
+            Event::Motion { x, y } => format!("at {x} {y}"),
+            Event::Pressure { pressure } => format!("pressure {pressure}"),
+            Event::Tilt { tilt_x, tilt_y } => format!("tilt {tilt_x} {tilt_y}"),
+            Event::Button { button, state, .. } => {
+                let pressed = state == WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed);
+                format!("button {}{button}", if pressed { '+' } else { '-' })
+            }
+            _ => return,
+        };
+        let events = &mut state.log.lock().unwrap().events;
+        // The place comes along with all else that changes.
+        if events.last() != Some(&entry) {
+            events.push(entry);
+        }
     }
 }
 
@@ -1373,6 +1440,7 @@ fn slot(finger: u32) -> TouchSlot {
 
 mod display;
 mod keyboards;
+mod pen;
 mod security;
 mod shell;
 mod strip;

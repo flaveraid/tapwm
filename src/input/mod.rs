@@ -2,11 +2,13 @@
 
 mod dispatch;
 mod grabs;
+mod pen;
 mod pointer;
 mod touch;
 mod touchpad;
 
 pub use dispatch::{shortcut, Shortcut};
+pub use pen::{Axes, Pen, PenEvent};
 pub use touch::TouchOwner;
 
 use std::{collections::HashMap, error::Error, time::Duration};
@@ -15,7 +17,9 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent, TouchSlot,
+        KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent, ProximityState,
+        TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+        TouchEvent, TouchSlot,
     },
     input::{
         keyboard::{KeyboardHandle, Keycode, XkbConfig},
@@ -39,11 +43,12 @@ use crate::{
 };
 use touch::TrackedTouch;
 
-/// What is holding the separator.
+/// What is holding something of tapwm's own, such as the separator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Holder {
     Finger(TouchSlot),
     Mouse,
+    Pen,
 }
 
 /// Whether this turns the screen on again, as touching it does. Letting go of the key that turned it off
@@ -52,6 +57,7 @@ fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
     match event {
         InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
         InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
+        InputEvent::TabletToolTip { event } => event.tip_state() == TabletToolTipState::Down,
         InputEvent::PointerMotion { .. }
         | InputEvent::PointerAxis { .. }
         | InputEvent::GestureSwipeBegin { .. }
@@ -60,7 +66,16 @@ fn wakes<B: InputBackend>(event: &InputEvent<B>) -> bool {
     }
 }
 
-/// What fingers, the mouse, the touchpad and the keyboard are doing.
+/// Whether this is a pen that does not touch the screen. One that is kept on the side of the tablet
+/// can be close enough for that.
+fn hovers<B: InputBackend>(event: &InputEvent<B>) -> bool {
+    matches!(
+        event,
+        InputEvent::TabletToolProximity { .. } | InputEvent::TabletToolAxis { .. }
+    )
+}
+
+/// What fingers, a pen, the mouse, the touchpad and the keyboard are doing.
 pub struct Input {
     pub seat: Seat<App>,
     pub keyboard: KeyboardHandle<App>,
@@ -83,6 +98,8 @@ pub struct Input {
     slots: HashMap<TouchSlot, TrackedTouch>,
     /// The dots that show where fingers are.
     pub touches: Touches,
+
+    pub pen: Pen,
 
     /// Where the surface under the mouse pointer began when it was last told about that.
     pointer_corner: Option<Point<f64, Logical>>,
@@ -114,6 +131,7 @@ impl Input {
             touchpad_hold_timer: None,
             slots: HashMap::new(),
             touches: Touches::default(),
+            pen: Pen::default(),
             pointer_corner: None,
             pressed_on: None,
             suppressed_keys: Vec::new(),
@@ -133,6 +151,10 @@ impl Input {
 
 impl App {
     pub fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if self.screen.is_off() && hovers(&event) {
+            self.pen_left(self.now());
+            return;
+        }
         if !matches!(
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
@@ -180,6 +202,22 @@ impl App {
                 } else {
                     self.touch_cancelled();
                 }
+            }
+            InputEvent::TabletToolProximity { event } => match event.state() {
+                ProximityState::In => self.pen_moved(&self.pen_event(&event)),
+                ProximityState::Out => self.pen_left(micros(event.time())),
+            },
+            InputEvent::TabletToolAxis { event } => self.pen_moved(&self.pen_event(&event)),
+            InputEvent::TabletToolTip { event } => {
+                let pen = self.pen_event(&event);
+                match event.tip_state() {
+                    TabletToolTipState::Down => self.pen_down(&pen),
+                    TabletToolTipState::Up => self.pen_up(&pen),
+                }
+            }
+            InputEvent::TabletToolButton { event } => {
+                let pen = self.pen_event(&event);
+                self.pen_button(&pen, event.button(), event.button_state());
             }
             InputEvent::GestureSwipeBegin { event } => {
                 self.touchpad_begin(event.fingers(), true, micros(event.time()));

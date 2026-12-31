@@ -31,6 +31,22 @@ impl App {
         }
     }
 
+    /// All objects of one kind that a program has, for those that Smithay keeps to itself.
+    pub fn objects_of<I: Resource>(&self, client: &ClientId) -> Vec<I> {
+        let mut ids = Vec::new();
+        let _ = self
+            .display
+            .backend_handle()
+            .with_all_objects_for(client.clone(), |id| {
+                if id.interface().name == I::interface().name {
+                    ids.push(id);
+                }
+            });
+        ids.into_iter()
+            .filter_map(|id| I::from_id(&self.display, id).ok())
+            .collect()
+    }
+
     /// The name and process id of the program that a surface comes from, for the log.
     pub fn program_of(&self, surface: &WlSurface) -> String {
         let client = self.display.get_client(surface.id());

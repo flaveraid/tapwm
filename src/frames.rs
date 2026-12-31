@@ -13,6 +13,7 @@ use crate::{
     backend::Drawn,
     layers::{ABOVE, BELOW},
     monitors::{Monitor, MonitorId},
+    scene::pointer_on,
     state::{has_caught_up, App},
 };
 
@@ -120,8 +121,8 @@ impl App {
         for (layer, _) in above.chain(monitor.layers(&BELOW)) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        let has_pointer = self.monitors.with_pointer().id == id;
-        if let (CursorImageStatus::Surface(surface), true) = (&self.cursor.status, has_pointer) {
+        let pointer = pointer_on(monitor, &self.monitors, &self.input, &self.cursor);
+        if let (Some(_), CursorImageStatus::Surface(surface)) = pointer {
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
     }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use smithay::{
     backend::renderer::element::{memory::MemoryRenderBuffer, Id},
     desktop::{LayerSurface, Window},
+    input::pointer::CursorImageStatus,
     utils::{Logical, Point},
 };
 
@@ -12,8 +13,9 @@ use crate::{
     animation::Animations,
     backend::Backend,
     colors::Colors,
+    input::Input,
     labels::{Labels, Style},
-    monitors::{Monitor, MonitorId},
+    monitors::{Monitor, MonitorId, Monitors},
     render::{Cursor, OverviewParts},
     state::App,
 };
@@ -29,8 +31,10 @@ pub struct Scene<'a> {
     /// Shown above all else but the mouse pointer, topmost first.
     pub notes: Vec<Note<'a>>,
 
-    /// Where the mouse pointer is, if it is on this screen and not hidden.
+    /// Where the pointer of the mouse or a pen is, if it is on this screen and not hidden.
     pub pointer: Option<Point<f64, Logical>>,
+    /// What the app below it wants it to look like.
+    pub cursor_image: &'a CursorImageStatus,
     pub cursor: &'a Cursor,
 
     pub colors: &'a Colors,
@@ -56,6 +60,23 @@ pub struct Note<'a> {
     pub alpha: f64,
 }
 
+/// Where the pointer shows on a screen, if it does, and what it looks like. A pen has its own one on
+/// apps that asked for pens.
+pub fn pointer_on<'a>(
+    monitor: &Monitor,
+    monitors: &Monitors,
+    input: &'a Input,
+    cursor: &'a Cursor,
+) -> (Option<Point<f64, Logical>>, &'a CursorImageStatus) {
+    let pen = input.pen.cursor();
+    if let Some((pos, image)) = pen.filter(|_| monitor.id == monitors.tablet().id) {
+        return (Some(pos), image);
+    }
+    let is_here = cursor.visible && monitors.with_pointer().id == monitor.id;
+    let pos = is_here.then(|| input.pointer.current_location() - monitor.origin());
+    (pos, &cursor.status)
+}
+
 impl App {
     /// What a screen shows, and the backend to draw it with. `None` if the screen is gone or
     /// there is no backend yet.
@@ -74,7 +95,8 @@ impl App {
             notes.extend(self.problems.shown(monitor));
         }
 
-        let has_pointer = self.cursor.visible && self.monitors.with_pointer().id == id;
+        let (pointer, cursor_image) =
+            pointer_on(monitor, &self.monitors, &self.input, &self.cursor);
         let above_another = if monitor.overview.is_showing() {
             self.monitors.above_another().collect()
         } else {
@@ -86,7 +108,8 @@ impl App {
             is_off: self.screen.is_off(),
             over_lock,
             notes,
-            pointer: has_pointer.then(|| self.input.pointer.current_location() - monitor.origin()),
+            pointer,
+            cursor_image,
             cursor: &self.cursor,
             colors: &self.settings.colors,
             animations: &self.settings.config.animations,

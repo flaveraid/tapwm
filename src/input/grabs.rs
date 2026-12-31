@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// How far from the separator's line it can be grabbed. This takes a little from
-/// the apps on both sides, so it is no more than needed. A mouse is precise.
+/// the apps on both sides, so it is no more than needed. A mouse is precise, and so is a pen.
 const FINGER_REACH: f64 = 8.0;
 const MOUSE_REACH: f64 = 3.0;
 /// The handle in the middle is easier to hit: distance from its centre.
@@ -29,7 +29,7 @@ const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
 const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
 
 impl Monitor {
-    /// Move what a finger or the mouse holds on this screen. Returns false if it holds nothing.
+    /// Move what a finger, the mouse or a pen holds on this screen. Returns false if it holds nothing.
     pub(super) fn drag_held(
         &mut self,
         holder: Holder,
@@ -78,7 +78,7 @@ impl Monitor {
         let offset = along - centre;
         let (line, handle) = match holder {
             Holder::Finger(_) => (FINGER_REACH, HANDLE_REACH),
-            Holder::Mouse => (MOUSE_REACH, HANDLE_MOUSE_REACH),
+            Holder::Mouse | Holder::Pen => (MOUSE_REACH, HANDLE_MOUSE_REACH),
         };
         let on_handle = offset.abs() <= handle.0 && across.abs() <= handle.1;
         let on_line = offset.abs() <= f64::from(width) / 2.0 + line;
@@ -110,6 +110,26 @@ impl Monitor {
 }
 
 impl App {
+    /// Returns whether this press on a screen is for something of tapwm's own.
+    pub(super) fn press_control(
+        &mut self,
+        id: MonitorId,
+        holder: Holder,
+        pos: Point<f64, Logical>,
+    ) -> bool {
+        self.press_problems(id, holder, pos)
+            || self.press_overview(id, holder, pos)
+            || self.grab_float(id, holder, pos)
+            || self.grab_separator(id, holder, pos)
+    }
+
+    /// Let go of what is held on a screen. Returns false if that is nothing.
+    pub(super) fn release_held(&mut self, id: MonitorId, holder: Holder) -> bool {
+        self.release_overview(id, holder)
+            || self.release_separator(id, holder)
+            || self.release_float(id, holder)
+    }
+
     /// Returns whether this press on a screen is for its overview.
     pub(super) fn press_overview(
         &mut self,

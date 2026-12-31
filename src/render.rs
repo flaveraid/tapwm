@@ -876,7 +876,7 @@ where
     let Some(position) = position else {
         return Vec::new();
     };
-    match &scene.cursor.status {
+    match scene.cursor_image {
         CursorImageStatus::Surface(surface) if surface.alive() => {
             let hotspot = with_states(surface, |states| {
                 states

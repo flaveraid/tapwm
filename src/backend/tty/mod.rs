@@ -261,6 +261,7 @@ impl App {
                 tty.manager.pause();
                 self.touch_cancelled();
                 self.touchpad_cancelled();
+                self.pen_left(self.now());
             }
             SessionEvent::ActivateSession => {
                 info!("session resumed");

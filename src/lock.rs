@@ -362,6 +362,7 @@ impl App {
     fn drop_all_input(&mut self) {
         self.touch_cancelled();
         self.touchpad_cancelled();
+        self.pen_left(self.now());
         self.dismiss_popups();
         self.input.pressed_on = None;
         for monitor in self.monitors.iter_mut() {

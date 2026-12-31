@@ -79,6 +79,7 @@ fn describe(device: &InputDevice) -> String {
             device.has_capability(DeviceCapability::Touch),
             "touchscreen",
         ),
+        (device.has_capability(DeviceCapability::TabletTool), "pen"),
         (device.has_capability(DeviceCapability::Pointer), "pointer"),
     ];
     let kinds: Vec<_> = others
@@ -150,6 +151,9 @@ impl App {
                 tty.keyboards.push(device.clone());
             }
         }
+        if device.has_capability(DeviceCapability::TabletTool) {
+            self.digitizer_added(&device);
+        }
         self.report(&format!("Device connected: {}", describe(&device)));
         if has_letters(&device) {
             let name = device.name();
@@ -170,6 +174,9 @@ impl App {
         self.report(&format!("Device removed: {}", describe(device)));
         if device.has_capability(DeviceCapability::Touch) {
             self.touch_cancelled();
+        }
+        if device.has_capability(DeviceCapability::TabletTool) {
+            self.digitizer_removed(device);
         }
         if is_touchpad(device) {
             if let Some(Backend::Tty(tty)) = &mut self.backend {

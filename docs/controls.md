@@ -23,6 +23,13 @@ bottom-edge swipes, region swipes and two-finger region pinches, and three- or f
 
 All other touches with one or two fingers go to the app.
 
+## Pen
+
+Apps that support pens get pressure, tilt, the eraser and the buttons on the pen. For other apps, the bar and tapwm's
+own controls, the pen is a mouse: the tip is the left button, and the buttons on the pen are right and middle.
+
+A pen never starts a gesture. It always works on the tablet's own screen.
+
 ## Touchpad
 
 Swipes, pinches and holds with three or four fingers work as on the touchscreen. Edge swipes and regions do not.

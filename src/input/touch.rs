@@ -321,7 +321,9 @@ impl App {
         let mut under = self.surface_under(monitor, pos);
         let client = under.as_ref().and_then(|(surface, _)| surface.client());
         let client = client.map(|client| client.id());
-        self.text_fields.tap.down(slot, pos, time, client);
+        self.text_fields
+            .tap
+            .down(Holder::Finger(slot), pos, time, client);
         if self.lock.is_locked() {
             self.send_down(slot, under, pos, time);
             return TouchOwner::App;
@@ -369,12 +371,9 @@ impl App {
     }
 
     fn forward_up(&mut self, slot: TouchSlot, time: Duration) {
-        let tapped = self.text_fields.tap.up(slot, time);
+        let tapped = self.text_fields.tap.up(Holder::Finger(slot), time);
         let tablet = self.monitors.tablet().id;
-        if self.release_overview(tablet, Holder::Finger(slot))
-            || self.release_separator(tablet, Holder::Finger(slot))
-            || self.release_float(tablet, Holder::Finger(slot))
-        {
+        if self.release_held(tablet, Holder::Finger(slot)) {
             return;
         }
         let touch = self.input.touch.clone();
@@ -392,7 +391,7 @@ impl App {
     }
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
-        self.text_fields.tap.moved(slot, pos);
+        self.text_fields.tap.moved(Holder::Finger(slot), pos);
         let now = self.now();
         let tablet = self.monitors.tablet_mut();
         if tablet.drag_held(Holder::Finger(slot), pos, now) {
