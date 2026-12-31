@@ -23,6 +23,7 @@ use crate::{
     motion::Spring,
     pills::{self, Pill, Shortcut},
     popup::{Anchor, Popup},
+    preview::{self, Click, Preview},
     sheet,
     touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
     wayland::{Globals, State, TapwmBar},
@@ -34,12 +35,6 @@ const TALL: f64 = 256.0;
 /// The bar goes back to the middle after this, and slower than other movements.
 const RECENTER: Duration = Duration::from_millis(1200);
 const RECENTER_PACE: f64 = 0.5;
-/// How long the mouse has to rest on a piece for a preview, and how long that stays after.
-const HOVER_DELAY: Duration = Duration::from_millis(280);
-const HOVER_REST: Duration = Duration::from_millis(200);
-/// How long until the preview goes along to another piece. The way to the cross on the
-/// preview can lead over the next one.
-const HOVER_SWITCH: Duration = Duration::from_millis(90);
 /// One window for each turn of the wheel, and no more often than this.
 const WHEEL: Duration = Duration::from_millis(180);
 /// Space between a piece and its menu.
@@ -84,7 +79,7 @@ pub struct View {
     pub id: u32,
     pub output: WlOutput,
     pub scale: u32,
-    pub surface: WlSurface,
+    surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     bar: TapwmBar,
     cover: Option<Cover>,
@@ -102,7 +97,7 @@ pub struct View {
     incoming_shortcuts: Vec<Shortcut>,
     pills: Vec<Pill>,
 
-    pub touch: Touch,
+    touch: Touch,
     drag: Drag,
     open: bool,
     grown: Spring,
@@ -115,11 +110,7 @@ pub struct View {
     /// The height of the surface when a finger or a button went down on it. Until that is
     /// let go, the compositor counts from where the surface began then.
     held: Option<f64>,
-    /// What the mouse rests on, and since when.
-    pointed: Option<u32>,
-    pointed_since: Duration,
-    hover: Option<u32>,
-    hover_x: Spring,
+    preview: Preview,
     /// How many pieces there is room for.
     units: Spring,
     wheel: Duration,
@@ -129,7 +120,7 @@ pub struct View {
     /// A finger on what is in a corner.
     on_corner: Option<(i32, Corner)>,
 
-    pub popup: Option<Popup>,
+    popup: Option<Popup>,
     pub asks: Vec<Ask>,
 
     canvas: Option<Canvas>,
@@ -190,10 +181,7 @@ impl View {
             room: 0,
             mouse: None,
             held: None,
-            pointed: None,
-            pointed_since: Duration::ZERO,
-            hover: None,
-            hover_x: Spring::default(),
+            preview: Preview::default(),
             units: Spring::default(),
             wheel: Duration::ZERO,
             now: None,
@@ -297,8 +285,7 @@ impl View {
             self.units.jump(self.units.to);
         }
         let is_there = |id: &u32| self.strip.windows.iter().any(|w| w.id == *id);
-        self.hover = self.hover.filter(is_there);
-        self.pointed = self.pointed.filter(is_there);
+        self.preview.keep(is_there);
         let is_gone = |popup: &Popup| !is_there(&popup.window);
         if self.popup.as_ref().is_some_and(is_gone) {
             self.close_popup();
@@ -355,12 +342,7 @@ impl View {
     /// Where the menu of a window goes: above its piece, or above the name on its preview.
     fn anchor(&self, window: u32, config: &Config) -> Option<Anchor> {
         let look = self.look(config);
-        let pieces = self.pieces(&look);
-        let is_it = |piece: &&Piece| {
-            let own = piece.window.map(|index| self.strip.windows[index].id);
-            own == Some(window)
-        };
-        let place = pieces.iter().find(is_it)?.place;
+        let place = self.place_of(window, &look)?;
         let bottom = if self.open {
             place.y + place.h - map::FOOT
         } else {
@@ -374,7 +356,7 @@ impl View {
 
     fn ask_for_menu(&mut self, window: u32, config: &Config) {
         self.close_popup();
-        self.hover = None;
+        self.preview.hide();
         self.needs_draw = true;
         let anchor = self.anchor(window, config);
         let ask = anchor.map(|anchor| Ask::Menu(window, anchor));
@@ -432,12 +414,7 @@ impl View {
 
     /// The middle and the width of the piece of a window.
     pub fn piece_of(&self, window: u32, config: &Config) -> Option<(f64, f64)> {
-        let pieces = self.pieces(&self.look(config));
-        let is_it = |piece: &&Piece| {
-            let own = piece.window.map(|index| self.strip.windows[index].id);
-            own == Some(window)
-        };
-        let place = pieces.iter().find(is_it)?.place;
+        let place = self.place_of(window, &self.look(config))?;
         Some((place.x + place.w / 2.0, place.w))
     }
 
@@ -559,6 +536,14 @@ impl View {
         map::pieces(&self.strip, needs, look)
     }
 
+    /// Where the piece of a window is.
+    fn place_of(&self, window: u32, look: &Look) -> Option<Rect> {
+        let id = |piece: &Piece| Some(self.strip.windows[piece.window?].id);
+        let mut pieces = self.pieces(look).into_iter();
+        let piece = pieces.find(|piece| id(piece) == Some(window))?;
+        Some(piece.place)
+    }
+
     /// Have fingers do something, with all that they need to know.
     fn touched(&mut self, config: &Config, what: impl FnOnce(&mut Touch, &Scene) -> Vec<Act>) {
         let look = self.look(config);
@@ -602,7 +587,7 @@ impl View {
             Act::Open(come) => {
                 self.open = true;
                 self.opened.to = 1.0;
-                self.hover = None;
+                self.preview.hide();
                 self.come(come, look, true);
                 self.set_room(map::ROOM_OPEN);
             }
@@ -667,7 +652,7 @@ impl View {
                 if let Some(corner) = self.corner_at(pos, config) {
                     if self.is_desktop(config) {
                         self.on_corner = Some((id, corner));
-                        self.hover = None;
+                        self.preview.hide();
                         self.needs_draw = true;
                         return;
                     }
@@ -864,23 +849,8 @@ impl View {
             let piece = map::piece_at(&pieces, pos)?;
             Some(self.strip.windows[pieces[piece].window?].id)
         });
-        if pointed != self.pointed {
-            self.pointed = pointed;
-            self.pointed_since = now;
-        }
+        self.preview.point(pointed, now);
         self.needs_draw = true;
-    }
-
-    fn is_on_hover(&self, look: &Look) -> bool {
-        self.mouse.is_some_and(|pos| {
-            let card = draw::hover_places(look, self.hover_x.now).card;
-            // On the way there from the bar, too.
-            let way = Rect {
-                h: look.height - card.y,
-                ..card
-            };
-            self.hover.is_some() && way.contains(pos)
-        })
     }
 
     pub fn mouse_button(&mut self, pressed: bool, at: f64, now: Duration, config: &Config) {
@@ -890,17 +860,12 @@ impl View {
         if pressed {
             self.held = Some(self.height);
         }
-        let look = self.look(config);
-        let places = draw::hover_places(&look, self.hover_x.now);
-        if let (true, Some(window)) = (pressed, self.hover) {
-            self.hover = None;
-            self.pointed_since = now;
+        if pressed && self.preview.window().is_some() {
             self.needs_draw = true;
-            if places.close.contains(pos) {
-                return self.bar.close_window(window);
-            }
-            if places.card.contains(pos) {
-                return self.bar.go_to_window(window);
+            match self.preview.click(pos, &self.look(config), now) {
+                Some(Click::Close(window)) => return self.bar.close_window(window),
+                Some(Click::GoTo(window)) => return self.bar.go_to_window(window),
+                None => {}
             }
         }
         if pressed {
@@ -914,15 +879,12 @@ impl View {
     pub fn second_button(&mut self, config: &Config) {
         let Some(pos) = self.mouse else { return };
         let look = self.look(config);
-        let on_hover = draw::hover_places(&look, self.hover_x.now)
-            .card
-            .contains(pos);
         let pieces = self.pieces(&look);
         let on_piece = || {
             let piece = &pieces[map::piece_at(&pieces, pos)?];
             Some(self.strip.windows[piece.window?].id)
         };
-        let window = self.hover.filter(|_| on_hover).or_else(on_piece);
+        let window = self.preview.at(pos, &look).or_else(on_piece);
         if let Some(window) = window {
             self.ask_for_menu(window, config);
         }
@@ -947,35 +909,27 @@ impl View {
 
     /// When to call `wait` if nothing else happens.
     pub fn deadline(&self, config: &Config) -> Option<Duration> {
+        let look = self.look(config);
         [
             self.touch.deadline(self.open, self.touch_options(config)),
             self.recenter,
-            self.hover_change(config).map(|(time, _)| time),
+            self.preview.deadline(&self.preview_scene(&look)),
         ]
         .into_iter()
         .flatten()
         .min()
     }
 
-    /// The preview that the mouse asks for, and when it is time for that.
-    fn hover_change(&self, config: &Config) -> Option<(Duration, Option<u32>)> {
-        let look = self.look(config);
-        let may = look.desktop
-            && !self.open
-            && !self.touch.is_down()
-            && self.opened.now == 0.0
-            && self.popup.is_none();
-        let wanted = self.pointed.filter(|_| may);
-        if wanted == self.hover || (wanted.is_none() && may && self.is_on_hover(&look)) {
-            return None;
+    fn preview_scene<'a>(&self, look: &'a Look) -> preview::Scene<'a> {
+        preview::Scene {
+            look,
+            mouse: self.mouse,
+            may_show: look.desktop
+                && !self.open
+                && !self.touch.is_down()
+                && self.opened.now == 0.0
+                && self.popup.is_none(),
         }
-        let delay = match (self.hover, wanted) {
-            (None, _) => HOVER_DELAY,
-            (_, Some(_)) => HOVER_SWITCH,
-            _ if !may => Duration::ZERO,
-            _ => HOVER_REST,
-        };
-        Some((self.pointed_since + delay, wanted))
     }
 
     pub fn wait(&mut self, now: Duration, config: &Config) {
@@ -985,47 +939,23 @@ impl View {
             self.shift.to = 0.0;
             self.needs_draw = true;
         }
-        if let Some((time, wanted)) = self.hover_change(config) {
-            if now >= time {
-                let is_new = self.hover.is_none();
-                self.hover = wanted;
-                self.needs_draw = true;
-                if let Some(x) = self.hover_target(config) {
-                    self.hover_x.to = x;
-                    if is_new {
-                        self.hover_x.jump(x);
-                    }
-                }
-            }
+        let look = self.look(config);
+        if let Some(window) = self.preview.due(now, &self.preview_scene(&look)) {
+            let place = window.and_then(|window| self.place_of(window, &look));
+            let middle = place.map(|place| place.x + place.w / 2.0);
+            self.preview.show(window, middle);
+            self.needs_draw = true;
         }
     }
 
-    /// The middle of the piece that has a preview.
-    fn hover_target(&self, config: &Config) -> Option<f64> {
-        let pieces = self.pieces(&self.look(config));
-        let is_it = |piece: &&Piece| {
-            piece
-                .window
-                .is_some_and(|w| Some(self.strip.windows[w].id) == self.hover)
-        };
-        let place = pieces.iter().find(is_it)?.place;
-        Some(place.x + place.w / 2.0)
-    }
-
     pub fn is_moving(&self) -> bool {
-        let springs = [
-            &self.grown,
-            &self.opened,
-            &self.shift,
-            &self.hover_x,
-            &self.units,
-        ];
-        springs.iter().any(|spring| spring.is_moving())
+        let springs = [&self.grown, &self.opened, &self.shift, &self.units];
+        self.preview.is_moving() || springs.iter().any(|spring| spring.is_moving())
     }
 
     /// Whether the labels have nothing more to do for this bar for now.
     pub fn is_quiet(&self) -> bool {
-        let has_card = self.hover.is_some() || self.popup.is_some();
+        let has_card = self.preview.window().is_some() || self.popup.is_some();
         !self.is_moving() && !self.open && !self.needs_draw && !has_card
     }
 
@@ -1034,7 +964,7 @@ impl View {
         self.ticked = now;
         self.grown.tick(passed, 1.0, 0.002);
         self.opened.tick(passed, 1.0, 0.002);
-        self.hover_x.tick(passed, 1.0, 0.4);
+        self.preview.tick(passed);
         self.units.tick(passed, 1.0, 0.004);
         let pace = if self.shift.to == 0.0 && !self.open {
             RECENTER_PACE
@@ -1049,7 +979,7 @@ impl View {
     /// The height that the surface needs.
     fn wanted_height(&self) -> f64 {
         let is_open = self.opened.now > 0.0 || self.opened.to > 0.0;
-        if is_open || self.hover.is_some() {
+        if is_open || self.preview.window().is_some() {
             TALL
         } else if self.grown.now > 0.0 || self.grown.to > 0.0 {
             GROWN
@@ -1119,10 +1049,10 @@ impl View {
 
         let look = self.look(config);
         let pieces = self.pieces(&look);
-        let places = draw::hover_places(&look, self.hover_x.now);
-        let hover = self.hover.map(|window| Hover {
+        let places = self.preview.places(&look);
+        let hover = self.preview.window().map(|window| Hover {
             window,
-            x: self.hover_x.now,
+            x: self.preview.x(),
             on_close: self.mouse.is_some_and(|pos| places.close.contains(pos)),
         });
         let pointed = self.mouse.and_then(|pos| map::piece_at(&pieces, pos));
