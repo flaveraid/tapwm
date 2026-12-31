@@ -18,6 +18,7 @@ use tracing::warn;
 use crate::{
     input::Holder,
     monitors::{Monitor, MonitorId},
+    scene::Note,
     state::App,
 };
 
@@ -53,6 +54,25 @@ pub struct Problems {
     card: Option<Card>,
     /// What pressed on the card, and has not let go yet.
     holder: Option<Holder>,
+}
+
+impl Problems {
+    /// Where the message goes on a screen.
+    fn place_on(&self, monitor: &Monitor) -> Option<Rectangle<i32, Logical>> {
+        let size = self.card.as_ref()?.size;
+        let room = monitor.usable.size.w - size.w;
+        let corner = monitor.usable.loc + Point::from((room.max(0) / 2, MARGIN));
+        Some(Rectangle::new(corner, size))
+    }
+
+    /// The message to draw on a screen.
+    pub fn shown(&self, monitor: &Monitor) -> Option<Note<'_>> {
+        Some(Note {
+            picture: &self.card.as_ref()?.buffer,
+            corner: self.place_on(monitor)?.loc.to_f64(),
+            alpha: 1.0,
+        })
+    }
 }
 
 /// What to say about a file.
@@ -188,20 +208,6 @@ impl App {
         });
     }
 
-    /// What to show about mistakes, and where on a screen.
-    pub fn problem_card(
-        &self,
-        monitor: &Monitor,
-    ) -> Option<(&MemoryRenderBuffer, Rectangle<i32, Logical>)> {
-        if self.lock.is_locked() {
-            return None;
-        }
-        let card = self.problems.card.as_ref()?;
-        let room = monitor.usable.size.w - card.size.w;
-        let corner = monitor.usable.loc + Point::from((room.max(0) / 2, MARGIN));
-        Some((&card.buffer, Rectangle::new(corner, card.size)))
-    }
-
     /// Hide the message about mistakes if this point of a screen is on it.
     pub fn press_problems(
         &mut self,
@@ -209,9 +215,9 @@ impl App {
         holder: Holder,
         pos: Point<f64, Logical>,
     ) -> bool {
-        let card = self.monitors.get(id).and_then(|m| self.problem_card(m));
-        let place = card.map(|(_, place)| place.to_f64());
-        if !place.is_some_and(|place| place.contains(pos)) {
+        let monitor = self.monitors.get(id).filter(|_| !self.lock.is_locked());
+        let place = monitor.and_then(|monitor| self.problems.place_on(monitor));
+        if !place.is_some_and(|place| place.to_f64().contains(pos)) {
             return false;
         }
         self.problems.card = None;

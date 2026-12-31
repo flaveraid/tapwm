@@ -28,6 +28,7 @@ mod problems;
 pub mod render;
 pub mod rotation;
 mod sandbox;
+pub mod scene;
 mod screen;
 pub mod session;
 pub mod shortcut_label;

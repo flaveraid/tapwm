@@ -18,6 +18,7 @@ use smithay::{
 use crate::{
     animation::{fade_alpha, FADE},
     colors::Colors,
+    scene::Note,
     state::App,
 };
 
@@ -43,14 +44,6 @@ struct Dot {
 #[derive(Debug, Default)]
 pub struct Touches {
     dots: Vec<Dot>,
-}
-
-/// A dot to draw.
-pub struct Shown<'a> {
-    pub picture: &'a MemoryRenderBuffer,
-    /// Its top left corner.
-    pub corner: Point<f64, Logical>,
-    pub alpha: f64,
 }
 
 impl Touches {
@@ -89,8 +82,9 @@ impl Touches {
         self.dots.retain(|dot| dot.alpha(now) > 0.0);
     }
 
-    pub fn shown(&self, now: Duration) -> impl Iterator<Item = Shown<'_>> {
-        self.dots.iter().map(move |dot| Shown {
+    /// The dots to draw.
+    pub fn shown(&self, now: Duration) -> impl Iterator<Item = Note<'_>> {
+        self.dots.iter().map(move |dot| Note {
             picture: &dot.picture,
             corner: dot.pos - Point::from((RADIUS, RADIUS)),
             alpha: dot.alpha(now),

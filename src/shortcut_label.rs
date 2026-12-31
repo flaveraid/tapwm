@@ -21,6 +21,7 @@ use crate::{
     animation::{fade_alpha, FADE},
     labels::{fill_shape, Picture},
     monitors::Monitor,
+    scene::Note,
     shortcuts::Outcome,
     state::App,
 };
@@ -76,6 +77,24 @@ impl ShortcutLabel {
     /// Drop it once it has faded.
     pub fn tick(&mut self, now: Duration) {
         self.label.take_if(|label| label.alpha(now) <= 0.0);
+    }
+
+    /// The label to draw on this screen, which is the tablet's.
+    pub fn shown(&self, monitor: &Monitor, now: Duration) -> Option<Note<'_>> {
+        let label = self.label.as_ref()?;
+        let (size, room) = (label.size.to_f64(), monitor.usable.to_f64());
+        let within = |at: f64, start: f64, room: f64, size: f64| {
+            let last = start + room - size - MARGIN;
+            at.min(last).max(start + MARGIN)
+        };
+        let (left, top) = (self.place.x - size.w / 2.0, self.place.y - ABOVE - size.h);
+        let x = within(left, room.loc.x, room.size.w, size.w);
+        let y = within(top, room.loc.y, room.size.h, size.h);
+        Some(Note {
+            picture: &label.buffer,
+            corner: (x, y).into(),
+            alpha: label.alpha(now),
+        })
     }
 }
 
@@ -170,27 +189,6 @@ impl App {
             warn!(%err, "cannot show which shortcut was sent");
             self.shortcut_label.label = None;
         }
-    }
-
-    /// The picture of the label, its top left corner, and how much of it there is to see, if
-    /// this screen has one.
-    pub fn shown_shortcut_label(
-        &self,
-        monitor: &Monitor,
-    ) -> Option<(&MemoryRenderBuffer, Point<f64, Logical>, f64)> {
-        if monitor.id != self.monitors.tablet().id || self.lock.is_locked() {
-            return None;
-        }
-        let label = self.shortcut_label.label.as_ref()?;
-        let place = self.shortcut_label.place;
-        let (size, room) = (label.size.to_f64(), monitor.usable.to_f64());
-        let within = |at: f64, start: f64, room: f64, size: f64| {
-            let last = start + room - size - MARGIN;
-            at.min(last).max(start + MARGIN)
-        };
-        let x = within(place.x - size.w / 2.0, room.loc.x, room.size.w, size.w);
-        let y = within(place.y - ABOVE - size.h, room.loc.y, room.size.h, size.h);
-        Some((&label.buffer, (x, y).into(), label.alpha(self.now())))
     }
 }
 

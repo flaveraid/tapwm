@@ -67,9 +67,10 @@ use tracing::warn;
 
 use crate::{
     closing::{KeepTexture, Pictures},
-    monitors::{Monitor, MonitorId},
+    monitors::{Monitor, MonitorId, Monitors},
     render::{self, Drawable, PointerIn},
     sandbox::is_trusted,
+    scene::Scene,
     state::App,
 };
 
@@ -99,15 +100,18 @@ pub enum Source {
 
 impl Source {
     /// The screen to draw it for.
-    pub fn monitor<'a>(&self, app: &'a App) -> Option<&'a Monitor> {
+    pub fn monitor<'a>(&self, monitors: &'a Monitors) -> Option<&'a Monitor> {
         match self {
-            Self::Screen(id, _) => app.monitors.get(*id),
-            Self::Window(window) => app.monitors.holding(window),
+            Self::Screen(id, _) => monitors.get(*id),
+            Self::Window(window) => monitors.holding(window),
         }
     }
 
-    pub(super) fn size(&self, app: &App) -> Option<Size<i32, Physical>> {
-        let monitor = self.monitor(app)?;
+    pub(super) fn size(&self, monitors: &Monitors) -> Option<Size<i32, Physical>> {
+        self.size_on(self.monitor(monitors)?)
+    }
+
+    fn size_on(&self, monitor: &Monitor) -> Option<Size<i32, Physical>> {
         let size = match self {
             Self::Screen(_, area) => area.size,
             Self::Window(window) if window.alive() => {
@@ -273,21 +277,22 @@ impl Layout {
 
 type Element<R> = RelocateRenderElement<Drawable<R>>;
 
-type Scene<R> = (Vec<Element<R>>, Layout);
+/// Elements with the corner of the picture at the origin.
+type Content<R> = (Vec<Element<R>>, Layout);
 
 /// What to draw for `source`, with its corner at the origin.
-fn scene<R>(
-    app: &App,
+fn content<R>(
+    scene: &Scene,
     renderer: &mut R,
     pictures: &mut Pictures<R::TextureId>,
     source: &Source,
     pointer: bool,
-) -> Result<Scene<R>, Box<dyn Error>>
+) -> Result<Content<R>, Box<dyn Error>>
 where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let monitor = source.monitor(app).ok_or("it is gone")?;
+    let monitor = scene.monitor;
     let output = monitor.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
     let (elements, corner, size, turn) = match source {
@@ -299,12 +304,12 @@ where
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
             let turn = monitor.rotation.current();
-            let elements = render::elements(app, monitor, renderer, pictures, pointer, false);
+            let elements = render::elements(scene, renderer, pictures, pointer, false);
             let corner = turn.transform_rect_in(*area, &whole).loc;
             (elements, corner, area.size, turn)
         }
         Source::Window(window) => {
-            let size = source.size(app).ok_or("the window is gone")?;
+            let size = source.size_on(monitor).ok_or("the window is gone")?;
             let elements = render::window_elements(renderer, window, scale.into());
             (elements, Point::default(), size, Transform::Normal)
         }
@@ -318,7 +323,7 @@ where
         size,
         scale,
         turn,
-        background: app.colors.background,
+        background: scene.colors.background,
     };
     Ok((elements, layout))
 }
@@ -328,30 +333,6 @@ fn in_buffer(area: Area) -> Rectangle<i32, Buffer> {
         (area.loc.x, area.loc.y).into(),
         (area.size.w, area.size.h).into(),
     )
-}
-
-/// Draw `source` into memory and return it as rows without gaps.
-pub fn draw<R, T>(
-    app: &App,
-    renderer: &mut R,
-    pictures: &mut Pictures<R::TextureId>,
-    source: &Source,
-    pointer: bool,
-) -> Result<Vec<u8>, Box<dyn Error>>
-where
-    R: Renderer + ImportAll + ImportMem + KeepTexture + ExportMem + Offscreen<T> + Bind<T>,
-    R::TextureId: Texture + Clone + Send + 'static,
-    R::Error: Send + Sync + 'static,
-{
-    let (elements, layout) = scene(app, renderer, pictures, source, pointer)?;
-    let all = in_buffer(Rectangle::from_size(layout.size));
-    let mut picture = renderer.create_buffer(GPU_FORMAT, all.size)?;
-    let mut target = renderer.bind(&mut picture)?;
-    layout
-        .tracker()
-        .render_output(renderer, &mut target, 0, &elements, layout.background)?;
-    let mapping = renderer.copy_framebuffer(&target, all, GPU_FORMAT)?;
-    Ok(renderer.map_texture(&mapping)?.to_vec())
 }
 
 /// What a backend remembers about each recording.
@@ -387,7 +368,7 @@ pub struct Taken {
 
 /// Bring a program's buffer up to date. Returns nothing if it should wait for a change.
 pub fn record<R, T>(
-    app: &App,
+    scene: &Scene,
     renderer: &mut R,
     pictures: &mut Pictures<R::TextureId>,
     canvases: &mut Canvases<T>,
@@ -399,7 +380,7 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
     R::Error: Send + Sync + 'static,
 {
-    let (elements, layout) = scene(app, renderer, pictures, shot.source, shot.pointer)?;
+    let (elements, layout) = content(scene, renderer, pictures, shot.source, shot.pointer)?;
     // Taken out, so that after an error the next picture starts afresh.
     let known = canvases.remove(&shot.recording);
     let mut canvas = known
@@ -699,7 +680,7 @@ impl App {
             if !request.frame.is_alive() {
                 continue;
             }
-            let Some(monitor) = request.source.monitor(self).map(|m| m.id) else {
+            let Some(monitor) = request.source.monitor(&self.monitors).map(|m| m.id) else {
                 // The screen or window is gone.
                 request.frame.failed(FailureReason::Stopped);
                 continue;
@@ -714,7 +695,7 @@ impl App {
                 continue;
             }
             request.wait &= !served.contains(&id);
-            match self.take_picture(&request) {
+            match self.take_picture(&request, monitor) {
                 Ok(Some(taken)) => {
                     served.push(id);
                     self.hand_over(request.frame, taken);
@@ -752,11 +733,18 @@ impl App {
     }
 
     /// Returns nothing if the program should wait until something changes.
-    fn take_picture(&mut self, request: &Request) -> Result<Option<Taken>, FailureReason> {
+    fn take_picture(
+        &mut self,
+        request: &Request,
+        monitor: MonitorId,
+    ) -> Result<Option<Taken>, FailureReason> {
         if self.lock.is_locked() {
             return Err(FailureReason::Unknown);
         }
-        let size = request.source.size(self).ok_or(FailureReason::Stopped)?;
+        let size = request
+            .source
+            .size(&self.monitors)
+            .ok_or(FailureReason::Stopped)?;
         if !is_suitable(&request.buffer, size) {
             return Err(FailureReason::BufferConstraints);
         }
@@ -768,11 +756,9 @@ impl App {
             buffer: &request.buffer,
             outdated: &request.outdated,
         };
-        // Taken out so that it can borrow the rest of the state.
-        let mut backend = self.backend.take().ok_or(FailureReason::Unknown)?;
-        let taken = backend.record(self, &shot);
-        self.backend = Some(backend);
-        taken.map_err(|err| {
+        let now = self.now();
+        let (backend, scene) = self.scene(monitor, now).ok_or(FailureReason::Unknown)?;
+        backend.record(&scene, &shot).map_err(|err| {
             warn!(%err, "could not take a picture of the screen");
             FailureReason::Unknown
         })
@@ -818,7 +804,7 @@ impl App {
                     *source = whole;
                 }
             }
-            match source.size(self) {
+            match source.size(&self.monitors) {
                 Some(size) if size != session.size => {
                     session.size = size;
                     ext::announce(&session.resource, size, self.capture.graphics_card.as_ref());

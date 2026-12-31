@@ -22,7 +22,8 @@
 | `handlers.rs` | Wayland protocols |
 | `input/` | Touch, pointer and keyboard routing, grabs (`grabs.rs`), gestures and shortcuts (`dispatch.rs`) |
 | `gesture.rs` | Gesture recognition; decides which touches apps get |
-| `render.rs` | What to draw |
+| `scene.rs` | What a screen shows: all that drawing gets from the rest |
+| `render.rs` | Turns a scene into things to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |
 | `config.rs`, `colors.rs` | Settings file, `colors.toml` |
 | `problems.rs` | Shows mistakes in the settings on the screen |
@@ -53,6 +54,10 @@ a method of `Monitor`, also where it is in the module of its feature, such as `f
 outside, such as the time or a setting, as arguments, or keeps it from `Monitor::set_timings`. What reads more than that
 takes a `&Monitor`, and what changes more takes a `MonitorId`, which does nothing if that screen is gone. Coordinates
 start at the corner of each screen. Only the pointer has one position across all screens.
+
+**Drawing:** `App::scene` gives the backend and a read-only `Scene` of one screen at one moment. Drawing and recording
+get only that, never `App`. A backend changes nothing outside itself: it returns what became of the frame (`Drawn`), and
+`state.rs` plans the next one. What drawing newly needs to know becomes a field of `Scene`.
 
 **At rest:** no repeating timers. Settings files are watched, and frames for windows off screen are only sent after
 one of them has drawn.
