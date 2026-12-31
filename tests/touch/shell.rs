@@ -46,7 +46,7 @@ impl Bar {
             let _ = tap_shell::run(&connection, Some(&path), sources);
         });
         rig.until("room for the bar", |rig| {
-            rig.app.monitor.usable.size.h == rig.app.output_size().h - 44
+            rig.app.monitor.usable.size.h == rig.app.monitor.output_size().h - 44
         });
         Self {
             stream,
@@ -82,7 +82,11 @@ impl Rig {
     fn open_previews(&mut self) {
         self.down(0, 300.0, ON_BAR);
         self.until("the previews", |rig| {
-            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+            rig.app
+                .monitor
+                .shrunk()
+                .is_some_and(|shrunk| shrunk.zoom < 0.5)
+                && !rig.app.is_moving()
         });
         self.up(0);
         self.wait(Duration::from_millis(300));
@@ -133,13 +137,13 @@ fn the_bar_goes_from_window_to_window() {
     // A slide takes the windows along, which make room for the larger bar.
     rig.down(0, 300.0, ON_BAR);
     rig.slide((300.0, ON_BAR), (280.0, ON_BAR));
-    rig.until("small windows", |rig| rig.app.shrunk().is_some());
+    rig.until("small windows", |rig| rig.app.monitor.shrunk().is_some());
     rig.until("both windows", |rig| rig.windows_at(100) == [RED, GREEN]);
     rig.slide((280.0, ON_BAR), (245.0, ON_BAR));
     rig.time += Duration::from_millis(500);
     rig.up(0);
     rig.until("the first window", |rig| {
-        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+        rig.colors() == [RED] && rig.app.monitor.shrunk().is_none() && red.focused()
     });
     // It has not been told of any other size.
     assert_eq!(red.size(), (WIDTH, HEIGHT - 44));
@@ -221,7 +225,7 @@ fn holding_the_bar_shows_previews() {
     let x = rig.row_at(PREVIEWS).iter().rposition(|c| *c == GREEN);
     rig.tap((x.unwrap() as f64 - 20.0, f64::from(PREVIEWS)));
     rig.until("the window", |rig| {
-        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+        rig.colors() == [GREEN] && rig.app.monitor.shrunk().is_none() && green.focused()
     });
 
     // So does one on a large window.
@@ -230,7 +234,7 @@ fn holding_the_bar_shows_previews() {
     let x = rig.row_at(80).iter().position(|color| *color == RED);
     rig.tap((x.unwrap() as f64 + 10.0, 80.0));
     rig.until("the other window", |rig| {
-        rig.colors() == [RED] && rig.app.shrunk().is_none()
+        rig.colors() == [RED] && rig.app.monitor.shrunk().is_none()
     });
 
     // The search field is for opening apps.
@@ -239,7 +243,7 @@ fn holding_the_bar_shows_previews() {
     assert!(!made.exists());
     rig.tap((300.0, 208.0));
     rig.until("the launcher", |rig| {
-        made.exists() && rig.app.shrunk().is_none()
+        made.exists() && rig.app.monitor.shrunk().is_none()
     });
     assert_eq!(red.events(), Vec::<String>::new());
     assert_eq!(green.events(), Vec::<String>::new());
@@ -257,7 +261,11 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
             rig.down(finger, 300.0 + 40.0 * f64::from(finger), 150.0);
         }
         rig.until("the previews", |rig| {
-            rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+            rig.app
+                .monitor
+                .shrunk()
+                .is_some_and(|shrunk| shrunk.zoom < 0.5)
+                && !rig.app.is_moving()
         });
     };
     let lift = |rig: &mut Rig| (0..3).for_each(|finger| rig.up(finger));
@@ -266,11 +274,11 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
     hold(&mut rig);
     lift(&mut rig);
     rig.wait(Duration::from_millis(300));
-    assert!(rig.app.shrunk().is_some());
+    assert!(rig.app.monitor.shrunk().is_some());
 
     rig.tap((300.0, 80.0));
     rig.until("the window again", |rig| {
-        rig.colors() == [BLUE] && rig.app.shrunk().is_none()
+        rig.colors() == [BLUE] && rig.app.monitor.shrunk().is_none()
     });
     rig.settle();
 
@@ -285,14 +293,18 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
     rig.until("the first window", |rig| rig.color_at(300, 80) == RED);
     lift(&mut rig);
     rig.until("only that", |rig| {
-        rig.colors() == [RED] && rig.app.shrunk().is_none() && red.focused()
+        rig.colors() == [RED] && rig.app.monitor.shrunk().is_none() && red.focused()
     });
 
     // On a touchpad, a hold ends when the fingers move, and a swipe begins.
     rig.settle();
     rig.app.touchpad_begin(3, false, rig.time);
     rig.until("the previews", |rig| {
-        rig.app.shrunk().is_some_and(|shrunk| shrunk.zoom < 0.5) && !rig.app.is_moving()
+        rig.app
+            .monitor
+            .shrunk()
+            .is_some_and(|shrunk| shrunk.zoom < 0.5)
+            && !rig.app.is_moving()
     });
     rig.app.touchpad_end(true, rig.time);
     rig.app.touchpad_begin(3, true, rig.time);
@@ -301,7 +313,7 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
     }
     rig.app.touchpad_end(false, rig.time);
     rig.until("the next window", |rig| {
-        rig.colors() == [GREEN] && rig.app.shrunk().is_none() && green.focused()
+        rig.colors() == [GREEN] && rig.app.monitor.shrunk().is_none() && green.focused()
     });
     // The app below gets nothing out of it, as with all gestures.
     assert_eq!(blue.events().last().unwrap(), "cancel");
@@ -344,7 +356,7 @@ fn the_mouse_gets_previews_in_desktop_mode() {
     let shows = |color| move |rig: &mut Rig| rig.windows_at(280).contains(&color);
     rig.until("the preview", shows(RED));
     // Windows stay as they are.
-    assert!(rig.app.shrunk().is_none());
+    assert!(rig.app.monitor.shrunk().is_none());
     assert_eq!(rig.color_at(500, 200), GREEN);
     rig.mouse_to(300.0, 150.0);
     rig.until("no preview", |rig| rig.windows_at(280) == [GREEN]);

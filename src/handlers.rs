@@ -180,7 +180,9 @@ impl CompositorHandler for App {
         let waiting = self.unmapped.contains(&window);
         match (waiting, has_content) {
             (true, true) => self.map_window(window),
-            (true, false) => self.configure_new(&window),
+            (true, false) => self
+                .monitor
+                .configure_new(&window, &self.config.floating_apps),
             (false, false) => {
                 // The app hid its window. It may show it again later.
                 self.unmap_window(&window);
@@ -188,7 +190,7 @@ impl CompositorHandler for App {
             }
             (false, true) => {
                 window.refresh();
-                self.where_window_is(&window, |app| app.float_committed(&window));
+                self.where_window_is(&window, |app| app.monitor.float_committed(&window));
                 self.reconsider_float(&root);
             }
         }
@@ -536,7 +538,7 @@ impl FractionalScaleHandler for App {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         let monitor = self.monitor_showing(&surface).unwrap_or(self.in_use);
         self.on(monitor, |app| {
-            with_states(&surface, |states| app.send_scale(states));
+            with_states(&surface, |states| app.monitor.send_scale(states));
         });
     }
 }

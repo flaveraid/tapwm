@@ -225,12 +225,12 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     rig.settle();
     swipe_from_the_left(&mut rig);
     rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
-    rig.app.move_focus(-1);
+    rig.app.monitor.move_focus(-1, rig.app.now());
     rig.until("the red window yet again", |rig| rig.all(RED));
 
     // Three fingers are a gesture here as well.
     open_overview(&mut rig);
-    rig.app.move_focus(1);
+    rig.app.monitor.move_focus(1, rig.app.now());
     rig.app.leave_overview();
     rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
 }
@@ -345,7 +345,7 @@ fn windows_can_be_rearranged_in_the_overview() {
     // The strip has the new order, and focus is still on the window that had it.
     rig.app.leave_overview();
     rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
-    rig.app.move_focus(1);
+    rig.app.monitor.move_focus(1, rig.app.now());
     rig.until("the red window", |rig| rig.all(RED) && red.focused());
 }
 
@@ -380,7 +380,11 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     let _blue = rig.open(BLUE);
     let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
     let buttons = |rig: &mut Rig| {
-        let shown = rig.app.overview_buttons().into_iter();
+        let shown = rig
+            .app
+            .monitor
+            .overview_buttons(&rig.app.config.overview, &rig.app.labels)
+            .into_iter();
         shown.map(|shown| shown.button).collect::<Vec<_>>()
     };
     open_overview(&mut rig);
@@ -419,7 +423,11 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     );
 
     // A slide that begins on a button is only a slide.
-    let place = rig.app.overview_buttons()[0].place;
+    let place = rig
+        .app
+        .monitor
+        .overview_buttons(&rig.app.config.overview, &rig.app.labels)[0]
+        .place;
     let from = (place.loc.x + 20.0, place.loc.y + 20.0);
     rig.down(0, from.0, from.1);
     drag(&mut rig, from, (from.0 - 200.0, from.1));

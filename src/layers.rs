@@ -33,6 +33,7 @@ use tracing::warn;
 
 use crate::{
     animation::Kind,
+    monitors::Monitor,
     state::{has_caught_up, App},
 };
 
@@ -151,7 +152,7 @@ impl WlrLayerShellHandler for App {
                 return;
             };
             let layer = LayerSurface::new(surface, namespace);
-            layer.with_surfaces(|_, states| app.send_scale(states));
+            layer.with_surfaces(|_, states| app.monitor.send_scale(states));
             if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
                 warn!(%err, "could not add a layer surface");
             }
@@ -186,11 +187,11 @@ impl WlrLayerShellHandler for App {
 
 delegate_layer_shell!(App);
 
-impl App {
+impl Monitor {
     /// Layer surfaces of this screen on the given layers with their positions, in the order
     /// given and newest first within a layer.
     pub fn layers(&self, wanted: &[Layer]) -> Vec<(LayerSurface, Point<f64, Logical>)> {
-        let Some(output) = &self.monitor.output else {
+        let Some(output) = &self.output else {
             return Vec::new();
         };
         let placed = |(layer, origin): (LayerSurface, Point<i32, Logical>)| {
@@ -203,15 +204,6 @@ impl App {
         layers_of(output, wanted).into_iter().map(placed).collect()
     }
 
-    /// The same for all screens, without their positions. This screen comes first.
-    fn all_layers(&self, wanted: &[Layer]) -> Vec<LayerSurface> {
-        self.monitors()
-            .filter_map(|monitor| monitor.output.as_ref())
-            .flat_map(|output| layers_of(output, wanted))
-            .map(|(layer, _)| layer)
-            .collect()
-    }
-
     pub fn layer_surface_under(
         &self,
         wanted: &[Layer],
@@ -221,6 +213,17 @@ impl App {
             let (surface, offset) = layer.surface_under(point - origin, WindowSurfaceType::ALL)?;
             Some((surface, origin + offset.to_f64()))
         })
+    }
+}
+
+impl App {
+    /// The same for all screens, without their positions. This screen comes first.
+    fn all_layers(&self, wanted: &[Layer]) -> Vec<LayerSurface> {
+        self.monitors()
+            .filter_map(|monitor| monitor.output.as_ref())
+            .flat_map(|output| layers_of(output, wanted))
+            .map(|(layer, _)| layer)
+            .collect()
     }
 
     /// Handle a commit if the surface is a layer surface.
@@ -270,7 +273,7 @@ impl App {
     /// `over_lock` leaves out only what may show over the lock screen, where it is then.
     pub fn unreserved_area(&self, over_lock: bool) -> Option<Rectangle<i32, Logical>> {
         let output = self.monitor.output.as_ref()?;
-        let size = self.output_size();
+        let size = self.monitor.output_size();
         let (mut left, mut top, mut right, mut bottom) = (0, 0, size.w, size.h);
         let map = layer_map_for_output(output);
         for layer in map.layers() {
@@ -327,7 +330,11 @@ impl App {
     /// The surface a bar placed on the empty page. Keys go there, because there is
     /// nothing else to type into.
     pub fn list_of_apps(&self) -> Option<LayerSurface> {
-        let layers = self.layers(&BELOW).into_iter().map(|(layer, _)| layer);
+        let layers = self
+            .monitor
+            .layers(&BELOW)
+            .into_iter()
+            .map(|(layer, _)| layer);
         layers
             .filter(|layer| is_empty_page(layer.wl_surface()))
             .find(|layer| layer.can_receive_keyboard_focus() && has_content(layer.wl_surface()))
@@ -422,7 +429,7 @@ impl App {
 
     /// Area of this screen in the coordinates of the popup's parent, to keep it visible.
     pub fn screen_around(&self, popup: &PopupKind) -> Rectangle<i32, Logical> {
-        self.around_popup(popup, Rectangle::from_size(self.output_size()))
+        self.around_popup(popup, Rectangle::from_size(self.monitor.output_size()))
     }
 
     /// The same for a part of the screen.
@@ -434,7 +441,10 @@ impl App {
         let origin = find_popup_root_surface(popup)
             .ok()
             .and_then(|root| {
-                if let Some(place) = self.window_for(&root).and_then(|w| self.float_place(w)) {
+                if let Some(place) = self
+                    .window_for(&root)
+                    .and_then(|w| self.monitor.float_place(w))
+                {
                     return Some(place.loc.to_i32_round());
                 }
                 let window = self
@@ -443,7 +453,7 @@ impl App {
                     .placed()
                     .find(|p| p.item.wl_surface().as_deref() == Some(&root));
                 if let Some(placed) = window {
-                    return Some(self.slot(&placed).loc.to_i32_round());
+                    return Some(self.monitor.slot(&placed).loc.to_i32_round());
                 }
                 let output = self.monitor.output.as_ref()?;
                 let map = layer_map_for_output(output);

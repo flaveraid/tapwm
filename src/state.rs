@@ -16,7 +16,7 @@ use smithay::{
     backend::{input::TouchSlot, renderer::element::Id},
     desktop::{
         layer_map_for_output, space::SpaceElement, LayerSurface, PopupGrab, PopupManager,
-        PopupUngrabStrategy, Window, WindowSurfaceType,
+        PopupUngrabStrategy, Window,
     },
     input::{
         keyboard::{KeyboardHandle, XkbConfig},
@@ -65,7 +65,6 @@ use tracing::{debug, info, warn};
 
 use crate::{
     activation::Activation,
-    animation::Kind,
     backend::Backend,
     bar,
     capture::Capture,
@@ -86,7 +85,6 @@ use crate::{
     screen::Screen,
     shortcut_label::ShortcutLabel,
     shortcuts::{Target, Terminals},
-    strip::{Placed, Timings},
     text_input::{self, TextFields},
     toplevels::Toplevels,
     touches::Touches,
@@ -94,9 +92,8 @@ use crate::{
 use smithay::{
     desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree},
     wayland::{
-        compositor::SurfaceData,
         cursor_shape::CursorShapeManagerState,
-        fractional_scale::{with_fractional_scale, FractionalScaleManagerState},
+        fractional_scale::FractionalScaleManagerState,
         security_context::SecurityContextState,
         selection::{
             ext_data_control::DataControlState as ExtDataControlState,
@@ -155,7 +152,7 @@ pub struct App {
 
     pub backend: Option<Backend>,
 
-    /// The screen whose turn it is. The others wait in `parked`, see `monitors.rs`.
+    /// The screen whose turn it is. The others wait in `parked`, see `monitors/`.
     pub monitor: Monitor,
     pub parked: Vec<Monitor>,
     /// The number for the next monitor.
@@ -389,7 +386,7 @@ impl App {
             shortcut_label: ShortcutLabel::default(),
             display: dh,
         };
-        app.set_timings();
+        app.monitor.set_timings(&app.config.animations);
         Ok(app)
     }
 
@@ -404,19 +401,6 @@ impl App {
             }
             Err(err) => warn!(%err, "could not accept client"),
         }
-    }
-
-    /// Hand the settings for animations to what moves on this screen.
-    pub fn set_timings(&mut self) {
-        let timing = |kind| self.config.animations.timing(kind);
-        let timings = Timings {
-            slide: timing(Kind::Slide),
-            split: timing(Kind::Split),
-            open: timing(Kind::WindowOpen),
-            close: timing(Kind::WindowClose),
-        };
-        self.monitor.overview.timing = timing(Kind::Overview);
-        self.monitor.strip.set_timings(timings);
     }
 
     pub fn now(&self) -> Duration {
@@ -437,7 +421,7 @@ impl App {
     }
 
     pub fn output_resized(&mut self) {
-        let size = self.output_size();
+        let size = self.monitor.output_size();
         if self.monitor.id == self.tablet {
             self.recognizer
                 .set_screen(f64::from(size.w), f64::from(size.h));
@@ -457,21 +441,14 @@ impl App {
     /// Fit all windows to the usable part of the screen. Those on the strip get
     /// their new size from `update_focus`.
     pub fn resize_windows(&mut self) {
-        let screen = self.output_size();
-        // The usable part gets wide while an on-screen keyboard shows, but that turns nothing.
-        let stacked = self.config.vertical_split_in_portrait && screen.h > screen.w;
-        if stacked != self.monitor.strip.is_stacked() {
-            self.monitor.separator_drag = None;
-        }
         self.monitor
-            .strip
-            .resize(self.monitor.usable.size.into(), stacked);
+            .fit_strip(self.config.vertical_split_in_portrait);
         if self.monitor.id == self.in_use {
             for window in self.unmapped.iter().filter(|w| is_configured(w)) {
-                self.configure_new(window);
+                self.monitor
+                    .configure_new(window, &self.config.floating_apps);
             }
         }
-        self.monitor.needs_redraw = true;
     }
 
     /// Use this settings file and the color file next to it, now and whenever they change.
@@ -597,7 +574,7 @@ impl App {
         }
         self.on_each(|app| {
             app.monitor.strip.set_gap(app.config.separator_width);
-            app.set_timings();
+            app.monitor.set_timings(&app.config.animations);
             app.resize_windows();
             if let Some(output) = &app.monitor.output {
                 layer_map_for_output(output).arrange();
@@ -617,49 +594,20 @@ impl App {
             .unmapped
             .iter()
             .filter(|_| self.monitor.id == self.in_use);
-        for window in self.windows_here().chain(new) {
-            window.with_surfaces(|_, states| self.send_scale(states));
+        for window in self.monitor.windows_here().chain(new) {
+            window.with_surfaces(|_, states| self.monitor.send_scale(states));
         }
-        for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
-            layer.with_surfaces(|_, states| self.send_scale(states));
+        for (layer, _) in self
+            .monitor
+            .layers(&ABOVE)
+            .into_iter()
+            .chain(self.monitor.layers(&BELOW))
+        {
+            layer.with_surfaces(|_, states| self.monitor.send_scale(states));
         }
         if let Some(surface) = self.monitor.lock_screen.surface() {
-            with_surfaces_surface_tree(surface, |_, states| self.send_scale(states));
+            with_surfaces_surface_tree(surface, |_, states| self.monitor.send_scale(states));
         }
-    }
-
-    pub fn send_scale(&self, states: &SurfaceData) {
-        if let Some(output) = &self.monitor.output {
-            let scale = output.current_scale().fractional_scale();
-            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
-        }
-    }
-
-    /// Screen size in logical pixels.
-    pub fn output_size(&self) -> Size<i32, Logical> {
-        let Some(output) = &self.monitor.output else {
-            return (1, 1).into();
-        };
-        let scale = output.current_scale().fractional_scale();
-        output
-            .current_mode()
-            .map(|mode| self.monitor.rotation.current().transform_size(mode.size))
-            .map(|size| size.to_f64().to_logical(scale).to_i32_round())
-            .unwrap_or_else(|| (1, 1).into())
-    }
-
-    /// The part of the screen that belongs to a window.
-    pub fn slot(&self, placed: &Placed<Window>) -> Rectangle<f64, Logical> {
-        Rectangle::new(
-            self.monitor.usable.loc.to_f64() + Point::from((placed.x, placed.y)),
-            Size::from((placed.width, placed.height)).to_f64(),
-        )
-    }
-
-    /// Where the window's surface sits on screen. A window may draw shadows
-    /// outside its geometry, so this can be outside its slot.
-    pub fn surface_origin(&self, placed: &Placed<Window>) -> Point<f64, Logical> {
-        self.slot(placed).loc - placed.item.geometry().loc.to_f64()
     }
 
     /// The surface under a point on screen, and where that surface starts.
@@ -670,40 +618,18 @@ impl App {
         if self.lock.is_locked() {
             return self.lock_surface_under(point);
         }
-        let window = |placed: Placed<Window>, kind| {
-            let origin = self.surface_origin(&placed);
-            let (surface, offset) = placed.item.surface_under(point - origin, kind)?;
-            Some((surface, origin + offset.to_f64()))
-        };
         if self.monitor.overview.is_open() {
             // Windows are pictures then, but panels work as usual.
-            return self.layer_surface_under(&ABOVE, point);
+            return self.monitor.layer_surface_under(&ABOVE, point);
         }
         if self.monitor.bar.has_room() {
             // So they are when a bar makes them small.
-            return self.layer_surface_under(&ABOVE, point);
+            return self.monitor.layer_surface_under(&ABOVE, point);
         }
-        // Of the windows on the strip, menus may reach over the one next to theirs, but
-        // nothing else does.
-        let menu = || {
-            self.monitor
-                .strip
-                .visible()
-                .find_map(|placed| window(placed, WindowSurfaceType::POPUP))
-        };
-        let body = || {
-            let kind = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
-            self.monitor
-                .strip
-                .visible()
-                .filter(|placed| self.slot(placed).contains(point))
-                .find_map(|placed| window(placed, kind))
-        };
-        self.layer_surface_under(&ABOVE, point)
-            .or_else(|| self.float_surface_under(point))
-            .or_else(menu)
-            .or_else(body)
-            .or_else(|| self.layer_surface_under(&BELOW, point))
+        self.monitor
+            .layer_surface_under(&ABOVE, point)
+            .or_else(|| self.monitor.window_surface_under(point))
+            .or_else(|| self.monitor.layer_surface_under(&BELOW, point))
     }
 
     /// Find a window by its main surface, whether or not it is showing yet.
@@ -716,7 +642,7 @@ impl App {
     /// Show a window now that it has something to show.
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|w| *w != window);
-        self.enter_monitor(&window);
+        self.monitor.enter(&window);
         self.report(&format!("Window opened: {}", title(&window)));
         self.place_new(window);
         self.leave_overview();
@@ -725,8 +651,9 @@ impl App {
 
     /// Take a window off the screen.
     pub fn unmap_window(&mut self, window: &Window) {
+        let now = self.now();
         self.where_window_is(window, |app| {
-            if app.take_window(window) {
+            if app.monitor.take_window(window, now) {
                 app.report("Window closed");
                 if let Some(output) = &app.monitor.output {
                     window.output_leave(output);
@@ -740,7 +667,7 @@ impl App {
     pub fn go_to(&mut self, window: &Window) {
         let now = self.now();
         self.where_window_is(window, |app| {
-            if !app.go_to_float(window) {
+            if !app.monitor.go_to_float(window, now) {
                 app.monitor.strip.focus(window, now);
             }
             app.use_this_monitor();
@@ -758,18 +685,6 @@ impl App {
             toplevel.send_close();
         }
         self.monitor.needs_redraw = true;
-    }
-
-    /// Every window with its place on the screen as the strip has it, except for those that
-    /// float over the empty screen.
-    fn slots(&self) -> Vec<(Window, Rectangle<f64, Logical>)> {
-        let floats =
-            (0..self.monitor.strip.pages().len()).flat_map(|page| self.floats_on_page(page));
-        let floats = floats.filter_map(|(w, _)| Some((w.clone(), self.float_place(w)?)));
-        let placed = self.monitor.strip.placed();
-        floats
-            .chain(placed.map(|p| (p.item.clone(), self.slot(&p))))
-            .collect()
     }
 
     pub fn toggle_overview(&mut self) {
@@ -791,10 +706,8 @@ impl App {
     fn open_overview(&mut self) {
         self.on_each(Self::leave_overview);
         self.dismiss_popups();
-        self.monitor.separator_drag = None;
-        self.monitor.strip.drag_cancel(self.now());
-        let (slots, now) = (self.slots(), self.now());
-        self.monitor.overview.open(slots.into_iter(), now);
+        let now = self.now();
+        self.monitor.open_overview(now);
         // It ends right away if there are no windows at all.
         self.arrange_overview(now);
         if self.monitor.overview.is_open() {
@@ -848,14 +761,9 @@ impl App {
 
     /// Let the windows move back, with the focused one on screen.
     pub fn leave_overview(&mut self) {
-        if !self.monitor.overview.is_open() {
-            return;
+        if self.monitor.leave_overview(self.now()) {
+            self.report("Overview closed");
         }
-        self.monitor.strip.jump();
-        let (slots, now) = (self.slots(), self.now());
-        self.monitor.overview.leave(slots.into_iter(), now);
-        self.report("Overview closed");
-        self.monitor.needs_redraw = true;
     }
 
     /// Whether another window that shares the screen with this one is below it.
@@ -873,84 +781,39 @@ impl App {
         self.monitor.overview.arrange(&groups, now);
     }
 
-    /// The windows of this screen for the overview, by screenful, with their places in it.
-    pub fn overview_pages(&self) -> Vec<Vec<(Window, Rectangle<f64, Logical>)>> {
-        self.monitor
-            .strip
-            .pages()
-            .iter()
-            .enumerate()
-            .map(|(index, page)| {
-                let floats = self.floats_on_page(index).map(|(w, at)| (w.clone(), at));
-                let windows = page.iter().map(|p| {
-                    let size = Size::from((p.width, p.height)).to_f64();
-                    (p.item.clone(), Rectangle::new((p.x, p.y).into(), size))
-                });
-                floats.chain(windows).collect()
-            })
-            .collect()
-    }
-
     /// What the overview shows: the windows of this screen, and those of the others in a part
     /// at the side where that screen is.
-    fn overview_groups(&mut self) -> Vec<Group<Window>> {
-        let here = self.monitor.id;
-        let place = |app: &Self| Rectangle::new(app.origin().to_i32_round(), app.output_size());
-        let from = place(self);
-        let ids = self.monitor_ids().into_iter().filter(|id| *id != here);
-        let others: Vec<_> = ids
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|id| {
-                self.on(id, |app| {
-                    let side = Side::between(from, place(app));
-                    let current = app.monitor.strip.focused_page();
-                    let size = app.monitor.usable.size.to_f64();
-                    (id, side, app.overview_pages(), size, current)
-                })
-            })
+    fn overview_groups(&self) -> Vec<Group<Window>> {
+        let here = &self.monitor;
+        let ids = self.monitor_ids().into_iter().filter(|id| *id != here.id);
+        let others: Vec<_> = ids.filter_map(|id| self.monitor_by_id(id)).collect();
+        let from = here.area();
+        let sides: Vec<_> = others
+            .iter()
+            .map(|other| Side::between(from, other.area()))
             .collect();
-        let sides: Vec<_> = others.iter().map(|(_, side, ..)| *side).collect();
-        let (area, zones) = overview::divide(self.monitor.usable.to_f64(), &sides);
+        let (area, zones) = overview::divide(here.usable.to_f64(), &sides);
         let mut groups = vec![Group {
-            monitor: here,
-            pages: self.overview_pages(),
-            size: self.monitor.usable.size.to_f64(),
+            monitor: here.id,
+            pages: here.overview_pages(),
+            size: here.usable.size.to_f64(),
             area,
             header: 0.0,
             footer: self.config.overview.room_in_row(),
-            current: self.monitor.strip.focused_page(),
+            current: here.strip.focused_page(),
         }];
-        for ((monitor, _, pages, size, current), area) in others.into_iter().zip(zones) {
+        for (other, area) in others.into_iter().zip(zones) {
             groups.push(Group {
-                monitor,
-                pages,
-                size,
+                monitor: other.id,
+                pages: other.overview_pages(),
+                size: other.usable.size.to_f64(),
                 area,
                 header: self.name_room(),
                 footer: self.config.overview.room(),
-                current,
+                current: other.strip.focused_page(),
             });
         }
         groups
-    }
-
-    /// The screenful that a window is on, whether or not it floats.
-    pub fn page_with(&self, window: &Window) -> Option<usize> {
-        let mut pages = 0..self.monitor.strip.page_count();
-        self.monitor.strip.page_of(window).or_else(|| {
-            pages.find(|page| self.floats_on_page(*page).any(|(float, _)| float == window))
-        })
-    }
-
-    pub fn move_focus(&mut self, step: isize) {
-        let now = self.now();
-        self.monitor.strip.move_focus(step, now);
-        if self.monitor.overview.is_open() && self.monitor.strip.focused().is_none() {
-            // It only shows windows.
-            self.monitor.strip.move_focus(-1, now);
-        }
-        self.monitor.needs_redraw = true;
     }
 
     /// Close any open menu.
@@ -963,32 +826,9 @@ impl App {
         }
     }
 
-    /// Tell the windows on this screen their sizes, and which is the active one.
-    fn update_windows(&mut self) {
-        let in_use = self.monitor.id == self.in_use;
-        let focused = self.focused_window().filter(|_| in_use).cloned();
-        for window in self.monitor.floats.windows() {
-            window.set_activated(Some(window) == focused.as_ref());
-        }
-        // This also tells them whether they are active.
-        self.resize_floats();
-        for placed in self.monitor.strip.placed() {
-            let window = placed.item;
-            window.set_activated(Some(window) == focused.as_ref());
-            // While the separator moves, let slow apps finish one size before
-            // asking for the next.
-            if self.monitor.separator_drag.is_none() || has_caught_up(window) {
-                set_size(window, (placed.width, placed.height).into());
-            }
-            if let Some(toplevel) = window.toplevel() {
-                toplevel.send_pending_configure();
-            }
-        }
-    }
-
     /// Give the keyboard to the focused window of the screen in use.
     fn update_focus(&mut self) {
-        let focused = self.focused_window().cloned();
+        let focused = self.monitor.focused_window().cloned();
         if self.lock.is_locked() {
             self.focus_lock_screen();
             return;
@@ -1054,7 +894,8 @@ impl App {
                 layer_map_for_output(output).cleanup();
             }
             app.update_usable_area();
-            app.update_windows();
+            let in_use = app.monitor.id == app.in_use;
+            app.monitor.update_windows(in_use);
         });
         self.update_focus();
         self.update_toplevels();
@@ -1077,11 +918,7 @@ impl App {
 
     /// Whether the next frame of this screen will differ even if nothing else happens.
     pub fn is_moving(&self) -> bool {
-        self.monitor.strip.is_moving()
-            || self.floats_are_moving()
-            || self.monitor.overview.is_moving()
-            || self.monitor.panels.is_moving(&self.config.animations)
-            || self.monitor.bar.is_moving()
+        self.monitor.is_moving(&self.config.animations)
             || (self.monitor.id == self.tablet
                 && (self.touches.is_fading() || self.shortcut_label.is_fading()))
     }
@@ -1097,7 +934,7 @@ impl App {
         }
         self.monitor.strip.tick(now);
         self.tick_bar(now);
-        self.tick_floats(now);
+        self.monitor.tick_floats(now);
         if self.monitor.id == self.tablet {
             self.touches.tick(now);
             self.shortcut_label.tick(now);
@@ -1157,17 +994,22 @@ impl App {
             .monitor
             .strip
             .placed()
-            .filter(|p| self.shows_on_strip(p.item))
+            .filter(|p| self.monitor.shows_on_strip(p.item))
         {
             placed
                 .item
                 .send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        for float in self.visible_floats() {
+        for float in self.monitor.visible_floats() {
             let window = float.window;
             window.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        for (layer, _) in self.layers(&ABOVE).into_iter().chain(self.layers(&BELOW)) {
+        for (layer, _) in self
+            .monitor
+            .layers(&ABOVE)
+            .into_iter()
+            .chain(self.monitor.layers(&BELOW))
+        {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         let has_pointer = self.pointer_on == self.monitor.id;
@@ -1176,25 +1018,11 @@ impl App {
         }
     }
 
-    /// Whether any of this window on the strip can be seen on this screen.
-    fn shows_on_strip(&self, window: &Window) -> bool {
-        let mut on_screen = self
-            .monitor
-            .strip
-            .visible()
-            .chain(self.monitor.strip.drawn());
-        // Small windows leave room for some of the next ones.
-        self.monitor.overview.is_showing()
-            || self.monitor.bar.has_room()
-            || self.monitor.bar.shows(window)
-            || on_screen.any(|placed| placed.item == window)
-    }
-
     /// Whether this screen, or a recording, changes when a window of this screen draws.
     pub fn shows_window(&self, window: &Window) -> bool {
         self.capture.records(window)
             || (!self.lock.is_covered()
-                && (self.monitor.floats.contains(window) || self.shows_on_strip(window)))
+                && (self.monitor.floats.contains(window) || self.monitor.shows_on_strip(window)))
     }
 
     /// Something has drawn. If it cannot be seen, let it do so again after a while.
@@ -1205,20 +1033,11 @@ impl App {
         let timer = Timer::from_duration(HIDDEN_FRAME_INTERVAL);
         let timer = self.loop_handle.insert_source(timer, |_, _, app| {
             app.hidden_frames_planned = false;
-            app.on_each(|app| app.send_hidden_frames());
+            let now = app.now();
+            app.on_each(|app| app.monitor.send_hidden_frames(now));
             TimeoutAction::Drop
         });
         self.hidden_frames_planned = timer.is_ok();
-    }
-
-    fn send_hidden_frames(&self) {
-        let Some(output) = &self.monitor.output else {
-            return;
-        };
-        let now = self.now();
-        for window in self.windows_here() {
-            window.send_frame(output, now, Some(Duration::ZERO), |_, _| None);
-        }
     }
 
     /// Start a program as a client of this compositor.
@@ -1327,7 +1146,7 @@ pub fn has_caught_up(window: &Window) -> bool {
     })
 }
 
-fn set_size(window: &Window, size: Size<i32, Logical>) {
+pub fn set_size(window: &Window, size: Size<i32, Logical>) {
     if let Some(toplevel) = window.toplevel() {
         toplevel.with_pending_state(|state| {
             state.size = Some(size);

@@ -7,7 +7,8 @@ use smithay::{
 };
 
 use crate::{
-    labels::{Named, GAP},
+    labels::{Labels, Named, Style, GAP},
+    monitors::Monitor,
     state::App,
 };
 
@@ -50,20 +51,18 @@ pub struct Shown {
     pub clip: Rect,
 }
 
-impl App {
+impl Monitor {
     /// The buttons in the overview of this screen. Those whose text is not painted yet are not
     /// there.
-    pub fn overview_buttons(&self) -> Vec<Shown> {
+    pub fn overview_buttons(&self, style: &Style, labels: &Labels) -> Vec<Shown> {
         let mut shown = Vec::new();
-        if !self.config.overview.buttons || !self.monitor.overview.is_showing() {
+        if !style.buttons || !self.overview.is_showing() {
             return shown;
         }
-        let pages = self.monitor.strip.pages();
+        let pages = self.strip.pages();
         let pages = pages.iter().map(|page| {
             let windows: Vec<_> = page.iter().map(|placed| placed.item).collect();
-            let is_closing = windows
-                .iter()
-                .any(|w| self.monitor.overview.is_dismissed(w));
+            let is_closing = windows.iter().any(|w| self.overview.is_dismissed(w));
             if is_closing {
                 Vec::new()
             } else {
@@ -78,16 +77,16 @@ impl App {
                 ([window], Some([next])) => ([*window, *next], Button::PairWithNext),
                 _ => continue,
             };
-            let Some((page, clip)) = self.monitor.overview.place_in_row(index) else {
+            let Some((page, clip)) = self.overview.place_in_row(index) else {
                 continue;
             };
-            let Some(label) = self.labels.get(&Named::Button(button)) else {
+            let Some(label) = labels.get(&Named::Button(button)) else {
                 continue;
             };
             let size = label.size.to_f64();
             let mut corner = page.loc;
             corner.x += (page.size.w - size.w) / 2.0;
-            corner.y += page.size.h + self.config.overview.room() + GAP;
+            corner.y += page.size.h + style.room() + GAP;
             shown.push(Shown {
                 button,
                 windows: windows.map(Window::clone),
@@ -97,10 +96,15 @@ impl App {
         }
         shown
     }
+}
 
+impl App {
     /// Do what the button at this point is for. Returns false if there is none.
     pub fn tap_overview_button(&mut self, point: Point<f64, Logical>) -> bool {
-        let mut buttons = self.overview_buttons().into_iter();
+        let buttons = self
+            .monitor
+            .overview_buttons(&self.config.overview, &self.labels);
+        let mut buttons = buttons.into_iter();
         let tapped = buttons.find(|b| b.place.contains(point) && b.clip.contains(point));
         let Some(Shown {
             button,
