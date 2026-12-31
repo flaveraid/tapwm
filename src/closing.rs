@@ -20,7 +20,7 @@ use smithay::{
 
 use crate::{
     layers::{has_content, ABOVE},
-    state::App,
+    monitors::Monitor,
 };
 
 /// A texture that is still good after the app is gone.
@@ -89,18 +89,18 @@ impl<T> Default for Pictures<T> {
 
 impl<T: Texture + Clone + 'static> Pictures<T> {
     /// Note how things look now. Call this after their textures were loaded.
-    pub fn update<R>(&mut self, app: &App, renderer: &mut R)
+    pub fn update<R>(&mut self, monitor: &Monitor, renderer: &mut R)
     where
         R: KeepTexture + Renderer<TextureId = T>,
     {
-        let strip = &app.monitor.strip;
+        let strip = &monitor.strip;
         self.pictures.retain(|(subject, _)| match subject {
             Subject::Window(window) => {
                 strip.old_look(window).is_some()
                     || strip.closing().any(|(p, _)| p.item == window)
-                    || app.monitor.floats.is_closing(window)
+                    || monitor.floats.is_closing(window)
             }
-            Subject::Panel(panel) => app.monitor.panels.is_leaving(panel),
+            Subject::Panel(panel) => monitor.panels.is_leaving(panel),
         });
         for placed in strip.drawn() {
             let window = placed.item;
@@ -114,7 +114,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                     .push((Subject::Window(window.clone()), picture));
             }
         }
-        for float in app.monitor.visible_floats() {
+        for float in monitor.visible_floats() {
             let window = float.window;
             // It may have been on the strip just now.
             if strip.closing().any(|(p, _)| p.item == window) {
@@ -127,9 +127,9 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                     .push((Subject::Window(window.clone()), picture));
             }
         }
-        for (panel, _) in app.monitor.layers(&ABOVE) {
+        for (panel, _) in monitor.layers(&ABOVE) {
             let surface = panel.wl_surface();
-            if has_content(surface) && !app.monitor.panels.is_leaving(&panel) {
+            if has_content(surface) && !monitor.panels.is_leaving(&panel) {
                 let picture = picture(renderer, surface, Point::default());
                 self.pictures.push((Subject::Panel(panel), picture));
             }

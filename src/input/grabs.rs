@@ -15,14 +15,26 @@ use super::{Holder, Shortcut, FINGER_REACH, HANDLE_MOUSE_REACH, HANDLE_REACH, MO
 use crate::{
     config::{ActionKind, Command},
     layers::ABOVE,
-    monitors::Monitor,
+    monitors::{Monitor, MonitorId},
     overview::{self, Outcome},
     state::App,
 };
 
 impl Monitor {
+    /// Move what a finger or the mouse holds on this screen. Returns false if it holds nothing.
+    pub(super) fn drag_held(
+        &mut self,
+        holder: Holder,
+        pos: Point<f64, Logical>,
+        now: Duration,
+    ) -> bool {
+        self.drag_overview(holder, pos, now)
+            || self.drag_separator(holder, pos)
+            || self.drag_float(holder, pos)
+    }
+
     /// Returns false if this is not what holds the overview.
-    pub(super) fn drag_overview(
+    fn drag_overview(
         &mut self,
         holder: Holder,
         mut pos: Point<f64, Logical>,
@@ -66,7 +78,7 @@ impl Monitor {
     }
 
     /// Returns false if this is not what holds the separator.
-    pub(super) fn drag_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
+    fn drag_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
         match self.separator_drag {
             Some((by, offset)) if by == holder => {
                 let (along, _) = self.on_separator(pos);
@@ -90,26 +102,38 @@ impl Monitor {
 }
 
 impl App {
-    /// Returns whether this press is for the overview.
-    pub(super) fn press_overview(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if !self.monitor.overview.is_open()
-            || self.monitor.layer_surface_under(&ABOVE, pos).is_some()
-        {
+    /// Returns whether this press on a screen is for its overview.
+    pub(super) fn press_overview(
+        &mut self,
+        id: MonitorId,
+        holder: Holder,
+        pos: Point<f64, Logical>,
+    ) -> bool {
+        let is_for_it = |monitor: &Monitor| {
+            monitor.overview.is_open() && monitor.layer_surface_under(&ABOVE, pos).is_none()
+        };
+        if !self.monitors.get(id).is_some_and(is_for_it) {
             return false;
         }
         self.focused_layer = None;
         // A press outside an open launcher only closes that.
-        if !self.dismiss_launcher_outside(None) {
-            let now = self.now();
-            self.monitor.overview.press(holder, pos, now);
-            let timer = Timer::from_duration(overview::HOLD_TIME);
-            let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
-                app.monitor.needs_redraw |= app.monitor.overview.hold(holder, app.now());
-                TimeoutAction::Drop
-            });
-            if let Err(err) = timer {
-                warn!(%err, "could not time a press");
+        if self.dismiss_launcher_outside(None) {
+            return true;
+        }
+        let now = self.now();
+        if let Some(monitor) = self.monitors.get_mut(id) {
+            monitor.overview.press(holder, pos, now);
+        }
+        let timer = Timer::from_duration(overview::HOLD_TIME);
+        let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
+            let now = app.now();
+            if let Some(monitor) = app.monitors.get_mut(id) {
+                monitor.needs_redraw |= monitor.overview.hold(holder, now);
             }
+            TimeoutAction::Drop
+        });
+        if let Err(err) = timer {
+            warn!(%err, "could not time a press");
         }
         true
     }
@@ -117,55 +141,51 @@ impl App {
     /// The mouse wheel or two fingers on a touchpad move the row of windows. Returns false if
     /// there is none under the mouse.
     pub(super) fn scroll_overview<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) -> bool {
-        let at = self.pointer.current_location();
         let speed = self.config.touchpad.scroll_speed;
-        self.on(self.pointer_on, |app| {
-            if !app.monitor.overview.is_open()
-                || app
-                    .monitor
-                    .layer_surface_under(&ABOVE, at - app.monitor.origin())
-                    .is_some()
-            {
-                return false;
-            }
-            for axis in [Axis::Horizontal, Axis::Vertical] {
-                if event.source() == AxisSource::Finger {
-                    match event.amount(axis) {
-                        Some(0.0) => app.monitor.overview.settle(),
-                        Some(amount) => app.monitor.overview.scroll(amount * speed),
-                        None => {}
-                    }
-                } else {
-                    let steps = event.amount_v120(axis).or(event.amount(axis));
-                    let steps = steps.filter(|steps| *steps != 0.0);
-                    if let Some(steps) = steps {
-                        app.monitor.overview.step(steps.signum());
-                    }
+        let monitor = self.monitors.with_pointer_mut();
+        let at = self.pointer.current_location() - monitor.origin();
+        if !monitor.overview.is_open() || monitor.layer_surface_under(&ABOVE, at).is_some() {
+            return false;
+        }
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            if event.source() == AxisSource::Finger {
+                match event.amount(axis) {
+                    Some(0.0) => monitor.overview.settle(),
+                    Some(amount) => monitor.overview.scroll(amount * speed),
+                    None => {}
+                }
+            } else {
+                let steps = event.amount_v120(axis).or(event.amount(axis));
+                let steps = steps.filter(|steps| *steps != 0.0);
+                if let Some(steps) = steps {
+                    monitor.overview.step(steps.signum());
                 }
             }
-            app.monitor.needs_redraw = true;
-            true
-        })
-        .unwrap_or_default()
+        }
+        monitor.needs_redraw = true;
+        true
     }
 
-    pub(super) fn release_overview(&mut self, holder: Holder) -> bool {
+    pub(super) fn release_overview(&mut self, id: MonitorId, holder: Holder) -> bool {
         let now = self.now();
-        let Some(outcome) = self.monitor.overview.release(holder, now) else {
+        let Some(monitor) = self.monitors.get_mut(id) else {
             return false;
         };
-        self.monitor.needs_redraw = true;
+        let Some(outcome) = monitor.overview.release(holder, now) else {
+            return false;
+        };
+        monitor.needs_redraw = true;
         match outcome {
             Outcome::Nothing => {}
             Outcome::Leave(window) => self.go_to(&window),
             Outcome::Beside(point) => {
-                if !self.tap_overview_button(point) {
-                    self.go_back_from_overview();
+                if !self.tap_overview_button(id, point) {
+                    self.go_back_from_overview(id);
                 }
             }
             Outcome::Visit(monitor) => {
-                self.leave_overview();
-                self.use_monitor(monitor);
+                self.leave_overview(id);
+                self.monitors.use_one(monitor);
             }
             Outcome::Close(window) => self.close_window(&window),
             Outcome::Move(window, monitor, to) => self.move_screenful(&window, monitor, to),
@@ -175,7 +195,8 @@ impl App {
 
     /// Keys that work in the overview without Super.
     pub(super) fn overview_key(&self, key: Keysym) -> Option<Shortcut> {
-        if !self.monitor.overview.is_open() || self.keyboard.current_focus().is_some() {
+        let is_open = self.monitors.in_use().overview.is_open();
+        if !is_open || self.keyboard.current_focus().is_some() {
             return None;
         }
         Some(match key {
@@ -186,28 +207,37 @@ impl App {
         })
     }
 
-    /// Start dragging the separator if it is at this point.
-    pub(super) fn grab_separator(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if self.monitor.separator_drag.is_some()
+    /// Start dragging the separator of a screen if it is at this point.
+    pub(super) fn grab_separator(
+        &mut self,
+        id: MonitorId,
+        holder: Holder,
+        pos: Point<f64, Logical>,
+    ) -> bool {
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return false;
+        };
+        if monitor.separator_drag.is_some()
             || self.lock.is_locked()
-            || !self.monitor.usable.to_f64().contains(pos)
-            || self.monitor.is_on_float(pos)
-            || self.monitor.layer_surface_under(&ABOVE, pos).is_some()
+            || !monitor.usable.to_f64().contains(pos)
+            || monitor.is_on_float(pos)
+            || monitor.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;
         }
         let width = self.config.separator_width;
-        let Some(offset) = self.monitor.separator_at(holder, pos, width) else {
+        let Some(offset) = monitor.separator_at(holder, pos, width) else {
             return false;
         };
+        monitor.separator_drag = Some((holder, offset));
+        monitor.needs_redraw = true;
         self.report("Separator grabbed");
-        self.monitor.separator_drag = Some((holder, offset));
-        self.monitor.needs_redraw = true;
         true
     }
 
-    pub(super) fn release_separator(&mut self, holder: Holder) -> bool {
-        let held = self.monitor.let_go_of_separator(holder);
+    pub(super) fn release_separator(&mut self, id: MonitorId, holder: Holder) -> bool {
+        let monitor = self.monitors.get_mut(id);
+        let held = monitor.is_some_and(|monitor| monitor.let_go_of_separator(holder));
         if held {
             self.report("Separator released");
         }

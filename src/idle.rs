@@ -23,7 +23,7 @@ use smithay::{
 
 use tracing::warn;
 
-use crate::{config::WhenUnused, state::App};
+use crate::{config::WhenUnused, monitors::Monitor, state::App};
 
 pub struct Idle {
     notifier: IdleNotifierState<App>,
@@ -92,8 +92,10 @@ impl App {
     /// Run after every batch of events.
     pub fn update_idle(&mut self) {
         self.idle.inhibitors.retain(IsAlive::alive);
-        let mut inhibited = false;
-        self.on_each(|app| inhibited |= app.shows_inhibitor());
+        let inhibited = self
+            .monitors
+            .iter()
+            .any(|monitor| self.shows_inhibitor(monitor));
         self.idle.notifier.set_is_inhibited(inhibited);
         if std::mem::replace(&mut self.idle.inhibited, inhibited) && !inhibited {
             self.idle.start_over();
@@ -147,13 +149,13 @@ impl App {
         }
     }
 
-    /// Whether this screen shows something that keeps the tablet awake.
-    fn shows_inhibitor(&self) -> bool {
+    /// Whether a screen shows something that keeps the tablet awake.
+    fn shows_inhibitor(&self, monitor: &Monitor) -> bool {
         !self.lock.is_locked()
             && self.idle.inhibitors.iter().any(|surface| {
                 let root = crate::handlers::surface_root(surface);
-                let on_strip = self.monitor.strip.visible().map(|placed| placed.item);
-                let floating = self.monitor.visible_floats().map(|float| float.window);
+                let on_strip = monitor.strip.visible().map(|placed| placed.item);
+                let floating = monitor.visible_floats().map(|float| float.window);
                 on_strip
                     .chain(floating)
                     .any(|window| window.wl_surface().as_deref() == Some(&root))

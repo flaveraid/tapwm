@@ -8,7 +8,7 @@ use smithay::{
     delegate_layer_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
-        PopupKind, WindowSurfaceType,
+        PopupKind, Window, WindowSurfaceType,
     },
     output::Output,
     reexports::wayland_server::{
@@ -18,7 +18,6 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::{add_pre_commit_hook, with_states},
-        seat::WaylandFocus,
         shell::{
             wlr_layer::{
                 Anchor, ExclusiveZone, KeyboardInteractivity, Layer,
@@ -33,7 +32,7 @@ use tracing::warn;
 
 use crate::{
     animation::Kind,
-    monitors::Monitor,
+    monitors::{Monitor, MonitorId},
     state::{has_caught_up, App},
 };
 
@@ -141,22 +140,20 @@ impl WlrLayerShellHandler for App {
         // to the screen in use.
         let client = surface.wl_surface().client();
         let monitor = if client.is_some_and(|client| self.is_own_on_screen_keyboard(&client)) {
-            self.tablet
+            self.monitors.tablet()
         } else {
-            let wanted = output.and_then(|output| self.monitor_for(&output));
-            wanted.unwrap_or(self.in_use)
+            let wanted = output.and_then(|output| self.monitors.with_output(&output));
+            wanted.unwrap_or_else(|| self.monitors.in_use())
         };
-        self.on(monitor, |app| {
-            let Some(output) = &app.monitor.output else {
-                surface.send_close();
-                return;
-            };
-            let layer = LayerSurface::new(surface, namespace);
-            layer.with_surfaces(|_, states| app.monitor.send_scale(states));
-            if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
-                warn!(%err, "could not add a layer surface");
-            }
-        });
+        let Some(output) = &monitor.output else {
+            surface.send_close();
+            return;
+        };
+        let layer = LayerSurface::new(surface, namespace);
+        layer.with_surfaces(|_, states| monitor.send_scale(states));
+        if let Err(err) = layer_map_for_output(output).map_layer(&layer) {
+            warn!(%err, "could not add a layer surface");
+        }
     }
 
     fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
@@ -167,21 +164,21 @@ impl WlrLayerShellHandler for App {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         set_retired(surface.wl_surface(), true);
-        self.on_each(|app| {
-            let Some(output) = &app.monitor.output else {
-                return;
+        for id in self.monitors.ids() {
+            let Some(output) = self.monitors.output_of(id) else {
+                continue;
             };
             let mut map = layer_map_for_output(output);
             let layer = map
                 .layers()
                 .find(|layer| *layer.layer_surface() == surface)
                 .cloned();
-            let Some(layer) = layer else { return };
+            let Some(layer) = layer else { continue };
             map.unmap_layer(&layer);
             drop(map);
-            app.update_usable_area();
-            app.monitor.needs_redraw = true;
-        });
+            self.update_usable_area(id);
+            self.monitors.redraw(id);
+        }
     }
 }
 
@@ -214,12 +211,56 @@ impl Monitor {
             Some((surface, origin + offset.to_f64()))
         })
     }
+
+    /// The surface a bar placed on the empty page. Keys go there, because there is
+    /// nothing else to type into.
+    pub fn list_of_apps(&self) -> Option<LayerSurface> {
+        let layers = self.layers(&BELOW).into_iter().map(|(layer, _)| layer);
+        layers
+            .filter(|layer| is_empty_page(layer.wl_surface()))
+            .find(|layer| layer.can_receive_keyboard_focus() && has_content(layer.wl_surface()))
+    }
+
+    /// Area of this screen in the coordinates of the popup's parent, which is `window` if that
+    /// is one, to keep it visible.
+    pub fn screen_around(
+        &self,
+        popup: &PopupKind,
+        window: Option<&Window>,
+    ) -> Rectangle<i32, Logical> {
+        self.around_popup(popup, window, Rectangle::from_size(self.output_size()))
+    }
+
+    /// The same for a part of the screen.
+    pub fn around_popup(
+        &self,
+        popup: &PopupKind,
+        window: Option<&Window>,
+        mut area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let of_window = |window| {
+            let on_strip = || self.strip.placed().find(|placed| placed.item == window);
+            self.float_place(window)
+                .or_else(|| on_strip().map(|placed| self.slot(&placed)))
+                .map(|place| place.loc.to_i32_round())
+        };
+        let of_layer = || {
+            let root = find_popup_root_surface(popup).ok()?;
+            let map = layer_map_for_output(self.output.as_ref()?);
+            let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
+            Some(map.layer_geometry(layer)?.loc)
+        };
+        let origin = window.and_then(of_window).or_else(of_layer);
+        area.loc -= origin.unwrap_or(self.usable.loc) + get_popup_toplevel_coords(popup);
+        area
+    }
 }
 
 impl App {
-    /// The same for all screens, without their positions. This screen comes first.
+    /// Layer surfaces of all screens on the given layers. The screen in use comes first.
     fn all_layers(&self, wanted: &[Layer]) -> Vec<LayerSurface> {
-        self.monitors()
+        self.monitors
+            .from_in_use()
             .filter_map(|monitor| monitor.output.as_ref())
             .flat_map(|output| layers_of(output, wanted))
             .map(|(layer, _)| layer)
@@ -228,18 +269,16 @@ impl App {
 
     /// Handle a commit if the surface is a layer surface.
     pub fn commit_layer(&mut self, surface: &WlSurface) -> bool {
-        let Some(output) = &self.monitor.output else {
+        let of_monitor = |monitor: &Monitor| {
+            let mut map = layer_map_for_output(monitor.output.as_ref()?);
+            let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL);
+            let layer = layer.cloned()?;
+            map.arrange();
+            Some((monitor.id, layer))
+        };
+        let Some((id, layer)) = self.monitors.iter().find_map(of_monitor) else {
             return false;
         };
-        let mut map = layer_map_for_output(output);
-        let Some(layer) = map
-            .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
-            .cloned()
-        else {
-            return false;
-        };
-        map.arrange();
-        drop(map);
         let configured = with_states(surface, |states| {
             states
                 .data_map
@@ -250,30 +289,39 @@ impl App {
         if !configured {
             layer.layer_surface().send_configure();
         }
-        self.update_usable_area();
+        self.update_usable_area(id);
         true
     }
 
     /// Panels can reserve space along an edge. Fit the windows into the rest.
-    pub fn update_usable_area(&mut self) {
-        let Some(usable) = self.unreserved_area(false) else {
+    pub fn update_usable_area(&mut self, id: MonitorId) {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        let Some(usable) = self.unreserved_area(monitor, false) else {
             return;
         };
         // Ignore panels that claim everything.
-        if usable != self.monitor.usable && usable.size.w > 0 && usable.size.h > 0 {
-            self.monitor.usable = usable;
-            self.resize_windows();
+        if usable != monitor.usable && usable.size.w > 0 && usable.size.h > 0 {
+            if let Some(monitor) = self.monitors.get_mut(id) {
+                monitor.usable = usable;
+            }
+            self.resize_windows(id);
         }
     }
 
-    /// The screen without the space that panels reserve. Smithay can work this
+    /// A screen without the space that panels reserve. Smithay can work this
     /// out too, but counts panels before they have drawn anything, which leaves
     /// a hole for a moment.
     ///
     /// `over_lock` leaves out only what may show over the lock screen, where it is then.
-    pub fn unreserved_area(&self, over_lock: bool) -> Option<Rectangle<i32, Logical>> {
-        let output = self.monitor.output.as_ref()?;
-        let size = self.monitor.output_size();
+    pub fn unreserved_area(
+        &self,
+        monitor: &Monitor,
+        over_lock: bool,
+    ) -> Option<Rectangle<i32, Logical>> {
+        let output = monitor.output.as_ref()?;
+        let size = monitor.output_size();
         let (mut left, mut top, mut right, mut bottom) = (0, 0, size.w, size.h);
         let map = layer_map_for_output(output);
         for layer in map.layers() {
@@ -284,7 +332,7 @@ impl App {
             let surface = layer.wl_surface();
             if !has_content(surface)
                 || (over_lock && !self.is_allowed_over_lock(surface))
-                || self.is_in_motion(layer)
+                || self.is_in_motion(monitor, layer)
             {
                 continue;
             }
@@ -327,19 +375,6 @@ impl App {
         })
     }
 
-    /// The surface a bar placed on the empty page. Keys go there, because there is
-    /// nothing else to type into.
-    pub fn list_of_apps(&self) -> Option<LayerSurface> {
-        let layers = self
-            .monitor
-            .layers(&BELOW)
-            .into_iter()
-            .map(|(layer, _)| layer);
-        layers
-            .filter(|layer| is_empty_page(layer.wl_surface()))
-            .find(|layer| layer.can_receive_keyboard_focus() && has_content(layer.wl_surface()))
-    }
-
     /// Give the keyboard to a panel that was touched, if it wants it, or back
     /// to the windows.
     pub fn focus_touched_layer(&mut self, touched: Option<&WlSurface>) {
@@ -378,9 +413,9 @@ impl App {
             && self.is_typing_client(layer.wl_surface())
     }
 
-    /// Whether this panel is still coming in, or is an on-screen keyboard that is about to
+    /// Whether this panel of a screen is still coming in, or is an on-screen keyboard that is about to
     /// go. Windows reach behind it then, so that there is no hole.
-    fn is_in_motion(&self, layer: &LayerSurface) -> bool {
+    fn is_in_motion(&self, monitor: &Monitor, layer: &LayerSurface) -> bool {
         if self.keyboards.is_hiding() && self.is_typing_client(layer.wl_surface()) {
             return true;
         }
@@ -393,17 +428,16 @@ impl App {
         !animations.timing(kind).is_instant()
             && !self.lock.is_locked()
             && ABOVE.contains(&layer.layer())
-            && !self.monitor.panels.has_arrived(layer, animations)
+            && !monitor.panels.has_arrived(layer, animations)
     }
 
-    /// Whether the on-screen keyboard can slide out, because the windows have taken its
+    /// Whether the on-screen keyboard can slide out of a screen, because the windows have taken its
     /// place. Without an animation it stays until its program has ended.
-    pub fn is_keyboard_leaving(&self) -> bool {
+    pub fn is_keyboard_leaving(&self, monitor: &Monitor) -> bool {
         let timing = self.config.animations.timing(Kind::OnScreenKeyboard);
         self.keyboards.is_hiding()
             && !timing.is_instant()
-            && self
-                .monitor
+            && monitor
                 .strip
                 .visible()
                 .all(|placed| has_caught_up(placed.item))
@@ -425,44 +459,6 @@ impl App {
         }
         layer.layer_surface().send_close();
         true
-    }
-
-    /// Area of this screen in the coordinates of the popup's parent, to keep it visible.
-    pub fn screen_around(&self, popup: &PopupKind) -> Rectangle<i32, Logical> {
-        self.around_popup(popup, Rectangle::from_size(self.monitor.output_size()))
-    }
-
-    /// The same for a part of the screen.
-    pub fn around_popup(
-        &self,
-        popup: &PopupKind,
-        mut area: Rectangle<i32, Logical>,
-    ) -> Rectangle<i32, Logical> {
-        let origin = find_popup_root_surface(popup)
-            .ok()
-            .and_then(|root| {
-                if let Some(place) = self
-                    .window_for(&root)
-                    .and_then(|w| self.monitor.float_place(w))
-                {
-                    return Some(place.loc.to_i32_round());
-                }
-                let window = self
-                    .monitor
-                    .strip
-                    .placed()
-                    .find(|p| p.item.wl_surface().as_deref() == Some(&root));
-                if let Some(placed) = window {
-                    return Some(self.monitor.slot(&placed).loc.to_i32_round());
-                }
-                let output = self.monitor.output.as_ref()?;
-                let map = layer_map_for_output(output);
-                let layer = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
-                Some(map.layer_geometry(layer)?.loc)
-            })
-            .unwrap_or(self.monitor.usable.loc);
-        area.loc -= origin + get_popup_toplevel_coords(popup);
-        area
     }
 }
 

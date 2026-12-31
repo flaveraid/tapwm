@@ -50,6 +50,7 @@ use tracing::{debug, error, warn};
 use crate::{
     config::Config,
     layers::{drop_to_edge, ABOVE},
+    monitors::{Monitor, MonitorId},
     sandbox::is_trusted,
     start::Purpose,
     state::App,
@@ -127,6 +128,21 @@ impl LockScreen {
     }
 }
 
+impl Monitor {
+    /// The wallpaper, for a lock screen that lets it shine through. While there is no lock
+    /// screen, there is no wallpaper either.
+    ///
+    /// Only the lowest layer counts, as those above it can show what is private, such as the
+    /// files on a desktop.
+    pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
+        self.lock_screen.is_ready().filter(|ready| *ready)?;
+        let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
+        let place = Rectangle::new(origin, layer.bbox().size.to_f64());
+        let screen = Rectangle::from_size(self.output_size()).to_f64();
+        place.contains_rect(screen).then_some((layer, origin))
+    }
+}
+
 impl Lock {
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
@@ -192,7 +208,7 @@ impl App {
         }
         self.drop_all_input();
         self.lock.locked = true;
-        self.redraw_all();
+        self.monitors.redraw_all();
         watcher::set_locked(true);
     }
 
@@ -291,11 +307,11 @@ impl App {
         if !self.lock.locked {
             return;
         }
-        let mut ready = Vec::new();
-        self.on_each(|app| {
-            app.resize_lock_surface();
-            ready.extend(app.monitor.lock_screen.is_ready());
-        });
+        for id in self.monitors.ids() {
+            self.resize_lock_surface(id);
+        }
+        let screens = self.monitors.iter().map(|monitor| &monitor.lock_screen);
+        let ready: Vec<_> = screens.filter_map(LockScreen::is_ready).collect();
         if !ready.is_empty() && ready.iter().all(|ready| *ready) {
             self.cover();
         }
@@ -312,7 +328,8 @@ impl App {
         // On another virtual terminal nothing of this one can be seen.
         let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
         let hidden = self
-            .monitors()
+            .monitors
+            .iter()
             .all(|monitor| monitor.lock_screen.drawn && !monitor.frame_pending);
         self.lock.covered && (hidden || paused)
     }
@@ -320,7 +337,7 @@ impl App {
     fn cover(&mut self) {
         if !self.lock.covered {
             self.lock.covered = true;
-            self.redraw_all();
+            self.monitors.redraw_all();
         }
     }
 
@@ -330,11 +347,13 @@ impl App {
         self.lock.owner = None;
         self.lock.missing = 0;
         self.lock.reported_missing = false;
-        self.on_each(|app| app.monitor.lock_screen = LockScreen::default());
+        for monitor in self.monitors.iter_mut() {
+            monitor.lock_screen = LockScreen::default();
+        }
         if let Some(timer) = self.lock.check.take() {
             self.loop_handle.remove(timer);
         }
-        self.redraw_all();
+        self.monitors.redraw_all();
         watcher::set_locked(false);
         self.report("Screen unlocked");
     }
@@ -345,10 +364,10 @@ impl App {
         self.touchpad_cancelled();
         self.dismiss_popups();
         self.pressed_on = None;
-        self.on_each(|app| {
-            app.monitor.separator_drag = None;
-            app.monitor.overview.end();
-        });
+        for monitor in self.monitors.iter_mut() {
+            monitor.separator_drag = None;
+            monitor.overview.end();
+        }
         self.focused_layer = None;
         self.cursor_status = CursorImageStatus::default_named();
         let serial = SERIAL_COUNTER.next_serial();
@@ -363,30 +382,29 @@ impl App {
         touch.unset_grab(self);
     }
 
-    /// Keep the lock screen above the on-screen keyboard, which would otherwise hide
+    /// Keep the lock screen of a screen above the on-screen keyboard, which would otherwise hide
     /// the password field of some.
-    fn resize_lock_surface(&mut self) {
-        let Some(surface) = self
-            .monitor
-            .lock_screen
-            .surface
-            .as_ref()
-            .filter(|s| s.alive())
-        else {
+    fn resize_lock_surface(&mut self, id: MonitorId) {
+        let Some(monitor) = self.monitors.get(id) else {
             return;
         };
-        let size = self.monitor.output_size();
+        let Some(surface) = monitor.lock_screen.surface.as_ref().filter(|s| s.alive()) else {
+            return;
+        };
+        let size = monitor.output_size();
         // It has to start in the corner, so only what is below it can be left out.
         let height = self
-            .unreserved_area(true)
+            .unreserved_area(monitor, true)
             .map_or(size.h, |area| area.loc.y + area.size.h);
         let size = (size.w, height).into();
-        if self.monitor.lock_screen.size != Some(size) {
+        if monitor.lock_screen.size != Some(size) {
             surface.with_pending_state(|state| {
                 state.size = Some((size.w as u32, size.h as u32).into());
             });
             surface.send_configure();
-            self.monitor.lock_screen.size = Some(size);
+            if let Some(monitor) = self.monitors.get_mut(id) {
+                monitor.lock_screen.size = Some(size);
+            }
         }
     }
 
@@ -399,7 +417,8 @@ impl App {
         }
         // Any of them will do if there is none on the screen in use.
         let surface = self
-            .monitors()
+            .monitors
+            .from_in_use()
             .find_map(|monitor| monitor.lock_screen.surface())
             .cloned();
         self.activation.person_is_at(surface.as_ref());
@@ -408,30 +427,31 @@ impl App {
         }
     }
 
-    /// What is under a point on the locked screen.
+    /// What is under a point on a locked screen.
     pub fn lock_surface_under(
         &self,
+        monitor: &Monitor,
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let kind = WindowSurfaceType::ALL;
-        let layers = self.layers_over_lock();
+        let layers = self.layers_over_lock(monitor);
         let layer = layers.into_iter().find_map(|(layer, origin)| {
             let (surface, offset) = layer.surface_under(point - origin, kind)?;
             Some((surface, origin + offset.to_f64()))
         });
         layer.or_else(|| {
             let (surface, origin) =
-                under_from_surface_tree(self.monitor.lock_screen.surface()?, point, (0, 0), kind)?;
+                under_from_surface_tree(monitor.lock_screen.surface()?, point, (0, 0), kind)?;
             Some((surface, origin.to_f64()))
         })
     }
 
-    /// Tell what is on the locked screen that it is time to draw the next frame.
-    pub fn send_lock_frames(&self, output: &Output, now: Duration) {
-        for (layer, _) in self.layers_over_lock() {
+    /// Tell what is on a locked screen that it is time to draw the next frame.
+    pub fn send_lock_frames(&self, monitor: &Monitor, output: &Output, now: Duration) {
+        for (layer, _) in self.layers_over_lock(monitor) {
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
-        if let Some(surface) = self.monitor.lock_screen.surface() {
+        if let Some(surface) = monitor.lock_screen.surface() {
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
     }
@@ -444,24 +464,11 @@ impl App {
             .is_some_and(|client| self.is_own_on_screen_keyboard(&client))
     }
 
-    /// The wallpaper, for a lock screen that lets it shine through. While there is no lock
-    /// screen, there is no wallpaper either.
-    ///
-    /// Only the lowest layer counts, as those above it can show what is private, such as the
-    /// files on a desktop.
-    pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
-        self.monitor.lock_screen.is_ready().filter(|ready| *ready)?;
-        let (layer, origin) = self.monitor.layers(&[Layer::Background]).pop()?;
-        let place = Rectangle::new(origin, layer.bbox().size.to_f64());
-        let screen = Rectangle::from_size(self.monitor.output_size()).to_f64();
-        place.contains_rect(screen).then_some((layer, origin))
-    }
-
     /// Layers to draw and to touch, with the space of those that are hidden given up.
-    pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<f64, Logical>)> {
-        let mut layers = self.monitor.layers(&ABOVE);
+    pub fn layers_over_lock(&self, monitor: &Monitor) -> Vec<(LayerSurface, Point<f64, Logical>)> {
+        let mut layers = monitor.layers(&ABOVE);
         layers.retain(|(layer, _)| self.is_allowed_over_lock(layer.wl_surface()));
-        let screen = self.monitor.output_size().h;
+        let screen = monitor.output_size().h;
         for (layer, origin) in &mut layers {
             let area = Rectangle::new(origin.to_i32_round(), layer.bbox().size);
             origin.y += f64::from(drop_to_edge(layer, area, screen));
@@ -512,17 +519,16 @@ impl SessionLockHandler for App {
         if owner.is_none() || surface.wl_surface().client() != owner {
             return;
         }
-        let Some(monitor) = self.monitor_for(&output) else {
+        let monitor = self.monitors.with_output(&output);
+        let Some(id) = monitor.map(|monitor| monitor.id) else {
             return;
         };
-        self.on(monitor, |app| {
-            with_states(surface.wl_surface(), |states| {
-                app.monitor.send_scale(states)
-            });
-            app.monitor.lock_screen.surface = Some(surface);
-            app.monitor.lock_screen.size = None;
-            app.resize_lock_surface();
-        });
+        if let Some(monitor) = self.monitors.get_mut(id) {
+            with_states(surface.wl_surface(), |states| monitor.send_scale(states));
+            monitor.lock_screen.surface = Some(surface);
+            monitor.lock_screen.size = None;
+        }
+        self.resize_lock_surface(id);
     }
 }
 
@@ -562,10 +568,12 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for App {
         }
         // It ended without unlocking.
         app.lock.owner = None;
-        app.on_each(|app| app.monitor.lock_screen.surface = None);
+        for monitor in app.monitors.iter_mut() {
+            monitor.lock_screen.surface = None;
+        }
         app.lock.confirmation = None;
         app.cover();
-        app.redraw_all();
+        app.monitors.redraw_all();
         app.report("Lock program ended, starting it again");
         app.check_lock_program_soon();
     }

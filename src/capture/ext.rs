@@ -77,10 +77,10 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let output_source::Request::CreateSource { source, output } = request {
-            let monitor = app.monitor_for(&output);
+            let monitor = app.monitors.with_output(&output);
             data_init.init(
                 source,
-                monitor.and_then(|monitor| app.whole_screen(monitor)),
+                monitor.and_then(|monitor| app.whole_screen(monitor.id)),
             );
         }
     }

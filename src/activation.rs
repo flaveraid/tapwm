@@ -83,6 +83,7 @@ impl XdgActivationHandler for App {
             return;
         }
         let window = self
+            .monitors
             .windows()
             .find(|w| w.wl_surface().as_deref() == Some(&surface));
         if let Some(window) = window.cloned() {

@@ -30,7 +30,8 @@ impl App {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let whole = monitor.and_then(|monitor| self.whole_screen(monitor));
-        let turn = monitor.and_then(|id| self.on(id, |app| app.monitor.rotation.current()));
+        let turn = monitor.and_then(|id| self.monitors.get(id));
+        let turn = turn.map(|monitor| monitor.rotation.current());
         let turn = turn.unwrap_or(Transform::Normal);
         let area = match (whole, area) {
             (Some(Source::Screen(_, all)), Some(area)) => {
@@ -42,7 +43,7 @@ impl App {
         };
         let area = area.filter(|area| !area.is_empty());
         let data = WlrFrame {
-            monitor: monitor.unwrap_or(self.monitor.id),
+            monitor: monitor.unwrap_or_else(|| self.monitors.in_use().id),
             manager: manager.clone(),
             area: area.unwrap_or_default(),
             pointer,
@@ -93,7 +94,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 overlay_cursor,
                 output,
             } => {
-                let monitor = app.monitor_for(&output);
+                let monitor = app.monitors.with_output(&output).map(|monitor| monitor.id);
                 let pointer = overlay_cursor != 0;
                 app.new_wlr_frame(manager, frame, monitor, None, pointer, data_init);
             }
@@ -106,9 +107,9 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 height,
                 output,
             } => {
-                let monitor = app.monitor_for(&output);
+                let monitor = app.monitors.with_output(&output).map(|monitor| monitor.id);
                 let scale = monitor
-                    .and_then(|monitor| app.output_of(monitor))
+                    .and_then(|monitor| app.monitors.output_of(monitor))
                     .map_or(1.0, |o| o.current_scale().fractional_scale());
                 let area = Rectangle::new((x, y).into(), (width.max(0), height.max(0)).into())
                     .to_f64()

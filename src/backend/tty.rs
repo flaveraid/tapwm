@@ -225,7 +225,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         active: true,
     })));
     check_monitors(app);
-    if app.monitor.output.is_none() {
+    if app.monitors.tablet().output.is_none() {
         return Err("no screen could be used".into());
     }
     match UdevBackend::new(&seat) {
@@ -323,7 +323,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
     let (model, serial) = edid_info(device, connector.handle());
     let side_up = panel_side_up(device, connector.handle());
 
-    let is_first = app.monitor.output.is_none();
+    let is_first = app.monitors.tablet().output.is_none();
     let (width, height) = connector.size().unwrap_or((0, 0));
     let id = app.add_output_with_serial(
         connector_name(connector),
@@ -339,7 +339,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
     if let Some(side_up) = side_up.filter(|_| is_first) {
         app.set_panel_rotation(side_up);
     }
-    let output = app.output_of(id).cloned().ok_or("no output")?;
+    let output = app.monitors.output_of(id).cloned().ok_or("no output")?;
     let Some(Backend::Tty(tty)) = &mut app.backend else {
         return Ok(false);
     };
@@ -525,7 +525,7 @@ impl App {
                     warn!(%err, "could not finish a frame");
                 }
                 let id = screen.id;
-                self.set_frame_pending(id, false);
+                self.monitors.set_frame_pending(id, false);
             }
             DrmEvent::Error(err) => warn!(%err, "display error"),
         }
@@ -663,10 +663,10 @@ impl App {
                 }
                 let ids: Vec<_> = tty.screens.iter().map(|screen| screen.id).collect();
                 for id in ids {
-                    self.set_frame_pending(id, false);
+                    self.monitors.set_frame_pending(id, false);
                 }
                 check_monitors(self);
-                self.redraw_all();
+                self.monitors.redraw_all();
                 self.switch_screen(true);
                 self.handle_waiting_devices();
                 self.check_keyboards_soon();
@@ -757,13 +757,15 @@ impl Tty {
         source: &Source,
         pointer: bool,
     ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.monitor.id)?;
+        let monitor = source.monitor(app).ok_or("it is gone")?;
+        let screen = find(&mut self.screens, monitor.id)?;
         let renderer = &mut self.renderer;
         capture::draw::<_, GlesTexture>(app, renderer, &mut screen.pictures, source, pointer)
     }
 
     pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.monitor.id)?;
+        let monitor = shot.source.monitor(app).ok_or("it is gone")?;
+        let screen = find(&mut self.screens, monitor.id)?;
         let renderer = &mut self.renderer;
         capture::record(
             app,
@@ -774,8 +776,9 @@ impl Tty {
         )
     }
 
-    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let screen = find(&mut self.screens, app.monitor.id)?;
+    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
+        let monitor = app.monitors.get(id).ok_or("no such screen")?;
+        let screen = find(&mut self.screens, id)?;
         if !self.active {
             return Ok(false);
         }
@@ -785,7 +788,7 @@ impl Tty {
         }
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
-        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+        let elements = render::elements(app, monitor, renderer, pictures, PointerIn::Picture, true);
         screen.show(app, renderer, &elements, app.colors.background)?;
         Ok(true)
     }
@@ -837,7 +840,7 @@ impl Screen {
             app.wait_one_frame(self.id);
         } else {
             self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
-            app.set_frame_pending(self.id, true);
+            app.monitors.set_frame_pending(self.id, true);
         }
         Ok(())
     }

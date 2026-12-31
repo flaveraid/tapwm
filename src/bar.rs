@@ -21,7 +21,7 @@ use smithay::{
 };
 
 use crate::{
-    animation::Kind,
+    animation::{Animations, Kind},
     config::{ActionKind, Command, ShowKeys},
     layers::{set_layer_role, LayerRole, ABOVE},
     monitors::{Monitor, MonitorId},
@@ -169,6 +169,42 @@ impl Bar {
         self.link.is_some()
     }
 
+    /// Whether this is the bar of this screen, and not one that a newer one replaced.
+    fn is_linked_to(&self, bar: &TapwmBarV1) -> bool {
+        self.link.as_ref().is_some_and(|link| link.bar == *bar)
+    }
+
+    pub fn update_gesture(&self, kind: GestureKind, distance: f64) {
+        if self.gesture == Some(kind) {
+            if let Some(link) = &self.link {
+                link.bar.gesture_update(distance);
+            }
+        }
+    }
+
+    pub fn end_gesture(&mut self, kind: GestureKind, speed: f64) {
+        if self.gesture == Some(kind) {
+            self.gesture = None;
+            if let Some(link) = &self.link {
+                let speed = if kind == GestureKind::PanelPull {
+                    speed.clamp(-FASTEST, FASTEST)
+                } else {
+                    0.0
+                };
+                link.bar.gesture_end(speed);
+            }
+        }
+    }
+
+    pub fn cancel_gesture(&mut self, kind: GestureKind) {
+        if self.gesture == Some(kind) {
+            self.gesture = None;
+            if let Some(link) = &self.link {
+                link.bar.gesture_cancel();
+            }
+        }
+    }
+
     /// Whether windows are small, and only pictures.
     pub fn has_room(&self) -> bool {
         self.room.spring.value > 0.0 || self.room.spring.target > 0.0
@@ -265,33 +301,20 @@ impl Monitor {
             None => (self.strip.offset(page), 0.0).into(),
         }
     }
-}
-
-impl App {
-    /// Whether a finger that lands here is for the bar.
-    pub fn is_on_bar(&self, pos: Point<f64, Logical>) -> bool {
-        let Some(link) = &self.monitor.bar.link else {
-            return false;
-        };
-        !self.lock.is_locked()
-            && self
-                .monitor
-                .layer_surface_under(&ABOVE, pos)
-                .is_some_and(|(surface, _)| surface == link.surface)
-    }
 
     /// Move what a bar has moving. Run before drawing.
-    pub fn tick_bar(&mut self, now: Duration) {
-        let instant = self.config.animations.timing(Kind::Slide).is_instant();
-        let passed = now.saturating_sub(self.monitor.bar.now);
-        self.monitor.bar.now = now;
-        if self.monitor.bar.room.is_moving() {
-            self.monitor.bar.room.tick(passed, instant);
+    pub fn tick_bar(&mut self, animations: &Animations, now: Duration) {
+        let position = self.position_in_pages();
+        let bar = &mut self.bar;
+        let passed = now.saturating_sub(bar.now);
+        bar.now = now;
+        if bar.room.is_moving() {
+            let instant = animations.timing(Kind::Slide).is_instant();
+            bar.room.tick(passed, instant);
         }
-        let position = self.monitor.position_in_pages();
-        if let Some(link) = &self.monitor.bar.link {
-            if self.monitor.bar.position != Some(position) {
-                self.monitor.bar.position = Some(position);
+        if let Some(link) = &bar.link {
+            if bar.position != Some(position) {
+                bar.position = Some(position);
                 link.bar.position(position);
             }
         }
@@ -299,66 +322,121 @@ impl App {
 
     /// The bar has drawn itself, so what it asked for before goes with that.
     pub fn commit_bar(&mut self, surface: &WlSurface) {
-        let link = self.monitor.bar.link.as_ref();
+        let link = self.bar.link.as_ref();
         if link.is_some_and(|link| link.surface == *surface) {
-            if let Some(previews) = self.monitor.bar.ready.take() {
-                self.monitor.bar.previews = previews;
-                self.monitor.needs_redraw = true;
+            if let Some(previews) = self.bar.ready.take() {
+                self.bar.previews = previews;
+                self.needs_redraw = true;
             }
         }
     }
 
-    /// Tell the bar of this screen if anything about the strip changed.
-    pub fn update_bar(&mut self) {
-        let rotation_locked = self.monitor.bar.is_there() && self.is_rotation_locked();
-        let Some(link) = &self.monitor.bar.link else {
-            return;
+    /// The bar is gone. Nothing stays the way it had it.
+    fn let_go_of_bar(&mut self, now: Duration) {
+        let mut room = std::mem::take(&mut self.bar.room);
+        room.spring.target = 0.0;
+        self.bar = Bar {
+            room,
+            now: self.bar.now,
+            ..Bar::default()
         };
-        if !link.bar.is_alive() || !link.surface.is_alive() {
-            self.let_go_of_bar();
+        self.strip.fling(0.0, now);
+        self.needs_redraw = true;
+    }
+
+    /// The window on this strip with a number.
+    fn numbered(&self, wanted: u32) -> Option<Window> {
+        let mut windows = self.strip.items();
+        windows.find(|window| number(window) == wanted).cloned()
+    }
+
+    /// Strip pixels for one that a finger moves over windows, which are smaller with a bar.
+    fn bar_scale(&self, separator_width: i32) -> f64 {
+        let stride = f64::from(self.usable.size.w + separator_width);
+        self.shrunk().map_or(1.0, |shrunk| stride / shrunk.pitch())
+    }
+
+    /// Begin a bar-driven gesture (`PanelPull` or `Previews`) centered at `x`, if known.
+    fn begin_bar_gesture(&mut self, kind: GestureKind, x: Option<f64>) {
+        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
+        if let Some(link) = &self.bar.link {
+            self.bar.gesture = Some(kind);
+            link.bar.gesture_begin(kind, x);
+        }
+    }
+}
+
+impl App {
+    /// Whether a finger that lands here on a screen is for its bar.
+    pub fn is_on_bar(&self, monitor: &Monitor, pos: Point<f64, Logical>) -> bool {
+        let Some(link) = &monitor.bar.link else {
+            return false;
+        };
+        !self.lock.is_locked()
+            && monitor
+                .layer_surface_under(&ABOVE, pos)
+                .is_some_and(|(surface, _)| surface == link.surface)
+    }
+
+    /// Tell the bar of a screen if anything about the strip changed.
+    pub fn update_bar(&mut self, id: MonitorId) {
+        let now = self.now();
+        let is_known = |monitor: &&mut Monitor| monitor.bar.is_there();
+        if !self.monitors.get_mut(id).as_ref().is_some_and(is_known) {
             return;
         }
         let shortcuts = self.shortcuts_now();
-        if self.monitor.bar.shortcuts.as_ref() != Some(&shortcuts) {
+        let keyboard = self.keyboards.is_attached();
+        let rotation_locked = self.is_rotation_locked();
+        let show_keys = self.show_keys_setting();
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        let Some(link) = &monitor.bar.link else {
+            return;
+        };
+        if !link.bar.is_alive() || !link.surface.is_alive() {
+            monitor.let_go_of_bar(now);
+            return;
+        }
+        if monitor.bar.shortcuts.as_ref() != Some(&shortcuts) {
             for (name, keys, longest) in shortcuts.clone() {
                 link.bar.shortcut(name, keys, longest);
             }
             link.bar.shortcuts();
-            self.monitor.bar.shortcuts = Some(shortcuts);
+            monitor.bar.shortcuts = Some(shortcuts);
         }
-        let is_open = self.monitor.overview.is_open();
-        if self.monitor.bar.knows_overview != is_open {
+        let is_open = monitor.overview.is_open();
+        if monitor.bar.knows_overview != is_open {
             link.bar.overview(is_open.into());
-            self.monitor.bar.knows_overview = is_open;
+            monitor.bar.knows_overview = is_open;
         }
-        let pages = self.monitor.strip.pages();
-        let this = &*self;
+        let pages = monitor.strip.pages();
         let windows = pages.iter().enumerate().flat_map(|(page, windows)| {
             windows.iter().map(move |placed| Listed {
                 number: number(placed.item),
                 page: page as u32,
                 width: placed.width,
                 height: placed.height,
-                process: this.process_of(placed.item),
+                process: process_of(placed.item),
                 app_id: app_id(placed.item),
                 title: window_title(placed.item),
             })
         });
+        let usable = monitor.usable;
         let told = Told {
             windows: windows.collect(),
             pages: pages.len() as u32,
-            focus: self.monitor.strip.focused_page() as u32,
-            active: self.monitor.strip.focused().map_or(0, number),
-            page_width: self.monitor.usable.size.w + self.config.separator_width,
-            height: self.monitor.usable.size.h,
-            below: self.monitor.output_size().h
-                - self.monitor.usable.loc.y
-                - self.monitor.usable.size.h,
-            keyboard: self.keyboards.is_attached(),
+            focus: monitor.strip.focused_page() as u32,
+            active: monitor.strip.focused().map_or(0, number),
+            page_width: usable.size.w + self.config.separator_width,
+            height: usable.size.h,
+            below: monitor.output_size().h - usable.loc.y - usable.size.h,
+            keyboard,
             rotation_locked,
-            show_keys: self.show_keys_setting(),
+            show_keys,
         };
-        if self.monitor.bar.told.as_ref() == Some(&told) {
+        if monitor.bar.told.as_ref() == Some(&told) {
             return;
         }
         for window in &told.windows {
@@ -384,12 +462,12 @@ impl App {
             told.rotation_locked.into(),
             told.show_keys,
         );
-        self.monitor.bar.told = Some(told);
+        monitor.bar.told = Some(told);
         // Also when nothing is drawn, as this can be the first time.
-        self.monitor.bar.position = None;
-        self.monitor.needs_redraw = true;
-        let there = |preview: &Preview| self.monitor.strip.page_of(&preview.window).is_some();
-        self.monitor.bar.previews.retain(there);
+        monitor.bar.position = None;
+        monitor.needs_redraw = true;
+        let there = |preview: &Preview| monitor.strip.page_of(&preview.window).is_some();
+        monitor.bar.previews.retain(there);
     }
 
     fn shortcuts_now(&self) -> Vec<Known> {
@@ -428,34 +506,8 @@ impl App {
         self.change_setting("on-screen-keyboard-auto", value);
     }
 
-    /// Which process a window is from, or 0. This helps to find what its app has to say.
-    fn process_of(&self, window: &Window) -> u32 {
-        let client = window.wl_surface().and_then(|surface| surface.client());
-        let process = client.and_then(|client| ClientState::process_of(&client));
-        process.map_or(0, |process| process.max(0) as u32)
-    }
-
-    /// The bar is gone. Nothing stays the way it had it.
-    fn let_go_of_bar(&mut self) {
-        let mut room = std::mem::take(&mut self.monitor.bar.room);
-        room.spring.target = 0.0;
-        self.monitor.bar = Bar {
-            room,
-            now: self.monitor.bar.now,
-            ..Bar::default()
-        };
-        let now = self.now();
-        self.monitor.strip.fling(0.0, now);
-        self.monitor.needs_redraw = true;
-    }
-
-    /// The window on this strip with a number.
-    fn numbered(&self, wanted: u32) -> Option<Window> {
-        let mut windows = self.monitor.strip.items();
-        windows.find(|window| number(window) == wanted).cloned()
-    }
-
-    fn bar_request(&mut self, client: &Client, request: tapwm_bar_v1::Request) {
+    /// The bar of a screen asks for something.
+    fn bar_request(&mut self, id: MonitorId, client: &Client, request: tapwm_bar_v1::Request) {
         use tapwm_bar_v1::Request;
         let now = self.now();
         if self.lock.is_locked()
@@ -466,6 +518,10 @@ impl App {
         {
             return;
         }
+        let separator_width = self.config.separator_width;
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
         match request {
             Request::SetSurfaceRole { surface, role } => {
                 if surface.client().as_ref() != Some(client) {
@@ -479,52 +535,57 @@ impl App {
                 set_layer_role(&surface, role);
             }
             Request::GoToWindow { window } => {
-                let page = self.numbered(window).and_then(|window| {
-                    self.monitor.strip.focus_on_page(&window);
-                    self.monitor.strip.page_of(&window)
+                let page = monitor.numbered(window).and_then(|window| {
+                    monitor.strip.focus_on_page(&window);
+                    monitor.strip.page_of(&window)
                 });
                 if let Some(page) = page {
-                    self.bar_goes_to(page);
+                    self.bar_goes_to(id, page);
                 }
             }
             Request::Pair { first, second } => {
-                if let (Some(first), Some(second)) = (self.numbered(first), self.numbered(second)) {
-                    if let Some(page) = self.monitor.strip.pair(&first, &second, now) {
-                        self.bar_goes_to(page);
+                let windows = (monitor.numbered(first), monitor.numbered(second));
+                if let (Some(first), Some(second)) = windows {
+                    if let Some(page) = monitor.strip.pair(&first, &second, now) {
+                        self.bar_goes_to(id, page);
                     }
                 }
             }
             Request::CloseWindow { window } => {
-                if let Some(window) = self.numbered(window) {
+                if let Some(window) = monitor.numbered(window) {
                     self.close_window(&window);
                 }
             }
-            Request::GoToPage { page } => self.bar_goes_to(page as usize),
+            Request::GoToPage { page } => self.bar_goes_to(id, page as usize),
             Request::Slide { position } if position.is_finite() => {
-                self.bar_moves_strip();
-                self.monitor.strip.slide_to(position, now);
+                if let Some(monitor) = self.bar_moves_strip(id) {
+                    monitor.strip.slide_to(position, now);
+                }
             }
             Request::Grab => {
-                self.bar_moves_strip();
-                self.monitor.strip.drag_begin();
+                if let Some(monitor) = self.bar_moves_strip(id) {
+                    monitor.strip.drag_begin();
+                }
             }
             Request::Drag { distance } => {
-                let Some(distance) = finite_scaled(distance, self.bar_scale()) else {
+                let scale = monitor.bar_scale(separator_width);
+                let Some(distance) = finite_scaled(distance, scale) else {
                     return;
                 };
-                self.monitor.strip.drag_to(distance);
+                monitor.strip.drag_to(distance);
             }
             Request::Fling { speed } => {
-                let Some(speed) = finite_scaled(speed, self.bar_scale()) else {
+                let scale = monitor.bar_scale(separator_width);
+                let Some(speed) = finite_scaled(speed, scale) else {
                     return;
                 };
-                self.monitor.strip.fling(speed, now);
+                monitor.strip.fling(speed, now);
             }
             Request::SetRoom { height } => {
-                self.dismiss_popups();
-                self.monitor.bar.room.spring.target = f64::from(height.max(0));
+                monitor.bar.room.spring.target = f64::from(height.max(0));
                 // Time that passed while nothing moved does not count.
-                self.monitor.bar.now = now;
+                monitor.bar.now = now;
+                self.dismiss_popups();
             }
             Request::AddPreview {
                 window,
@@ -533,15 +594,15 @@ impl App {
                 width,
                 height,
             } => {
-                if self.monitor.bar.added.len() < MOST_PREVIEWS && width > 0.0 && height > 0.0 {
+                if monitor.bar.added.len() < MOST_PREVIEWS && width > 0.0 && height > 0.0 {
                     let place = Rectangle::new((x, y).into(), Size::from((width, height)));
-                    let window = self.numbered(window);
+                    let window = monitor.numbered(window);
                     let preview = window.map(|window| Preview { window, place });
-                    self.monitor.bar.added.extend(preview);
+                    monitor.bar.added.extend(preview);
                 }
             }
             Request::ShowPreviews => {
-                self.monitor.bar.ready = Some(std::mem::take(&mut self.monitor.bar.added))
+                monitor.bar.ready = Some(std::mem::take(&mut monitor.bar.added))
             }
             Request::SetShowKeys { when } => {
                 if let Ok(when) = when.into_result() {
@@ -573,95 +634,65 @@ impl App {
             }
             _ => {}
         }
-        self.monitor.needs_redraw = true;
+        self.monitors.redraw(id);
     }
 
     /// The program of the bar also has the control panel.
     pub fn toggle_control_panel(&self) {
-        if let Some(link) = &self.monitor.bar.link {
+        if let Some(link) = &self.monitors.in_use().bar.link {
             link.bar.toggle_panel();
         }
     }
 
     /// The same for its page to turn the computer off. Returns whether there is one.
     pub fn toggle_power_menu(&self) -> bool {
-        if let Some(link) = &self.monitor.bar.link {
+        if let Some(link) = &self.monitors.in_use().bar.link {
             link.bar.toggle_power_menu();
         }
-        self.monitor.bar.link.is_some()
+        self.monitors.in_use().bar.is_there()
     }
 
     /// So it does for a launcher.
     pub fn toggle_search(&self) {
-        if let Some(link) = &self.monitor.bar.link {
+        if let Some(link) = &self.monitors.in_use().bar.link {
             link.bar.toggle_search();
         }
     }
 
-    /// Begin a bar-driven gesture (`PanelPull` or `Previews`) centered at `x`, if known.
-    pub fn begin_bar_gesture(&mut self, kind: GestureKind, x: Option<f64>) {
-        if kind == GestureKind::Previews && self.monitor.overview.is_open() {
+    /// Begin a gesture that the bar of a screen shows, see [`Monitor::begin_bar_gesture`].
+    pub fn begin_bar_gesture(&mut self, id: MonitorId, kind: GestureKind, x: Option<f64>) {
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        if kind == GestureKind::Previews && monitor.overview.is_open() {
             return;
         }
+        monitor.begin_bar_gesture(kind, x);
         self.dismiss_popups();
-        let x = x.unwrap_or(f64::from(self.monitor.output_size().w) / 2.0);
-        if let Some(link) = &self.monitor.bar.link {
-            self.monitor.bar.gesture = Some(kind);
-            link.bar.gesture_begin(kind, x);
-        }
     }
 
-    pub fn update_bar_gesture(&self, kind: GestureKind, distance: f64) {
-        if self.monitor.bar.gesture == Some(kind) {
-            if let Some(link) = &self.monitor.bar.link {
-                link.bar.gesture_update(distance);
-            }
-        }
-    }
-
-    pub fn end_bar_gesture(&mut self, kind: GestureKind, speed: f64) {
-        if self.monitor.bar.gesture == Some(kind) {
-            self.monitor.bar.gesture = None;
-            if let Some(link) = &self.monitor.bar.link {
-                let speed = if kind == GestureKind::PanelPull {
-                    speed.clamp(-FASTEST, FASTEST)
-                } else {
-                    0.0
-                };
-                link.bar.gesture_end(speed);
-            }
-        }
-    }
-
-    pub fn cancel_bar_gesture(&mut self, kind: GestureKind) {
-        if self.monitor.bar.gesture == Some(kind) {
-            self.monitor.bar.gesture = None;
-            if let Some(link) = &self.monitor.bar.link {
-                link.bar.gesture_cancel();
-            }
-        }
-    }
-
-    /// Strip pixels for one that a finger moves over windows, which are smaller with a bar.
-    fn bar_scale(&self) -> f64 {
-        let stride = f64::from(self.monitor.usable.size.w + self.config.separator_width);
-        self.monitor
-            .shrunk()
-            .map_or(1.0, |shrunk| stride / shrunk.pitch())
-    }
-
-    fn bar_moves_strip(&mut self) {
+    /// Get everything out of the way for a bar that moves the strip of its screen.
+    fn bar_moves_strip(&mut self, id: MonitorId) -> Option<&mut Monitor> {
         self.dismiss_popups();
         self.focused_layer = None;
-        self.leave_overview();
-        self.use_this_monitor();
+        self.leave_overview(id);
+        self.monitors.use_one(id);
+        self.monitors.get_mut(id)
     }
 
-    fn bar_goes_to(&mut self, page: usize) {
-        self.bar_moves_strip();
+    fn bar_goes_to(&mut self, id: MonitorId, page: usize) {
         let now = self.now();
-        self.monitor.strip.spring_to_page(page, now);
+        if let Some(monitor) = self.bar_moves_strip(id) {
+            monitor.strip.spring_to_page(page, now);
+        }
     }
+}
+
+/// Which process a window is from, or 0. This helps to find what its app has to say.
+fn process_of(window: &Window) -> u32 {
+    let client = window.wl_surface().and_then(|surface| surface.client());
+    let process = client.and_then(|client| ClientState::process_of(&client));
+    process.map_or(0, |process| process.max(0) as u32)
 }
 
 fn finite_scaled(value: f64, scale: f64) -> Option<f64> {
@@ -687,15 +718,14 @@ impl Dispatch<TapwmBarManagerV1, ()> for App {
             // The only other one is to destroy it.
             return;
         };
-        let monitor = app.monitor_showing(&surface);
+        let monitor = app.monitor_showing(&surface).map(|monitor| monitor.id);
         let bar = data_init.init(id, monitor);
         let link = Link { bar, surface };
-        if let Some(monitor) = monitor {
-            app.on(monitor, |app| {
-                // The newest one counts.
-                app.let_go_of_bar();
-                app.monitor.bar.link = Some(link);
-            });
+        let now = app.now();
+        if let Some(monitor) = monitor.and_then(|id| app.monitors.get_mut(id)) {
+            // The newest one counts.
+            monitor.let_go_of_bar(now);
+            monitor.bar.link = Some(link);
         }
     }
 }
@@ -710,23 +740,18 @@ impl Dispatch<TapwmBarV1, Option<MonitorId>> for App {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        let Some(monitor) = *monitor else { return };
-        app.on(monitor, |app| {
-            let link = app.monitor.bar.link.as_ref();
-            if link.is_some_and(|link| link.bar == *bar) {
-                app.bar_request(client, request);
-            }
-        });
+        let monitor = monitor.and_then(|id| app.monitors.get(id));
+        if let Some(monitor) = monitor.filter(|monitor| monitor.bar.is_linked_to(bar)) {
+            app.bar_request(monitor.id, client, request);
+        }
     }
 
     fn destroyed(app: &mut Self, _client: ClientId, bar: &TapwmBarV1, monitor: &Option<MonitorId>) {
-        let Some(monitor) = *monitor else { return };
-        app.on(monitor, |app| {
-            let link = app.monitor.bar.link.as_ref();
-            if link.is_some_and(|link| link.bar == *bar) {
-                app.let_go_of_bar();
-            }
-        });
+        let now = app.now();
+        let monitor = monitor.and_then(|id| app.monitors.get_mut(id));
+        if let Some(monitor) = monitor.filter(|monitor| monitor.bar.is_linked_to(bar)) {
+            monitor.let_go_of_bar(now);
+        }
     }
 }
 

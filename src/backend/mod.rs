@@ -6,6 +6,7 @@ use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
 use crate::{
     capture::{Shot, Source, Taken},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -23,12 +24,12 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// Draw one frame of the screen whose turn it is. Returns false if the screen cannot be drawn to now.
-    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
+    /// Draw one frame of a screen. Returns false if the screen cannot be drawn to now.
+    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
         match self {
-            Backend::Winit(b) => b.draw(app),
-            Backend::Tty(b) => b.draw(app),
-            Backend::Headless(b) => b.draw(app),
+            Backend::Winit(b) => b.draw(app, id),
+            Backend::Tty(b) => b.draw(app, id),
+            Backend::Headless(b) => b.draw(app, id),
         }
     }
 

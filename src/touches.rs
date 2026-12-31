@@ -105,35 +105,36 @@ impl Dot {
 }
 
 impl App {
-    /// A finger landed on the tablet's screen, whose turn it is.
+    /// A finger landed on the tablet's screen.
     pub fn show_touch(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
-        if !self.config.show_touches || self.lock.is_locked() || self.is_on_keys(pos) {
+        let tablet = self.monitors.tablet();
+        if !self.config.show_touches || self.lock.is_locked() || self.is_on_keys(tablet, pos) {
             return;
         }
-        let scale = self.monitor.output.as_ref();
+        let scale = tablet.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
         let picture = paint(&self.colors, scale);
         self.touches.land(slot, pos, picture);
-        self.monitor.needs_redraw = true;
+        self.monitors.tablet_mut().needs_redraw = true;
     }
 
     pub fn move_shown_touch(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
         if self.touches.held(slot).is_none() {
             return;
         }
-        if self.is_on_keys(pos) {
+        if self.is_on_keys(self.monitors.tablet(), pos) {
             self.touches.forget(slot);
         } else if let Some(dot) = self.touches.held(slot) {
             dot.pos = pos;
         }
-        self.monitor.needs_redraw = true;
+        self.monitors.tablet_mut().needs_redraw = true;
     }
 
     pub fn fade_shown_touch(&mut self, slot: TouchSlot) {
         let now = self.now();
         if let Some(dot) = self.touches.held(slot) {
             dot.lifted = Some(now);
-            self.monitor.needs_redraw = true;
+            self.monitors.tablet_mut().needs_redraw = true;
         }
     }
 }

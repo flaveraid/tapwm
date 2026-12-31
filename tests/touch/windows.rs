@@ -16,17 +16,19 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
     let rest = |rig: &mut Rig| {
         rig.time += Duration::from_millis(200);
         rig.app.touchpad_end(false, rig.time);
-        rig.until("the overview", |rig| !rig.app.monitor.overview.is_moving());
+        rig.until("the overview", |rig| {
+            !rig.app.monitors.in_use().overview.is_moving()
+        });
     };
 
     // Down and on to the side, past two windows.
     rig.app.touchpad_begin(3, true, rig.time);
     swipe(&mut rig, (0.0, 100.0));
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
     swipe(&mut rig, (430.0, 0.0));
     rest(&mut rig);
-    assert!(rig.app.monitor.overview.is_open());
-    assert_eq!(rig.app.monitor.overview.position(), Some(0.0));
+    assert!(rig.app.monitors.in_use().overview.is_open());
+    assert_eq!(rig.app.monitors.in_use().overview.position(), Some(0.0));
     assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
     assert!(!red.focused());
 
@@ -34,7 +36,7 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
     rig.app.touchpad_begin(3, true, rig.time);
     swipe(&mut rig, (-430.0, 0.0));
     rest(&mut rig);
-    assert_eq!(rig.app.monitor.overview.position(), Some(2.0));
+    assert_eq!(rig.app.monitors.in_use().overview.position(), Some(2.0));
     rig.app.touchpad_begin(3, true, rig.time);
     swipe(&mut rig, (430.0, 0.0));
     rest(&mut rig);
@@ -49,11 +51,14 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
             rig.motion(i, x, 200.0);
         }
     }
-    let way = rig.app.monitor.overview.position().unwrap() * rig.app.monitor.overview.pitch();
+    let way = rig.app.monitors.in_use().overview.position().unwrap()
+        * rig.app.monitors.in_use().overview.pitch();
     assert!((85.0..=100.0).contains(&way), "{way}");
     (0..3).for_each(|i| rig.up(i));
-    rig.until("the overview", |rig| !rig.app.monitor.overview.is_moving());
-    assert_eq!(rig.app.monitor.overview.position(), Some(1.0));
+    rig.until("the overview", |rig| {
+        !rig.app.monitors.in_use().overview.is_moving()
+    });
+    assert_eq!(rig.app.monitors.in_use().overview.position(), Some(1.0));
     rig.app.touchpad_begin(3, true, rig.time);
     swipe(&mut rig, (200.0, 0.0));
     rest(&mut rig);
@@ -96,24 +101,26 @@ fn four_finger_pinches_open_the_overview_and_go_to_a_window() {
     rig.until("a smaller window", |rig| rig.color_at(2, 200) != GREEN);
     assert_eq!(rig.color_at(300, 200), GREEN);
     lift(&mut rig);
-    assert!(!rig.app.monitor.overview.is_open());
+    assert!(!rig.app.monitors.in_use().overview.is_open());
     rig.until("the window", |rig| rig.all(GREEN) && green.focused());
 
     pinch(&mut rig, middle, 160.0, 50.0);
     lift(&mut rig);
-    assert!(rig.app.monitor.overview.is_open());
-    rig.until("the overview", |rig| !rig.app.monitor.overview.is_moving());
+    assert!(rig.app.monitors.in_use().overview.is_open());
+    rig.until("the overview", |rig| {
+        !rig.app.monitors.in_use().overview.is_moving()
+    });
     // Pinching in once more changes nothing.
     pinch(&mut rig, middle, 160.0, 50.0);
     lift(&mut rig);
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
 
     // Spreading goes to the window under the fingers.
     let at = middle_of(&mut rig, RED);
     pinch(&mut rig, at, 40.0, 130.0);
     lift(&mut rig);
     rig.until("the red window", |rig| {
-        rig.all(RED) && red.focused() && !rig.app.monitor.overview.is_showing()
+        rig.all(RED) && red.focused() && !rig.app.monitors.in_use().overview.is_showing()
     });
     // Without the overview, it does nothing.
     pinch(&mut rig, middle, 40.0, 150.0);
@@ -127,7 +134,7 @@ fn four_finger_pinches_open_the_overview_and_go_to_a_window() {
         rig.app.touchpad_pinch((1.0 + zoom) / 2.0, rig.time);
         rig.app.touchpad_pinch(zoom, rig.time);
         rig.app.touchpad_end(false, rig.time);
-        assert_eq!(rig.app.monitor.overview.is_open(), open);
+        assert_eq!(rig.app.monitors.in_use().overview.is_open(), open);
         rig.settle();
     }
     rig.until("the red window", |rig| rig.all(RED));
@@ -199,7 +206,7 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     );
     rig.tap((30.0, middle));
     rig.until("the red window", |rig| {
-        rig.all(RED) && red.focused() && !rig.app.monitor.overview.is_showing()
+        rig.all(RED) && red.focused() && !rig.app.monitors.in_use().overview.is_showing()
     });
     // The app does not notice any of this.
     assert_eq!(red.events(), Vec::<String>::new());
@@ -213,7 +220,7 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     // So does the swipe that opened it.
     open_overview(&mut rig);
     swipe_from_the_left(&mut rig);
-    assert!(!rig.app.monitor.overview.is_open());
+    assert!(!rig.app.monitors.in_use().overview.is_open());
     rig.until("the red window once more", |rig| rig.all(RED));
 
     // After sliding, both go to the window in the middle.
@@ -225,13 +232,14 @@ fn overview_shows_all_windows_and_goes_to_the_one_tapped() {
     rig.settle();
     swipe_from_the_left(&mut rig);
     rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
-    rig.app.monitor.move_focus(-1, rig.app.now());
+    rig.move_focus(-1);
     rig.until("the red window yet again", |rig| rig.all(RED));
 
     // Three fingers are a gesture here as well.
     open_overview(&mut rig);
-    rig.app.monitor.move_focus(1, rig.app.now());
-    rig.app.leave_overview();
+    rig.move_focus(1);
+    let tablet = rig.app.monitors.tablet().id;
+    rig.app.leave_overview(tablet);
     rig.until("the green window", |rig| rig.all(GREEN) && green.focused());
 }
 
@@ -261,7 +269,7 @@ fn overview_closes_windows_and_makes_way_for_new_ones() {
     rig.until("it to close", |rig| {
         windows_on(rig, HEIGHT / 2, &colors) == [GREEN]
     });
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
 
     let _blue = Client::start(&rig.app, BLUE);
     rig.until("the new window", |rig| rig.all(BLUE));
@@ -269,7 +277,7 @@ fn overview_closes_windows_and_makes_way_for_new_ones() {
     // Nothing of it is left on the lock screen or after it.
     open_overview(&mut rig);
     let locker = lock(&mut rig);
-    assert!(!rig.app.monitor.overview.is_showing());
+    assert!(!rig.app.monitors.in_use().overview.is_showing());
     unlock(&locker);
     rig.until("the window", |rig| rig.all(BLUE));
 }
@@ -298,8 +306,8 @@ fn windows_can_be_rearranged_in_the_overview() {
     let blue = rig.open(BLUE);
     let order = |rig: &mut Rig| windows_on(rig, HEIGHT / 2, &colors);
     open_overview(&mut rig);
-    rig.app.monitor.overview.step(-1.0);
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().overview.step(-1.0);
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
 
@@ -314,7 +322,7 @@ fn windows_can_be_rearranged_in_the_overview() {
     rig.up(0);
     rig.settle();
     assert_eq!(order(&mut rig), [GREEN, RED, BLUE]);
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
 
     // Otherwise it needs a moment first, because a swipe up closes a window.
     let from = middle_of(&mut rig, RED);
@@ -343,9 +351,10 @@ fn windows_can_be_rearranged_in_the_overview() {
     assert_eq!(order(&mut rig), [GREEN, BLUE, RED]);
 
     // The strip has the new order, and focus is still on the window that had it.
-    rig.app.leave_overview();
+    let tablet = rig.app.monitors.tablet().id;
+    rig.app.leave_overview(tablet);
     rig.until("the blue window", |rig| rig.all(BLUE) && blue.focused());
-    rig.app.monitor.move_focus(1, rig.app.now());
+    rig.move_focus(1);
     rig.until("the red window", |rig| rig.all(RED) && red.focused());
 }
 
@@ -365,7 +374,7 @@ fn names_show_below_windows_in_the_overview() {
 
     rig.app.config.overview.names = tapwm::labels::Names::None;
     rig.app.config.overview.icons = false;
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.until("no name", |rig| !has_name(rig));
     rig.settle();
     assert!(place_of(&mut rig, RED)[3] > place[3]);
@@ -382,20 +391,21 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     let buttons = |rig: &mut Rig| {
         let shown = rig
             .app
-            .monitor
+            .monitors
+            .in_use()
             .overview_buttons(&rig.app.config.overview, &rig.app.labels)
             .into_iter();
         shown.map(|shown| shown.button).collect::<Vec<_>>()
     };
     open_overview(&mut rig);
-    rig.app.monitor.overview.step(-2.0);
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().overview.step(-2.0);
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(order(&mut rig), [RED, GREEN]);
 
     tap_button(&mut rig, Button::PairWithNext);
-    assert!(rig.app.monitor.overview.is_open());
-    assert_eq!(rig.app.monitor.strip.pages().len(), 2);
+    assert!(rig.app.monitors.in_use().overview.is_open());
+    assert_eq!(rig.app.monitors.in_use().strip.pages().len(), 2);
     assert_eq!(order(&mut rig), [RED, GREEN, BLUE]);
     rig.until("the apps to notice", |_| {
         red.size().0 < WIDTH / 2 && green.size().0 < WIDTH / 2
@@ -406,7 +416,7 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     assert_eq!(buttons(&mut rig), [Button::SplitApart]);
 
     tap_button(&mut rig, Button::SplitApart);
-    assert_eq!(rig.app.monitor.strip.pages().len(), 3);
+    assert_eq!(rig.app.monitors.in_use().strip.pages().len(), 3);
     assert_eq!(order(&mut rig), [RED, GREEN]);
     assert_eq!(middle_of(&mut rig, RED).0.round(), 300.0);
 
@@ -425,7 +435,8 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     // A slide that begins on a button is only a slide.
     let place = rig
         .app
-        .monitor
+        .monitors
+        .in_use()
         .overview_buttons(&rig.app.config.overview, &rig.app.labels)[0]
         .place;
     let from = (place.loc.x + 20.0, place.loc.y + 20.0);
@@ -433,12 +444,12 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     drag(&mut rig, from, (from.0 - 200.0, from.1));
     rig.up(0);
     rig.settle();
-    assert_eq!(rig.app.monitor.strip.pages().len(), 3);
-    assert!(rig.app.monitor.overview.is_open());
+    assert_eq!(rig.app.monitors.in_use().strip.pages().len(), 3);
+    assert!(rig.app.monitors.in_use().overview.is_open());
 
     let room = place_of(&mut rig, GREEN)[3];
     rig.app.config.overview.buttons = false;
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(buttons(&mut rig), []);
     assert!(place_of(&mut rig, GREEN)[3] > room);
@@ -455,8 +466,8 @@ fn overview_shows_dialogs_over_their_window() {
     // There is room for buttons below, so the middle of the windows is above that of the screen.
     let row = HEIGHT / 2 - 30;
     // Go back by one, so that the whole dialog shows.
-    rig.app.monitor.overview.step(-1.0);
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().overview.step(-1.0);
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(windows_on(&mut rig, row, &colors), [RED, GREEN, RED, BLUE]);
     let [left, right, top, bottom] = place_of(&mut rig, GREEN);
@@ -470,7 +481,7 @@ fn overview_shows_dialogs_over_their_window() {
     rig.down(0, f64::from(left + 5), f64::from(top + 5));
     rig.up(0);
     rig.until("the dialog", |rig| {
-        dialog.focused() && !rig.app.monitor.overview.is_showing()
+        dialog.focused() && !rig.app.monitors.in_use().overview.is_showing()
     });
     rig.settle();
     assert_eq!(place_of(&mut rig, GREEN), [200, 399, 150, 249]);
@@ -551,7 +562,7 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     });
     rig.settle();
     assert_eq!(green.size(), MONITOR);
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
     // It shows there now, in the shape that it has on the monitor.
     let [left, right, top, bottom] = place_of(&mut rig, GREEN);
     assert!(left > WIDTH * 3 / 4, "{left}");
@@ -579,7 +590,7 @@ fn windows_can_be_dragged_to_a_monitor_and_back() {
     let at = middle_of(&mut rig, RED);
     rig.tap(at);
     rig.until("the window on the monitor", |rig| {
-        red.focused() && !rig.app.monitor.overview.is_showing()
+        red.focused() && !rig.app.monitors.in_use().overview.is_showing()
     });
     assert_eq!(rig.colors_of(monitor), [RED]);
     rig.until("the tablet", |rig| rig.all(GREEN));
@@ -618,7 +629,13 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     rig.mouse_button(ButtonState::Pressed);
     rig.mouse_button(ButtonState::Released);
     rig.until("the second window", |_| green.focused());
-    let window = rig.app.monitor.strip.focused().and_then(|w| w.wl_surface());
+    let window = rig
+        .app
+        .monitors
+        .in_use()
+        .strip
+        .focused()
+        .and_then(|w| w.wl_surface());
     assert_eq!(under, window.map(|surface| surface.into_owned()));
     rig.mouse_by(5000.0, 0.0);
     assert_eq!(rig.app.pointer.current_location().x, 1499.0);
@@ -633,8 +650,9 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     rig.mouse_to(900.0, 200.0);
     rig.mouse_button(ButtonState::Released);
     rig.until("the window to move", |rig| {
-        let monitor = rig.app.monitor_ids()[1];
-        rig.app.on(monitor, |app| app.monitor.strip.items().count()) == Some(2)
+        let monitor = rig.app.monitors.ids()[1];
+        let monitor = rig.app.monitors.get(monitor);
+        monitor.map(|monitor| monitor.strip.items().count()) == Some(2)
     });
 }
 
@@ -662,7 +680,7 @@ fn windows_return_when_a_monitor_does() {
         rig.colors().contains(&0x123456) && dialog.focused()
     });
     assert_eq!(blue.size(), (WIDTH, HEIGHT));
-    assert_eq!(rig.app.monitor.strip.items().count(), 3);
+    assert_eq!(rig.app.monitors.in_use().strip.items().count(), 3);
     assert_eq!(rig.app.pointer.current_location(), (300.0, 200.0).into());
 
     // Another monitor gets none of them.
@@ -673,7 +691,7 @@ fn windows_return_when_a_monitor_does() {
     // One of them closes meanwhile.
     drop(green);
     rig.until("it to close", |rig| {
-        rig.app.monitor.strip.items().count() == 2
+        rig.app.monitors.in_use().strip.items().count() == 2
     });
     let monitor = rig.plug("A");
     // This hides the mouse pointer, which would be in the middle.
@@ -686,10 +704,10 @@ fn windows_return_when_a_monitor_does() {
 
     // The last screen stays, even if it says that it is gone.
     backend::headless::disconnect(&mut rig.app, monitor);
-    let tablet = rig.app.tablet;
+    let tablet = rig.app.monitors.tablet().id;
     backend::headless::disconnect(&mut rig.app, tablet);
     rig.settle();
-    assert_eq!(rig.app.monitor_ids(), [tablet]);
+    assert_eq!(rig.app.monitors.ids(), [tablet]);
 }
 
 #[test]
@@ -705,7 +723,7 @@ fn monitor_settings_apply_at_once() {
     let green = Client::start(&rig.app, GREEN);
     rig.until("the window", |_| green.size() == (600, 200));
     rig.mouse_to(-100.0, 200.0);
-    assert_eq!(rig.app.pointer_on, monitor);
+    assert_eq!(rig.app.monitors.with_pointer().id, monitor);
 
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(&path, "[monitors]\nscale = 1.0\nposition = 'above'").unwrap();

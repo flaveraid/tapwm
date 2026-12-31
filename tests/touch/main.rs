@@ -1187,10 +1187,20 @@ impl Rig {
         });
     }
 
+    /// Whether the next frame of the screen in use will differ even if nothing else happens.
+    fn is_moving(&self) -> bool {
+        self.app.is_moving(self.app.monitors.in_use())
+    }
+
+    fn move_focus(&mut self, step: isize) {
+        let now = self.app.now();
+        self.app.monitors.in_use_mut().move_focus(step, now);
+    }
+
     /// Give clients time to receive anything already sent, and let animations end.
     fn settle(&mut self) {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(100) || self.app.is_moving() {
+        while start.elapsed() < Duration::from_millis(100) || self.is_moving() {
             assert!(start.elapsed() < Duration::from_secs(5), "it never settles");
             self.step();
         }
@@ -1222,13 +1232,16 @@ impl Rig {
         let (config, problems) = Config::parse(&text);
         assert_eq!(problems, Vec::<String>::new());
         self.app.config.animations = config.animations;
-        self.app.monitor.set_timings(&self.app.config.animations);
+        self.app
+            .monitors
+            .in_use_mut()
+            .set_timings(&self.app.config.animations);
     }
 
     fn open(&mut self, color: u32) -> Client {
         let client = Client::start(&self.app, color);
         self.until("window to fill the screen", |rig| {
-            rig.colors() == [color] && !rig.app.monitor.strip.is_moving()
+            rig.colors() == [color] && !rig.app.monitors.in_use().strip.is_moving()
         });
         client
     }
@@ -1260,7 +1273,7 @@ impl Rig {
 
     /// The whole screen of the tablet, row by row.
     fn pixels(&mut self) -> Vec<u32> {
-        self.pixels_of(self.app.tablet)
+        self.pixels_of(self.app.monitors.tablet().id)
     }
 
     fn pixels_of(&mut self, monitor: MonitorId) -> Vec<u32> {
@@ -1374,7 +1387,7 @@ fn start_tapboard_watching(
     rig: &mut Rig,
     watch: Option<tapboard::config::Watch>,
 ) -> tapboard::config::Config {
-    let before = rig.app.monitor.usable.size.h;
+    let before = rig.app.monitors.in_use().usable.size.h;
     let config = tapboard::config::Config {
         height: 200,
         theme: tapboard::config::Theme::Dark,
@@ -1388,7 +1401,7 @@ fn start_tapboard_watching(
         let _ = tapboard::run(&connection, for_thread, watch);
     });
     rig.until("tapboard", |rig| {
-        rig.app.monitor.usable.size.h == before - 200
+        rig.app.monitors.in_use_mut().usable.size.h == before - 200
     });
     rig.until("tapboard to draw", shows_tapboard);
     config
@@ -1449,14 +1462,15 @@ fn tap_button(rig: &mut Rig, wanted: Button) {
     rig.until("the button", |rig| {
         let shown = rig
             .app
-            .monitor
+            .monitors
+            .in_use()
             .overview_buttons(&rig.app.config.overview, &rig.app.labels)
             .into_iter();
         let mut places = shown
             .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
             .map(|shown| (shown.place, middle(&shown)));
         place = places.next();
-        place.is_some() && !rig.app.monitor.overview.is_moving()
+        place.is_some() && !rig.app.monitors.in_use().overview.is_moving()
     });
     let (place, middle) = place.unwrap();
     // It is there to see, in the color of the frame.
@@ -1481,7 +1495,7 @@ fn mix(pixel: u32) -> [u32; 3] {
 fn open_dialog(rig: &mut Rig, color: u32, kind: Dialog) -> Client {
     let dialog = Client::start_as(&rig.app, color, Kind::Dialog(kind));
     rig.until("the dialog", |rig| {
-        rig.color_at(300, 200) == color && dialog.focused() && !rig.app.is_moving()
+        rig.color_at(300, 200) == color && dialog.focused() && !rig.is_moving()
     });
     dialog
 }
@@ -1652,7 +1666,9 @@ fn swipe_from_the_left(rig: &mut Rig) {
 /// Open the overview and wait for the windows to be in place.
 fn open_overview(rig: &mut Rig) {
     swipe_from_the_left(rig);
-    assert!(rig.app.monitor.overview.is_open());
-    rig.until("the overview", |rig| !rig.app.monitor.overview.is_moving());
+    assert!(rig.app.monitors.in_use().overview.is_open());
+    rig.until("the overview", |rig| {
+        !rig.app.monitors.in_use().overview.is_moving()
+    });
     rig.settle();
 }

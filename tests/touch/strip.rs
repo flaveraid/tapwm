@@ -65,7 +65,7 @@ fn three_finger_swipe_changes_window() {
             rig.app.display.flush_clients().unwrap();
         }
         assert!(client.events().contains(&"drawn".into()));
-        assert_eq!(rig.app.monitor.needs_redraw, shows);
+        assert_eq!(rig.app.monitors.in_use().needs_redraw, shows);
         rig.until("the next frame", |_| {
             client.events().contains(&"frame".into())
         });
@@ -94,7 +94,13 @@ fn touchpad_swipe_changes_window() {
     // Scrolling now goes to the window that moved under the pointer.
     rig.app.refresh_pointer_focus();
     let under = rig.app.pointer.current_focus();
-    let shown = rig.app.monitor.strip.focused().and_then(|w| w.wl_surface());
+    let shown = rig
+        .app
+        .monitors
+        .in_use()
+        .strip
+        .focused()
+        .and_then(|w| w.wl_surface());
     assert!(under.is_some());
     assert_eq!(under, shown.map(|surface| surface.into_owned()));
 }
@@ -326,7 +332,7 @@ fn closed_window_slides_away_without_leaving_a_hole() {
         let green = rig.open(GREEN);
         rig.settle();
         let (mut closed, order) = if first {
-            rig.app.monitor.move_focus(-1, rig.app.now());
+            rig.move_focus(-1);
             rig.settle();
             (red, [RED, GREEN])
         } else {
@@ -342,7 +348,8 @@ fn closed_window_slides_away_without_leaving_a_hole() {
             let half = rig.row().iter().filter(|c| **c == BLUE).count();
             assert!(half <= 4, "{half} pixels of wallpaper, first: {first}");
             both += usize::from(colors == order);
-            rig.app.monitor.strip.items().count() == 1 && !rig.app.monitor.strip.is_moving()
+            rig.app.monitors.in_use().strip.items().count() == 1
+                && !rig.app.monitors.in_use().strip.is_moving()
         });
         assert!(both > 3, "only {both} frames with both windows");
     }
@@ -363,9 +370,9 @@ fn app_crash_during_a_swipe_is_survived() {
     rig.lift();
     rig.until("a surviving window", |rig| {
         let colors = rig.colors();
-        !rig.app.monitor.strip.is_settling() && (colors == [RED] || colors == [BLUE])
+        !rig.app.monitors.in_use().strip.is_settling() && (colors == [RED] || colors == [BLUE])
     });
-    assert_eq!(rig.app.monitor.strip.items().count(), 2);
+    assert_eq!(rig.app.monitors.in_use().strip.items().count(), 2);
     assert!(red.focused() || blue.focused());
 }
 
@@ -375,7 +382,7 @@ fn closing_every_window_leaves_an_empty_screen() {
     let mut red = rig.open(RED);
     red.kill();
     rig.until("the window to go", |rig| {
-        rig.app.monitor.strip.items().next().is_none()
+        rig.app.monitors.in_use().strip.items().next().is_none()
     });
     rig.settle();
     rig.until("it to slide away", |rig| !rig.colors().contains(&RED));
@@ -540,9 +547,9 @@ fn a_portrait_screen_is_split_vertically() {
     assert!(green.focused());
 
     // An on-screen keyboard leaves a part that is wide, but the screen is not.
-    rig.app.monitor.usable.size.h = 300;
-    rig.app.resize_windows();
-    assert!(rig.app.monitor.strip.is_stacked());
+    rig.app.monitors.in_use_mut().usable.size.h = 300;
+    rig.app.resize_windows(rig.app.monitors.in_use().id);
+    assert!(rig.app.monitors.in_use().strip.is_stacked());
 
     rig.app.tablet_turned("normal");
     rig.until("side by side again", |_| {
@@ -637,7 +644,7 @@ fn a_window_cannot_come_back_with_a_touch_from_before_it_was_left() {
     open_overview(&mut rig);
     let token = ask_for_token(&mut rig, &green);
     come_to_the_front(&mut rig, &green, token);
-    assert!(rig.app.monitor.overview.is_open());
+    assert!(rig.app.monitors.in_use().overview.is_open());
 }
 
 #[test]
@@ -730,7 +737,7 @@ fn windows_open_and_close_gently() {
     rig.until("the window to go", |rig| {
         let [edge, middle] = [10, 300].map(|x| mix(rig.color_at(x, 200))[0]);
         smaller |= edge == 0 && middle > 20;
-        !rig.app.is_moving() && rig.all(BLUE)
+        !rig.is_moving() && rig.all(BLUE)
     });
     assert!(smaller);
 }
@@ -751,7 +758,7 @@ fn split_windows_slide_apart_without_a_hole() {
             assert!(hole <= 2, "{hole} pixels of wallpaper");
             places.push(row.iter().filter(|c| **c == RED).count());
             let sizes = (red.size().0, green.size().0) == (wanted, wanted);
-            sizes && !rig.app.is_moving()
+            sizes && !rig.is_moving()
         });
         let between = |red: &usize| (50..250).contains(red);
         assert!(places.iter().filter(|p| between(p)).count() > 3);
@@ -803,7 +810,7 @@ fn panels_come_and_go_gently_but_are_not_in_the_way_of_screenshots() {
     });
     rig.until("the picture", |_| shell.events().len() > before);
     assert_eq!(shell.events().last().unwrap(), "picture ff0000");
-    assert!(rig.app.is_moving(), "too slow to tell");
+    assert!(rig.is_moving(), "too slow to tell");
     rig.until("it to be gone", |rig| rig.all(RED));
 }
 
@@ -825,7 +832,7 @@ fn apps_open_on_the_empty_screen_after_the_last_window() {
     rig.three_finger_drag(200.0);
     rig.lift();
     rig.until("the first window", |rig| rig.all(RED));
-    assert_eq!(rig.app.monitor.strip.items().count(), 2);
+    assert_eq!(rig.app.monitors.in_use().strip.items().count(), 2);
 }
 
 #[test]
@@ -867,7 +874,7 @@ fn dialogs_float_over_the_window_they_opened_from() {
         dialog.focused() && rig.color_at(300, 200) == GREEN
     });
     rig.settle();
-    assert_eq!(rig.app.monitor.strip.items().count(), 2);
+    assert_eq!(rig.app.monitors.in_use().strip.items().count(), 2);
 
     rig.command(Command::Action(ActionKind::CloseWindow));
     rig.until("the dialog to be asked", |_| {
@@ -918,7 +925,7 @@ fn windows_float_if_they_say_so_or_the_user_does() {
     assert_eq!(rig.color_at(100, 200), BACKGROUND);
     let red = Client::start(&rig.app, RED);
     rig.until("a window below", |rig| {
-        rig.color_at(100, 200) == RED && !rig.app.is_moving()
+        rig.color_at(100, 200) == RED && !rig.is_moving()
     });
     assert_eq!(rig.color_at(300, 200), GREEN);
     drop(modal);
@@ -969,7 +976,7 @@ fn dialogs_open_and_close_gently() {
     steps.clear();
     rig.until("it to go", |rig| {
         steps.push(mix(rig.color_at(300, 200))[2]);
-        rig.all(RED) && !rig.app.is_moving()
+        rig.all(RED) && !rig.is_moving()
     });
     assert!(steps.is_sorted_by(|a, b| a >= b));
     assert!(steps.iter().any(|part| (30..70).contains(part)));
@@ -1012,7 +1019,8 @@ fn floating_windows_can_be_dragged_by_their_handle() {
     start_tapboard(&mut rig);
     rig.until("room for the keyboard", |rig| {
         let bottom = place_of(rig, GREEN)[3];
-        rig.app.monitor.usable.size.h < HEIGHT && bottom == rig.app.monitor.usable.size.h - 1
+        rig.app.monitors.in_use().usable.size.h < HEIGHT
+            && bottom == rig.app.monitors.in_use().usable.size.h - 1
     });
 
     // Three fingers take over.

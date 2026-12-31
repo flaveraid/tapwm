@@ -27,7 +27,7 @@ use crate::{
     animation::Timing,
     input::{Holder, TouchOwner},
     layers::ABOVE,
-    monitors::Monitor,
+    monitors::{Monitor, MonitorId},
     state::{app_id, configure_size, is_configured, App},
     strip::Placed,
 };
@@ -506,6 +506,12 @@ impl Monitor {
         self.needs_redraw = true;
     }
 
+    /// Hold a floating window at a point that is this far from its corner.
+    fn start_float_drag(&mut self, holder: Holder, window: Window, held_at: Point<f64, Logical>) {
+        self.focus_touched(&window);
+        self.hold_float(holder, window, held_at);
+    }
+
     /// Returns false if this held no floating window.
     pub fn let_go_of_float(&mut self, holder: Holder) -> bool {
         let held = self.floats.drag.take_if(|drag| drag.holder == holder);
@@ -614,8 +620,8 @@ impl Monitor {
 }
 
 impl App {
-    /// Log what an app says about its window and what follows from that.
-    fn log_window(&self, window: &Window, event: &str) {
+    /// Log what an app says about its window and what follows from that on a screen.
+    fn log_window(&self, monitor: &Monitor, window: &Window, event: &str) {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
@@ -627,118 +633,124 @@ impl App {
             dialog = is_modal(toplevel),
             min = format!("{}x{}", min.w, min.h),
             max = format!("{}x{}", max.w, max.h),
-            floats = self
-                .monitor
+            floats = monitor
                 .reason_to_float(window, &self.config.floating_apps)
                 .unwrap_or("no"),
             "{event}"
         );
     }
 
-    /// Give a new window its place, on the strip or over it.
+    /// Give a new window its place, on the strip of the screen in use or over it.
     pub fn place_new(&mut self, window: Window) {
         let now = self.now();
-        self.log_window(&window, "New window");
-        self.monitor.floats.recent.push((window.clone(), now));
-        if self
-            .monitor
-            .wants_to_float(&window, &self.config.floating_apps)
-        {
-            self.open_float(window);
+        self.log_window(self.monitors.in_use(), &window, "New window");
+        let monitor = self.monitors.in_use_mut();
+        monitor.floats.recent.push((window.clone(), now));
+        if monitor.wants_to_float(&window, &self.config.floating_apps) {
+            let id = monitor.id;
+            self.open_float(id, window);
         } else {
-            self.monitor.add_to_strip(window, now);
+            monitor.add_to_strip(window, now);
         }
     }
 
-    /// Put a window over the strip, on the screen of the one that it belongs to.
-    fn open_float(&mut self, window: Window) {
+    /// Put a window of a screen over the strip, on the screen of the one that it belongs to.
+    fn open_float(&mut self, id: MonitorId, window: Window) {
         let now = self.now();
         let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
         let parent = parent.and_then(|parent| self.window_for(&parent).cloned());
-        let elsewhere = parent.as_ref().and_then(|parent| self.monitor_of(parent));
-        if let Some(monitor) = elsewhere.filter(|monitor| *monitor != self.monitor.id) {
-            if let Some(output) = &self.monitor.output {
+        let there = parent.as_ref().and_then(|w| self.monitors.holding(w));
+        let to = there.map_or(id, |monitor| monitor.id);
+        if to != id {
+            if let Some(output) = self.monitors.output_of(id) {
                 window.output_leave(output);
             }
-            self.on(monitor, |app| {
-                app.monitor.enter(&window);
-                app.monitor.add_float(window, parent, now);
-                app.monitor.needs_redraw = true;
-            });
-            return;
         }
-        self.monitor.add_float(window, parent, now);
+        if let Some(monitor) = self.monitors.get_mut(to) {
+            if to != id {
+                monitor.enter(&window);
+            }
+            monitor.add_float(window, parent, now);
+            monitor.needs_redraw = true;
+        }
     }
 
     /// Put a window on the strip if it floats, or the other way round.
     pub fn toggle_float(&mut self, window: &Window) {
-        self.leave_overview();
+        let Some(id) = self.monitors.holding(window).map(|monitor| monitor.id) else {
+            return;
+        };
+        self.leave_overview(id);
         let now = self.now();
-        if self.monitor.floats.contains(window) {
-            self.monitor.take_window(window, now);
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        let floats = monitor.floats.contains(window);
+        monitor.take_window(window, now);
+        monitor.needs_redraw = true;
+        if floats {
             // It is not gone, so there is nothing to fade out.
-            self.monitor.floats.closing.remove(window);
-            self.monitor.add_to_strip(window.clone(), now);
-        } else if self.monitor.take_window(window, now) {
-            self.open_float(window.clone());
+            monitor.floats.closing.remove(window);
+            monitor.add_to_strip(window.clone(), now);
+        } else {
+            self.open_float(id, window.clone());
         }
-        self.monitor.needs_redraw = true;
     }
 
     /// Put a window on the strip that asks for the whole screen.
     pub fn stop_floating(&mut self, surface: &WlSurface) {
-        let Some(window) = self.window_for(surface).cloned() else {
-            return;
-        };
-        self.where_window_is(&window, |app| {
-            if app.monitor.floats.contains(&window) {
-                app.toggle_float(&window);
-            }
-        });
-    }
-
-    /// The app may have told more about a window that it has just opened.
-    pub fn reconsider_float(&mut self, surface: &WlSurface) {
-        self.on_each(|app| app.reconsider_float_here(surface));
-    }
-
-    fn reconsider_float_here(&mut self, surface: &WlSurface) {
-        let now = self.now();
-        self.monitor
-            .floats
-            .recent
-            .retain(|(_, opened)| now < *opened + MAKING_UP_ITS_MIND);
-        let mut recent = self.monitor.floats.recent.iter();
-        let window = recent.find(|(w, _)| w.wl_surface().as_deref() == Some(surface));
-        let Some((window, _)) = window.cloned() else {
-            return;
-        };
-        let apps = &self.config.floating_apps;
-        if self.monitor.wants_to_float(&window, apps) && !self.monitor.floats.contains(&window) {
-            self.log_window(&window, "Window changed");
+        let window = self.window_for(surface).cloned();
+        if let Some(window) = window.filter(|window| self.is_floating(window)) {
             self.toggle_float(&window);
         }
     }
 
-    /// Start dragging a floating window if its handle is at this point.
-    pub fn grab_float(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        if self.monitor.is_holding_float()
+    pub fn is_floating(&self, window: &Window) -> bool {
+        let mut monitors = self.monitors.iter();
+        monitors.any(|monitor| monitor.floats.contains(window))
+    }
+
+    /// The app may have told more about a window that it has just opened.
+    pub fn reconsider_float(&mut self, surface: &WlSurface) {
+        let now = self.now();
+        let mut found = None;
+        for monitor in self.monitors.iter_mut() {
+            let recent = &mut monitor.floats.recent;
+            recent.retain(|(_, opened)| now < *opened + MAKING_UP_ITS_MIND);
+            let mut recent = recent.iter().map(|(window, _)| window);
+            found = found.or(recent
+                .find(|window| window.wl_surface().as_deref() == Some(surface))
+                .cloned());
+        }
+        let Some(window) = found else { return };
+        // It may have moved to another screen since.
+        let Some(monitor) = self.monitors.holding(&window) else {
+            return;
+        };
+        let apps = &self.config.floating_apps;
+        if monitor.wants_to_float(&window, apps) && !monitor.floats.contains(&window) {
+            self.log_window(monitor, &window, "Window changed");
+            self.toggle_float(&window);
+        }
+    }
+
+    /// Start dragging a floating window of a screen if its handle is at this point.
+    pub fn grab_float(&mut self, id: MonitorId, holder: Holder, pos: Point<f64, Logical>) -> bool {
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return false;
+        };
+        if monitor.is_holding_float()
             || self.lock.is_locked()
-            || self.monitor.layer_surface_under(&ABOVE, pos).is_some()
+            || monitor.layer_surface_under(&ABOVE, pos).is_some()
         {
             return false;
         }
-        let Some((window, corner)) = self.monitor.float_handle_at(holder, pos) else {
+        let Some((window, corner)) = monitor.float_handle_at(holder, pos) else {
             return false;
         };
-        self.start_float_drag(holder, window, pos - corner);
-        true
-    }
-
-    fn start_float_drag(&mut self, holder: Holder, window: Window, held_at: Point<f64, Logical>) {
+        monitor.start_float_drag(holder, window, pos - corner);
         self.report("Floating window grabbed");
-        self.monitor.focus_touched(&window);
-        self.monitor.hold_float(holder, window, held_at);
+        true
     }
 
     /// An app wants its window to follow the finger or mouse that is on its title bar.
@@ -746,31 +758,36 @@ impl App {
         let Some(window) = self.window_for(surface).cloned() else {
             return;
         };
-        self.where_window_is(&window, |app| {
-            app.move_window_requested(&window, surface, serial)
-        });
-    }
-
-    fn move_window_requested(&mut self, window: &Window, surface: &WlSurface, serial: Serial) {
-        let Some(place) = self.monitor.float_place(window) else {
+        let Some(monitor) = self.monitors.holding(&window) else {
             return;
         };
-        let window = window.clone();
-        if self.monitor.is_holding_float() || self.lock.is_locked() {
+        let Some(place) = monitor.float_place(&window) else {
+            return;
+        };
+        if monitor.is_holding_float() || self.lock.is_locked() {
             return;
         }
-        if let Some(drag) = self.take_app_drag(surface, serial) {
+        let (id, origin) = (monitor.id, monitor.origin());
+        if let Some(drag) = self.take_app_drag(origin, surface, serial) {
             if let Holder::Finger(slot) = drag.holder {
                 self.set_touch_owner(slot, TouchOwner::Float);
             }
-            self.start_float_drag(drag.holder, window, drag.start - place.loc);
-            self.monitor.drag_float(drag.holder, drag.pos);
+            if let Some(monitor) = self.monitors.get_mut(id) {
+                monitor.start_float_drag(drag.holder, window, drag.start - place.loc);
+                monitor.drag_float(drag.holder, drag.pos);
+                self.report("Floating window grabbed");
+            }
         }
     }
 
     /// Take the finger or mouse button with this serial away from the app that it is on, for
-    /// dragging. The places are on this screen.
-    pub fn take_app_drag(&mut self, surface: &WlSurface, serial: Serial) -> Option<AppDrag> {
+    /// dragging. The places are on the screen of the app, whose corner is at `origin`.
+    fn take_app_drag(
+        &mut self,
+        origin: Point<f64, Logical>,
+        surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<AppDrag> {
         // Firefox sends the serial of what it heard last, which need not be the touch. That
         // is fine for the window that the touch is on.
         let is_on_it = |focus: &WlSurface| crate::handlers::surface_root(focus) == *surface;
@@ -797,13 +814,14 @@ impl App {
         let focus = start.focus.as_ref().map(|(surface, _)| surface);
         ours(focus, self.pointer.has_grab(serial)).then(|| AppDrag {
             holder: Holder::Mouse,
-            start: start.location - self.monitor.origin(),
-            pos: self.pointer.current_location() - self.monitor.origin(),
+            start: start.location - origin,
+            pos: self.pointer.current_location() - origin,
         })
     }
 
-    pub fn release_float(&mut self, holder: Holder) -> bool {
-        let held = self.monitor.let_go_of_float(holder);
+    pub fn release_float(&mut self, id: MonitorId, holder: Holder) -> bool {
+        let monitor = self.monitors.get_mut(id);
+        let held = monitor.is_some_and(|monitor| monitor.let_go_of_float(holder));
         if held {
             self.report("Floating window released");
         }

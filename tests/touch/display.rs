@@ -44,7 +44,8 @@ fn screen_turns_with_the_tablet() {
     // What is the top left corner now was the bottom left one.
     let corner = |rig: &Rig| {
         rig.app
-            .monitor
+            .monitors
+            .in_use()
             .from_panel(|size| (0.0, f64::from(size.h)).into())
     };
     assert_eq!(corner(&rig), (0.0, 0.0).into());
@@ -64,7 +65,7 @@ fn screen_turns_with_the_tablet() {
 
 #[test]
 fn screen_turns_only_without_a_keyboard_and_unless_it_is_locked() {
-    let turned = |rig: &Rig| rig.app.monitor.output_size() == (HEIGHT, WIDTH).into();
+    let turned = |rig: &Rig| rig.app.monitors.in_use().output_size() == (HEIGHT, WIDTH).into();
     let mut rig = Rig::new(1);
     rig.app.config.on_screen_keyboard.clear();
     rig.app.keyboard_added("cover".into());
@@ -271,7 +272,7 @@ fn recordings_only_get_what_changed() {
     // The next one waits for a change, not just for another frame.
     recorder.ask(UP_TO_DATE);
     rig.settle();
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(picture_events(&recorder.0), ["asked"]);
     repaint(&panel, BLUE);
@@ -418,7 +419,7 @@ fn older_recorders_also_wait_for_changes() {
 
     ask();
     rig.settle();
-    rig.app.monitor.needs_redraw = true;
+    rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(picture_events(&shell), ["asked"]);
     repaint(&panel, BLUE);

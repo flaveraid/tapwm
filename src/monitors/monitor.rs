@@ -146,6 +146,19 @@ impl Monitor {
         self.strip.items().chain(self.floats.windows())
     }
 
+    /// Whether this window is on this screen, on the strip or over it.
+    pub fn holds(&self, window: &Window) -> bool {
+        self.strip.page_of(window).is_some() || self.floats.contains(window)
+    }
+
+    /// Go to a window of this screen.
+    pub fn go_to(&mut self, window: &Window, now: Duration) {
+        if !self.go_to_float(window, now) {
+            self.strip.focus(window, now);
+        }
+        self.needs_redraw = true;
+    }
+
     /// The part of the screen that belongs to a window.
     pub fn slot(&self, placed: &Placed<Window>) -> Rectangle<f64, Logical> {
         Rectangle::new(
