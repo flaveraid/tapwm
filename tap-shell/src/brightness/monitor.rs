@@ -4,19 +4,18 @@
 
 use std::{
     error::Error,
-    fs,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     thread::sleep,
     time::Duration,
 };
 
-use i2cdev::{
-    core::I2CDevice,
-    linux::{LinuxI2CDevice, LinuxI2CError},
-};
+use i2cdev::{core::I2CDevice, linux::LinuxI2CDevice};
+use rustix::fs::{flock, FlockOperation};
 use tapdraw::edid;
 
-use super::Light;
+use super::{Light, DARKEST};
 
 /// Where monitors listen on the bus.
 const ADDRESS: u16 = 0x37;
@@ -41,12 +40,15 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    /// All that have a monitor. This asks the kernel only, which is quick.
+    /// All that have a monitor, one for each bus. This asks the kernel only, which is quick.
     pub(super) fn all(dir: &Path) -> Vec<Self> {
         let entries = fs::read_dir(dir).into_iter().flatten().flatten();
-        entries
+        let mut all: Vec<Self> = entries
             .filter_map(|entry| Self::at(&entry.path()))
-            .collect()
+            .collect();
+        all.sort_by(|a, b| (a.bus, &a.name).cmp(&(b.bus, &b.name)));
+        all.dedup_by_key(|socket| socket.bus);
+        all
     }
 
     fn at(dir: &Path) -> Option<Self> {
@@ -79,14 +81,24 @@ fn bus(dir: &Path) -> Option<u32> {
             .parse()
             .ok()
     };
-    let mut entries = fs::read_dir(dir).ok()?.flatten();
+    let entries = fs::read_dir(dir).ok()?.flatten();
     entries
-        .find_map(|entry| number(&entry.path()))
+        .filter_map(|entry| number(&entry.path()))
+        .min()
         .or_else(|| number(&fs::read_link(dir.join("ddc")).ok()?))
+}
+
+/// Wait until nobody else uses the bus, and keep it until the file is closed. The panel can open
+/// again while the thread from the last time still talks to the monitor. ddcutil does this too.
+fn lock(path: &Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    flock(&file, FlockOperation::LockExclusive)?;
+    Ok(file)
 }
 
 pub(super) struct Monitor {
     device: LinuxI2CDevice,
+    _lock: File,
     most: u16,
     /// As it was read or set last.
     level: Option<f64>,
@@ -94,10 +106,13 @@ pub(super) struct Monitor {
 
 impl Monitor {
     /// `devices` is `/dev`. `None` if the monitor does not answer.
-    pub(super) fn open(devices: &Path, bus: u32) -> Result<Option<Self>, LinuxI2CError> {
-        let mut device = LinuxI2CDevice::new(devices.join(format!("i2c-{bus}")), ADDRESS)?;
+    pub(super) fn open(devices: &Path, bus: u32) -> io::Result<Option<Self>> {
+        let path = devices.join(format!("i2c-{bus}"));
+        let lock = lock(&path)?;
+        let mut device = LinuxI2CDevice::new(&path, ADDRESS)?;
         Ok(read(&mut device).map(|(now, most)| Self {
             device,
+            _lock: lock,
             most,
             level: Some(level(now, most)),
         }))
@@ -110,7 +125,8 @@ impl Light for Monitor {
     }
 
     fn set(&mut self, wanted: f64) -> Result<(), Box<dyn Error>> {
-        let light = (wanted.clamp(0.0, 1.0) * f64::from(self.most)).round() as u16;
+        let light = wanted.clamp(0.0, 1.0).max(DARKEST);
+        let light = (light * f64::from(self.most)).round().max(1.0) as u16;
         let [high, low] = light.to_be_bytes();
         let message = message(&[0x03, BRIGHTNESS, high, low]);
         let mut result = Ok(());
@@ -195,6 +211,17 @@ mod tests {
     }
 
     #[test]
+    fn only_one_uses_a_bus() {
+        let bus = tempfile::NamedTempFile::new().unwrap();
+        let other = File::open(bus.path()).unwrap();
+        let can_lock = || flock(&other, FlockOperation::NonBlockingLockExclusive).is_ok();
+        let first = lock(bus.path()).unwrap();
+        assert!(!can_lock());
+        drop(first);
+        assert!(can_lock());
+    }
+
+    #[test]
     fn finds_the_bus_of_each_monitor() {
         let dir = tempfile::tempdir().unwrap();
         let add = |name: &str, status: &str, ddc: Option<&str>| {
@@ -209,15 +236,18 @@ mod tests {
         add("card1-eDP-1", "connected", Some("i2c-1"));
         add("card1-HDMI-A-1", "connected", Some("i2c-2"));
         let port = add("card1-DP-1", "connected", Some("i2c-3"));
-        fs::create_dir(port.join("i2c-14")).unwrap();
+        for bus in ["i2c-15", "i2c-14"] {
+            fs::create_dir(port.join(bus)).unwrap();
+        }
         add("card1-DP-2", "disconnected", Some("i2c-4"));
         add("card1-DP-3", "connected", None);
+        // On the same bus as another one.
+        add("card1-HDMI-A-2", "connected", Some("i2c-2"));
         let mut edid = [0; 128];
         edid[72..90].copy_from_slice(b"\0\0\0\xfc\0DELL U2720Q\n ");
         fs::write(port.join("edid"), edid).unwrap();
 
-        let mut all = Socket::all(dir.path());
-        all.sort_by_key(|socket| socket.bus);
+        let all = Socket::all(dir.path());
         let names: Vec<_> = all.iter().map(|it| (it.bus, it.name.as_str())).collect();
         assert_eq!(names, [(2, "HDMI-A-1"), (14, "DP-1")]);
         assert_eq!(all[0].model(), None);

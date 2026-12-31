@@ -15,7 +15,7 @@ async-io.workspace = true
 futures-util.workspace = true
 i2cdev.workspace = true
 libpulse-binding.workspace = true
-rustix = { workspace = true, features = ["event", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 tap-gesture.workspace = true
 tapdraw = { workspace = true, features = ["portal", "wayland"] }

@@ -4,6 +4,7 @@
 //! the tablet's own screen. A slow monitor holds up nothing else that way.
 
 use std::{
+    borrow::Cow,
     error::Error,
     fs::File,
     os::fd::{AsFd, BorrowedFd},
@@ -28,6 +29,8 @@ use monitor::{Monitor, Socket};
 
 /// Monitors have the number of their I2C bus plus one.
 const BUILT_IN: u32 = 0;
+/// A screen should never be black.
+const DARKEST: f64 = 0.01;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Screen {
@@ -64,12 +67,12 @@ impl Screens {
     }
 
     /// Monitors of the same model also need the name of their socket.
-    pub fn title(&self, screen: &Screen) -> String {
+    pub fn title<'a>(&self, screen: &'a Screen) -> Cow<'a, str> {
         let is_twin = |other: &Screen| other.id != screen.id && other.name == screen.name;
         if self.all.iter().any(is_twin) {
-            return format!("{} ({})", screen.name, screen.socket);
+            return format!("{} ({})", screen.name, screen.socket).into();
         }
-        screen.name.clone()
+        screen.name.as_str().into()
     }
 
     pub fn apply(&mut self, news: News) {
@@ -130,12 +133,13 @@ impl Service {
             };
             if let Some(level) = light.level() {
                 // The panel has a place for it from the start.
-                outbox.send(News::Is(Screen {
+                let first = News::Is(Screen {
                     level,
                     ..screen.clone()
-                }));
+                });
+                outbox.send(first.clone());
                 service.add(BUILT_IN, &outbox, move |changes, outbox| {
-                    run(&mut light, &screen, &changes, &outbox);
+                    run(&mut light, &screen, Some(first), &changes, &outbox);
                 })?;
             }
         }
@@ -230,16 +234,17 @@ fn run_monitor(
         socket: name.clone(),
         level: 0.0,
     };
-    run(&mut monitor, &screen, changes, outbox);
+    run(&mut monitor, &screen, None, changes, outbox);
 }
 
+/// `told` is what the panel knows already.
 fn run(
     light: &mut impl Light,
     screen: &Screen,
+    mut told: Option<News>,
     changes: &Inbox<Option<f64>>,
     outbox: &Outbox<News>,
 ) {
-    let mut told = None;
     let mut is_ending = false;
     loop {
         let news = changes.updates();
@@ -257,13 +262,13 @@ fn run(
         if is_ending {
             return;
         }
-        let news = match light.level() {
-            Some(level) => News::Is(Screen {
-                level,
-                ..screen.clone()
-            }),
-            None => News::Gone(screen.id),
+        let Some(level) = light.level() else {
+            return outbox.send(News::Gone(screen.id));
         };
+        let news = News::Is(Screen {
+            level,
+            ..screen.clone()
+        });
         if told.as_ref() != Some(&news) {
             told = Some(news.clone());
             outbox.send(news);

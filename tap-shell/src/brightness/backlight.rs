@@ -10,11 +10,9 @@ use std::{
 
 use zbus::{block_on, Connection};
 
-use super::Light;
+use super::{Light, DARKEST};
 use crate::bus;
 
-/// The screen should never be black.
-const DARKEST: f64 = 0.01;
 /// If logind does not answer for this long, it is stuck.
 const PATIENCE: Duration = Duration::from_secs(1);
 

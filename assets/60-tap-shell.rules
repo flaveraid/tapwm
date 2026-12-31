@@ -1,4 +1,8 @@
 # Lets the user at the screen set the brightness of monitors, for tap-shell.
-# Only the I2C buses of graphics cards, because the others can have memory and sensors on them.
-ACTION!="remove", SUBSYSTEM=="drm", KERNEL=="card[0-9]", RUN{builtin}+="kmod load i2c-dev"
-SUBSYSTEM=="i2c-dev", ATTRS{class}=="0x03*", TAG+="uaccess"
+# Linux has no narrower way than access to a whole I2C bus. These are the ones of DisplayPort
+# sockets, and of graphics cards except for those that AMD has sensors and memory on.
+ACTION=="remove", GOTO="tap_shell_end"
+SUBSYSTEM=="drm", KERNEL=="card[0-9]|card[0-9][0-9]", RUN{builtin}+="kmod load i2c-dev"
+SUBSYSTEM=="i2c-dev", SUBSYSTEMS=="drm", TAG+="uaccess"
+SUBSYSTEM=="i2c-dev", ATTR{name}!="AMDGPU SMU*", ATTRS{class}=="0x03*", TAG+="uaccess"
+LABEL="tap_shell_end"

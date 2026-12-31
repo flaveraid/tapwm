@@ -3,18 +3,18 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
-use std::{rc::Rc, time::Duration};
+use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use tap_gesture::{duration_from_millis, Axis, Momentum, VelocityTracker, SLOP};
 
 use crate::{
     backend::ShowKeys,
     bluetooth::Bluetooth,
-    brightness::{News, Screen, Screens},
+    brightness::{News, Screens},
     clock::Now,
     map::Rect,
     notices::Note,
-    sound::{self, Device, Kind, Sound, What},
+    sound::{self, Kind, Sound, What},
     system::{Change, Levels},
     wifi::Wifi,
 };
@@ -59,26 +59,26 @@ pub struct Status {
 
 impl Status {
     /// What a slider can be for, if there is anything.
-    pub fn choices(&self, slider: Slider) -> Vec<Choice> {
+    pub fn choices(&self, slider: Slider) -> Vec<Choice<'_>> {
         match slider {
             Slider::Brightness => {
                 let screens = &self.screens;
                 let active = screens.active().map(|screen| screen.id);
-                let choice = |screen: &Screen| Choice {
+                let all = screens.all.iter().map(|screen| Choice {
                     id: screen.id,
                     name: screens.title(screen),
                     is_active: active == Some(screen.id),
-                };
-                screens.all.iter().map(choice).collect()
+                });
+                all.collect()
             }
             Slider::Volume(kind) => {
                 let devices = self.sound.of(kind);
-                let choice = |device: &Device| Choice {
+                let all = devices.choices().map(|device| Choice {
                     id: device.index,
-                    name: device.title.clone(),
+                    name: device.title.as_str().into(),
                     is_active: device.name == devices.active,
-                };
-                devices.choices().map(choice).collect()
+                });
+                all.collect()
             }
         }
     }
@@ -86,9 +86,9 @@ impl Status {
 
 /// A screen or a sound device in the list of its slider.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Choice {
+pub struct Choice<'a> {
     pub id: u32,
-    pub name: String,
+    pub name: Cow<'a, str>,
     pub is_active: bool,
 }
 
@@ -907,7 +907,10 @@ mod tests {
     use libpulse_binding::volume::{ChannelVolumes, Volume};
 
     use super::*;
-    use crate::sound::Devices;
+    use crate::{
+        brightness::Screen,
+        sound::{Device, Devices},
+    };
 
     fn line(id: u32) -> Line {
         Line {
