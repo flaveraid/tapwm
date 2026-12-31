@@ -7,6 +7,7 @@ use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use tap_gesture::{duration_from_millis, Axis, Momentum, VelocityTracker, SLOP};
 
+use super::Change;
 use crate::{
     backend::ShowKeys,
     bluetooth::Bluetooth,
@@ -235,17 +236,12 @@ pub struct Places {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     Redraw,
-    /// The level of a screen.
-    Brightness(u32, f64),
-    Sound(sound::Change),
+    Change(Change),
     Deed(Deed),
     Rotation,
     ShowKeys,
     Pull(f64),
     Quiet,
-    Wifi,
-    Bluetooth,
-    Profile,
     Open(u32),
     Dismiss(u32),
     Clear,
@@ -645,7 +641,7 @@ impl Plan {
     fn change_sound(&mut self, kind: Kind, what: What) -> Vec<Act> {
         let change = sound::Change { kind, what };
         self.status.sound.apply(change);
-        vec![Act::Redraw, Act::Sound(change)]
+        vec![Act::Redraw, Act::Change(Change::Sound(change))]
     }
 
     fn flip_mute(&mut self, kind: Kind) -> Vec<Act> {
@@ -670,7 +666,10 @@ impl Plan {
             return Vec::new();
         };
         screen.level = level;
-        vec![Act::Redraw, Act::Brightness(screen.id, level)]
+        vec![
+            Act::Redraw,
+            Act::Change(Change::Brightness(screen.id, level)),
+        ]
     }
 
     pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64, now: Duration) -> Vec<Act> {
@@ -806,12 +805,12 @@ impl Plan {
             Thing::Rotation => Act::Rotation,
             Thing::ShowKeys => Act::ShowKeys,
             Thing::Quiet => Act::Quiet,
-            Thing::Wifi => Act::Wifi,
-            Thing::Bluetooth => Act::Bluetooth,
+            Thing::Wifi => Act::Change(Change::Wifi),
+            Thing::Bluetooth => Act::Change(Change::Bluetooth),
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
-            Thing::Profile => Act::Profile,
+            Thing::Profile => Act::Change(Change::Profile),
             Thing::Mute(kind) => return self.flip_mute(kind),
             Thing::Choices(slider) => {
                 self.listed = (self.listed != Some(slider)).then_some(slider);
@@ -1021,7 +1020,7 @@ mod tests {
             kind: Kind::Output,
             what,
         };
-        assert_eq!(acts, [Act::Redraw, Act::Sound(change)]);
+        assert_eq!(acts, [Act::Redraw, Act::Change(Change::Sound(change))]);
         // Someone else changes it meanwhile.
         plan.set_sound(Sound {
             outputs: devices(2),
@@ -1044,7 +1043,7 @@ mod tests {
         );
         assert_eq!(
             plan.motion(1, (450.0, y), 10.0),
-            [Act::Redraw, Act::Brightness(0, 1.0)]
+            [Act::Redraw, Act::Change(Change::Brightness(0, 1.0))]
         );
         plan.set_screen(screen(0, 0.2));
         assert_eq!(light(&plan), 1.0);
@@ -1061,7 +1060,7 @@ mod tests {
         for is_muted in [true, false] {
             plan.down(1, (30.0, y), 0.0, START);
             let what = What::Mute(is_muted);
-            let change = Act::Sound(sound::Change { kind, what });
+            let change = Act::Change(Change::Sound(sound::Change { kind, what }));
             assert_eq!(plan.up(1, 9.0), [Act::Redraw, change]);
         }
         assert_eq!(plan.down(1, (30.0, y), 0.0, START), [Act::Redraw]);
@@ -1087,7 +1086,7 @@ mod tests {
             assert_eq!(has(&plan, second), is_open);
         }
         let what = What::Use(1);
-        let change = Act::Sound(sound::Change { kind, what });
+        let change = Act::Change(Change::Sound(sound::Change { kind, what }));
         assert_eq!(tap(&mut plan, second), [Act::Redraw, change]);
         assert_eq!(plan.status.sound.outputs.active, "1");
         assert!(!has(&plan, second));
@@ -1109,7 +1108,7 @@ mod tests {
         assert_eq!(tap(&mut plan, Thing::Choice(slider, 8)), [Act::Redraw]);
         let at = middle(&plan, Thing::Slider(slider));
         let acts = plan.down(1, at, 0.0, START);
-        assert_eq!(acts, [Act::Redraw, Act::Brightness(8, 0.5)]);
+        assert_eq!(acts, [Act::Redraw, Act::Change(Change::Brightness(8, 0.5))]);
         plan.up(1, 10.0);
         // Without it, the other one is left.
         plan.set_screen(News::Gone(8));
@@ -1182,7 +1181,10 @@ mod tests {
         assert!(!is_there(&plan));
         plan.status.wifi = Some(Wifi::Off);
         assert!(is_there(&plan));
-        assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw, Act::Wifi]);
+        assert_eq!(
+            tap(&mut plan, Thing::Wifi),
+            [Act::Redraw, Act::Change(Change::Wifi)]
+        );
     }
 
     #[test]
@@ -1197,7 +1199,7 @@ mod tests {
         assert!(is_there(&plan));
         assert_eq!(
             tap(&mut plan, Thing::Bluetooth),
-            [Act::Redraw, Act::Bluetooth]
+            [Act::Redraw, Act::Change(Change::Bluetooth)]
         );
     }
 
@@ -1214,7 +1216,10 @@ mod tests {
             active: None,
         });
         assert!(is_there(&plan));
-        assert_eq!(tap(&mut plan, Thing::Profile), [Act::Redraw, Act::Profile]);
+        assert_eq!(
+            tap(&mut plan, Thing::Profile),
+            [Act::Redraw, Act::Change(Change::Profile)]
+        );
     }
 
     #[test]

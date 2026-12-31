@@ -6,11 +6,9 @@ use wayland_client::QueueHandle;
 
 use super::{is_panel, State};
 use crate::{
-    brightness,
     notices::Entry,
-    panel::{Act, Deed, Line, Page, Panel, Place, Plan, Status},
-    show_keys, sound,
-    system::{Change, System},
+    panel::{Act, Change, Deed, Line, Page, Panel, Place, Plan, Status},
+    show_keys, system,
     view::Part,
 };
 
@@ -70,45 +68,26 @@ impl State {
             Opener::Command if !is_dense => (Place::Top, middle),
             Opener::Clock | Opener::Command => (Place::Corner { is_dense }, middle),
         };
-        self.brightness = brightness::Service::start(&self.sources)
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks brightness: {err}"))
-            .ok();
-        self.screens.keep(self.brightness.as_ref());
         let status = Status {
-            screens: self.screens.clone(),
-            can: self.can.unwrap_or_default(),
-            sound: self.sound_state.clone().unwrap_or_default(),
             notes: self.has_notes().then(Vec::new),
             can_rotate: true,
             can_session: true,
-            ..Status::default()
+            ..self.services.open(&self.sources)
         };
         let plan = Plan::new(status, place, view.screen());
         let screen = (id, &view.output, view.scale);
-        let mut panel = Panel::new(screen, plan, x, now, &self.globals, qh);
+        let panel = Panel::new(screen, plan, x, now, &self.globals, qh);
         view.mark_self_animated(&panel.cover.surface);
         if !panel.plan.is_corner() {
             view.mark_self_animated(&panel.card.surface);
         }
-        if self.can.is_some() && self.sound_state.is_some() {
-            panel.is_ready();
-        }
         self.panel = Some(panel);
-        self.sound = sound::Service::start()
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks sound: {err}"))
-            .ok();
-        self.system = System::start(self.sources.system_bus.as_deref())
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks its controls: {err}"))
-            .ok();
     }
 
     pub(super) fn drop_panel(&mut self) {
-        self.system = None;
-        self.brightness = None;
-        self.sound = None;
         self.bar_backend.panel_dropped();
         if let Some(panel) = self.panel.take() {
-            self.screens = panel.plan.status.screens.clone();
+            self.services.close(&panel.plan);
             panel.destroy();
             self.fingers.retain(|_, (_, part)| !is_panel(*part));
             self.mouse_on = self.mouse_on.filter(|(_, part)| !is_panel(*part));
@@ -130,41 +109,22 @@ impl State {
             age: entry.age(now),
         };
         let has_notes = self.has_notes();
-        let wifi = self.wifi.as_mut().and_then(|it| it.state().cloned());
-        let bluetooth = self.bluetooth.as_mut().and_then(|it| it.state().cloned());
-        let profiles = self.profiles.as_mut().and_then(|it| it.state().cloned());
         let notes = has_notes.then(|| self.board.entries.iter().map(line).collect());
+        let plan = self.panel.as_mut().map(|panel| &mut panel.plan);
+        let is_new = self.services.update(plan);
         let Some(panel) = &mut self.panel else {
             return Ok(());
         };
-        if let Some(can) = self.system.as_ref().and_then(System::update) {
-            panel.plan.status.can = can;
-            panel.redraw();
-            self.can = Some(can);
-        }
-        let brightness = self.brightness.as_ref();
-        for news in brightness.map_or(Vec::new(), brightness::Service::updates) {
-            panel.plan.set_screen(news);
+        if is_new {
             panel.redraw();
         }
-        if let Some(sound) = self.sound.as_ref().and_then(sound::Service::update) {
-            panel.plan.set_sound(sound);
-            panel.redraw();
-            self.sound_state = Some(panel.plan.status.sound.clone());
-        }
-        if self.can.is_some() && self.sound_state.is_some() {
+        if self.services.is_ready() {
             panel.is_ready();
         }
         if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
             panel.scale = view.scale;
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
-                can: panel.plan.status.can,
-                screens: panel.plan.status.screens.clone(),
-                sound: panel.plan.status.sound.clone(),
-                wifi,
-                bluetooth,
-                profiles,
                 rotation_locked: view.strip.rotation_locked,
                 show_keys: view.strip.show_keys,
                 keyboard: view.strip.keyboard,
@@ -172,6 +132,7 @@ impl State {
                 is_quiet: self.board.is_quiet,
                 can_rotate: true,
                 can_session: true,
+                ..panel.plan.status.clone()
             });
         }
         let acts = panel.plan.wait(now);
@@ -194,28 +155,15 @@ impl State {
         for act in panel.follow(acts) {
             let Some(panel) = &mut self.panel else { break };
             match act {
-                Act::Brightness(screen, level) => {
-                    if let Some(brightness) = &self.brightness {
-                        brightness.change(screen, level);
-                    }
-                }
-                Act::Sound(change) => {
-                    if let Some(sound) = &self.sound {
-                        sound.change(change);
-                    }
-                }
+                Act::Change(change) => self.services.change(change),
                 Act::Deed(deed) => {
                     panel.close();
-                    let system = |change| {
-                        if let Some(system) = &self.system {
-                            system.change(change);
-                        }
-                    };
+                    let mut system = |change| self.services.change(Change::System(change));
                     let view = self.views.iter().find(|view| view.id == id);
                     match (deed, view) {
-                        (Deed::Sleep, _) => system(Change::Sleep),
-                        (Deed::Reboot, _) => system(Change::Reboot),
-                        (Deed::PowerOff, _) => system(Change::PowerOff),
+                        (Deed::Sleep, _) => system(system::Change::Sleep),
+                        (Deed::Reboot, _) => system(system::Change::Reboot),
+                        (Deed::PowerOff, _) => system(system::Change::PowerOff),
                         (Deed::Lock, Some(view)) => view.lock(),
                         (Deed::LogOut, Some(view)) => view.log_out(),
                         (_, None) => {}
@@ -234,21 +182,6 @@ impl State {
                     }
                 }
                 Act::Quiet => self.board.is_quiet ^= true,
-                Act::Wifi => {
-                    if let Some(wifi) = &mut self.wifi {
-                        wifi.flip();
-                    }
-                }
-                Act::Bluetooth => {
-                    if let Some(bluetooth) = &mut self.bluetooth {
-                        bluetooth.flip();
-                    }
-                }
-                Act::Profile => {
-                    if let Some(profiles) = &mut self.profiles {
-                        profiles.advance();
-                    }
-                }
                 Act::Open(id) => {
                     panel.close();
                     if let Some(note) = self.board.get(id).map(|entry| entry.note.clone()) {

@@ -40,8 +40,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    bluetooth,
-    brightness::{self, Screens},
     bubble::Bubble,
     bus,
     clock::Clock,
@@ -52,12 +50,9 @@ use crate::{
     launch::Recent,
     notices::{Board, Notices},
     page::Page,
-    panel::{Panel, Plan},
-    profiles,
-    sound::{self, Sound},
-    system::{Can, Sources, System},
+    panel::{Panel, Plan, Services},
+    system::Sources,
     view::{Ask, Part, View, MOUSE},
-    wifi,
 };
 
 /// The fonts are forgotten after nothing happened for this long.
@@ -98,17 +93,8 @@ pub struct State {
     pins: Pins,
     keys: Keys,
     typing: Typing,
-    /// Only there along with the panel.
-    system: Option<System>,
-    brightness: Option<brightness::Service>,
-    sound: Option<sound::Service>,
-    wifi: Option<wifi::Service>,
-    bluetooth: Option<bluetooth::Service>,
-    profiles: Option<profiles::Service>,
-    /// As they were when the panel was last open.
-    can: Option<Can>,
-    screens: Screens,
-    sound_state: Option<Sound>,
+    /// What the panel shows and changes.
+    services: Services,
     sources: Sources,
     config: Config,
     /// Whether the desktop portal prefers a light color scheme (dark when unknown).
@@ -210,21 +196,7 @@ pub fn run(
         pins: Pins::load(sources.pinned.clone()),
         keys: Keys::default(),
         typing: Typing::default(),
-        system: None,
-        wifi: wifi::Service::start(sources.system_bus.as_deref())
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks Wi-Fi: {err}"))
-            .ok(),
-        bluetooth: bluetooth::Service::start(sources.system_bus.as_deref())
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
-            .ok(),
-        profiles: profiles::Service::start(sources.system_bus.as_deref())
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks power profiles: {err}"))
-            .ok(),
-        can: None,
-        screens: Screens::default(),
-        brightness: None,
-        sound: None,
-        sound_state: None,
+        services: Services::start(&sources),
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
@@ -275,24 +247,7 @@ pub fn run(
         if let Some(notices) = &state.notices {
             waiting.push(notices.as_fd());
         }
-        if let Some(system) = &state.system {
-            waiting.push(system.as_fd());
-        }
-        if let Some(brightness) = &state.brightness {
-            waiting.push(brightness.as_fd());
-        }
-        if let Some(sound) = &state.sound {
-            waiting.push(sound.as_fd());
-        }
-        if let Some(wifi) = &state.wifi {
-            waiting.push(wifi.as_fd());
-        }
-        if let Some(bluetooth) = &state.bluetooth {
-            waiting.push(bluetooth.as_fd());
-        }
-        if let Some(profiles) = &state.profiles {
-            waiting.push(profiles.as_fd());
-        }
+        waiting.extend(state.services.fds());
         if let Some(inbox) = &state.theme_inbox {
             waiting.push(inbox.as_fd());
         }
