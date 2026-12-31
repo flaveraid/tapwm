@@ -1,5 +1,10 @@
 //! Settings file: programs, gestures and custom regions.
 
+mod gestures;
+mod keys;
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -17,13 +22,17 @@ use crate::{
     monitors::Settings,
     shortcuts::{RawShortcut, Shortcut},
 };
+use gestures::{RawGesture, Region};
+use keys::RawKey;
 
 /// The built-in settings, which double as the documentation for the file.
-pub const DEFAULT: &str = include_str!("../assets/config.toml");
+pub const DEFAULT: &str = include_str!("../../assets/config.toml");
 
 /// A day, in minutes.
 const LONGEST_WAIT: u64 = 24 * 60;
 
+pub use gestures::Gestures;
+pub use keys::{KeyBinding, KeyBindings};
 pub use tap_gesture::{ActionKind, Direction, Edge, Pinch, Place, Trigger};
 
 impl Command {
@@ -56,95 +65,6 @@ pub enum Command {
     /// The name of a shortcut from the settings, or its keys.
     Shortcut(String),
     Run(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Binding {
-    fingers: usize,
-    trigger: Trigger,
-    place: Place,
-    command: Command,
-}
-
-/// A rectangle in percent of the screen.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Region {
-    name: String,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-/// All gestures, and the places they refer to.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Gestures {
-    bindings: Vec<Binding>,
-    regions: Vec<Region>,
-    edge_size: f64,
-    /// There is a bar with a control panel and previews. Without that, gestures for them do
-    /// not count, so that nothing is kept from apps.
-    pub has_panel: bool,
-}
-
-impl Gestures {
-    /// Edges and regions that contain a point on a screen of the given size.
-    pub fn places(&self, (x, y): (f64, f64), (width, height): (f64, f64)) -> Vec<Place> {
-        let edges = [
-            (Edge::Left, x < self.edge_size),
-            (Edge::Right, x >= width - self.edge_size),
-            (Edge::Top, y < self.edge_size),
-            (Edge::Bottom, y >= height - self.edge_size),
-        ];
-        let (px, py) = (100.0 * x / width, 100.0 * y / height);
-        let regions = self
-            .regions
-            .iter()
-            .filter(|r| (r.x..r.x + r.width).contains(&px) && (r.y..r.y + r.height).contains(&py));
-        regions
-            .map(|r| Place::Region(r.name.clone()))
-            .chain(
-                edges
-                    .into_iter()
-                    .filter(|(_, hit)| *hit)
-                    .map(|(edge, _)| Place::Edge(edge)),
-            )
-            .collect()
-    }
-
-    /// The command for a gesture. Regions win over edges, and both win over
-    /// gestures that work anywhere.
-    pub fn find(&self, fingers: usize, trigger: Trigger, places: &[Place]) -> Option<&Command> {
-        let rank = |place: &Place| match place {
-            Place::Region(_) => 0,
-            Place::Edge(_) => 1,
-            Place::Anywhere => 2,
-        };
-        self.bindings
-            .iter()
-            .filter(|b| b.fingers == fingers && b.trigger == trigger && self.is_on(b))
-            .filter(|b| b.place == Place::Anywhere || places.contains(&b.place))
-            .min_by_key(|b| rank(&b.place))
-            .map(|b| &b.command)
-    }
-
-    /// Whether a one or two finger gesture, with at least this many fingers,
-    /// could start in one of these places.
-    pub fn may_start(&self, fingers: usize, places: &[Place]) -> bool {
-        self.bindings
-            .iter()
-            .filter(|b| self.is_on(b))
-            .any(|b| (fingers..=2).contains(&b.fingers) && places.contains(&b.place))
-    }
-
-    fn is_on(&self, binding: &Binding) -> bool {
-        self.has_panel
-            || !binding
-                .command
-                .action_kind()
-                .is_some_and(ActionKind::needs_bar)
-    }
 }
 
 /// How to right-click on a touchpad that is one big button.
@@ -228,44 +148,6 @@ impl PowerButton {
             Self::PowerOff => Some(Command::Action(ActionKind::PowerOff)),
             Self::Nothing => None,
         }
-    }
-}
-
-/// A keyboard shortcut handled by the compositor itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBinding {
-    pub keys: Keys,
-    pub command: Command,
-    /// Works while the screen is locked.
-    pub when_locked: bool,
-}
-
-/// All compositor keyboard bindings.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct KeyBindings {
-    bindings: Vec<KeyBinding>,
-}
-
-impl KeyBindings {
-    pub fn iter(&self) -> impl Iterator<Item = &KeyBinding> {
-        self.bindings.iter()
-    }
-
-    pub fn get(&self, keys: Keys) -> Option<&KeyBinding> {
-        self.bindings.iter().find(|binding| binding.keys == keys)
-    }
-
-    pub fn power(&self) -> Option<&KeyBinding> {
-        self.get(Keys::new(Keysym::XF86_PowerOff))
-    }
-
-    fn set(&mut self, binding: KeyBinding) {
-        self.bindings.retain(|known| known.keys != binding.keys);
-        self.bindings.push(binding);
-    }
-
-    fn remove(&mut self, keys: Keys) {
-        self.bindings.retain(|known| known.keys != keys);
     }
 }
 
@@ -450,33 +332,6 @@ struct File {
     gesture: Vec<RawGesture>,
     #[serde(default)]
     region: Vec<Region>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct RawKey {
-    keys: String,
-    action: Option<ActionChoice>,
-    shortcut: Option<String>,
-    run: Option<String>,
-    when_locked: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawGesture {
-    fingers: usize,
-    swipe: Option<Direction>,
-    pinch: Option<Pinch>,
-    #[serde(default)]
-    tap: bool,
-    #[serde(default)]
-    hold: bool,
-    edge: Option<Edge>,
-    region: Option<String>,
-    action: Option<ActionChoice>,
-    shortcut: Option<String>,
-    run: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -694,20 +549,7 @@ impl Config {
             self.light_colors.apply(light_colors, &mut problems);
         }
 
-        let mut names = HashSet::new();
-        for region in file.region {
-            let fits = |start: f64, size: f64| start >= 0.0 && size > 0.0 && start + size <= 100.0;
-            if !names.insert(region.name.clone()) {
-                problems.push(format!("there are two regions called {:?}", region.name));
-            } else if !fits(region.x, region.width) || !fits(region.y, region.height) {
-                problems.push(format!(
-                    "region {:?} does not fit on the screen, which goes from 0 to 100",
-                    region.name
-                ));
-            } else {
-                self.gestures.regions.push(region);
-            }
-        }
+        self.gestures.add_regions(file.region, &mut problems);
 
         let mut names = HashSet::new();
         for (index, raw) in file.shortcut.into_iter().enumerate() {
@@ -746,24 +588,8 @@ impl Config {
             }
         }
 
-        for (index, raw) in file.gesture.into_iter().enumerate() {
-            match raw.check(&self.gestures.regions, &self.shortcuts) {
-                Ok((fingers, trigger, place, command)) => {
-                    self.gestures
-                        .bindings
-                        .retain(|b| (b.fingers, b.trigger, &b.place) != (fingers, trigger, &place));
-                    if let Some(command) = command {
-                        self.gestures.bindings.push(Binding {
-                            fingers,
-                            trigger,
-                            place,
-                            command,
-                        });
-                    }
-                }
-                Err(problem) => problems.push(format!("gesture {}: {problem}", index + 1)),
-            }
-        }
+        self.gestures
+            .add(file.gesture, &self.shortcuts, &mut problems);
         problems
     }
 
@@ -794,68 +620,6 @@ fn check_command(
             Ok(Some(Command::from_action(action)))
         }
         _ => Err("needs one of an action, a shortcut or a command to run".into()),
-    }
-}
-
-fn default_when_locked(keys: Keys, command: &Command) -> bool {
-    if command
-        .action_kind()
-        .is_some_and(ActionKind::default_when_locked)
-    {
-        return true;
-    }
-    matches!(command, Command::Run(_))
-        && matches!(
-            keys.key,
-            Keysym::XF86_AudioRaiseVolume
-                | Keysym::XF86_AudioLowerVolume
-                | Keysym::XF86_AudioMute
-                | Keysym::XF86_AudioPlay
-                | Keysym::XF86_AudioNext
-                | Keysym::XF86_AudioPrev
-                | Keysym::XF86_PowerOff
-        )
-}
-
-impl RawKey {
-    fn check(self, shortcuts: &[Shortcut]) -> Result<(Keys, Option<Command>, bool), String> {
-        let keys: Keys = self.keys.parse()?;
-        let command = check_command(self.action, self.shortcut, self.run, shortcuts, None)?;
-        let when_locked = self
-            .when_locked
-            .or_else(|| command.as_ref().map(|c| default_when_locked(keys, c)))
-            .unwrap_or(false);
-        Ok((keys, command, when_locked))
-    }
-}
-
-impl RawGesture {
-    fn check(
-        self,
-        regions: &[Region],
-        shortcuts: &[Shortcut],
-    ) -> Result<(usize, Trigger, Place, Option<Command>), String> {
-        let trigger = tap_gesture::validate_trigger(
-            self.fingers,
-            self.swipe,
-            self.pinch,
-            self.tap,
-            self.hold,
-        )?;
-        let place = tap_gesture::validate_place(self.fingers, self.edge, self.region)?;
-        if let Place::Region(name) = &place {
-            if !regions.iter().any(|r| r.name == *name) {
-                return Err(format!("there is no usable region called {name:?}"));
-            }
-        }
-        let command = check_command(
-            self.action,
-            self.shortcut,
-            self.run,
-            shortcuts,
-            Some(trigger),
-        )?;
-        Ok((self.fingers, trigger, place, command))
     }
 }
 
@@ -896,339 +660,5 @@ impl ConfigFile {
             Some(_) => std::fs::read_to_string(&self.path),
             None => Ok(String::new()),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::animation::{Kind, Style};
-
-    const SCREEN: (f64, f64) = (1000.0, 500.0);
-
-    fn find(text: &str, fingers: usize, trigger: Trigger, at: (f64, f64)) -> Option<Command> {
-        let (config, problems) = Config::parse(text);
-        assert_eq!(problems, Vec::<String>::new());
-        let places = config.gestures.places(at, SCREEN);
-        config.gestures.find(fingers, trigger, &places).cloned()
-    }
-
-    #[test]
-    fn on_screen_keyboard_has_four_modes() {
-        let auto = |text: &str| {
-            let text = format!("on-screen-keyboard-auto = {text}");
-            let (config, problems) = Config::parse(&text);
-            (config.on_screen_keyboard_auto, problems.len())
-        };
-        assert_eq!(auto("'tap'"), (ShowKeys::Tap, 0));
-        assert_eq!(auto("'focus'"), (ShowKeys::Focus, 0));
-        assert_eq!(auto("'auto'"), (ShowKeys::Auto, 0));
-        assert_eq!(auto("'never'"), (ShowKeys::Never, 0));
-        // From older files.
-        assert_eq!(auto("true"), (ShowKeys::Auto, 0));
-        assert_eq!(auto("false"), (ShowKeys::Never, 0));
-        assert_eq!(auto("'text-fields'"), (ShowKeys::Tap, 0));
-        assert_eq!(auto("'x'"), (Config::default().on_screen_keyboard_auto, 1));
-        let (_, problems) = Config::parse("on-screen-keyboard-auto = 'x'");
-        assert!(problems[0].contains("focus"), "{problems:?}");
-    }
-
-    #[test]
-    fn settings_for_mirroring_do_nothing() {
-        let old = "[monitors]\nmode = 'mirror'\n[[key]]\nkeys = 'Super+P'\naction = 'mirror'";
-        let (config, problems) = Config::parse(old);
-        assert_eq!(problems, Vec::<String>::new());
-        assert_eq!(config.keys, Config::default().keys);
-    }
-
-    #[test]
-    fn defaults_apply_and_can_be_replaced_or_turned_off() {
-        let down = Trigger::Swipe(Direction::Down);
-        let middle = (500.0, 250.0);
-        assert_eq!(
-            find("", 3, down, middle),
-            Some(Command::Action(ActionKind::Overview))
-        );
-        let changed = "[[gesture]]\nfingers = 3\nswipe = 'down'\nrun = 'grim'";
-        assert_eq!(
-            find(changed, 3, down, middle),
-            Some(Command::Run("grim".into()))
-        );
-        let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
-        assert_eq!(find(off, 3, down, middle), None);
-        let pinch = Trigger::Pinch(Pinch::In);
-        assert_eq!(
-            find("", 4, pinch, middle),
-            Some(Command::Action(ActionKind::Overview))
-        );
-        assert_eq!(find("", 3, pinch, middle), None);
-        assert_eq!(
-            find(off, 4, Trigger::Tap, middle),
-            Some(Command::Action(ActionKind::Terminal))
-        );
-    }
-
-    #[test]
-    fn places_are_matched_by_position() {
-        let up = Trigger::Swipe(Direction::Up);
-        assert_eq!(
-            find("", 1, up, (500.0, 495.0)),
-            Some(Command::Action(ActionKind::Launcher))
-        );
-        assert_eq!(find("", 1, up, (500.0, 470.0)), None);
-        let down = Trigger::Swipe(Direction::Down);
-        assert_eq!(
-            find("", 4, down, (500.0, 5.0)),
-            Some(Command::Action(ActionKind::Lock))
-        );
-        assert_eq!(find("", 4, down, (500.0, 100.0)), None);
-        let right = Trigger::Swipe(Direction::Right);
-        assert_eq!(
-            find("", 1, right, (5.0, 300.0)),
-            Some(Command::Action(ActionKind::Overview))
-        );
-
-        let region = "
-            [[region]]
-            name = 'corner'
-            x = 90
-            y = 0
-            width = 10
-            height = 10
-            [[gesture]]
-            fingers = 1
-            tap = true
-            region = 'corner'
-            action = 'quit'";
-        assert_eq!(
-            find(region, 1, Trigger::Tap, (950.0, 40.0)),
-            Some(Command::Action(ActionKind::Quit))
-        );
-        assert_eq!(find(region, 1, Trigger::Tap, (950.0, 60.0)), None);
-    }
-
-    #[test]
-    fn waiting_times_are_in_minutes() {
-        let text = "lock-after = 5\nscreen-off-after = 0\nsleep-after = 2000";
-        let (config, problems) = Config::parse(text);
-        let lock = Some(Duration::from_secs(300));
-        let wanted = WhenUnused {
-            lock,
-            ..WhenUnused::default()
-        };
-        assert_eq!(config.when_unused, wanted);
-        assert_eq!(problems, ["sleep-after must be from 0 to 1440, not 2000"]);
-    }
-
-    #[test]
-    fn mistakes_are_explained_and_the_rest_still_works() {
-        let cases = [
-            (
-                "[[gesture]]\nfingers = 1\ntap = true\naction = 'quit'",
-                "need an edge or a region",
-            ),
-            (
-                "[[gesture]]\nfingers = 5\ntap = true\naction = 'quit'",
-                "from 1 to 4",
-            ),
-            (
-                "[[gesture]]\nfingers = 3\naction = 'quit'",
-                "a pinch, tap = true or hold",
-            ),
-            (
-                "[[gesture]]\nfingers = 1\npinch = 'in'\nedge = 'left'\naction = 'quit'",
-                "two fingers or more",
-            ),
-            (
-                "[[gesture]]\nfingers = 2\npinch = 'in'\naction = 'quit'",
-                "need an edge or a region",
-            ),
-            (
-                "[[gesture]]\nfingers = 3\ntap = true",
-                "a shortcut or a command",
-            ),
-            (
-                "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'scroll'",
-                "left or right",
-            ),
-            (
-                "[[gesture]]\nfingers = 2\nhold = true\naction = 'overview'",
-                "three or four fingers",
-            ),
-            (
-                "[[gesture]]\nfingers = 3\nswipe = 'up'\naction = 'previews'",
-                "hold = true",
-            ),
-            (
-                "[[gesture]]\nfingers = 1\ntap = true\nregion = 'x'\nrun = 'y'",
-                "called \"x\"",
-            ),
-            (
-                "[[region]]\nname='r'\nx=50\ny=0\nwidth=60\nheight=5",
-                "does not fit",
-            ),
-            ("separator-width = -1", "from 0 to 100"),
-            ("active-line-width = 101", "from 0 to 100"),
-            ("scale = 0", "from 1 to 8"),
-            ("edge-size = 0", "from 1 to 200"),
-            ("[touchpad]\npointer-speed = 2", "from -1 to 1"),
-            ("[touchpad]\nswipe-speed = 0", "swipe-speed must be"),
-            ("[touchpad]\nnatural = true", "unknown field"),
-            ("[animations]\nspeed = 0", "from 0.1 to 10"),
-            ("[animations.slide]\nduration = 9000", "from 0 to 5000"),
-            ("[animations.split]\nstyle = 'fade'", "no style"),
-            ("[animations.slide]\ncurve = 'wild'", "unknown variant"),
-            ("[colors]\nline = 'red'", "not a color"),
-            ("teminal = 'foot'", "unknown field"),
-            (
-                "[[gesture]]\nfingers = 3\nswipe = 'sideways'\nrun = 'y'",
-                "line 3",
-            ),
-            (
-                "[[gesture]]\nfingers = 3\ntap = true\nshortcut = 'Cpoy'",
-                "no key called",
-            ),
-            (
-                "[[shortcut]]\nname = 'A'\nkeys = 'B+C'",
-                "shortcut 1: \"B+C\" is not",
-            ),
-            ("[[shortcut]]\nname = 'A'\nkeys = ''", "no key called"),
-            ("[[shortcut]]\nname = ''\nkeys = 'A'", "needs a name"),
-            ("not toml", "line 1"),
-        ];
-        for (text, expected) in cases {
-            let (config, problems) = Config::parse(text);
-            assert_eq!(problems.len(), 1, "{text}");
-            assert!(problems[0].contains(expected), "{text}: {}", problems[0]);
-            assert_eq!(config, Config::default(), "{text}");
-        }
-    }
-
-    #[test]
-    fn touchpad_settings_left_out_keep_their_defaults() {
-        // Config::default() reads the built-in file, so this compares the two.
-        assert_eq!(Config::default().touchpad, Touchpad::default());
-        let (config, problems) = Config::parse(
-            "[touchpad]\nnatural-scrolling = false\nright-click = 'two-fingers'\nscroll-speed = 2",
-        );
-        assert_eq!(problems, Vec::<String>::new());
-        let expected = Touchpad {
-            natural_scrolling: false,
-            right_click: RightClick::TwoFingers,
-            scroll_speed: 2.0,
-            ..Touchpad::default()
-        };
-        assert_eq!(config.touchpad, expected);
-    }
-
-    #[test]
-    fn animations_can_be_changed_one_setting_at_a_time() {
-        let defaults = Config::default().animations;
-        assert_eq!(defaults.style(Kind::WindowOpen), Style::Zoom);
-        let (config, problems) = Config::parse(
-            "[animations]\nspeed = 2\n[animations.window-open]\nstyle = 'fade'\n\
-             [animations.split]\nenabled = false\n[animations.panel-open]\nstyle = 'none'",
-        );
-        assert_eq!(problems, Vec::<String>::new());
-        let changed = config.animations;
-        assert_eq!(changed.style(Kind::WindowOpen), Style::Fade);
-        let (before, now) = (
-            defaults.timing(Kind::WindowOpen),
-            changed.timing(Kind::WindowOpen),
-        );
-        assert_eq!(
-            (before.duration, before.curve),
-            (now.duration * 2, now.curve)
-        );
-        assert!(changed.timing(Kind::Split).is_instant());
-        assert!(changed.timing(Kind::PanelOpen).is_instant());
-        assert!(!changed.timing(Kind::PanelClose).is_instant());
-
-        let off = Config::parse("[animations]\nenabled = false").0.animations;
-        assert!(off.timing(Kind::Slide).is_instant());
-        assert_eq!(off.style(Kind::WindowClose), Style::None);
-    }
-
-    #[test]
-    fn file_changes_are_noticed_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut file = ConfigFile::new(path.clone());
-        assert!(file.poll().is_none());
-        std::fs::write(&path, "scale = 2").unwrap();
-        assert_eq!(file.poll().unwrap().unwrap(), "scale = 2");
-        assert!(file.poll().is_none());
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(file.poll().unwrap().unwrap(), "");
-    }
-
-    #[test]
-    fn keys_can_be_changed_or_disabled() {
-        let defaults = Config::default();
-        let vol_up = "Volume up".parse().unwrap();
-        let power = "Power".parse().unwrap();
-        let super_q = "Super+Q".parse().unwrap();
-        assert!(defaults.keys.get(vol_up).is_some_and(|b| b.when_locked));
-        assert!(defaults.keys.get(super_q).is_some_and(|b| !b.when_locked));
-
-        let text = "
-            [[key]]
-            keys = 'Super+Q'
-            action = 'none'
-            [[key]]
-            keys = 'Power'
-            run = 'notify-send power'
-            [[key]]
-            keys = 'Super+X'
-            action = 'sleep'
-        ";
-        let (config, problems) = Config::parse(text);
-        assert_eq!(problems, Vec::<String>::new());
-        assert_eq!(config.keys.get(super_q), None);
-        assert_eq!(
-            config.keys.get(power),
-            Some(&KeyBinding {
-                keys: power,
-                command: Command::Run("notify-send power".into()),
-                when_locked: true,
-            })
-        );
-        assert!(config
-            .keys
-            .get("Super+X".parse().unwrap())
-            .is_some_and(|b| b.command == Command::Action(ActionKind::Sleep) && b.when_locked));
-
-        let (off, problems) = Config::parse("[[key]]\nkeys = 'Power'\naction = 'none'");
-        assert_eq!(problems, Vec::<String>::new());
-        assert_eq!(off.keys.power(), None);
-        assert_eq!(off.power_button, PowerButton::Nothing);
-    }
-
-    #[test]
-    fn bad_keys_are_reported() {
-        let cases = [
-            (
-                "[[key]]\nkeys = 'NopeKey'\naction = 'quit'",
-                "no key called",
-            ),
-            (
-                "[[key]]\nkeys = 'Super+Z'\naction = 'scroll'",
-                "only works with a gesture",
-            ),
-            (
-                "[[key]]\nkeys = 'Super+Z'\naction = 'previews'",
-                "hold = true",
-            ),
-            (
-                "[[key]]\nkeys = 'Super+Z'",
-                "an action, a shortcut or a command",
-            ),
-        ];
-        for (text, expected) in cases {
-            let (config, problems) = Config::parse(text);
-            assert_eq!(problems.len(), 1, "{text}");
-            assert!(problems[0].contains(expected), "{text}: {}", problems[0]);
-            assert_eq!(config, Config::default(), "{text}");
-        }
     }
 }

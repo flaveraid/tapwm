@@ -26,10 +26,12 @@
 | `gesture/` | Gesture recognition; decides which touches apps get (`mod.rs`), pinches (`pinch.rs`), touchpads (`touchpad.rs`) |
 | `scene.rs` | What a screen shows: all that drawing gets from the rest |
 | `render.rs` | Turns a scene into things to draw |
-| `backend/` | Screen, desktop window, and in-memory for tests |
+| `backend/` | Screen (`tty/`), desktop window, and in-memory for tests |
+| `backend/tty/` | Session and drawing (`mod.rs`), monitors that are plugged in (`monitors.rs`), input devices (`devices.rs`) |
 | `settings.rs` | The settings in use: command line, files and colors |
 | `reload.rs` | Using the settings files, now and whenever they change |
-| `config.rs`, `colors.rs` | Reading the settings file, and `colors.toml` |
+| `config/` | Reading the settings file (`mod.rs`), its gestures (`gestures.rs`) and keys (`keys.rs`) |
+| `colors.rs` | Reading `colors.toml` |
 | `problems.rs` | Shows mistakes in the settings on the screen |
 | `strip/` | Window positions: pages and focus (`mod.rs`), drags and springs (`motion.rs`), windows that change place (`rearrange.rs`) |
 | `floating.rs`, `foreign.rs` | Floating windows; dialogs of other programs |
@@ -161,7 +163,7 @@ Runs the compositor in memory with real Wayland clients, simulated fingers and m
 
 Denied by default. Each of the three `#[allow(unsafe_code)]` exceptions states why it is sound:
 
-- `src/state.rs`, `src/backend/tty.rs`: calls that Smithay and calloop require
+- `src/state.rs`, `src/backend/tty/mod.rs`: calls that Smithay and calloop require
 - `src/capture/mod.rs`: copies screenshots into shared memory
 
 ## Protocols
