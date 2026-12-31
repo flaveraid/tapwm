@@ -241,7 +241,7 @@ fn stale_lock(lock: &Path) -> Option<(u64, u64)> {
 /// Get ready for X11 apps. Has to run before the first program starts, so that it learns
 /// about the display.
 pub fn listen(app: &mut App, root: &Path) {
-    let command = &app.config.x11_command;
+    let command = &app.settings.config.x11_command;
     let Some(program) = command.split_whitespace().next() else {
         return;
     };
@@ -289,7 +289,10 @@ impl App {
                 .spawn(move || run(program, &ended))
         });
         if let Err(err) = started {
-            warn!("could not start {}: {err}", self.config.x11_command);
+            warn!(
+                "could not start {}: {err}",
+                self.settings.config.x11_command
+            );
             let _ = failed.send(());
         }
     }
@@ -301,7 +304,7 @@ impl App {
         // It gets the socket as its standard input, number 0.
         let command = format!(
             "exec {} :{} -listenfd 0",
-            self.config.x11_command, display.number
+            self.settings.config.x11_command, display.number
         );
         let listener = OwnedFd::from(display.listener.try_clone()?);
         let mut program = self.shell(&command);

@@ -192,7 +192,7 @@ impl App {
 
     /// Lock and hide the screen without waiting for a lock program, and start one.
     pub fn lock_now(&mut self) {
-        if self.config.lock_command.is_empty() {
+        if self.settings.config.lock_command.is_empty() {
             // Nothing could unlock it.
             return;
         }
@@ -213,7 +213,7 @@ impl App {
     }
 
     fn try_lock_program(&mut self) {
-        let mut command = self.config.lock_command.clone();
+        let mut command = self.settings.config.lock_command.clone();
         if command.is_empty() {
             warn!("there is no lock-command in the settings");
             return;
@@ -363,19 +363,19 @@ impl App {
         self.touch_cancelled();
         self.touchpad_cancelled();
         self.dismiss_popups();
-        self.pressed_on = None;
+        self.input.pressed_on = None;
         for monitor in self.monitors.iter_mut() {
             monitor.separator_drag = None;
             monitor.overview.end();
         }
         self.focused_layer = None;
-        self.cursor_status = CursorImageStatus::default_named();
+        self.cursor.status = CursorImageStatus::default_named();
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.now().as_millis() as u32;
         let (keyboard, pointer, touch) = (
-            self.keyboard.clone(),
-            self.pointer.clone(),
-            self.touch.clone(),
+            self.input.keyboard.clone(),
+            self.input.pointer.clone(),
+            self.input.touch.clone(),
         );
         keyboard.unset_grab(self);
         pointer.unset_grab(self, serial, time);
@@ -410,7 +410,7 @@ impl App {
 
     /// Give the lock screen the keyboard, or nobody while there is none.
     pub fn focus_lock_screen(&mut self) {
-        let keyboard = self.keyboard.clone();
+        let keyboard = self.input.keyboard.clone();
         // An input method must not come between the password and the lock screen.
         if keyboard.is_grabbed() {
             keyboard.unset_grab(self);

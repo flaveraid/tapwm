@@ -177,9 +177,9 @@ impl App {
 
     fn power_button_pressed(&mut self) {
         self.report("Power button");
-        let (command, when_locked) = match self.config.keys.power() {
+        let (command, when_locked) = match self.settings.config.keys.power() {
             Some(binding) => (Some(binding.command.clone()), binding.when_locked),
-            None => (self.config.power_button.command(), true),
+            None => (self.settings.config.power_button.command(), true),
         };
         if let Some(command) = command {
             if !self.lock.is_locked() || when_locked {

@@ -225,11 +225,11 @@ impl App {
         });
         if attached {
             self.hide_on_screen_keyboard();
-            self.spawn_unless_empty(&self.config.keyboard_attached);
+            self.spawn_unless_empty(&self.settings.config.keyboard_attached);
         } else {
             self.turn_off_caps_lock();
             self.show_keys_as_set();
-            self.spawn_unless_empty(&self.config.keyboard_detached);
+            self.spawn_unless_empty(&self.settings.config.keyboard_detached);
         }
         self.follow_tablet();
     }
@@ -239,7 +239,7 @@ impl App {
         if !self.keyboards.is_away() {
             return;
         }
-        let auto = self.config.on_screen_keyboard_auto;
+        let auto = self.settings.config.on_screen_keyboard_auto;
         let has_field = self.text_fields.is_active();
         let shown = match auto {
             ShowKeys::Auto => true,
@@ -333,7 +333,7 @@ impl App {
             // It was about to go, so just keep it.
             self.loop_handle.remove(timer);
         }
-        let command = self.config.on_screen_keyboard.clone();
+        let command = self.settings.config.on_screen_keyboard.clone();
         if command.is_empty() || self.on_screen_keyboard_running() {
             return;
         }
@@ -355,7 +355,7 @@ impl App {
             let status = app.keyboards.on_screen.as_mut().map(Child::try_wait);
             if let Some(Ok(Some(status))) = status {
                 if !status.success() {
-                    let command = &app.config.on_screen_keyboard;
+                    let command = &app.settings.config.on_screen_keyboard;
                     app.report(&format!("On-screen keyboard failed: {command} ({status})"));
                 }
             }

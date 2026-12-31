@@ -634,7 +634,7 @@ impl App {
             min = format!("{}x{}", min.w, min.h),
             max = format!("{}x{}", max.w, max.h),
             floats = monitor
-                .reason_to_float(window, &self.config.floating_apps)
+                .reason_to_float(window, &self.settings.config.floating_apps)
                 .unwrap_or("no"),
             "{event}"
         );
@@ -646,7 +646,7 @@ impl App {
         self.log_window(self.monitors.in_use(), &window, "New window");
         let monitor = self.monitors.in_use_mut();
         monitor.floats.recent.push((window.clone(), now));
-        if monitor.wants_to_float(&window, &self.config.floating_apps) {
+        if monitor.wants_to_float(&window, &self.settings.config.floating_apps) {
             let id = monitor.id;
             self.open_float(id, window);
         } else {
@@ -727,7 +727,7 @@ impl App {
         let Some(monitor) = self.monitors.holding(&window) else {
             return;
         };
-        let apps = &self.config.floating_apps;
+        let apps = &self.settings.config.floating_apps;
         if monitor.wants_to_float(&window, apps) && !monitor.floats.contains(&window) {
             self.log_window(monitor, &window, "Window changed");
             self.toggle_float(&window);
@@ -770,7 +770,7 @@ impl App {
         let (id, origin) = (monitor.id, monitor.origin());
         if let Some(drag) = self.take_app_drag(origin, surface, serial) {
             if let Holder::Finger(slot) = drag.holder {
-                self.set_touch_owner(slot, TouchOwner::Float);
+                self.input.set_touch_owner(slot, TouchOwner::Float);
             }
             if let Some(monitor) = self.monitors.get_mut(id) {
                 monitor.start_float_drag(drag.holder, window, drag.start - place.loc);
@@ -796,11 +796,11 @@ impl App {
                 is_on_it(focus) || is_its_serial && focus.id().same_client_as(&surface.id())
             })
         };
-        if let Some(start) = self.touch.grab_start_data() {
+        if let Some(start) = self.input.touch.grab_start_data() {
             let focus = start.focus.as_ref().map(|(surface, _)| surface);
-            if ours(focus, self.touch.has_grab(serial)) {
+            if ours(focus, self.input.touch.has_grab(serial)) {
                 let slot = start.slot;
-                let pos = self.active_touch_pos(slot)?;
+                let pos = self.input.active_touch_pos(slot)?;
                 // From here on, the finger is no longer the app's.
                 self.take_app_touches();
                 return Some(AppDrag {
@@ -810,12 +810,12 @@ impl App {
                 });
             }
         }
-        let start = self.pointer.grab_start_data()?;
+        let start = self.input.pointer.grab_start_data()?;
         let focus = start.focus.as_ref().map(|(surface, _)| surface);
-        ours(focus, self.pointer.has_grab(serial)).then(|| AppDrag {
+        ours(focus, self.input.pointer.has_grab(serial)).then(|| AppDrag {
             holder: Holder::Mouse,
             start: start.location - origin,
-            pos: self.pointer.current_location() - origin,
+            pos: self.input.pointer.current_location() - origin,
         })
     }
 

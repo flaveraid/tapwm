@@ -157,7 +157,7 @@ fn the_bar_goes_from_window_to_window() {
     // Swiping up on the bar uses tapwm's configured bottom-edge gesture (default: launcher).
     let dir = tempfile::tempdir().unwrap();
     let launched = dir.path().join("launched");
-    rig.app.config.launcher = format!("touch {}", launched.display());
+    rig.app.settings.config.launcher = format!("touch {}", launched.display());
     rig.down(0, 300.0, ON_BAR);
     rig.slide((300.0, ON_BAR), (300.0, 250.0));
     rig.up(0);
@@ -168,10 +168,10 @@ fn the_bar_goes_from_window_to_window() {
     let (config, problems) =
         Config::parse("[[gesture]]\nfingers = 1\nswipe = 'up'\nedge = 'bottom'\naction = 'none'");
     assert!(problems.is_empty(), "{problems:?}");
-    rig.app.config.gestures = config.gestures;
+    rig.app.settings.config.gestures = config.gestures;
     rig.app
-        .recognizer
-        .set_gestures(rig.app.config.gestures.clone());
+        .input
+        .set_gestures(&rig.app.settings.config.gestures);
     std::fs::remove_file(&launched).unwrap();
     rig.down(0, 300.0, ON_BAR);
     rig.slide((300.0, ON_BAR), (300.0, 250.0));
@@ -206,7 +206,7 @@ fn holding_the_bar_shows_previews() {
     let dir = tempfile::tempdir().unwrap();
     let made = dir.path().join("launcher");
     let mut rig = Rig::new(1);
-    rig.app.config.launcher = format!("touch {}", made.display());
+    rig.app.settings.config.launcher = format!("touch {}", made.display());
     let _bar = Bar::start(&mut rig, "");
     let red = rig.open(RED);
     let green = rig.open(GREEN);
@@ -394,7 +394,7 @@ fn the_mouse_gets_previews_in_desktop_mode() {
 
     // The wheel goes on by one window.
     rig.mouse_to(300.0, ON_BAR);
-    let pointer = rig.app.pointer.clone();
+    let pointer = rig.app.input.pointer.clone();
     let turn = AxisFrame::new(0)
         .source(AxisSource::Wheel)
         .value(Axis::Vertical, 15.0);
@@ -430,7 +430,7 @@ fn the_clock_can_show_in_tablet_mode() {
     };
     let mut rig = Rig::new(1);
     // Its button would be there.
-    rig.app.config.on_screen_keyboard.clear();
+    rig.app.settings.config.on_screen_keyboard.clear();
     let bar = Bar::start(&mut rig, "shortcuts = []");
     let _red = rig.open(RED);
     let _green = rig.open(GREEN);
@@ -476,7 +476,7 @@ fn the_clock_can_show_in_tablet_mode() {
 fn only_the_search_on_home_brings_up_the_on_screen_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);
-    rig.app.config.on_screen_keyboard = "sleep 100".into();
+    rig.app.settings.config.on_screen_keyboard = "sleep 100".into();
     rig.app.keyboard_folded(true);
     rig.app.check_keyboards();
     let sources = some_apps(dir.path(), &["Alpha", "Beta", "Gamma"]);
@@ -510,11 +510,11 @@ fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
     let has_button = |rig: &mut Rig| rig.color_at(WIDTH - 40, HEIGHT - 22) != BACKGROUND;
     for mode in ["tablet", "desktop"] {
         let mut rig = Rig::new(1);
-        rig.app.config.on_screen_keyboard = "sleep 100".into();
+        rig.app.settings.config.on_screen_keyboard = "sleep 100".into();
         let settings = format!("mode = '{mode}'\nclock = false");
         let bar = Bar::start(&mut rig, &settings);
         rig.until("the button", has_button);
-        let when = rig.app.config.on_screen_keyboard_auto;
+        let when = rig.app.settings.config.on_screen_keyboard_auto;
         for wanted in [true, false, true, false] {
             rig.tap(on_button);
             rig.until("the keyboard to change", |rig| {
@@ -522,7 +522,7 @@ fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
             });
         }
         // It leaves alone when the keyboard comes up by itself.
-        assert_eq!(rig.app.config.on_screen_keyboard_auto, when);
+        assert_eq!(rig.app.settings.config.on_screen_keyboard_auto, when);
         drop(bar);
 
         let bar = Bar::start(&mut rig, &format!("{settings}\nkeyboard-button = false"));
@@ -532,7 +532,7 @@ fn a_button_on_the_bar_shows_and_hides_the_on_screen_keyboard() {
         drop(bar);
 
         // Nor is there one without a keyboard to show.
-        rig.app.config.on_screen_keyboard.clear();
+        rig.app.settings.config.on_screen_keyboard.clear();
         let _bar = Bar::start(&mut rig, &settings);
         rig.until("a bar without the button", |rig| {
             rig.color_at(300, HEIGHT - 22) != BACKGROUND && !has_button(rig)
@@ -652,7 +652,7 @@ fn the_control_panel_comes_down_with_a_finger() {
     std::fs::write(light.join("max_brightness"), "100").unwrap();
     std::fs::write(light.join("brightness"), "25").unwrap();
     let mut rig = Rig::new(1);
-    rig.app.config.on_screen_keyboard.clear();
+    rig.app.settings.config.on_screen_keyboard.clear();
     let sources = tap_shell::Sources {
         backlights: dir.path().into(),
         ..Bar::sources(Some(&bus))
@@ -718,9 +718,9 @@ fn the_power_button_can_open_a_menu() {
     let dir = tempfile::tempdir().unwrap();
     let locked = dir.path().join("locked");
     let mut rig = Rig::new(1);
-    rig.app.config.lock_on_sleep = false;
-    rig.app.config.lock_command = format!("touch {}", locked.display());
-    rig.app.config.power_button = PowerButton::PowerMenu;
+    rig.app.settings.config.lock_on_sleep = false;
+    rig.app.settings.config.lock_command = format!("touch {}", locked.display());
+    rig.app.settings.config.power_button = PowerButton::PowerMenu;
     tapwm::sleep::watch(&rig.app, Some(bus.address.clone()));
     rig.until("the button", |_| has("block handle-power-key"));
     rig.settle();
@@ -941,7 +941,7 @@ fn the_empty_screen_has_apps_to_start() {
 
     // There is nothing else that wants the keys. G and Enter.
     rig.until("the keyboard", |rig| {
-        rig.app.keyboard.current_focus().is_some()
+        rig.app.input.keyboard.current_focus().is_some()
     });
     rig.wait(Duration::from_millis(200));
     rig.press(34);
@@ -1030,7 +1030,7 @@ fn home_makes_way_for_the_search() {
         rows[from as usize..(from + 60 * WIDTH) as usize].to_vec()
     };
     rig.until("the keyboard", |rig| {
-        rig.app.keyboard.current_focus().is_some()
+        rig.app.input.keyboard.current_focus().is_some()
     });
     rig.wait(Duration::from_millis(300));
     rig.mouse_to(300.0, 20.0);
@@ -1150,19 +1150,19 @@ fn a_command_runs_when_the_wallpaper_changes() {
         let log = log.clone();
         move |_: &mut Rig| std::fs::read_to_string(&log).unwrap() == text
     };
-    rig.app.config.wallpaper = first.display().to_string();
-    rig.app.config.wallpaper_after = format!("printf '%s\\n' >>'{}'", log.display());
+    rig.app.settings.config.wallpaper = first.display().to_string();
+    rig.app.settings.config.wallpaper_after = format!("printf '%s\\n' >>'{}'", log.display());
     rig.app.start_wallpaper();
     rig.until("the command at login", has(lines(&[&first])));
 
     // Only another picture counts, and only one that is there.
-    rig.app.config.wallpaper_program = "true".into();
+    rig.app.settings.config.wallpaper_program = "true".into();
     rig.app.update_wallpaper();
-    rig.app.config.wallpaper = "/nowhere/a.jpg".into();
+    rig.app.settings.config.wallpaper = "/nowhere/a.jpg".into();
     rig.app.update_wallpaper();
     rig.settle();
     assert!(has(lines(&[&first]))(&mut rig));
-    rig.app.config.wallpaper = second.display().to_string();
+    rig.app.settings.config.wallpaper = second.display().to_string();
     rig.app.update_wallpaper();
     rig.until("the command again", has(lines(&[&first, &second])));
 }

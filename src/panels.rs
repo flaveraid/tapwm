@@ -176,7 +176,7 @@ impl App {
                 }
             }
         }
-        let animations = &self.config.animations;
+        let animations = &self.settings.config.animations;
         let Some(monitor) = self.monitors.get_mut(id) else {
             return;
         };

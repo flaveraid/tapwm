@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Point},
 };
 
-use super::{Monitor, MonitorId};
+use super::{Away, Identity, Monitor, MonitorId};
 
 /// The screens. There is always at least one.
 #[derive(Debug)]
@@ -19,6 +19,8 @@ pub struct Monitors {
     with_pointer: MonitorId,
     /// The number for the next one.
     next: MonitorId,
+    /// Windows of those that are unplugged.
+    away: Vec<Away>,
 }
 
 impl Monitors {
@@ -30,6 +32,7 @@ impl Monitors {
             tablet: 0,
             with_pointer: 0,
             next: 1,
+            away: Vec::new(),
         }
     }
 
@@ -221,6 +224,18 @@ impl Monitors {
             }
         }
         Some(self.all.remove(index))
+    }
+
+    /// Keep in mind which windows a screen had, for when it comes back.
+    pub(super) fn remember(&mut self, away: Away) {
+        self.away.retain(|known| known.identity != away.identity);
+        self.away.push(away);
+    }
+
+    /// What this screen had when it was unplugged.
+    pub(super) fn take_away(&mut self, identity: &Identity) -> Option<Away> {
+        let index = identity.find(self.away.iter().map(|away| &away.identity))?;
+        Some(self.away.swap_remove(index))
     }
 }
 

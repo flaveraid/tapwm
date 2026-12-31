@@ -130,6 +130,14 @@ impl Shortcut {
     }
 }
 
+/// Sends shortcuts to the app that has the keys.
+#[derive(Debug, Default)]
+pub struct Shortcuts {
+    /// What gets the keys of a shortcut from the bar or a gesture.
+    pub target: Target,
+    pub terminals: Terminals,
+}
+
 /// Which windows are those of a terminal. A thread looks that up in the files of apps.
 #[derive(Debug)]
 pub struct Terminals {
@@ -182,13 +190,13 @@ fn presses(keymap: &xkb::Keymap, active: LayoutIndex, keys: Keys) -> Option<Vec<
 impl App {
     /// Find out which app gets the keys now.
     pub fn update_shortcut_target(&mut self) {
-        let Some(focus) = self.keyboard.current_focus() else {
-            self.shortcut_target = Target::Nothing;
+        let Some(focus) = self.input.keyboard.current_focus() else {
+            self.shortcuts.target = Target::Nothing;
             return;
         };
         let root = self.root_window_surface(&focus);
         let window = root.and_then(|root| self.window_for(&root));
-        self.shortcut_target = match window {
+        self.shortcuts.target = match window {
             Some(window) => {
                 let app_id = app_id(window);
                 match self.is_terminal(&app_id) {
@@ -205,21 +213,24 @@ impl App {
 
     /// `None` if that is not known yet.
     fn is_terminal(&mut self, app_id: &str) -> Option<bool> {
-        if let Some(known) = self.terminals.known.get(app_id) {
+        if let Some(known) = self.shortcuts.terminals.known.get(app_id) {
             return *known;
         }
         let (answer, answers) = channel::channel();
         let source = self.loop_handle.insert_source(answers, |event, _, app| {
             if let Event::Msg((app_id, is_terminal)) = event {
-                app.terminals.known.insert(app_id, Some(is_terminal));
+                app.shortcuts
+                    .terminals
+                    .known
+                    .insert(app_id, Some(is_terminal));
             }
         });
         if let Err(err) = source {
             warn!(%err, "cannot find out which apps are terminals");
             return None;
         }
-        self.terminals.known.insert(app_id.into(), None);
-        let (library, app_id) = (self.terminals.library.clone(), app_id.to_string());
+        self.shortcuts.terminals.known.insert(app_id.into(), None);
+        let (library, app_id) = (self.shortcuts.terminals.library.clone(), app_id.to_string());
         std::thread::spawn(move || {
             let is_terminal = library.is_terminal(&app_id);
             // If tapwm has ended, nobody needs to know.
@@ -230,9 +241,9 @@ impl App {
 
     /// Press the keys of a shortcut, which has a name in the settings or is just keys.
     pub fn send_shortcut(&mut self, shortcut: &str) -> Outcome {
-        let differ = self.config.terminal_shortcuts;
-        let keys = match self.config.shortcut(shortcut) {
-            Some(shortcut) => shortcut.keys_for(&self.shortcut_target, differ),
+        let differ = self.settings.config.terminal_shortcuts;
+        let keys = match self.settings.config.shortcut(shortcut) {
+            Some(shortcut) => shortcut.keys_for(&self.shortcuts.target, differ),
             None => match shortcut.parse() {
                 Ok(keys) => Some(keys),
                 Err(problem) => {
@@ -242,8 +253,8 @@ impl App {
             },
         };
         let Some(keys) = keys else {
-            debug!(shortcut, target = ?self.shortcut_target, "not available here");
-            return match &self.shortcut_target {
+            debug!(shortcut, target = ?self.shortcuts.target, "not available here");
+            return match &self.shortcuts.target {
                 Target::App { app_id, .. } => Outcome::NotIn(app_id.clone()),
                 Target::Unknown(_) => Outcome::NotReady,
                 Target::Nothing | Target::Other => Outcome::NoApp,
@@ -252,18 +263,23 @@ impl App {
         let Some(keymap) = self.physical_keymap() else {
             return Outcome::NoKey;
         };
-        let layout = self.keyboard.modifier_state().serialized.layout_effective;
+        let layout = self
+            .input
+            .keyboard
+            .modifier_state()
+            .serialized
+            .layout_effective;
         let Some(codes) = presses(&keymap, layout, keys) else {
             warn!("the keyboard layout has no key for {keys}");
             return Outcome::NoKey;
         };
-        let has_target = self.shortcut_target != Target::Nothing;
+        let has_target = self.shortcuts.target != Target::Nothing;
         let time = self.now().as_millis() as u32;
         for code in &codes {
             self.key(*code, KeyState::Pressed, time);
         }
         // Without an app, it can still be a shortcut of tapwm.
-        let is_ours = codes.iter().any(|code| self.suppressed_keys.contains(code));
+        let is_ours = codes.iter().any(|code| self.input.is_suppressed(*code));
         for code in codes.iter().rev() {
             self.key(*code, KeyState::Released, time);
         }

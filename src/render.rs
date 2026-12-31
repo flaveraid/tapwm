@@ -876,7 +876,7 @@ where
     let Some(position) = position else {
         return Vec::new();
     };
-    match scene.cursor_status {
+    match &scene.cursor.status {
         CursorImageStatus::Surface(surface) if surface.alive() => {
             let hotspot = with_states(surface, |states| {
                 states
@@ -926,6 +926,8 @@ where
 #[derive(Debug)]
 pub struct Cursor {
     pub visible: bool,
+    /// What the app below it wants it to look like.
+    pub status: CursorImageStatus,
     arrow: MemoryRenderBuffer,
 }
 
@@ -964,6 +966,7 @@ impl Cursor {
         let size = (ARROW[0].len() as i32, ARROW.len() as i32);
         Self {
             visible: false,
+            status: CursorImageStatus::default_named(),
             arrow: MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Argb8888,

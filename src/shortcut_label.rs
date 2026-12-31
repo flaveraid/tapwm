@@ -119,14 +119,16 @@ impl App {
         };
         let title = match &outcome {
             // Keys without a name may be written in another way in the settings.
-            Outcome::Sent(keys) if self.config.shortcut(shortcut).is_none() => keys.to_string(),
+            Outcome::Sent(keys) if self.settings.config.shortcut(shortcut).is_none() => {
+                keys.to_string()
+            }
             _ => tidy(shortcut),
         };
         let wanted = Wanted {
             title,
             shape: match outcome {
-                Outcome::Sent(_) => self.colors.frame,
-                _ => self.colors.line,
+                Outcome::Sent(_) => self.settings.colors.frame,
+                _ => self.settings.colors.line,
             },
             outcome,
             width: f64::from(tablet.usable.size.w) - 2.0 * MARGIN,
@@ -158,7 +160,7 @@ impl App {
             })
             .inspect_err(|err| warn!(%err, "cannot show which shortcut was sent"))
             .ok()?;
-        let library = self.terminals.library.clone();
+        let library = self.shortcuts.terminals.library.clone();
         std::thread::spawn(move || work(&inbox, &outbox, library));
         Some(requests)
     }

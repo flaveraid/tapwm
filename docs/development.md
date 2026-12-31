@@ -18,14 +18,15 @@
 
 | File in `src/` | Purpose |
 |---|---|
-| `state.rs` | Compositor state and main loop |
-| `handlers.rs` | Wayland protocols |
+| `state.rs` | Main loop, and `App`, which connects the parts |
+| `handlers.rs`, `protocols.rs` | Wayland protocols; what Smithay keeps for them |
 | `input/` | Touch, pointer and keyboard routing, grabs (`grabs.rs`), gestures and shortcuts (`dispatch.rs`) |
 | `gesture.rs` | Gesture recognition; decides which touches apps get |
 | `scene.rs` | What a screen shows: all that drawing gets from the rest |
 | `render.rs` | Turns a scene into things to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |
-| `config.rs`, `colors.rs` | Settings file, `colors.toml` |
+| `settings.rs` | The settings in use: command line, files and colors |
+| `config.rs`, `colors.rs` | Reading the settings file, and `colors.toml` |
 | `problems.rs` | Shows mistakes in the settings on the screen |
 | `strip.rs` | Window positions and scrolling |
 | `floating.rs`, `foreign.rs` | Floating windows; dialogs of other programs |
@@ -54,6 +55,10 @@ a method of `Monitor`, also where it is in the module of its feature, such as `f
 outside, such as the time or a setting, as arguments, or keeps it from `Monitor::set_timings`. What reads more than that
 takes a `&Monitor`, and what changes more takes a `MonitorId`, which does nothing if that screen is gone. Coordinates
 start at the corner of each screen. Only the pointer has one position across all screens.
+
+**One type per job:** what belongs to one job is in a type of its own, such as `Input` (fingers, mouse, touchpad and
+keys), `Settings` or `Lock`. What only needs that type is a method of it, and what connects several is a method of `App`.
+A new job gets a new type, and `App` one field for it.
 
 **Drawing:** `App::scene` gives the backend and a read-only `Scene` of one screen at one moment. Drawing and recording
 get only that, never `App`. A backend changes nothing outside itself: it returns what became of the frame (`Drawn`), and

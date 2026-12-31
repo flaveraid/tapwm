@@ -83,7 +83,7 @@ impl App {
     /// Someone touched, moved or typed something.
     pub fn notify_activity(&mut self) {
         if !self.lock.is_locked() {
-            let seat = self.seat.clone();
+            let seat = self.input.seat.clone();
             self.idle.notifier.notify_activity(&seat);
         }
         self.idle.start_over();
@@ -114,7 +114,12 @@ impl App {
         if self.idle.timer.is_some() {
             return;
         }
-        let steps = self.config.when_unused.steps().map(|(after, _)| after);
+        let steps = self
+            .settings
+            .config
+            .when_unused
+            .steps()
+            .map(|(after, _)| after);
         let Some(next) = steps.filter(|after| *after > self.idle.done).min() else {
             return;
         };
@@ -137,7 +142,7 @@ impl App {
         }
         let unused = self.idle.used.elapsed();
         let done = std::mem::replace(&mut self.idle.done, unused);
-        for (after, step) in self.config.when_unused.steps() {
+        for (after, step) in self.settings.config.when_unused.steps() {
             if after <= done || after > unused {
                 continue;
             }

@@ -426,7 +426,7 @@ fn nothing_gets_between_the_keyboard_and_the_lock_screen() {
     let _red = rig.open(RED);
     let stolen = Arc::new(Mutex::new(0));
     let press = |rig: &mut Rig| {
-        let keyboard = rig.app.keyboard.clone();
+        let keyboard = rig.app.input.keyboard.clone();
         let thief = KeyThief(stolen.clone());
         keyboard.set_grab(&mut rig.app, thief, SERIAL_COUNTER.next_serial());
         // No other events are handled before the key, so nothing has tidied up yet.

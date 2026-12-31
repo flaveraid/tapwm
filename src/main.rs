@@ -172,7 +172,7 @@ fn run(args: Args) -> Result<ExitCode, Box<dyn Error>> {
     theme::watch(&app);
 
     app.start_wallpaper();
-    for command in app.config.startup.iter().chain(&args.exec) {
+    for command in app.settings.config.startup.iter().chain(&args.exec) {
         app.spawn(command);
     }
     event_loop.run(None, &mut app, App::after_dispatch)?;

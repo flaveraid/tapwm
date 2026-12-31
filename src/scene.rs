@@ -5,7 +5,6 @@ use std::time::Duration;
 use smithay::{
     backend::renderer::element::{memory::MemoryRenderBuffer, Id},
     desktop::{LayerSurface, Window},
-    input::pointer::CursorImageStatus,
     utils::{Logical, Point},
 };
 
@@ -33,8 +32,6 @@ pub struct Scene<'a> {
     /// Where the mouse pointer is, if it is on this screen and not hidden.
     pub pointer: Option<Point<f64, Logical>>,
     pub cursor: &'a Cursor,
-    /// What the app below the mouse pointer wants it to look like.
-    pub cursor_status: &'a CursorImageStatus,
 
     pub colors: &'a Colors,
     pub animations: &'a Animations,
@@ -71,7 +68,7 @@ impl App {
         // Locking takes them away, but make sure.
         if !self.lock.is_locked() {
             if id == self.monitors.tablet().id {
-                notes.extend(self.touches.shown(now));
+                notes.extend(self.input.touches.shown(now));
                 notes.extend(self.shortcut_label.shown(monitor, now));
             }
             notes.extend(self.problems.shown(monitor));
@@ -89,15 +86,14 @@ impl App {
             is_off: self.screen.is_off(),
             over_lock,
             notes,
-            pointer: has_pointer.then(|| self.pointer.current_location() - monitor.origin()),
+            pointer: has_pointer.then(|| self.input.pointer.current_location() - monitor.origin()),
             cursor: &self.cursor,
-            cursor_status: &self.cursor_status,
-            colors: &self.colors,
-            animations: &self.config.animations,
-            separator_width: self.config.separator_width,
-            active_line_width: self.config.active_line_width,
+            colors: &self.settings.colors,
+            animations: &self.settings.config.animations,
+            separator_width: self.settings.config.separator_width,
+            active_line_width: self.settings.config.active_line_width,
             active_line: &self.active_line,
-            overview: &self.config.overview,
+            overview: &self.settings.config.overview,
             overview_parts: &self.overview_parts,
             labels: &self.labels,
             above_another,

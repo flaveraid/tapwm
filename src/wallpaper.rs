@@ -76,7 +76,10 @@ impl App {
 
     /// Start or stop the program if the settings have changed.
     pub fn update_wallpaper(&mut self) {
-        let (path, program) = (&self.config.wallpaper, &self.config.wallpaper_program);
+        let (path, program) = (
+            &self.settings.config.wallpaper,
+            &self.settings.config.wallpaper_program,
+        );
         let (old_path, old_program) = &self.wallpaper.shown;
         if !self.wallpaper.is_ready || (old_path, old_program) == (path, program) {
             return;
@@ -84,7 +87,7 @@ impl App {
         let file = Some(expand(path)).filter(|file| file.is_file());
         let mut new = None;
         if let Some(file) = file {
-            let after = &self.config.wallpaper_after;
+            let after = &self.settings.config.wallpaper_after;
             if old_path != path && !after.is_empty() {
                 self.run_in_background(&mut self.command_for(after, &file));
             }

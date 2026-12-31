@@ -372,8 +372,8 @@ fn names_show_below_windows_in_the_overview() {
     rig.until("the name", has_name);
     let place = place_of(&mut rig, RED);
 
-    rig.app.config.overview.names = tapwm::labels::Names::None;
-    rig.app.config.overview.icons = false;
+    rig.app.settings.config.overview.names = tapwm::labels::Names::None;
+    rig.app.settings.config.overview.icons = false;
     rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.until("no name", |rig| !has_name(rig));
     rig.settle();
@@ -393,7 +393,7 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
             .app
             .monitors
             .in_use()
-            .overview_buttons(&rig.app.config.overview, &rig.app.labels)
+            .overview_buttons(&rig.app.settings.config.overview, &rig.app.labels)
             .into_iter();
         shown.map(|shown| shown.button).collect::<Vec<_>>()
     };
@@ -437,7 +437,7 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
         .app
         .monitors
         .in_use()
-        .overview_buttons(&rig.app.config.overview, &rig.app.labels)[0]
+        .overview_buttons(&rig.app.settings.config.overview, &rig.app.labels)[0]
         .place;
     let from = (place.loc.x + 20.0, place.loc.y + 20.0);
     rig.down(0, from.0, from.1);
@@ -448,7 +448,7 @@ fn buttons_in_the_overview_pair_windows_and_split_them_apart() {
     assert!(rig.app.monitors.in_use().overview.is_open());
 
     let room = place_of(&mut rig, GREEN)[3];
-    rig.app.config.overview.buttons = false;
+    rig.app.settings.config.overview.buttons = false;
     rig.app.monitors.in_use_mut().needs_redraw = true;
     rig.settle();
     assert_eq!(buttons(&mut rig), []);
@@ -617,7 +617,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     // It stops at the outer edges.
     rig.mouse_to(300.0, 200.0);
     rig.mouse_by(-1000.0, 0.0);
-    assert_eq!(rig.app.pointer.current_location().x, 0.0);
+    assert_eq!(rig.app.input.pointer.current_location().x, 0.0);
     rig.mouse_button(ButtonState::Pressed);
     rig.mouse_button(ButtonState::Released);
     rig.until("the first window", |_| red.focused());
@@ -625,7 +625,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
     rig.mouse_to(700.0, 200.0);
     rig.settle();
     assert!(red.focused());
-    let under = rig.app.pointer.current_focus();
+    let under = rig.app.input.pointer.current_focus();
     rig.mouse_button(ButtonState::Pressed);
     rig.mouse_button(ButtonState::Released);
     rig.until("the second window", |_| green.focused());
@@ -638,7 +638,7 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
         .and_then(|w| w.wl_surface());
     assert_eq!(under, window.map(|surface| surface.into_owned()));
     rig.mouse_by(5000.0, 0.0);
-    assert_eq!(rig.app.pointer.current_location().x, 1499.0);
+    assert_eq!(rig.app.input.pointer.current_location().x, 1499.0);
 
     // In the overview, a window can be dragged across the edge.
     rig.mouse_to(300.0, 200.0);
@@ -681,7 +681,10 @@ fn windows_return_when_a_monitor_does() {
     });
     assert_eq!(blue.size(), (WIDTH, HEIGHT));
     assert_eq!(rig.app.monitors.in_use().strip.items().count(), 3);
-    assert_eq!(rig.app.pointer.current_location(), (300.0, 200.0).into());
+    assert_eq!(
+        rig.app.input.pointer.current_location(),
+        (300.0, 200.0).into()
+    );
 
     // Another monitor gets none of them.
     let other = rig.plug("B");
@@ -729,7 +732,7 @@ fn monitor_settings_apply_at_once() {
     std::fs::write(&path, "[monitors]\nscale = 1.0\nposition = 'above'").unwrap();
     rig.until("the new size", |_| green.size() == MONITOR);
     // It is still on the monitor.
-    let at = rig.app.pointer.current_location();
+    let at = rig.app.input.pointer.current_location();
     assert!(at.y < 0.0, "{at:?}");
 }
 

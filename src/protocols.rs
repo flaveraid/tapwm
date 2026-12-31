@@ -1,0 +1,85 @@
+//! What Smithay keeps for the protocols that it handles. It asks for some of it back, in
+//! `handlers.rs`. tapwm's own code has no use for it.
+
+use smithay::{
+    input::SeatState,
+    reexports::wayland_server::DisplayHandle,
+    wayland::{
+        compositor::CompositorState,
+        cursor_shape::CursorShapeManagerState,
+        dmabuf::DmabufState,
+        fractional_scale::FractionalScaleManagerState,
+        input_method::InputMethodManagerState,
+        output::OutputManagerState,
+        security_context::SecurityContextState,
+        selection::{
+            data_device::DataDeviceState,
+            ext_data_control::DataControlState as ExtDataControlState,
+            primary_selection::PrimarySelectionState,
+            wlr_data_control::DataControlState as WlrDataControlState,
+        },
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{decoration::XdgDecorationState, dialog::XdgDialogState, XdgShellState},
+        },
+        shm::ShmState,
+        viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
+    },
+};
+
+use crate::{sandbox::is_trusted, state::App};
+
+pub struct Protocols {
+    pub compositor: CompositorState,
+    pub xdg_shell: XdgShellState,
+    pub layer_shell: WlrLayerShellState,
+    pub shm: ShmState,
+    /// Offered by the backend, which knows the formats.
+    pub dmabuf: DmabufState,
+    pub seats: SeatState<App>,
+    pub data_device: DataDeviceState,
+    pub primary_selection: PrimarySelectionState,
+    /// For clipboard managers. This is the older protocol for the same.
+    pub wlr_data_control: WlrDataControlState,
+    pub ext_data_control: ExtDataControlState,
+    // Never read again, but dropping these would remove the globals' state.
+    _fractional_scale: FractionalScaleManagerState,
+    _cursor_shape: CursorShapeManagerState,
+    _output_manager: OutputManagerState,
+    _decoration: XdgDecorationState,
+    _viewporter: ViewporterState,
+    _dialog: XdgDialogState,
+    _input_method: InputMethodManagerState,
+    _virtual_keyboard: VirtualKeyboardManagerState,
+    _security_context: SecurityContextState,
+}
+
+impl Protocols {
+    /// Offer them to programs. `seats` already has the one that tapwm uses.
+    pub fn new(dh: &DisplayHandle, seats: SeatState<App>) -> Self {
+        let primary_selection = PrimarySelectionState::new::<App>(dh);
+        let primary = Some(&primary_selection);
+        Self {
+            layer_shell: WlrLayerShellState::new_with_filter::<App, _>(dh, is_trusted),
+            compositor: CompositorState::new::<App>(dh),
+            xdg_shell: XdgShellState::new::<App>(dh),
+            shm: ShmState::new::<App>(dh, Vec::new()),
+            dmabuf: DmabufState::new(),
+            seats,
+            wlr_data_control: WlrDataControlState::new::<App, _>(dh, primary, is_trusted),
+            ext_data_control: ExtDataControlState::new::<App, _>(dh, primary, is_trusted),
+            _dialog: XdgDialogState::new::<App>(dh),
+            _fractional_scale: FractionalScaleManagerState::new::<App>(dh),
+            _cursor_shape: CursorShapeManagerState::new::<App>(dh),
+            data_device: DataDeviceState::new::<App>(dh),
+            primary_selection,
+            _output_manager: OutputManagerState::new_with_xdg_output::<App>(dh),
+            _decoration: XdgDecorationState::new::<App>(dh),
+            _viewporter: ViewporterState::new::<App>(dh),
+            _input_method: InputMethodManagerState::new::<App, _>(dh, is_trusted),
+            _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, is_trusted),
+            _security_context: SecurityContextState::new::<App, _>(dh, is_trusted),
+        }
+    }
+}

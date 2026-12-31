@@ -105,7 +105,7 @@ impl App {
         let Some(monitor) = self.monitors.get_mut(id) else {
             return false;
         };
-        let buttons = monitor.overview_buttons(&self.config.overview, &self.labels);
+        let buttons = monitor.overview_buttons(&self.settings.config.overview, &self.labels);
         let mut buttons = buttons.into_iter();
         let tapped = buttons.find(|b| b.place.contains(point) && b.clip.contains(point));
         let Some(Shown {

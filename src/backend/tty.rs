@@ -178,7 +178,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         render_node.unwrap_or(node).dev_id(),
         renderer.egl_context().dmabuf_render_formats().iter(),
     );
-    app.dmabuf_state
+    app.protocols
+        .dmabuf
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
 
     let manager = DrmOutputManager::new(
@@ -567,13 +568,13 @@ impl App {
 
     fn device_added(&mut self, mut device: InputDevice) {
         if is_touchpad(&device) {
-            configure_touchpad(&mut device, &self.config.touchpad);
+            configure_touchpad(&mut device, &self.settings.config.touchpad);
             if let Some(Backend::Tty(tty)) = &mut self.backend {
                 tty.touchpads.push(device.clone());
             }
         }
         if device.has_capability(DeviceCapability::Keyboard) {
-            device.led_update(self.keyboard.led_state().into());
+            device.led_update(self.input.keyboard.led_state().into());
             if let Some(Backend::Tty(tty)) = &mut self.backend {
                 tty.keyboards.push(device.clone());
             }
@@ -581,7 +582,13 @@ impl App {
         self.report(&format!("Device connected: {}", describe(&device)));
         if has_letters(&device) {
             let name = device.name();
-            if self.config.ignore_keyboards.iter().any(|n| *n == name) {
+            if self
+                .settings
+                .config
+                .ignore_keyboards
+                .iter()
+                .any(|n| *n == name)
+            {
                 return;
             }
             self.keyboard_added(device.sysname().to_string());
