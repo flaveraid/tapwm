@@ -61,7 +61,7 @@ pub fn connect(app: &mut App, name: &str, size: (i32, i32)) -> Result<MonitorId,
     let mut physical = virtual_output();
     physical.model = name.into();
     let id = app.add_output(name.into(), physical, mode);
-    let damage = OutputDamageTracker::from_output(app.output_of(id).ok_or("no output")?);
+    let damage = OutputDamageTracker::from_output(app.monitors.output_of(id).ok_or("no output")?);
     let Some(Backend::Headless(headless)) = &mut app.backend else {
         return Err("this has real screens".into());
     };
@@ -99,24 +99,27 @@ impl Headless {
         source: &Source,
         pointer: bool,
     ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
+        let monitor = source.monitor(app).ok_or("it is gone")?;
+        let pictures = &mut screen(&mut self.screens, monitor.id)?.pictures;
         let renderer = &mut self.renderer;
         capture::draw::<_, Image<'static, 'static>>(app, renderer, pictures, source, pointer)
     }
 
     pub fn record(&mut self, app: &App, shot: &Shot) -> Result<Option<Taken>, Box<dyn Error>> {
-        let pictures = &mut screen(&mut self.screens, app.monitor.id)?.pictures;
+        let monitor = shot.source.monitor(app).ok_or("it is gone")?;
+        let pictures = &mut screen(&mut self.screens, monitor.id)?.pictures;
         let renderer = &mut self.renderer;
         capture::record(app, renderer, pictures, &mut self.canvases, shot)
     }
 
-    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let screen = screen(&mut self.screens, app.monitor.id)?;
+    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
+        let monitor = app.monitors.get(id).ok_or("no such screen")?;
+        let screen = screen(&mut self.screens, id)?;
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
-        let elements = render::elements(app, renderer, pictures, PointerIn::Picture, true);
+        let elements = render::elements(app, monitor, renderer, pictures, PointerIn::Picture, true);
         screen.show(renderer, &elements, app.colors.background)?;
-        app.wait_one_frame(app.monitor.id);
+        app.wait_one_frame(id);
         Ok(true)
     }
 

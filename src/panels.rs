@@ -15,6 +15,7 @@ use smithay::{
 use crate::{
     animation::{Animations, Kind, Pose, Style, Timing},
     layers::{has_content, is_self_animated, ABOVE},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -151,14 +152,17 @@ impl Panels {
 }
 
 impl App {
-    /// Bring the panels up to date with the layers. Run before drawing.
-    pub fn update_panels(&mut self, now: Duration) {
-        let screen = self.monitor.output_size().to_f64();
-        let hiding = self.is_keyboard_leaving();
+    /// Bring the panels of a screen up to date with the layers. Run before drawing.
+    pub fn update_panels(&mut self, id: MonitorId, now: Duration) {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        let screen = monitor.output_size().to_f64();
+        let hiding = self.is_keyboard_leaving(monitor);
         let mut found = Vec::new();
         let mut lingering = Vec::new();
         for layer in ABOVE {
-            for (surface, corner) in self.monitor.layers(&[layer]) {
+            for (surface, corner) in monitor.layers(&[layer]) {
                 if is_self_animated(surface.wl_surface()) {
                     continue;
                 }
@@ -173,8 +177,11 @@ impl App {
             }
         }
         let animations = &self.config.animations;
-        self.monitor.panels.now = now;
-        let panels = &mut self.monitor.panels.panels;
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        monitor.panels.now = now;
+        let panels = &mut monitor.panels.panels;
         for panel in panels.iter_mut() {
             let there = found.iter().any(|(surface, ..)| *surface == panel.surface);
             if there == panel.leaving {
@@ -206,7 +213,7 @@ impl App {
         }
         if self.lock.is_covered() {
             // Nothing may show through, and nothing may keep someone from unlocking.
-            self.monitor.panels.jump();
+            monitor.panels.jump();
         }
     }
 }

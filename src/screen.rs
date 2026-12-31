@@ -68,7 +68,7 @@ impl App {
             return;
         }
         self.screen.off = !on;
-        self.redraw_all();
+        self.monitors.redraw_all();
         for switch in &self.screen.switches {
             switch.mode(self.screen.mode());
         }
@@ -160,7 +160,7 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for App {
     ) {
         if let gamma_manager::Request::GetGammaControl { id, output } = request {
             let control = data_init.init(id, ());
-            let monitor = app.monitor_for(&output);
+            let monitor = app.monitors.with_output(&output).map(|monitor| monitor.id);
             let taken = |monitor| app.screen.gamma.iter().any(|(id, _)| *id == monitor);
             let size = monitor
                 .filter(|monitor| !taken(*monitor))

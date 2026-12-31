@@ -20,6 +20,7 @@ use crate::{
     bar::{GestureKind, ON_BAR},
     config::{ActionKind, Command, KeyBinding, KeyBindings},
     gesture::{ContinuousKind, GestureEvent, GesturePhase, HOLD_TIME, LONG_HOLD},
+    monitors::MonitorId,
     state::App,
 };
 
@@ -40,24 +41,28 @@ impl App {
             self.report(&report);
         }
         let place = self.recognizer.place().map(Point::from);
-        self.act_on(action, place, time);
+        self.act_on(self.monitors.tablet().id, action, place, time);
     }
 
-    /// `place` is where the fingers are, if they are on the screen.
+    /// Do what a gesture that is for a screen asks for. `place` is where the fingers are, if they
+    /// are on the screen.
     pub(super) fn act_on(
         &mut self,
+        id: MonitorId,
         action: GestureEvent,
         place: Option<Point<f64, Logical>>,
         time: Duration,
     ) {
-        let now = self.now();
+        if self.monitors.get(id).is_none() {
+            return;
+        }
         let is_for_this = match &action {
             GestureEvent::Trigger(command) => !leaves_monitor(command),
             GestureEvent::Continuous(_, GesturePhase::Begin { .. }) => true,
             _ => false,
         };
         if is_for_this && !self.lock.is_locked() {
-            self.use_this_monitor();
+            self.monitors.use_one(id);
         }
         match action {
             GestureEvent::Hold => {
@@ -80,90 +85,87 @@ impl App {
             }
             // There is nothing to scroll on the lock screen.
             _ if self.lock.is_locked() => return,
-            GestureEvent::Continuous(kind, phase) => match (kind, phase) {
-                (ContinuousKind::Scroll, GesturePhase::Begin { .. })
-                    if self.monitor.overview.is_open() =>
-                {
-                    self.monitor.overview.swipe_begin();
-                }
-                (ContinuousKind::Scroll, GesturePhase::Update(dx))
-                    if self.monitor.overview.is_swiped() =>
-                {
-                    self.monitor
-                        .overview
-                        .swipe_to(dx / self.swipe_per_page(place));
-                }
-                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. })
-                    if self.monitor.overview.is_swiped() =>
-                {
-                    self.monitor
-                        .overview
-                        .swipe_end(velocity / self.swipe_per_page(place));
-                }
-                (ContinuousKind::Scroll, GesturePhase::Cancel)
-                    if self.monitor.overview.is_swiped() =>
-                {
-                    self.monitor.overview.swipe_end(0.0);
-                }
-                (ContinuousKind::Scroll, GesturePhase::Begin { .. }) => {
-                    self.dismiss_popups();
-                    self.monitor.strip.drag_begin();
-                }
-                (ContinuousKind::Scroll, GesturePhase::Update(dx)) => {
-                    self.monitor.strip.drag_to(dx)
-                }
-                (ContinuousKind::Scroll, GesturePhase::End { velocity, .. }) => {
-                    self.monitor.strip.drag_end(velocity, now);
-                }
-                (ContinuousKind::Scroll, GesturePhase::Cancel) => {
-                    self.monitor.strip.drag_cancel(now)
-                }
-                (ContinuousKind::PullPanel, GesturePhase::Begin { anchor }) => {
-                    self.begin_bar_gesture(GestureKind::PanelPull, anchor);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::Update(distance)) => {
-                    self.update_bar_gesture(GestureKind::PanelPull, distance);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::End { velocity, .. }) => {
-                    self.end_bar_gesture(GestureKind::PanelPull, velocity);
-                }
-                (ContinuousKind::PullPanel, GesturePhase::Cancel) => {
-                    self.cancel_bar_gesture(GestureKind::PanelPull);
-                }
-                (ContinuousKind::Previews, GesturePhase::Begin { anchor }) => {
-                    self.begin_bar_gesture(GestureKind::Previews, anchor);
-                }
-                (ContinuousKind::Previews, GesturePhase::Update(distance)) => {
-                    self.update_bar_gesture(GestureKind::Previews, distance);
-                }
-                (ContinuousKind::Previews, GesturePhase::End { .. }) => {
-                    self.end_bar_gesture(GestureKind::Previews, 0.0);
-                }
-                (ContinuousKind::Previews, GesturePhase::Cancel) => {
-                    self.cancel_bar_gesture(GestureKind::Previews);
-                }
-                (ContinuousKind::Pinch(pinch), GesturePhase::Begin { .. }) => {
-                    self.begin_overview_pinch(pinch, place.is_some());
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::Update(part)) => {
-                    self.monitor.overview.pinch_to(part);
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::End { commit, .. }) => {
-                    self.end_overview_pinch(commit);
-                }
-                (ContinuousKind::Pinch(_), GesturePhase::Cancel) => self.end_overview_pinch(false),
-            },
+            GestureEvent::Continuous(kind, phase) => self.follow_fingers(id, kind, phase, place),
             GestureEvent::Swallow | GestureEvent::Forward | GestureEvent::TakeOver => return,
         }
-        self.monitor.needs_redraw = true;
+        self.monitors.redraw(id);
     }
 
-    /// How far fingers go for each screenful in the overview. On the screen, the row stays below
-    /// them.
-    fn swipe_per_page(&self, place: Option<Point<f64, Logical>>) -> f64 {
-        match place {
-            Some(_) => self.monitor.overview.pitch(),
-            None => TOUCHPAD_PAGE,
+    /// Something on a screen moves along with the fingers.
+    fn follow_fingers(
+        &mut self,
+        id: MonitorId,
+        kind: ContinuousKind,
+        phase: GesturePhase,
+        place: Option<Point<f64, Logical>>,
+    ) {
+        let now = self.now();
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        match (kind, phase) {
+            (ContinuousKind::Scroll, GesturePhase::Begin { .. }) => {
+                if monitor.overview.is_open() {
+                    monitor.overview.swipe_begin();
+                } else {
+                    monitor.strip.drag_begin();
+                    self.dismiss_popups();
+                }
+            }
+            (ContinuousKind::Scroll, phase) if monitor.overview.is_swiped() => {
+                // On the screen, the row stays below the fingers.
+                let page = match place {
+                    Some(_) => monitor.overview.pitch(),
+                    None => TOUCHPAD_PAGE,
+                };
+                match phase {
+                    GesturePhase::Begin { .. } => {}
+                    GesturePhase::Update(dx) => monitor.overview.swipe_to(dx / page),
+                    GesturePhase::End { velocity, .. } => {
+                        monitor.overview.swipe_end(velocity / page);
+                    }
+                    GesturePhase::Cancel => monitor.overview.swipe_end(0.0),
+                }
+            }
+            (ContinuousKind::Scroll, GesturePhase::Update(dx)) => monitor.strip.drag_to(dx),
+            (ContinuousKind::Scroll, GesturePhase::End { velocity, .. }) => {
+                monitor.strip.drag_end(velocity, now);
+            }
+            (ContinuousKind::Scroll, GesturePhase::Cancel) => monitor.strip.drag_cancel(now),
+            (ContinuousKind::PullPanel, GesturePhase::Begin { anchor }) => {
+                self.begin_bar_gesture(id, GestureKind::PanelPull, anchor);
+            }
+            (ContinuousKind::PullPanel, GesturePhase::Update(distance)) => {
+                monitor.bar.update_gesture(GestureKind::PanelPull, distance);
+            }
+            (ContinuousKind::PullPanel, GesturePhase::End { velocity, .. }) => {
+                monitor.bar.end_gesture(GestureKind::PanelPull, velocity);
+            }
+            (ContinuousKind::PullPanel, GesturePhase::Cancel) => {
+                monitor.bar.cancel_gesture(GestureKind::PanelPull);
+            }
+            (ContinuousKind::Previews, GesturePhase::Begin { anchor }) => {
+                self.begin_bar_gesture(id, GestureKind::Previews, anchor);
+            }
+            (ContinuousKind::Previews, GesturePhase::Update(distance)) => {
+                monitor.bar.update_gesture(GestureKind::Previews, distance);
+            }
+            (ContinuousKind::Previews, GesturePhase::End { .. }) => {
+                monitor.bar.end_gesture(GestureKind::Previews, 0.0);
+            }
+            (ContinuousKind::Previews, GesturePhase::Cancel) => {
+                monitor.bar.cancel_gesture(GestureKind::Previews);
+            }
+            (ContinuousKind::Pinch(pinch), GesturePhase::Begin { .. }) => {
+                self.begin_overview_pinch(id, pinch, place.is_some());
+            }
+            (ContinuousKind::Pinch(_), GesturePhase::Update(part)) => {
+                monitor.overview.pinch_to(part);
+            }
+            (ContinuousKind::Pinch(_), GesturePhase::End { commit, .. }) => {
+                self.end_overview_pinch(id, commit);
+            }
+            (ContinuousKind::Pinch(_), GesturePhase::Cancel) => self.end_overview_pinch(id, false),
         }
     }
 
@@ -203,7 +205,7 @@ impl App {
             app.hold_timer = None;
             let action = app.recognizer.give_up();
             if action == GestureEvent::Release {
-                app.on(app.tablet, |app| app.gesture(action, started + HOLD_TIME));
+                app.gesture(action, started + HOLD_TIME);
                 app.touch_frame();
             }
             TimeoutAction::Drop
@@ -241,7 +243,7 @@ impl App {
                 app.touchpad_gesture(action, now);
             } else {
                 let action = app.recognizer.held_still();
-                app.on(app.tablet, |app| app.gesture(action, now));
+                app.gesture(action, now);
             }
             TimeoutAction::Drop
         });
@@ -314,14 +316,14 @@ impl App {
         match command {
             // Handled while the fingers move.
             Command::Action(ActionKind::Scroll) | Command::Action(ActionKind::Previews) => {}
-            Command::Action(ActionKind::FocusLeft) => self.monitor.move_focus(-1, self.now()),
-            Command::Action(ActionKind::FocusRight) => self.monitor.move_focus(1, self.now()),
+            Command::Action(ActionKind::FocusLeft) => self.move_focus(-1),
+            Command::Action(ActionKind::FocusRight) => self.move_focus(1),
             Command::Action(ActionKind::CloseWindow) => {
                 // An open launcher is on top, so it goes first.
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
-                if let Some(window) = self.monitor.focused_window().cloned() {
+                if let Some(window) = self.monitors.in_use().focused_window().cloned() {
                     self.close_window(&window);
                 }
             }
@@ -335,11 +337,12 @@ impl App {
             Command::Action(ActionKind::Launcher) => self.spawn(&self.config.launcher),
             Command::Action(ActionKind::Split) => {
                 let now = self.now();
-                self.monitor.strip.toggle_split(now);
-                self.monitor.needs_redraw = true;
+                let monitor = self.monitors.in_use_mut();
+                monitor.strip.toggle_split(now);
+                monitor.needs_redraw = true;
             }
             Command::Action(ActionKind::Float) => {
-                if let Some(window) = self.monitor.focused_window().cloned() {
+                if let Some(window) = self.monitors.in_use().focused_window().cloned() {
                     self.toggle_float(&window);
                 }
             }
@@ -369,6 +372,11 @@ impl App {
         }
     }
 
+    fn move_focus(&mut self, step: isize) {
+        let now = self.now();
+        self.monitors.in_use_mut().move_focus(step, now);
+    }
+
     pub fn run_shortcut(&mut self, shortcut: Shortcut) {
         match shortcut {
             Shortcut::Command(command) => self.run_command(&command),
@@ -381,7 +389,7 @@ impl App {
                     }
                 }
             }
-            Shortcut::Pick => self.go_back_from_overview(),
+            Shortcut::Pick => self.go_back_from_overview(self.monitors.in_use().id),
             Shortcut::Nothing => {}
         }
     }

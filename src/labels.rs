@@ -271,14 +271,21 @@ impl App {
         self.name_style().room()
     }
 
-    /// Have labels made for what is in the overview, or stop if it is closed on all screens.
-    pub fn update_labels(&mut self) {
-        let mut parked = self.parked.iter();
-        if parked.any(|monitor| monitor.overview.is_open()) {
+    /// Have labels made for what is in the overview of a screen, or stop if it is closed on all
+    /// of them.
+    pub fn update_labels(&mut self, id: MonitorId) {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        let is_open_elsewhere = self
+            .monitors
+            .iter()
+            .any(|other| other.id != id && other.overview.is_open());
+        if is_open_elsewhere {
             return;
         }
         let style = &self.config.overview;
-        if !self.monitor.overview.is_open() {
+        if !monitor.overview.is_open() {
             if let Some(worker) = self.labels.worker.take() {
                 self.loop_handle.remove(worker.source);
                 for slot in self.labels.slots.values_mut().filter(|slot| slot.waiting) {
@@ -291,19 +298,20 @@ impl App {
             return;
         }
         let has_labels = style.room() > 0.0;
-        let scale = self.monitor.output.as_ref();
+        let scale = monitor.output.as_ref();
         let scale = scale.map_or(1, |output| output.current_scale().integer_scale());
-        let items = self.monitor.overview.items().filter(|window| {
+        let items = monitor.overview.items().filter(|window| {
             has_labels
                 && self
-                    .monitors()
+                    .monitors
+                    .iter()
                     .any(|monitor| monitor.strip.page_of(window).is_some())
         });
         let windows = items.filter_map(|window| {
             let wanted = Wanted {
                 app_id: app_id(window),
                 title: window_title(window),
-                width: self.monitor.overview.final_width(window)? as i32,
+                width: monitor.overview.final_width(window)? as i32,
                 scale,
                 style: style.clone(),
                 shape: Shape::of_name(style),
@@ -311,27 +319,23 @@ impl App {
             Some((Named::Window(window.clone()), wanted))
         });
         let name_style = self.name_style();
-        let monitors = self
-            .monitor
-            .overview
-            .zones()
-            .filter_map(|(monitor, area, _)| {
-                let wanted = Wanted {
-                    app_id: String::new(),
-                    title: monitor_name(self.output_of(monitor)?),
-                    width: area.size.w as i32,
-                    scale,
-                    style: name_style.clone(),
-                    shape: Shape::of_name(&name_style),
-                };
-                Some((Named::Monitor(monitor), wanted))
-            });
+        let monitors = monitor.overview.zones().filter_map(|(other, area, _)| {
+            let wanted = Wanted {
+                app_id: String::new(),
+                title: monitor_name(self.monitors.output_of(other)?),
+                width: area.size.w as i32,
+                scale,
+                style: name_style.clone(),
+                shape: Shape::of_name(&name_style),
+            };
+            Some((Named::Monitor(other), wanted))
+        });
         let buttons = Button::ALL.into_iter().filter(|_| style.buttons);
         let buttons = buttons.map(|button| {
             let wanted = Wanted {
                 app_id: String::new(),
                 title: button.text().into(),
-                width: self.monitor.output_size().w,
+                width: monitor.output_size().w,
                 scale,
                 style: Style {
                     text_size: overview_buttons::TEXT,
@@ -393,7 +397,7 @@ impl App {
             buffer: picture.buffer(scale),
             size: picture.logical_size(scale),
         });
-        self.on_each(|app| app.monitor.needs_redraw |= app.monitor.overview.is_open());
+        self.monitors.redraw_overviews();
     }
 }
 

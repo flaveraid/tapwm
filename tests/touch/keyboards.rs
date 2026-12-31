@@ -12,10 +12,10 @@ fn tapboard_takes_new_settings_while_it_shows() {
     std::fs::write(dir.path().join("colors.toml"), text).unwrap();
     rig.until("the new color", |rig| rig.color_at(300, 398) == 0x201112);
 
-    let whole = rig.app.monitor.output_size().h;
+    let whole = rig.app.monitors.in_use().output_size().h;
     std::fs::write(&settings, "height = 150\ntheme = 'light'").unwrap();
     rig.until("the new height", |rig| {
-        rig.app.monitor.usable.size.h == whole - 150
+        rig.app.monitors.in_use_mut().usable.size.h == whole - 150
     });
     rig.until("the light colors", |rig| rig.color_at(300, 398) == 0xffffff);
 
@@ -73,7 +73,7 @@ fn tapboard_types_into_the_focused_window() {
     // The hide key closes it.
     tap(&mut rig, "hide");
     rig.until("the space back", |rig| {
-        rig.app.monitor.usable.size.h == HEIGHT
+        rig.app.monitors.in_use_mut().usable.size.h == HEIGHT
     });
     rig.until("Shift to go", |_| modifiers(&red) == 0);
 }
@@ -156,7 +156,7 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     rig.down(0, x, y);
     rig.up(0);
     rig.until("the window between the halves", |rig| {
-        rig.app.monitor.usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
+        rig.app.monitors.in_use_mut().usable.size.h == HEIGHT && rig.color_at(300, 398) == RED
     });
     assert_eq!(
         (rig.color_at(200, 398), rig.color_at(400, 398)),
@@ -181,7 +181,8 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     rig.down(0, x, y + f64::from(HEIGHT) - 200.0);
     rig.up(0);
     rig.until("the whole keyboard", |rig| {
-        rig.app.monitor.usable.size.h == HEIGHT - 200 && rig.color_at(300, 398) == whole
+        rig.app.monitors.in_use_mut().usable.size.h == HEIGHT - 200
+            && rig.color_at(300, 398) == whole
     });
 }
 
@@ -330,7 +331,7 @@ fn a_label_at_the_fingers_says_which_shortcut_was_sent() {
     let lit = (0xe5e5e5, bottom - 3);
     assert_eq!(rig.color_at(400, lit.1), lit.0);
     // Nothing is drawn while it stays, and then it goes away by itself.
-    assert!(!rig.app.is_moving());
+    assert!(!rig.is_moving());
     rig.until("the label to go", |rig| rig.all(GREEN));
 
     // It stays on the screen.
@@ -885,5 +886,5 @@ fn on_screen_keyboard_slides_over_the_windows() {
     // This only returns once windows made room, which has to be after it is all there.
     start_tapboard(&mut rig);
     rig.until("the window to shrink", |_| red.size().1 == HEIGHT - 200);
-    assert!(!rig.app.is_moving());
+    assert!(!rig.is_moving());
 }

@@ -257,7 +257,7 @@ impl App {
         // Monitors come and go meanwhile.
         tty::check_monitors(self);
         self.notify_activity();
-        self.redraw_all();
+        self.monitors.redraw_all();
         self.report("Woke up");
     }
 }

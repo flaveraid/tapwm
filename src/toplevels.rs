@@ -170,8 +170,8 @@ impl App {
     /// Bring panels up to date with the open windows. This keeps count
     /// even when none are listening, so that a new one gets the full list at once.
     pub fn update_toplevels(&mut self) {
-        let windows: Vec<_> = self.windows().cloned().collect();
-        let focused = self.monitor.focused_window().cloned();
+        let windows: Vec<_> = self.monitors.windows().cloned().collect();
+        let focused = self.monitors.in_use().focused_window().cloned();
         self.toplevels.entries.retain(|entry| {
             let open = windows.contains(&entry.window);
             if !open {
@@ -181,11 +181,11 @@ impl App {
             open
         });
         for window in &windows {
-            let monitor = self.monitor_of(window);
+            let monitor = self.monitors.holding(window).map(|monitor| monitor.id);
             let details = details(window, focused.as_ref() == Some(window), monitor);
             let known = self.toplevels.entries.iter().find(|e| e.window == *window);
             let before = known.map(|entry| entry.details.monitor);
-            let output = |id: Option<MonitorId>| self.output_of(id?).cloned();
+            let output = |id: Option<MonitorId>| self.monitors.output_of(id?).cloned();
             let outputs =
                 (before != Some(monitor)).then(|| (before.and_then(output), output(monitor)));
             let entries = &mut self.toplevels.entries;
@@ -244,7 +244,9 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
     ) {
         let manager = data_init.init(resource, ());
         let monitors = app.toplevels.entries.iter().map(|e| e.details.monitor);
-        let outputs: Vec<_> = monitors.map(|id| app.output_of(id?).cloned()).collect();
+        let outputs: Vec<_> = monitors
+            .map(|id| app.monitors.output_of(id?).cloned())
+            .collect();
         for (entry, output) in app.toplevels.entries.iter_mut().zip(outputs) {
             entry.announce(display, &manager, output.as_ref());
         }

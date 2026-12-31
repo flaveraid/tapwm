@@ -20,6 +20,7 @@ use tracing::warn;
 use crate::{
     animation::{fade_alpha, FADE},
     labels::{fill_shape, Picture},
+    monitors::Monitor,
     shortcuts::Outcome,
     state::App,
 };
@@ -85,15 +86,16 @@ impl Label {
 }
 
 impl App {
-    /// Say at the fingers what became of a shortcut. `place` is the middle of them, at the
-    /// highest one.
+    /// Say at the fingers on the tablet what became of a shortcut. `place` is the middle of
+    /// them, at the highest one.
     pub fn show_shortcut_label(
         &mut self,
         shortcut: &str,
         outcome: Outcome,
         place: Point<f64, Logical>,
     ) {
-        let Some(output) = &self.monitor.output else {
+        let tablet = self.monitors.tablet();
+        let Some(output) = &tablet.output else {
             return;
         };
         let title = match &outcome {
@@ -108,14 +110,14 @@ impl App {
                 _ => self.colors.line,
             },
             outcome,
-            width: f64::from(self.monitor.usable.size.w) - 2.0 * MARGIN,
+            width: f64::from(tablet.usable.size.w) - 2.0 * MARGIN,
             scale: output.current_scale().integer_scale(),
         };
         let shown = &mut self.shortcut_label;
         shown.version += 1;
         shown.place = place;
         let gone = shown.label.take().is_some();
-        self.monitor.needs_redraw |= gone;
+        self.monitors.tablet_mut().needs_redraw |= gone;
         let version = self.shortcut_label.version;
         if self.shortcut_label.worker.is_none() {
             self.shortcut_label.worker = self.start_label_worker();
@@ -151,7 +153,7 @@ impl App {
             size: picture.logical_size(scale),
             fading: None,
         });
-        self.redraw_tablet();
+        self.monitors.tablet_mut().needs_redraw = true;
         // Nothing has to be drawn until it fades.
         let timer = Timer::from_duration(STAY);
         let timer = self.loop_handle.insert_source(timer, move |_, _, app| {
@@ -159,7 +161,7 @@ impl App {
             if app.shortcut_label.version == version {
                 if let Some(label) = &mut app.shortcut_label.label {
                     label.fading = Some(now);
-                    app.redraw_tablet();
+                    app.monitors.tablet_mut().needs_redraw = true;
                 }
             }
             TimeoutAction::Drop
@@ -170,18 +172,18 @@ impl App {
         }
     }
 
-    fn redraw_tablet(&mut self) {
-        self.on(self.tablet, |app| app.monitor.needs_redraw = true);
-    }
-
-    /// The picture of the label, its top left corner, and how much of it there is to see.
-    pub fn shown_shortcut_label(&self) -> Option<(&MemoryRenderBuffer, Point<f64, Logical>, f64)> {
-        if self.monitor.id != self.tablet || self.lock.is_locked() {
+    /// The picture of the label, its top left corner, and how much of it there is to see, if
+    /// this screen has one.
+    pub fn shown_shortcut_label(
+        &self,
+        monitor: &Monitor,
+    ) -> Option<(&MemoryRenderBuffer, Point<f64, Logical>, f64)> {
+        if monitor.id != self.monitors.tablet().id || self.lock.is_locked() {
             return None;
         }
         let label = self.shortcut_label.label.as_ref()?;
         let place = self.shortcut_label.place;
-        let (size, room) = (label.size.to_f64(), self.monitor.usable.to_f64());
+        let (size, room) = (label.size.to_f64(), monitor.usable.to_f64());
         let within = |at: f64, start: f64, room: f64, size: f64| {
             let last = start + room - size - MARGIN;
             at.min(last).max(start + MARGIN)

@@ -30,7 +30,7 @@
 | `floating.rs`, `foreign.rs` | Floating windows; dialogs of other programs |
 | `overview.rs`, `overview_buttons.rs`, `labels.rs` | Overview, its buttons, and its icons and names |
 | `activation.rs` | Which programs may bring a window to the front |
-| `monitors/` | Several screens (`mod.rs`), and what one screen does by itself (`monitor.rs`) |
+| `monitors/` | All screens (`all.rs`), what one does by itself (`monitor.rs`), and plugging them in (`mod.rs`) |
 | `rotation.rs`, `screen.rs` | Rotation; screen off and night light |
 | `wallpaper.rs` | Has the `wallpaper-program` show the wallpaper, runs `wallpaper-after` |
 | `animation.rs`, `panels.rs`, `closing.rs` | Animation settings; panels; closed windows |
@@ -46,11 +46,13 @@
 | `capture/`, `touches.rs` | Screenshots and recording (`wlr.rs`, `ext.rs`); show touches |
 | `session.rs`, `x11.rs` | D-Bus and systemd session; X11 apps |
 
-**Several screens:** `App::monitor` holds the current screen; the others wait in `App::parked`. `App::on(monitor, ...)` swaps
-them to work on another screen. What only concerns one screen is a method of `Monitor`, also where it is in the module of
-its feature, such as `floating.rs`. It gets what it needs from outside, such as the time or a setting, as arguments, or
-keeps it from `Monitor::set_timings`. Coordinates start at the corner of each screen. Only the pointer has one position
-across all screens.
+**Several screens:** `App::monitors` holds all screens, and knows which one is in use (it has the keyboard and gets new
+windows), which is the tablet's (fingers touch it) and which has the mouse pointer. There is no current screen: code
+asks for the one it means, such as `monitors.tablet()` or `monitors.holding(&window)`. What only concerns one screen is
+a method of `Monitor`, also where it is in the module of its feature, such as `floating.rs`. It gets what it needs from
+outside, such as the time or a setting, as arguments, or keeps it from `Monitor::set_timings`. What reads more than that
+takes a `&Monitor`, and what changes more takes a `MonitorId`, which does nothing if that screen is gone. Coordinates
+start at the corner of each screen. Only the pointer has one position across all screens.
 
 **At rest:** no repeating timers. Settings files are watched, and frames for windows off screen are only sent after
 one of them has drawn.

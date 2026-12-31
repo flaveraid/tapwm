@@ -13,7 +13,11 @@ use zbus::{
     proxy::CacheProperties,
 };
 
-use crate::{backend::Backend, monitors::Monitor, state::App};
+use crate::{
+    backend::Backend,
+    monitors::{Monitor, MonitorId},
+    state::App,
+};
 
 const SERVICE: &str = "net.hadess.SensorProxy";
 const PATH: &str = "/net/hadess/SensorProxy";
@@ -188,17 +192,17 @@ impl App {
     /// The panel sits in the tablet with another side up.
     pub fn set_panel_rotation(&mut self, side_up: &str) {
         if let Some(panel) = from_side_up(side_up) {
-            self.on(self.tablet, |app| {
-                app.monitor.rotation.panel = panel;
-                app.set_rotation(panel);
-            });
+            let tablet = self.monitors.tablet_mut();
+            tablet.rotation.panel = panel;
+            let id = tablet.id;
+            self.set_rotation(id, panel);
         }
     }
 
     /// The sensor says that this side of the tablet is up now.
     pub fn tablet_turned(&mut self, side_up: &str) {
         if let Some(turn) = from_side_up(side_up) {
-            self.on(self.tablet, |app| app.monitor.rotation.sensor = Some(turn));
+            self.monitors.tablet_mut().rotation.sensor = Some(turn);
             self.follow_tablet();
         }
     }
@@ -209,40 +213,37 @@ impl App {
             return;
         }
         let has_keyboard = self.keyboards.is_attached();
-        let tablet = self.monitor_by_id(self.tablet);
-        if let Some(turn) = tablet.and_then(|tablet| tablet.rotation.wanted(has_keyboard)) {
-            self.on(self.tablet, |app| app.set_rotation(turn));
+        let tablet = self.monitors.tablet();
+        if let Some(turn) = tablet.rotation.wanted(has_keyboard) {
+            self.set_rotation(tablet.id, turn);
         }
     }
 
-    /// Turn the screen by hand. It then stays that way.
-    pub fn rotate_and_hold(&mut self, transform: Transform) {
-        self.monitor.rotation.held = true;
-        self.set_rotation(transform);
-    }
-
-    /// Turn the screen a quarter to the right.
+    /// Turn the screen in use a quarter to the right by hand. It then stays that way.
     pub fn rotate_right(&mut self) {
         if self.can_rotate() {
-            self.rotate_and_hold(add(self.monitor.rotation.current, Transform::_270));
+            let monitor = self.monitors.in_use_mut();
+            monitor.rotation.held = true;
+            let id = monitor.id;
+            let turn = add(monitor.rotation.current, Transform::_270);
+            self.set_rotation(id, turn);
         }
     }
 
     pub fn toggle_rotation_lock(&mut self) {
-        self.on(self.tablet, |app| {
-            app.monitor.rotation.held = !app.monitor.rotation.held;
-            app.report(if app.monitor.rotation.held {
-                "Rotation locked"
-            } else {
-                "Rotation unlocked"
-            });
-        });
+        let rotation = &mut self.monitors.tablet_mut().rotation;
+        rotation.held = !rotation.held;
+        let event = if rotation.held {
+            "Rotation locked"
+        } else {
+            "Rotation unlocked"
+        };
+        self.report(event);
         self.follow_tablet();
     }
 
     pub fn is_rotation_locked(&self) -> bool {
-        let tablet = self.monitor_by_id(self.tablet);
-        tablet.is_some_and(|tablet| tablet.rotation.held)
+        self.monitors.tablet().rotation.held
     }
 
     /// In a window, turning is up to the desktop around it.
@@ -250,15 +251,19 @@ impl App {
         !matches!(self.backend, Some(Backend::Winit(_)))
     }
 
-    fn set_rotation(&mut self, transform: Transform) {
-        if !self.can_rotate() || !self.monitor.turn(transform) {
+    fn set_rotation(&mut self, id: MonitorId, transform: Transform) {
+        if !self.can_rotate() {
+            return;
+        }
+        let monitor = self.monitors.get_mut(id);
+        if !monitor.is_some_and(|monitor| monitor.turn(transform)) {
             return;
         }
         // What the fingers were doing makes no sense any more.
-        if self.monitor.id == self.tablet {
+        if id == self.monitors.tablet().id {
             self.touch_cancelled();
         }
-        self.output_resized();
+        self.output_resized(id);
         self.report(&format!(
             "Screen turned to {}°",
             90 * quarter_turns(transform)

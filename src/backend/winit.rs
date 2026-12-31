@@ -24,6 +24,7 @@ use super::Backend;
 use crate::{
     capture::{self, Canvases, Shot, Source, Taken},
     closing::Pictures,
+    monitors::MonitorId,
     render::{self, PointerIn},
     state::{virtual_output, App},
 };
@@ -52,7 +53,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         app.options.scale = Some((graphics.scale_factor().round() as i32).max(1));
     }
     app.add_output("winit".into(), virtual_output(), mode);
-    let output = app.monitor.output.as_ref().ok_or("no output")?;
+    let output = app.monitors.tablet().output.as_ref().ok_or("no output")?;
     // OpenGL draws upside down compared to Wayland.
     output.change_current_state(None, Some(Transform::Flipped180), None, None);
     let damage = OutputDamageTracker::from_output(output);
@@ -113,7 +114,7 @@ impl App {
         if let Some(Backend::Winit(winit)) = &mut self.backend {
             winit.repaint = true;
         }
-        self.monitor.needs_redraw = true;
+        self.monitors.redraw_all();
     }
 }
 
@@ -133,7 +134,8 @@ impl Winit {
         capture::record(app, renderer, &mut self.pictures, &mut self.canvases, shot)
     }
 
-    pub fn draw(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
+    pub fn draw(&mut self, app: &mut App, id: MonitorId) -> Result<bool, Box<dyn Error>> {
+        let monitor = app.monitors.get(id).ok_or("no such screen")?;
         let window = self.graphics.window();
         match &app.cursor_status {
             CursorImageStatus::Named(icon) => {
@@ -151,7 +153,8 @@ impl Winit {
         let damage = {
             let (renderer, mut target) = self.graphics.bind()?;
             let (pictures, tracker) = (&mut self.pictures, &mut self.damage);
-            let elements = render::elements(app, renderer, pictures, PointerIn::Host, true);
+            let elements =
+                render::elements(app, monitor, renderer, pictures, PointerIn::Host, true);
             let background = app.colors.background;
             tracker
                 .render_output(renderer, &mut target, age, &elements, background)
@@ -162,7 +165,7 @@ impl Winit {
                 warn!(%err, "could not show the frame");
             }
         }
-        app.wait_one_frame(app.monitor.id);
+        app.wait_one_frame(id);
         Ok(true)
     }
 }

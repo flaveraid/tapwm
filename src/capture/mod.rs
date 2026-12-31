@@ -67,7 +67,7 @@ use tracing::warn;
 
 use crate::{
     closing::{KeepTexture, Pictures},
-    monitors::MonitorId,
+    monitors::{Monitor, MonitorId},
     render::{self, Drawable, PointerIn},
     sandbox::is_trusted,
     state::App,
@@ -99,10 +99,10 @@ pub enum Source {
 
 impl Source {
     /// The screen to draw it for.
-    fn monitor(&self, app: &App) -> Option<MonitorId> {
+    pub fn monitor<'a>(&self, app: &'a App) -> Option<&'a Monitor> {
         match self {
-            Self::Screen(monitor, _) => app.output_of(*monitor).map(|_| *monitor),
-            Self::Window(window) => app.monitor_of(window),
+            Self::Screen(id, _) => app.monitors.get(*id),
+            Self::Window(window) => app.monitors.holding(window),
         }
     }
 
@@ -111,7 +111,7 @@ impl Source {
         let size = match self {
             Self::Screen(_, area) => area.size,
             Self::Window(window) if window.alive() => {
-                let scale = app.output_of(monitor)?.current_scale().fractional_scale();
+                let scale = monitor.output.as_ref()?.current_scale().fractional_scale();
                 window.geometry().size.to_physical_precise_round(scale)
             }
             Self::Window(_) => return None,
@@ -275,7 +275,7 @@ type Element<R> = RelocateRenderElement<Drawable<R>>;
 
 type Scene<R> = (Vec<Element<R>>, Layout);
 
-/// What to draw for `source`, which is on this screen, with its corner at the origin.
+/// What to draw for `source`, with its corner at the origin.
 fn scene<R>(
     app: &App,
     renderer: &mut R,
@@ -287,7 +287,8 @@ where
     R: Renderer + ImportAll + ImportMem + KeepTexture,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let output = app.monitor.output.as_ref().ok_or("no output")?;
+    let monitor = source.monitor(app).ok_or("it is gone")?;
+    let output = monitor.output.as_ref().ok_or("no output")?;
     let scale = output.current_scale().fractional_scale();
     let (elements, corner, size, turn) = match source {
         Source::Screen(_, area) => {
@@ -297,8 +298,8 @@ where
                 PointerIn::Nothing
             };
             let whole = output.current_mode().ok_or("no mode")?.size;
-            let turn = app.monitor.rotation.current();
-            let elements = render::elements(app, renderer, pictures, pointer, false);
+            let turn = monitor.rotation.current();
+            let elements = render::elements(app, monitor, renderer, pictures, pointer, false);
             let corner = turn.transform_rect_in(*area, &whole).loc;
             (elements, corner, area.size, turn)
         }
@@ -329,7 +330,7 @@ fn in_buffer(area: Area) -> Rectangle<i32, Buffer> {
     )
 }
 
-/// Draw `source`, which is on this screen, into memory and return it as rows without gaps.
+/// Draw `source` into memory and return it as rows without gaps.
 pub fn draw<R, T>(
     app: &App,
     renderer: &mut R,
@@ -368,7 +369,7 @@ pub struct Canvas<T> {
 /// A picture for a recording.
 pub struct Shot<'a> {
     recording: u64,
-    source: &'a Source,
+    pub source: &'a Source,
     pub(super) pointer: bool,
     /// Take none if nothing changed since the last one.
     wait: bool,
@@ -698,7 +699,7 @@ impl App {
             if !request.frame.is_alive() {
                 continue;
             }
-            let Some(monitor) = request.source.monitor(self) else {
+            let Some(monitor) = request.source.monitor(self).map(|m| m.id) else {
                 // The screen or window is gone.
                 request.frame.failed(FailureReason::Stopped);
                 continue;
@@ -713,8 +714,7 @@ impl App {
                 continue;
             }
             request.wait &= !served.contains(&id);
-            let taken = self.on(monitor, |app| app.take_picture(&request));
-            match taken.unwrap_or(Err(FailureReason::Stopped)) {
+            match self.take_picture(&request) {
                 Ok(Some(taken)) => {
                     served.push(id);
                     self.hand_over(request.frame, taken);
@@ -802,7 +802,7 @@ impl App {
     }
 
     pub(super) fn whole_screen(&self, monitor: MonitorId) -> Option<Source> {
-        let size = self.output_of(monitor)?.current_mode()?.size;
+        let size = self.monitors.output_of(monitor)?.current_mode()?.size;
         Some(Source::Screen(monitor, Rectangle::from_size(size)))
     }
 

@@ -15,7 +15,11 @@ use tapdraw::{
 };
 use tracing::warn;
 
-use crate::{input::Holder, state::App};
+use crate::{
+    input::Holder,
+    monitors::{Monitor, MonitorId},
+    state::App,
+};
 
 /// All in logical pixels.
 const WIDEST: i32 = 760;
@@ -120,20 +124,23 @@ impl App {
         self.problems.version += 1;
         self.problems.is_painted = false;
         self.problems.card = None;
-        self.on_each(|app| app.monitor.needs_redraw = true);
+        self.monitors.redraw_all();
     }
 
-    /// Have the message painted, once there is a screen. Loading the fonts takes a while, so
-    /// this does not wait for it.
-    pub fn update_problems(&mut self) {
+    /// Have the message painted for a screen, once there is one. Loading the fonts takes a while,
+    /// so this does not wait for it.
+    pub fn update_problems(&mut self, id: MonitorId) {
         if self.problems.is_painted {
             return;
         }
-        let Some(output) = &self.monitor.output else {
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        let Some(output) = &monitor.output else {
             return;
         };
         let scale = output.current_scale().integer_scale();
-        let width = WIDEST.min(self.monitor.output_size().w - 2 * MARGIN);
+        let width = WIDEST.min(monitor.output_size().w - 2 * MARGIN);
         self.problems.is_painted = true;
         let files = self.problems.files.iter();
         let mut lines: Vec<_> = files.flat_map(|file| lines(&file.0, &file.1)).collect();
@@ -168,7 +175,7 @@ impl App {
                     buffer,
                     size: (size.0 / scale, size.1 / scale).into(),
                 });
-                app.on_each(|app| app.monitor.needs_redraw = true);
+                app.monitors.redraw_all();
             });
         if let Err(err) = source {
             warn!(%err, "cannot show what is wrong with the settings");
@@ -181,26 +188,35 @@ impl App {
         });
     }
 
-    /// What to show about mistakes, and where on this screen.
-    pub fn problem_card(&self) -> Option<(&MemoryRenderBuffer, Rectangle<i32, Logical>)> {
+    /// What to show about mistakes, and where on a screen.
+    pub fn problem_card(
+        &self,
+        monitor: &Monitor,
+    ) -> Option<(&MemoryRenderBuffer, Rectangle<i32, Logical>)> {
         if self.lock.is_locked() {
             return None;
         }
         let card = self.problems.card.as_ref()?;
-        let room = self.monitor.usable.size.w - card.size.w;
-        let corner = self.monitor.usable.loc + Point::from((room.max(0) / 2, MARGIN));
+        let room = monitor.usable.size.w - card.size.w;
+        let corner = monitor.usable.loc + Point::from((room.max(0) / 2, MARGIN));
         Some((&card.buffer, Rectangle::new(corner, card.size)))
     }
 
-    /// Hide the message about mistakes if this is on it.
-    pub fn press_problems(&mut self, holder: Holder, pos: Point<f64, Logical>) -> bool {
-        let place = self.problem_card().map(|(_, place)| place.to_f64());
+    /// Hide the message about mistakes if this point of a screen is on it.
+    pub fn press_problems(
+        &mut self,
+        id: MonitorId,
+        holder: Holder,
+        pos: Point<f64, Logical>,
+    ) -> bool {
+        let card = self.monitors.get(id).and_then(|m| self.problem_card(m));
+        let place = card.map(|(_, place)| place.to_f64());
         if !place.is_some_and(|place| place.contains(pos)) {
             return false;
         }
         self.problems.card = None;
         self.problems.holder = Some(holder);
-        self.on_each(|app| app.monitor.needs_redraw = true);
+        self.monitors.redraw_all();
         true
     }
 

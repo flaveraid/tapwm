@@ -8,7 +8,7 @@ use smithay::{
 
 use crate::{
     labels::{Labels, Named, Style, GAP},
-    monitors::Monitor,
+    monitors::{Monitor, MonitorId},
     state::App,
 };
 
@@ -99,11 +99,13 @@ impl Monitor {
 }
 
 impl App {
-    /// Do what the button at this point is for. Returns false if there is none.
-    pub fn tap_overview_button(&mut self, point: Point<f64, Logical>) -> bool {
-        let buttons = self
-            .monitor
-            .overview_buttons(&self.config.overview, &self.labels);
+    /// Do what the button at this point of a screen is for. Returns false if there is none.
+    pub fn tap_overview_button(&mut self, id: MonitorId, point: Point<f64, Logical>) -> bool {
+        let now = self.now();
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return false;
+        };
+        let buttons = monitor.overview_buttons(&self.config.overview, &self.labels);
         let mut buttons = buttons.into_iter();
         let tapped = buttons.find(|b| b.place.contains(point) && b.clip.contains(point));
         let Some(Shown {
@@ -114,18 +116,17 @@ impl App {
         else {
             return false;
         };
-        let now = self.now();
         match button {
             Button::PairWithNext => {
-                self.monitor.strip.pair(&first, &second, now);
+                monitor.strip.pair(&first, &second, now);
             }
             Button::SplitApart => {
                 // The first one stays where it is.
-                self.monitor.strip.focus(&first, now);
-                self.monitor.strip.toggle_split(now);
+                monitor.strip.focus(&first, now);
+                monitor.strip.toggle_split(now);
             }
         }
-        self.monitor.needs_redraw = true;
+        monitor.needs_redraw = true;
         true
     }
 }
