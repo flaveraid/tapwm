@@ -9,7 +9,7 @@ Controls only appear if the hardware and software for them are present:
 | Control | Requires |
 |---|---|
 | Brightness | logind or elogind, or write access to `/sys/class/backlight` |
-| Volume and microphone | PipeWire and `wpctl` (WirePlumber) |
+| [Volume and microphone](#sound) | PipeWire with `pipewire-pulse`, or PulseAudio |
 | [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
 | [Bluetooth](#bluetooth) | Bluetooth and BlueZ |
 | Do not disturb | tap-shell owns notifications |
@@ -21,6 +21,15 @@ Controls only appear if the hardware and software for them are present:
 Below them are [notifications](notifications.md).
 
 - **Auto keyboard:** turns [showing by itself](on-screen-keyboard.md#when-it-shows) on or off.
+
+## Sound
+
+One slider is for the output in use and one for the microphone. Each has the name of its device on it, and follows the
+volume buttons and other programs.
+
+- **Tap the symbol:** mute or unmute. Sliding also unmutes.
+- **Tap the arrow:** list the devices, to use another one. It only appears if there is a choice. Devices that are
+  unplugged are not listed.
 
 ## Wi-Fi
 

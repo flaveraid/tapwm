@@ -33,7 +33,7 @@ Requires Rust 1.87 or newer and 2 to 3 GB of free memory. Dependencies on Fedora
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     libseat-devel systemd-devel mesa-libgbm-devel mesa-libEGL-devel \
-    libxkbcommon-devel libdrm-devel pixman-devel xkeyboard-config \
+    libxkbcommon-devel libdrm-devel pixman-devel pulseaudio-libs-devel xkeyboard-config \
     dbus-daemon xorg-x11-server-Xvfb foot fuzzel swaylock
 ```
 
@@ -43,7 +43,7 @@ Dependencies on Debian and Ubuntu:
 sudo apt-get install -y --no-install-recommends \
     cargo gcc pkg-config libwayland-dev \
     dbus-daemon libseat-dev libinput-dev libudev-dev libgbm-dev libegl-dev \
-    libxkbcommon-dev libdrm-dev libpixman-1-dev xkb-data xvfb
+    libxkbcommon-dev libdrm-dev libpixman-1-dev libpulse-dev xkb-data xvfb
 ```
 
 For Alpine and Void, see [Without systemd](without-systemd.md).

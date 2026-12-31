@@ -33,6 +33,7 @@ BuildRequires:  pkgconfig(egl)
 BuildRequires:  pkgconfig(gbm)
 BuildRequires:  pkgconfig(libdrm)
 BuildRequires:  pkgconfig(libinput)
+BuildRequires:  pkgconfig(libpulse)
 BuildRequires:  pkgconfig(libseat)
 BuildRequires:  pkgconfig(libudev)
 BuildRequires:  pkgconfig(pixman-1)
@@ -56,6 +57,8 @@ Recommends:     foot
 Recommends:     fuzzel
 Recommends:     swaylock
 Recommends:     xwayland-satellite
+# The volume buttons
+Recommends:     wireplumber
 # Turning the screen along with the tablet
 Recommends:     iio-sensor-proxy
 # The names in the overview
@@ -88,7 +91,7 @@ Requires:       tapwm%{?_isa} = %{version}-%{release}
 # The names on the bar
 Recommends:     default-fonts-core-sans
 # Volume in the panel
-Recommends:     wireplumber
+Recommends:     pipewire-pulseaudio
 
 %description -n tap-shell
 tap-shell is a bar for the bottom of the screen in tapwm. It is a map of the

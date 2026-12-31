@@ -1,5 +1,9 @@
 //! Draws the control panel and power page.
 
+use std::rc::Rc;
+
+use tapdraw::tiny_skia::IntRect;
+
 use super::{
     behind, mix, Canvas, Labels, Shape, Style, BETWEEN, FAINT, HIGHLIGHT, KEYBOARD, NORMAL,
 };
@@ -7,16 +11,24 @@ use crate::{
     backend::ShowKeys,
     config::Color,
     map::Rect,
-    panel::{Deed, Line, Places, Plan, Thing},
+    panel::{Deed, Line, Places, Plan, Thing, SYMBOL_PART},
     profiles::Profile,
+    sound::{Device, Kind},
 };
 
 const SUN: &str =
     "M12 8a4 4 0 100 8 4 4 0 000-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M19 \
      5l-1 1M6 18l-1 1";
 const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
+const SPEAKER_OFF: &str = "M4 9v6h4l5 4V5L8 9zM17 9.5l4.5 5M21.5 9.5l-4.5 5";
 const MICROPHONE: &str =
     "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7";
+const MICROPHONE_OFF: &str =
+    "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7\
+     M4 4l16 16";
+const DOWN: &str = "M6 9l6 6 6-6";
+const UP: &str = "M6 15l6-6 6 6";
+const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 const WIFI: &str = "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
 const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
 const TURN: &str = "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5";
@@ -32,9 +44,12 @@ const POWER: &str = "M12 3v9M6.5 6.5a8 8 0 1011 0";
 const TITLE: Style = (18, 600);
 const SMALL: Style = (13, 500);
 const DIM: f64 = 0.7;
-const LEAST: f64 = 1.16;
 const SYMBOL: f64 = 22.0;
 const ON: f64 = 0.32;
+/// Sets the button beside a slider apart from it.
+const BESIDE: f64 = 0.14;
+/// The corners of a slider, for each pixel of its height.
+const ROUND: f64 = 0.375;
 
 fn deed_label(deed: Deed) -> (&'static str, &'static str) {
     match deed {
@@ -98,13 +113,23 @@ impl Canvas {
             let is_lit = lit == Some(*thing);
             match thing {
                 Thing::Brightness => {
-                    self.slider(labels, *place, plan.status.levels.brightness, SUN);
+                    let level = plan.status.levels.brightness.unwrap_or_default();
+                    self.slider(labels, *place, level, SUN, [ROUND * place.h; 2]);
                 }
-                Thing::Volume => {
-                    self.slider(labels, *place, plan.status.levels.volume, SPEAKER);
+                Thing::Volume(kind) => self.volume(labels, plan, *kind, *place),
+                Thing::Devices(kind) => {
+                    let is_open = plan.listed == Some(*kind);
+                    let part = if is_open { ON } else { BESIDE };
+                    let light = if is_lit { HIGHLIGHT } else { 0.0 };
+                    let color = mix(colors.piece, colors.active, part);
+                    let corner = ROUND * place.h;
+                    let corners = [0.0, corner, corner, 0.0];
+                    self.block(*place, corners, mix(color, colors.text, light));
+                    let symbol = if is_open { UP } else { DOWN };
+                    self.sign(labels, symbol, middle(*place), 1.0);
                 }
-                Thing::Input => {
-                    self.slider(labels, *place, plan.status.levels.input, MICROPHONE);
+                Thing::Device(kind, index) => {
+                    self.device(labels, plan, (*kind, *index), *place, is_lit);
                 }
                 Thing::PowerMenu => {
                     let light = if is_lit { HIGHLIGHT } else { 0.0 };
@@ -182,7 +207,7 @@ impl Canvas {
                     };
                     self.block(grip, [2.0; 4], mix(behind, colors.text, 0.4));
                 }
-                Thing::Note(_) | Thing::Back | Thing::Deed(_) => {}
+                Thing::Mute(_) | Thing::Note(_) | Thing::Back | Thing::Deed(_) => {}
             }
         }
     }
@@ -301,27 +326,146 @@ impl Canvas {
         }
     }
 
+    /// `ends` are the corners at the start and at the end. Returns where the filled part ends.
     fn slider(
         &mut self,
         labels: &mut Labels,
         place: Rect,
-        level: Option<f64>,
+        level: f64,
         symbol: &'static str,
-    ) {
+        [start, end]: [f64; 2],
+    ) -> f64 {
         let colors = labels.colors;
-        let corner = place.h * 0.375;
-        self.block(place, [corner; 4], colors.piece);
-        let least = LEAST * place.h;
+        self.block(place, [start, end, end, start], colors.piece);
+        let least = SYMBOL_PART * place.h;
         let filled = Rect {
-            w: (level.unwrap_or_default() * place.w).max(least),
+            w: (level * place.w).max(least),
             ..place
         };
-        let end = corner.min(place.h / 6.0 + (filled.w - place.w + corner).max(0.0));
-        self.block(filled, [corner, end, end, corner], colors.active);
+        // It turns into the end of the slider on the last bit of the way.
+        let (inner, left) = (place.h / 6.0, place.w - filled.w);
+        let end = if end > inner {
+            end.min(inner + (end - left).max(0.0))
+        } else {
+            inner.min(end + left)
+        };
+        self.block(filled, [start, end, end, start], colors.active);
         let at = (place.x + least / 2.0, place.y + place.h / 2.0);
         if let Some(symbol) = labels.symbol(symbol, SYMBOL, colors.active_text, self.scale) {
             self.put(&symbol, at, None, 1.0);
         }
+        filled.right()
+    }
+
+    /// A slider with the name of the device on it.
+    fn volume(&mut self, labels: &mut Labels, plan: &Plan, kind: Kind, place: Rect) {
+        let devices = plan.status.sound.of(kind);
+        let Some(device) = devices.active() else {
+            return;
+        };
+        let symbol = match (kind, device.is_muted) {
+            (Kind::Output, false) => SPEAKER,
+            (Kind::Output, true) => SPEAKER_OFF,
+            (Kind::Input, false) => MICROPHONE,
+            (Kind::Input, true) => MICROPHONE_OFF,
+        };
+        let has_button = devices.choices().nth(1).is_some();
+        let corner = ROUND * place.h;
+        let ends = [corner, if has_button { 0.0 } else { corner }];
+        let edge = self.slider(labels, place, device.level(), symbol, ends);
+        let left = place.x + SYMBOL_PART * place.h + BETWEEN;
+        let room = place.right() - left - corner;
+        self.write_across(labels, &device.title, (left, middle(place).1), room, edge);
+    }
+
+    /// Text that has another color up to `edge`, where the filled part of a slider ends.
+    fn write_across(
+        &mut self,
+        labels: &mut Labels,
+        text: &str,
+        (x, y): (f64, f64),
+        room: f64,
+        edge: f64,
+    ) {
+        let scale = f64::from(self.scale);
+        let start = (x * scale).round();
+        let colors = labels.colors;
+        for (color, is_filled) in [(colors.active_text, true), (colors.text, false)] {
+            let label = labels.text_within(text, NORMAL, color, (room, self.scale));
+            let Some((_, label)) = label else { return };
+            let (width, height) = (label.picture.width(), label.picture.height());
+            let split = (edge * scale - start).round().clamp(0.0, f64::from(width)) as u32;
+            let (from, to) = if is_filled {
+                (0, split)
+            } else {
+                (split, width)
+            };
+            let part = IntRect::from_xywh(from as i32, 0, to - from, height)
+                .and_then(|part| label.picture.clone_rect(part));
+            if let Some(part) = part {
+                let middle = (start + f64::from(from + to) / 2.0) / scale;
+                self.put(&Rc::new(part), (middle, y), None, 1.0);
+            }
+        }
+    }
+
+    /// A row in the list of devices.
+    fn device(
+        &mut self,
+        labels: &mut Labels,
+        plan: &Plan,
+        (kind, index): (Kind, u32),
+        place: Rect,
+        lit: bool,
+    ) {
+        const INSET: f64 = 4.0;
+        let colors = labels.colors;
+        let devices = plan.status.sound.of(kind);
+        let Some(device) = devices.choices().find(|device| device.index == index) else {
+            return;
+        };
+        let corner = ROUND * place.h;
+        let is = |device: Option<&Device>| device.is_some_and(|device| device.index == index);
+        let top = if is(devices.choices().next()) {
+            corner
+        } else {
+            0.0
+        };
+        let bottom = if is(devices.choices().last()) {
+            corner
+        } else {
+            0.0
+        };
+        self.block(place, [top, top, bottom, bottom], colors.piece);
+        let is_active = device.name == devices.active;
+        if is_active || lit {
+            let inner = Rect {
+                x: place.x + INSET,
+                y: place.y + INSET,
+                w: place.w - 2.0 * INSET,
+                h: place.h - 2.0 * INSET,
+            };
+            let color = mix(
+                colors.piece,
+                colors.active,
+                if is_active { ON } else { 0.0 },
+            );
+            let color = mix(color, colors.text, if lit { HIGHLIGHT } else { 0.0 });
+            self.block(inner, [corner - INSET; 4], color);
+        }
+        let y = middle(place).1;
+        let end = place.right() - corner - SYMBOL;
+        if is_active {
+            self.sign(labels, CHECK, (end + SYMBOL / 2.0, y), 1.0);
+        }
+        let left = place.x + corner + INSET;
+        self.write_within(
+            labels,
+            (&device.title, NORMAL),
+            (left, y),
+            end - left - BETWEEN,
+            1.0,
+        );
     }
 
     /// `on` is `None` if it is disabled.
