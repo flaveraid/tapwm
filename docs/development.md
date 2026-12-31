@@ -20,8 +20,8 @@
 |---|---|
 | `state.rs` | Main loop, and `App`, which connects the parts |
 | `handlers.rs`, `protocols.rs` | Wayland protocols; what Smithay keeps for them |
-| `input/` | Touch, pointer and keyboard routing, grabs (`grabs.rs`), gestures and shortcuts (`dispatch.rs`) |
-| `gesture.rs` | Gesture recognition; decides which touches apps get |
+| `input/` | Input routing (`mod.rs`), fingers (`touch.rs`), mouse (`pointer.rs`), touchpad (`touchpad.rs`), grabs (`grabs.rs`), gestures, shortcuts and commands (`dispatch.rs`) |
+| `gesture/` | Gesture recognition; decides which touches apps get (`mod.rs`), pinches (`pinch.rs`), touchpads (`touchpad.rs`) |
 | `scene.rs` | What a screen shows: all that drawing gets from the rest |
 | `render.rs` | Turns a scene into things to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |

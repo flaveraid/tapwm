@@ -11,7 +11,7 @@ use smithay::{
 
 use tracing::warn;
 
-use super::{Holder, Shortcut, FINGER_REACH, HANDLE_MOUSE_REACH, HANDLE_REACH, MOUSE_REACH};
+use super::{Holder, Shortcut};
 use crate::{
     config::{ActionKind, Command},
     layers::ABOVE,
@@ -19,6 +19,14 @@ use crate::{
     overview::{self, Outcome},
     state::App,
 };
+
+/// How far from the separator's line it can be grabbed. This takes a little from
+/// the apps on both sides, so it is no more than needed. A mouse is precise.
+const FINGER_REACH: f64 = 8.0;
+const MOUSE_REACH: f64 = 3.0;
+/// The handle in the middle is easier to hit: distance from its centre.
+const HANDLE_REACH: (f64, f64) = (20.0, 60.0);
+const HANDLE_MOUSE_REACH: (f64, f64) = (6.0, 34.0);
 
 impl Monitor {
     /// Move what a finger or the mouse holds on this screen. Returns false if it holds nothing.
