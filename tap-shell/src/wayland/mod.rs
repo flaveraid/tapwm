@@ -40,7 +40,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use crate::{
-    bluetooth, brightness,
+    bluetooth,
+    brightness::{self, Screens},
     bubble::Bubble,
     bus,
     clock::Clock,
@@ -102,6 +103,7 @@ pub struct State {
     bluetooth: Option<bluetooth::Service>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
+    screens: Screens,
     sound_state: Option<Sound>,
     sources: Sources,
     config: Config,
@@ -209,6 +211,7 @@ pub fn run(
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
             .ok(),
         levels: None,
+        screens: Screens::default(),
         brightness: None,
         sound: None,
         sound_state: None,

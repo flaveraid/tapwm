@@ -13,6 +13,7 @@ enumflags2.workspace = true
 async-channel.workspace = true
 async-io.workspace = true
 futures-util.workspace = true
+i2cdev.workspace = true
 libpulse-binding.workspace = true
 rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true

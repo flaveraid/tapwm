@@ -14,6 +14,7 @@ use resvg::{
 use tracing::debug;
 
 mod apps;
+pub mod edid;
 mod folders;
 mod fonts;
 mod icons;

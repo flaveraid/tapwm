@@ -1,0 +1,4 @@
+# Lets the user at the screen set the brightness of monitors, for tap-shell.
+# Only the I2C buses of graphics cards, because the others can have memory and sensors on them.
+ACTION!="remove", SUBSYSTEM=="drm", KERNEL=="card[0-9]", RUN{builtin}+="kmod load i2c-dev"
+SUBSYSTEM=="i2c-dev", ATTRS{class}=="0x03*", TAG+="uaccess"

@@ -27,6 +27,8 @@ BuildRequires:  default-fonts-core-sans
 # And some use D-Bus, such as those for notifications
 BuildRequires:  dbus-daemon
 BuildRequires:  gcc
+# Where the rules for udev go
+BuildRequires:  systemd-rpm-macros
 BuildRequires:  xkeyboard-config
 BuildRequires:  zstd
 BuildRequires:  pkgconfig(egl)
@@ -112,6 +114,7 @@ sed -i 's|/usr/bin/|%{_bindir}/|' assets/tapwm.desktop
 install -Dpm755 target/rpm/tapwm target/rpm/tapboard target/rpm/tap-shell assets/tapwm-session -t %{buildroot}%{_bindir}
 install -Dpm644 assets/tapwm.desktop -t %{buildroot}%{_datadir}/wayland-sessions
 install -Dpm644 assets/tapwm-portals.conf -t %{buildroot}%{_datadir}/xdg-desktop-portal
+install -Dpm644 assets/60-tap-shell.rules -t %{buildroot}%{_udevrulesdir}
 install -Dpm644 assets/wallpaper.jpg -t %{buildroot}%{_datadir}/tapwm
 install -Dpm644 assets/matugen/* tapui/assets/matugen/* tapboard/assets/matugen/* -t %{buildroot}%{_datadir}/tapwm/matugen
 
@@ -139,3 +142,4 @@ export CARGO_PROFILE_RPM_LTO=off
 %files -n tap-shell
 %license LICENSE LICENSE.dependencies cargo-vendor.txt
 %{_bindir}/tap-shell
+%{_udevrulesdir}/60-tap-shell.rules

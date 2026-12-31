@@ -73,7 +73,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
 | `panel/` | Control panel and power menu |
 | `sound.rs` | Volume, microphones and their devices, through libpulse |
-| `brightness.rs` | Brightness of the built-in screen, through the kernel's backlight files |
+| `brightness/` | Brightness of the built-in screen through the kernel's backlight files, and of monitors over DDC/CI |
 | `system.rs` | Wi-Fi, power profiles, power off |
 | `wifi.rs` | Wi-Fi, through NetworkManager |
 | `bluetooth.rs` | Bluetooth, through BlueZ |
@@ -119,6 +119,7 @@ Only tap-shell uses this. It keeps painting and settings apart from the logic of
 |---|---|
 | `lib.rs` | Painting icons and text (`Painter`) |
 | `icons.rs`, `apps.rs` | App icons and names; installed apps |
+| `edid.rs` | Name and serial number of a monitor |
 | `fonts.rs` | Finding and sharing fonts |
 | `keys.rs` | Keyboard shortcuts as text |
 | `settings.rs` | Changing single lines in settings files |

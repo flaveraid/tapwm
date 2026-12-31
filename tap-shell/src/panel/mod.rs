@@ -20,7 +20,9 @@ use crate::{
     wayland::{Globals, State},
 };
 
-pub use plan::{Act, Deed, Line, Page, Place, Places, Plan, Status, Thing, SYMBOL_PART};
+pub use plan::{
+    Act, Choice, Deed, Line, Page, Place, Places, Plan, Slider, Status, Thing, SYMBOL_PART,
+};
 
 mod plan;
 

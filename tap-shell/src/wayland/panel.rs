@@ -70,7 +70,12 @@ impl State {
             Opener::Command if !is_dense => (Place::Top, middle),
             Opener::Clock | Opener::Command => (Place::Corner { is_dense }, middle),
         };
+        self.brightness = brightness::Service::start(&self.sources)
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks brightness: {err}"))
+            .ok();
+        self.screens.keep(self.brightness.as_ref());
         let status = Status {
+            screens: self.screens.clone(),
             levels: self.levels.clone().unwrap_or_default(),
             sound: self.sound_state.clone().unwrap_or_default(),
             notes: self.has_notes().then(Vec::new),
@@ -89,10 +94,6 @@ impl State {
             panel.is_ready();
         }
         self.panel = Some(panel);
-        self.brightness = brightness::Service::start(&self.sources)
-            .inspect_err(|err| eprintln!("tap-shell: the panel lacks brightness: {err}"))
-            .ok()
-            .flatten();
         self.sound = sound::Service::start()
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks sound: {err}"))
             .ok();
@@ -107,6 +108,7 @@ impl State {
         self.sound = None;
         self.bar_backend.panel_dropped();
         if let Some(panel) = self.panel.take() {
+            self.screens = panel.plan.status.screens.clone();
             panel.destroy();
             self.fingers.retain(|_, (_, part)| !is_panel(*part));
             self.mouse_on = self.mouse_on.filter(|(_, part)| !is_panel(*part));
@@ -142,8 +144,8 @@ impl State {
             }
         }
         let brightness = self.brightness.as_ref();
-        if let Some(level) = brightness.and_then(brightness::Service::update) {
-            panel.plan.set_brightness(level);
+        for news in brightness.map_or(Vec::new(), brightness::Service::updates) {
+            panel.plan.set_screen(news);
             panel.redraw();
         }
         if let Some(sound) = self.sound.as_ref().and_then(sound::Service::update) {
@@ -159,7 +161,7 @@ impl State {
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels.clone(),
-                brightness: panel.plan.status.brightness,
+                screens: panel.plan.status.screens.clone(),
                 sound: panel.plan.status.sound.clone(),
                 bluetooth,
                 rotation_locked: view.strip.rotation_locked,
@@ -196,9 +198,9 @@ impl State {
                         system.change(change);
                     }
                 }
-                Act::Brightness(level) => {
+                Act::Brightness(screen, level) => {
                     if let Some(brightness) = &self.brightness {
-                        brightness.change(level);
+                        brightness.change(screen, level);
                     }
                 }
                 Act::Sound(change) => {

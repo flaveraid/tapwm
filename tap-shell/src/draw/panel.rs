@@ -11,9 +11,9 @@ use crate::{
     backend::ShowKeys,
     config::Color,
     map::Rect,
-    panel::{Deed, Line, Places, Plan, Thing, SYMBOL_PART},
+    panel::{Choice, Deed, Line, Places, Plan, Slider, Thing, SYMBOL_PART},
     profiles::Profile,
-    sound::{Device, Kind},
+    sound::Kind,
 };
 
 const SUN: &str =
@@ -112,13 +112,9 @@ impl Canvas {
         for (thing, place) in &places.things {
             let is_lit = lit == Some(*thing);
             match thing {
-                Thing::Brightness => {
-                    let level = plan.status.brightness.unwrap_or_default();
-                    self.slider(labels, *place, level, (SUN, "Built-in display"), false);
-                }
-                Thing::Volume(kind) => self.volume(labels, plan, *kind, *place),
-                Thing::Devices(kind) => {
-                    let is_open = plan.listed == Some(*kind);
+                Thing::Slider(slider) => self.slider(labels, plan, *slider, *place),
+                Thing::Choices(slider) => {
+                    let is_open = plan.listed == Some(*slider);
                     let part = if is_open { ON } else { BESIDE };
                     let light = if is_lit { HIGHLIGHT } else { 0.0 };
                     let color = mix(colors.piece, colors.active, part);
@@ -128,8 +124,9 @@ impl Canvas {
                     let symbol = if is_open { UP } else { DOWN };
                     self.sign(labels, symbol, middle(*place), 1.0);
                 }
-                Thing::Device(kind, index) => {
-                    self.device(labels, plan, (*kind, *index), *place, is_lit);
+                Thing::Choice(slider, id) => {
+                    let choices = plan.status.choices(*slider);
+                    self.choice(labels, &choices, *id, *place, is_lit);
                 }
                 Thing::PowerMenu => {
                     let light = if is_lit { HIGHLIGHT } else { 0.0 };
@@ -326,15 +323,31 @@ impl Canvas {
         }
     }
 
-    /// A slider with a symbol and a name on it.
-    fn slider(
-        &mut self,
-        labels: &mut Labels,
-        place: Rect,
-        level: f64,
-        (symbol, name): (&'static str, &str),
-        has_button: bool,
-    ) {
+    /// A slider with a symbol and the name of what it is for.
+    fn slider(&mut self, labels: &mut Labels, plan: &Plan, slider: Slider, place: Rect) {
+        let choices = plan.status.choices(slider);
+        let Some(choice) = choices.iter().find(|choice| choice.is_active) else {
+            return;
+        };
+        let has_button = choices.len() > 1;
+        let (level, symbol) = match slider {
+            Slider::Brightness => {
+                let screen = plan.status.screens.active();
+                (screen.map_or(0.0, |screen| screen.level), SUN)
+            }
+            Slider::Volume(kind) => {
+                let Some(device) = plan.status.sound.of(kind).active() else {
+                    return;
+                };
+                let symbol = match (kind, device.is_muted) {
+                    (Kind::Output, false) => SPEAKER,
+                    (Kind::Output, true) => SPEAKER_OFF,
+                    (Kind::Input, false) => MICROPHONE,
+                    (Kind::Input, true) => MICROPHONE_OFF,
+                };
+                (device.level(), symbol)
+            }
+        };
         let colors = labels.colors;
         let corner = ROUND * place.h;
         let (start, end) = (corner, if has_button { 0.0 } else { corner });
@@ -358,24 +371,7 @@ impl Canvas {
         }
         let left = place.x + least + BETWEEN;
         let room = place.right() - left - corner;
-        self.write_across(labels, name, (left, at.1), room, filled.right());
-    }
-
-    /// The slider of the output or input in use.
-    fn volume(&mut self, labels: &mut Labels, plan: &Plan, kind: Kind, place: Rect) {
-        let devices = plan.status.sound.of(kind);
-        let Some(device) = devices.active() else {
-            return;
-        };
-        let symbol = match (kind, device.is_muted) {
-            (Kind::Output, false) => SPEAKER,
-            (Kind::Output, true) => SPEAKER_OFF,
-            (Kind::Input, false) => MICROPHONE,
-            (Kind::Input, true) => MICROPHONE_OFF,
-        };
-        let has_button = devices.choices().nth(1).is_some();
-        let name = (symbol, device.title.as_str());
-        self.slider(labels, place, device.level(), name, has_button);
+        self.write_across(labels, &choice.name, (left, at.1), room, filled.right());
     }
 
     /// Text that has another color up to `edge`, where the filled part of a slider ends.
@@ -409,35 +405,18 @@ impl Canvas {
         }
     }
 
-    /// A row in the list of devices.
-    fn device(
-        &mut self,
-        labels: &mut Labels,
-        plan: &Plan,
-        (kind, index): (Kind, u32),
-        place: Rect,
-        lit: bool,
-    ) {
+    /// A row in the list of what a slider can be for.
+    fn choice(&mut self, labels: &mut Labels, choices: &[Choice], id: u32, place: Rect, lit: bool) {
         const INSET: f64 = 4.0;
         let colors = labels.colors;
-        let devices = plan.status.sound.of(kind);
-        let Some(device) = devices.choices().find(|device| device.index == index) else {
+        let Some(at) = choices.iter().position(|choice| choice.id == id) else {
             return;
         };
+        let is_active = choices[at].is_active;
         let corner = ROUND * place.h;
-        let is = |device: Option<&Device>| device.is_some_and(|device| device.index == index);
-        let top = if is(devices.choices().next()) {
-            corner
-        } else {
-            0.0
-        };
-        let bottom = if is(devices.choices().last()) {
-            corner
-        } else {
-            0.0
-        };
+        let top = if at == 0 { corner } else { 0.0 };
+        let bottom = if at + 1 == choices.len() { corner } else { 0.0 };
         self.block(place, [top, top, bottom, bottom], colors.piece);
-        let is_active = device.name == devices.active;
         if is_active || lit {
             let inner = Rect {
                 x: place.x + INSET,
@@ -461,7 +440,7 @@ impl Canvas {
         let left = place.x + corner + INSET;
         self.write_within(
             labels,
-            (&device.title, NORMAL),
+            (&choices[at].name, NORMAL),
             (left, y),
             end - left - BETWEEN,
             1.0,

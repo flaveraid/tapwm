@@ -33,6 +33,9 @@ pub struct Sources {
     pub session_bus: Option<String>,
     pub system_bus: Option<String>,
     pub backlights: PathBuf,
+    /// Where monitors are plugged in, and the devices to talk to them.
+    pub connectors: PathBuf,
+    pub devices: PathBuf,
     pub batteries: PathBuf,
     /// How long another program has to be the first that shows notifications.
     pub others: Duration,
@@ -57,6 +60,8 @@ impl Default for Sources {
             session_bus: None,
             system_bus: None,
             backlights: "/sys/class/backlight".into(),
+            connectors: "/sys/class/drm".into(),
+            devices: "/dev".into(),
             batteries: "/sys/class/power_supply".into(),
             others: Duration::from_secs(5),
             apps: Library::system(),

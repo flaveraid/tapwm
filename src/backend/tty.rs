@@ -45,6 +45,7 @@ use smithay::{
     utils::DeviceFd,
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
+use tapdraw::edid;
 use tracing::{info, warn};
 
 use super::Backend;
@@ -141,32 +142,7 @@ fn edid_info(device: &DrmDevice, connector: connector::Handle) -> (Option<String
     let Ok(edid) = device.get_property_blob(blob) else {
         return (None, None);
     };
-    (model_in_edid(&edid), serial_in_edid(&edid))
-}
-
-fn descriptor_text(edid: &[u8], tag: u8) -> Option<String> {
-    let mut fields = edid.get(54..126)?.chunks_exact(18);
-    let field = fields.find(|field| field.starts_with(&[0, 0, 0, tag]))?;
-    let text = String::from_utf8_lossy(&field[5..]);
-    let text = text.lines().next()?.trim();
-    let is_fine = !text.is_empty() && !text.contains(char::is_control);
-    is_fine.then(|| text.to_string())
-}
-
-/// The data that a monitor describes itself with has four fields of 18 bytes, one of which
-/// can be its name.
-fn model_in_edid(edid: &[u8]) -> Option<String> {
-    descriptor_text(edid, 0xfc)
-}
-
-/// Reads the EDID serial descriptor (`0xff`), falling back to the 4-byte header serial.
-fn serial_in_edid(edid: &[u8]) -> Option<String> {
-    if let Some(serial) = descriptor_text(edid, 0xff) {
-        return Some(serial);
-    }
-    let bytes: [u8; 4] = edid.get(12..16)?.try_into().ok()?;
-    let numeric = u32::from_le_bytes(bytes);
-    (numeric != 0).then(|| numeric.to_string())
+    (edid::model(&edid), edid::serial(&edid))
 }
 
 /// The screens that are plugged in. The tablet's own panel comes first.
@@ -864,29 +840,5 @@ impl Screen {
             app.set_frame_pending(self.id, true);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn monitors_tell_their_name() {
-        let mut edid = vec![0; 128];
-        assert_eq!(model_in_edid(&edid), None);
-        edid[72..90].copy_from_slice(b"\0\0\0\xfc\0DELL U2720Q\n ");
-        assert_eq!(model_in_edid(&edid).as_deref(), Some("DELL U2720Q"));
-        assert_eq!(model_in_edid(&edid[..60]), None);
-    }
-
-    #[test]
-    fn monitors_tell_their_serial() {
-        let mut edid = vec![0; 128];
-        assert_eq!(serial_in_edid(&edid), None);
-        edid[12..16].copy_from_slice(&42u32.to_le_bytes());
-        assert_eq!(serial_in_edid(&edid).as_deref(), Some("42"));
-        edid[90..108].copy_from_slice(b"\0\0\0\xff\0SN12345\n     ");
-        assert_eq!(serial_in_edid(&edid).as_deref(), Some("SN12345"));
     }
 }
