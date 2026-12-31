@@ -38,6 +38,8 @@ pub enum Page {
 pub struct Status {
     pub now: Option<Now>,
     pub levels: Levels,
+    /// From 0 to 1, for the tablet's own screen. `None` if nothing controls it.
+    pub brightness: Option<f64>,
     pub sound: Sound,
     pub bluetooth: Option<Bluetooth>,
     pub rotation_locked: bool,
@@ -195,6 +197,7 @@ pub struct Places {
 pub enum Act {
     Redraw,
     Change(Change),
+    Brightness(f64),
     Sound(sound::Change),
     Deed(Deed),
     Rotation,
@@ -353,7 +356,7 @@ impl Plan {
             w: room,
             h: sizes.slider,
         };
-        if levels.brightness.is_some() {
+        if self.status.brightness.is_some() {
             places.things.push((Thing::Brightness, row));
             y += sizes.slider + sizes.gap;
         }
@@ -573,11 +576,10 @@ impl Plan {
         }
     }
 
-    /// New levels, except for a slider that a finger is on.
-    pub fn set_levels(&mut self, levels: Levels) {
-        let before = std::mem::replace(&mut self.status.levels, levels);
-        if self.held_slider() == Some(Thing::Brightness) {
-            self.status.levels.brightness = before.brightness;
+    /// A new brightness, except while a finger is on its slider.
+    pub fn set_brightness(&mut self, level: f64) {
+        if self.held_slider() != Some(Thing::Brightness) {
+            self.status.brightness = Some(level);
         }
     }
 
@@ -617,8 +619,8 @@ impl Plan {
         if let Thing::Volume(kind) = thing {
             return self.change_sound(kind, What::Level(level));
         }
-        self.status.levels.brightness = Some(level);
-        vec![Act::Redraw, Act::Change(Change::Brightness(level))]
+        self.status.brightness = Some(level);
+        vec![Act::Redraw, Act::Brightness(level)]
     }
 
     fn next_profile(&mut self) -> Vec<Act> {
@@ -889,10 +891,7 @@ mod tests {
 
     fn plan() -> Plan {
         let status = Status {
-            levels: Levels {
-                brightness: Some(0.5),
-                ..Levels::default()
-            },
+            brightness: Some(0.5),
             sound: Sound {
                 outputs: devices(2),
                 inputs: devices(1),
@@ -986,6 +985,17 @@ mod tests {
             ..Sound::default()
         });
         assert!((level(&plan) - 0.5).abs() < 0.01);
+
+        plan.down(1, middle(&plan, Thing::Brightness), 0.0, START);
+        assert_eq!(
+            plan.motion(1, (450.0, y), 10.0),
+            [Act::Redraw, Act::Brightness(1.0)]
+        );
+        plan.set_brightness(0.2);
+        assert_eq!(plan.status.brightness, Some(1.0));
+        plan.up(1, 20.0);
+        plan.set_brightness(0.2);
+        assert_eq!(plan.status.brightness, Some(0.2));
     }
 
     #[test]

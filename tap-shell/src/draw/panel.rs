@@ -113,8 +113,8 @@ impl Canvas {
             let is_lit = lit == Some(*thing);
             match thing {
                 Thing::Brightness => {
-                    let level = plan.status.levels.brightness.unwrap_or_default();
-                    self.slider(labels, *place, level, SUN, [ROUND * place.h; 2]);
+                    let level = plan.status.brightness.unwrap_or_default();
+                    self.slider(labels, *place, level, (SUN, "Built-in display"), false);
                 }
                 Thing::Volume(kind) => self.volume(labels, plan, *kind, *place),
                 Thing::Devices(kind) => {
@@ -326,16 +326,18 @@ impl Canvas {
         }
     }
 
-    /// `ends` are the corners at the start and at the end. Returns where the filled part ends.
+    /// A slider with a symbol and a name on it.
     fn slider(
         &mut self,
         labels: &mut Labels,
         place: Rect,
         level: f64,
-        symbol: &'static str,
-        [start, end]: [f64; 2],
-    ) -> f64 {
+        (symbol, name): (&'static str, &str),
+        has_button: bool,
+    ) {
         let colors = labels.colors;
+        let corner = ROUND * place.h;
+        let (start, end) = (corner, if has_button { 0.0 } else { corner });
         self.block(place, [start, end, end, start], colors.piece);
         let least = SYMBOL_PART * place.h;
         let filled = Rect {
@@ -354,10 +356,12 @@ impl Canvas {
         if let Some(symbol) = labels.symbol(symbol, SYMBOL, colors.active_text, self.scale) {
             self.put(&symbol, at, None, 1.0);
         }
-        filled.right()
+        let left = place.x + least + BETWEEN;
+        let room = place.right() - left - corner;
+        self.write_across(labels, name, (left, at.1), room, filled.right());
     }
 
-    /// A slider with the name of the device on it.
+    /// The slider of the output or input in use.
     fn volume(&mut self, labels: &mut Labels, plan: &Plan, kind: Kind, place: Rect) {
         let devices = plan.status.sound.of(kind);
         let Some(device) = devices.active() else {
@@ -370,12 +374,8 @@ impl Canvas {
             (Kind::Input, true) => MICROPHONE_OFF,
         };
         let has_button = devices.choices().nth(1).is_some();
-        let corner = ROUND * place.h;
-        let ends = [corner, if has_button { 0.0 } else { corner }];
-        let edge = self.slider(labels, place, device.level(), symbol, ends);
-        let left = place.x + SYMBOL_PART * place.h + BETWEEN;
-        let room = place.right() - left - corner;
-        self.write_across(labels, &device.title, (left, middle(place).1), room, edge);
+        let name = (symbol, device.title.as_str());
+        self.slider(labels, place, device.level(), name, has_button);
     }
 
     /// Text that has another color up to `edge`, where the filled part of a slider ends.

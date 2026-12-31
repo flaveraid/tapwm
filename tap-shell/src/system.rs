@@ -1,4 +1,4 @@
-//! Brightness, Wi-Fi and power profiles, and turning the computer off.
+//! Wi-Fi and power profiles, and turning the computer off.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
@@ -6,9 +6,8 @@
 
 use std::{
     error::Error,
-    fs,
     os::fd::{AsFd, BorrowedFd},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
@@ -26,8 +25,6 @@ use crate::{
 const PAUSE: Duration = Duration::from_secs(2);
 /// A service that does not answer for this long is stuck.
 const PATIENCE: Duration = Duration::from_secs(1);
-/// The screen should never be black.
-const DARKEST: f64 = 0.01;
 
 /// Where to find these things.
 #[derive(Debug, Clone)]
@@ -73,8 +70,6 @@ impl Default for Sources {
 /// How everything is set. `None` is for what this tablet does not have.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Levels {
-    /// From 0 to 1, for the tablet's own screen.
-    pub brightness: Option<f64>,
     pub wifi: Option<Wifi>,
     pub profiles: Option<Profiles>,
     pub can: Can,
@@ -90,7 +85,6 @@ pub struct Can {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
-    Brightness(f64),
     Wifi(bool),
     Profile(Profile),
     Sleep,
@@ -105,7 +99,7 @@ impl Change {
     }
 }
 
-/// Whatever is waiting. Only the last position of a finger counts.
+/// Whatever is waiting. Only the last change of each kind counts.
 fn waiting(first: Change, changes: &mpsc::Receiver<Change>) -> Vec<Change> {
     let mut all = vec![first];
     for change in changes.try_iter() {
@@ -160,11 +154,9 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
         .as_ref()
         .and_then(|bus| block_on(profiles::Service::find(&bus.0)));
     let wifi = bus.as_ref().map(|bus| block_on(wifi::Service::new(&bus.0)));
-    let backlight = Backlight::find(&sources.backlights);
     let mut last = None;
     loop {
         let levels = Levels {
-            brightness: backlight.as_ref().and_then(Backlight::level),
             wifi: wifi
                 .as_ref()
                 .and_then(|service| block_on(service.read()).ok().flatten()),
@@ -191,11 +183,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
                     }
                 };
                 match change {
-                    Change::Brightness(level) => {
-                        if let Some(backlight) = &backlight {
-                            backlight.set(level, bus.as_ref());
-                        }
-                    }
                     Change::Wifi(on) => {
                         let result = wifi.as_ref().map(|service| block_on(service.set(on)));
                         if let Some(Err(err)) = result {
@@ -261,105 +248,5 @@ impl Bus {
         if let Err(err) = self.manager(method, &(may_ask,)) {
             eprintln!("tap-shell: {method} did not work: {err}");
         }
-    }
-}
-
-/// The light of the tablet's own screen.
-struct Backlight {
-    dir: PathBuf,
-    most: f64,
-}
-
-impl Backlight {
-    fn find(dir: &Path) -> Option<Self> {
-        // The kernel recommends this order.
-        let rank = |dir: &Path| {
-            let kind = fs::read_to_string(dir.join("type")).unwrap_or_default();
-            let order = ["firmware", "platform", "raw"];
-            order.iter().position(|known| *known == kind.trim())
-        };
-        let all = fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
-        let dir = all.min_by_key(|dir| (rank(dir).unwrap_or(9), dir.clone()))?;
-        let most = number(&dir.join("max_brightness")).filter(|most| *most > 0.0)?;
-        Some(Self { dir, most })
-    }
-
-    /// Eyes notice small differences in the dark, so half of the way is a quarter of the light.
-    fn level(&self) -> Option<f64> {
-        let light = number(&self.dir.join("brightness"))? / self.most;
-        Some(light.clamp(0.0, 1.0).sqrt())
-    }
-
-    fn set(&self, level: f64, bus: Option<&Bus>) {
-        let light = level.clamp(0.0, 1.0).powi(2).max(DARKEST);
-        let light = (light * self.most).round().max(1.0) as u32;
-        // Some systems let users write to the file. The others have logind for this.
-        if fs::write(self.dir.join("brightness"), light.to_string()).is_ok() {
-            return;
-        }
-        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
-        let Some(bus) = bus else { return };
-        let wanted = ("backlight", name.as_ref(), light);
-        let call = bus.0.call_method(
-            Some("org.freedesktop.login1"),
-            "/org/freedesktop/login1/session/auto",
-            Some("org.freedesktop.login1.Session"),
-            "SetBrightness",
-            &wanted,
-        );
-        if let Err(err) = block_on(call) {
-            eprintln!("tap-shell: could not change the brightness: {err}");
-        }
-    }
-}
-
-fn number(path: &Path) -> Option<f64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use super::*;
-
-    #[test]
-    fn brightness_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let light = dir.path().join("lights/panel");
-        fs::create_dir_all(&light).unwrap();
-        fs::write(light.join("max_brightness"), "400\n").unwrap();
-        fs::write(light.join("brightness"), "100\n").unwrap();
-        let system = System::start(Sources {
-            session_bus: None,
-            system_bus: Some("unix:path=/nowhere".into()),
-            backlights: dir.path().join("lights"),
-            batteries: "/nowhere".into(),
-            others: Duration::ZERO,
-            ..Sources::default()
-        })
-        .unwrap();
-        let mut now = Levels::default();
-        let mut until = |wanted: &Levels| {
-            let start = Instant::now();
-            while !system.update(&mut now) || now != *wanted {
-                assert!(start.elapsed() < Duration::from_secs(8), "{wanted:?}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let mut levels = Levels {
-            brightness: Some(0.5),
-            ..Levels::default()
-        };
-        until(&levels);
-        for level in [0.1, 0.9, 1.0] {
-            system.change(Change::Brightness(level));
-        }
-        levels.brightness = Some(1.0);
-        until(&levels);
-        // It never goes dark.
-        system.change(Change::Brightness(0.0));
-        levels.brightness = Some(0.1);
-        until(&levels);
     }
 }

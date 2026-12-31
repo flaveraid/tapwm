@@ -73,7 +73,8 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
 | `panel/` | Control panel and power menu |
 | `sound.rs` | Volume, microphones and their devices, through libpulse |
-| `system.rs` | Brightness, Wi-Fi, power profiles, power off |
+| `brightness.rs` | Brightness of the built-in screen, through the kernel's backlight files |
+| `system.rs` | Wi-Fi, power profiles, power off |
 | `wifi.rs` | Wi-Fi, through NetworkManager |
 | `bluetooth.rs` | Bluetooth, through BlueZ |
 | `show_keys.rs` | Auto keyboard |
