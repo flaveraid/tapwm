@@ -8,7 +8,7 @@ Controls only appear if the hardware and software for them are present:
 
 | Control | Requires |
 |---|---|
-| Brightness | logind or elogind, or write access to `/sys/class/backlight` |
+| [Brightness](#brightness) | logind or elogind, or write access to `/sys/class/backlight` |
 | [Volume and microphone](#sound) | PipeWire with `pipewire-pulse`, or PulseAudio |
 | [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
 | [Bluetooth](#bluetooth) | Bluetooth and BlueZ |
@@ -21,6 +21,10 @@ Controls only appear if the hardware and software for them are present:
 Below them are [notifications](notifications.md).
 
 - **Auto keyboard:** turns [showing by itself](on-screen-keyboard.md#when-it-shows) on or off.
+
+## Brightness
+
+The slider is for the built-in screen, and follows the brightness buttons and other programs.
 
 ## Sound
 

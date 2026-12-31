@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod bluetooth;
+pub mod brightness;
 mod bubble;
 mod bus;
 mod card;

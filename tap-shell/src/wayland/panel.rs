@@ -6,6 +6,7 @@ use wayland_client::QueueHandle;
 
 use super::{is_panel, State};
 use crate::{
+    brightness,
     notices::Entry,
     panel::{Act, Deed, Line, Page, Panel, Place, Plan, Status},
     show_keys, sound,
@@ -88,6 +89,10 @@ impl State {
             panel.is_ready();
         }
         self.panel = Some(panel);
+        self.brightness = brightness::Service::start(&self.sources)
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks brightness: {err}"))
+            .ok()
+            .flatten();
         self.sound = sound::Service::start()
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks sound: {err}"))
             .ok();
@@ -98,6 +103,7 @@ impl State {
 
     pub(super) fn drop_panel(&mut self) {
         self.system = None;
+        self.brightness = None;
         self.sound = None;
         self.bar_backend.panel_dropped();
         if let Some(panel) = self.panel.take() {
@@ -130,10 +136,15 @@ impl State {
         if let Some(system) = &self.system {
             let mut levels = panel.plan.status.levels.clone();
             if system.update(&mut levels) {
-                panel.plan.set_levels(levels);
+                panel.plan.status.levels = levels.clone();
                 panel.redraw();
-                self.levels = Some(panel.plan.status.levels.clone());
+                self.levels = Some(levels);
             }
+        }
+        let brightness = self.brightness.as_ref();
+        if let Some(level) = brightness.and_then(brightness::Service::update) {
+            panel.plan.set_brightness(level);
+            panel.redraw();
         }
         if let Some(sound) = self.sound.as_ref().and_then(sound::Service::update) {
             panel.plan.set_sound(sound);
@@ -148,6 +159,7 @@ impl State {
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels.clone(),
+                brightness: panel.plan.status.brightness,
                 sound: panel.plan.status.sound.clone(),
                 bluetooth,
                 rotation_locked: view.strip.rotation_locked,
@@ -182,6 +194,11 @@ impl State {
                 Act::Change(change) => {
                     if let Some(system) = &self.system {
                         system.change(change);
+                    }
+                }
+                Act::Brightness(level) => {
+                    if let Some(brightness) = &self.brightness {
+                        brightness.change(level);
                     }
                 }
                 Act::Sound(change) => {
