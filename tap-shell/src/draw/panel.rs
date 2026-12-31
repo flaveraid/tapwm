@@ -166,12 +166,8 @@ impl Canvas {
                     }
                 }
                 Thing::Profile => {
-                    let active = plan
-                        .status
-                        .levels
-                        .profiles
-                        .as_ref()
-                        .and_then(|profiles| profiles.active);
+                    let profiles = plan.status.profiles.as_ref();
+                    let active = profiles.and_then(|profiles| profiles.active);
                     let symbol = match active {
                         Some(Profile::PowerSaver) => LEAF,
                         Some(Profile::Performance) => tapui::labels::LIGHTNING,

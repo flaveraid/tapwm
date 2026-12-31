@@ -1,4 +1,4 @@
-//! Wi-Fi and power profiles, and turning the computer off.
+//! Wi-Fi, and turning the computer off.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
@@ -17,7 +17,6 @@ use zbus::{block_on, Connection};
 
 use crate::{
     bus::{self, Inbox, Outbox},
-    profiles::{self, Profile, Profiles},
     wifi::{self, Wifi},
 };
 
@@ -76,7 +75,6 @@ impl Default for Sources {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Levels {
     pub wifi: Option<Wifi>,
-    pub profiles: Option<Profiles>,
     pub can: Can,
 }
 
@@ -91,7 +89,6 @@ pub struct Can {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
     Wifi(bool),
-    Profile(Profile),
     Sleep,
     Reboot,
     PowerOff,
@@ -155,9 +152,6 @@ impl AsFd for System {
 fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Levels>) {
     let bus = Bus::connect(sources.system_bus.as_deref());
     let can = bus.as_ref().map(Bus::can).unwrap_or_default();
-    let profiles = bus
-        .as_ref()
-        .and_then(|bus| block_on(profiles::Service::find(&bus.0)));
     let wifi = bus.as_ref().map(|bus| block_on(wifi::Service::new(&bus.0)));
     let mut last = None;
     loop {
@@ -165,9 +159,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
             wifi: wifi
                 .as_ref()
                 .and_then(|service| block_on(service.read()).ok().flatten()),
-            profiles: profiles
-                .as_ref()
-                .and_then(|service| block_on(service.read()).ok()),
             can,
         };
         if last.as_ref() != Some(&levels) {
@@ -192,14 +183,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
                         let result = wifi.as_ref().map(|service| block_on(service.set(on)));
                         if let Some(Err(err)) = result {
                             eprintln!("tap-shell: could not switch Wi-Fi: {err}");
-                        }
-                    }
-                    Change::Profile(profile) => {
-                        let result = profiles
-                            .as_ref()
-                            .map(|service| block_on(service.set(profile)));
-                        if let Some(Err(err)) = result {
-                            eprintln!("tap-shell: could not change the power profile: {err}");
                         }
                     }
                     Change::Sleep => logind("Suspend"),

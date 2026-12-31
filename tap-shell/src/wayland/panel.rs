@@ -131,6 +131,7 @@ impl State {
         };
         let has_notes = self.has_notes();
         let bluetooth = self.bluetooth.as_mut().and_then(|it| it.state().cloned());
+        let profiles = self.profiles.as_mut().and_then(|it| it.state().cloned());
         let notes = has_notes.then(|| self.board.entries.iter().map(line).collect());
         let Some(panel) = &mut self.panel else {
             return Ok(());
@@ -164,6 +165,7 @@ impl State {
                 screens: panel.plan.status.screens.clone(),
                 sound: panel.plan.status.sound.clone(),
                 bluetooth,
+                profiles,
                 rotation_locked: view.strip.rotation_locked,
                 show_keys: view.strip.show_keys,
                 keyboard: view.strip.keyboard,
@@ -241,6 +243,11 @@ impl State {
                 Act::Bluetooth => {
                     if let Some(bluetooth) = &mut self.bluetooth {
                         bluetooth.flip();
+                    }
+                }
+                Act::Profile => {
+                    if let Some(profiles) = &mut self.profiles {
+                        profiles.advance();
                     }
                 }
                 Act::Open(id) => {

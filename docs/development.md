@@ -74,9 +74,10 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `panel/` | Control panel and power menu |
 | `sound.rs` | Volume, microphones and their devices, through libpulse |
 | `brightness/` | Brightness of the built-in screen through the kernel's backlight files, and of monitors over DDC/CI |
-| `system.rs` | Wi-Fi, power profiles, power off |
+| `system.rs` | Wi-Fi, power off |
 | `wifi.rs` | Wi-Fi, through NetworkManager |
 | `bluetooth.rs` | Bluetooth, through BlueZ |
+| `profiles.rs` | Power profiles, through power-profiles-daemon or TuneD |
 | `show_keys.rs` | Auto keyboard |
 | `notices/`, `bubble.rs` | Notifications |
 | `bus.rs` | Shared D-Bus code |
@@ -100,9 +101,9 @@ Only tap-shell uses this. It keeps painting and settings apart from the logic of
 | `config.rs` | Settings of tap-shell |
 | `canvas.rs`, `labels.rs`, `buffers.rs` | Painting, text, picture memory |
 | `keys.rs`, `motion.rs`, `rect.rs`, `text.rs` | Keyboard, springs, places, search text |
-| `clock.rs`, `profiles.rs` | Time and battery, power profiles |
+| `clock.rs` | Time and battery |
 
-`buffers`, `clock`, `keys`, and `profiles` are behind Cargo features so consumers only pull in what they use.
+`buffers`, `clock` and `keys` are behind Cargo features so consumers only pull in what they use.
 
 ### tap-gesture
 

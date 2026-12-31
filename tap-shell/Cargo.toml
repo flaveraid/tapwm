@@ -19,7 +19,7 @@ rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 tap-gesture.workspace = true
 tapdraw = { workspace = true, features = ["portal", "wayland"] }
-tapui = { workspace = true, features = ["buffers", "clock", "keys", "profiles"] }
+tapui = { workspace = true, features = ["buffers", "clock", "keys"] }
 toml.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true

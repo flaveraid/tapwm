@@ -53,6 +53,7 @@ use crate::{
     notices::{Board, Notices},
     page::Page,
     panel::{Panel, Plan},
+    profiles,
     sound::{self, Sound},
     system::{Levels, Sources, System},
     view::{Ask, Part, View, MOUSE},
@@ -101,6 +102,7 @@ pub struct State {
     brightness: Option<brightness::Service>,
     sound: Option<sound::Service>,
     bluetooth: Option<bluetooth::Service>,
+    profiles: Option<profiles::Service>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
     screens: Screens,
@@ -210,6 +212,9 @@ pub fn run(
         bluetooth: bluetooth::Service::start(sources.system_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
             .ok(),
+        profiles: profiles::Service::start(sources.system_bus.as_deref())
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks power profiles: {err}"))
+            .ok(),
         levels: None,
         screens: Screens::default(),
         brightness: None,
@@ -276,6 +281,9 @@ pub fn run(
         }
         if let Some(bluetooth) = &state.bluetooth {
             waiting.push(bluetooth.as_fd());
+        }
+        if let Some(profiles) = &state.profiles {
+            waiting.push(profiles.as_fd());
         }
         if let Some(inbox) = &state.theme_inbox {
             waiting.push(inbox.as_fd());
