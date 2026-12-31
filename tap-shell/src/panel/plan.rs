@@ -16,7 +16,7 @@ use crate::{
     notices::Note,
     profiles::Profiles,
     sound::{self, Kind, Sound, What},
-    system::{Change, Levels},
+    system::Can,
     wifi::Wifi,
 };
 
@@ -39,9 +39,10 @@ pub enum Page {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Status {
     pub now: Option<Now>,
-    pub levels: Levels,
+    pub can: Can,
     pub screens: Screens,
     pub sound: Sound,
+    pub wifi: Option<Wifi>,
     pub bluetooth: Option<Bluetooth>,
     pub profiles: Option<Profiles>,
     pub rotation_locked: bool,
@@ -234,7 +235,6 @@ pub struct Places {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     Redraw,
-    Change(Change),
     /// The level of a screen.
     Brightness(u32, f64),
     Sound(sound::Change),
@@ -243,6 +243,7 @@ pub enum Act {
     ShowKeys,
     Pull(f64),
     Quiet,
+    Wifi,
     Bluetooth,
     Profile,
     Open(u32),
@@ -352,7 +353,7 @@ impl Plan {
     }
 
     pub fn deeds(&self) -> Vec<Deed> {
-        let can = self.status.levels.can;
+        let can = self.status.can;
         let all = [
             (Deed::Lock, self.status.can_session),
             (Deed::Sleep, can.sleep),
@@ -389,7 +390,6 @@ impl Plan {
             places.header.w = power.x - sizes.gap - left;
         }
         let mut y = sizes.pad + sizes.header;
-        let levels = &self.status.levels;
         let row = Rect {
             x: left,
             y,
@@ -401,7 +401,7 @@ impl Plan {
             y = self.slider(slider, Rect { y, ..row }, &mut places.things);
         }
         let toggles = [
-            (Thing::Wifi, levels.wifi.is_some()),
+            (Thing::Wifi, self.status.wifi.is_some()),
             (Thing::Bluetooth, self.status.bluetooth.is_some()),
             (Thing::Quiet, self.status.notes.is_some()),
             (
@@ -673,17 +673,6 @@ impl Plan {
         vec![Act::Redraw, Act::Brightness(screen.id, level)]
     }
 
-    /// Shows the change right away. The next levels tell what came of it.
-    fn flip_wifi(&mut self) -> Vec<Act> {
-        let wifi = &mut self.status.levels.wifi;
-        let on = wifi.as_ref().and_then(Wifi::flipped);
-        if let Some(on) = on {
-            *wifi = Some(if on { Wifi::On(None) } else { Wifi::Off });
-        }
-        let change = on.map(|on| Act::Change(Change::Wifi(on)));
-        [Act::Redraw].into_iter().chain(change).collect()
-    }
-
     pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64, now: Duration) -> Vec<Act> {
         if self.finger.is_some() {
             return Vec::new();
@@ -817,11 +806,11 @@ impl Plan {
             Thing::Rotation => Act::Rotation,
             Thing::ShowKeys => Act::ShowKeys,
             Thing::Quiet => Act::Quiet,
+            Thing::Wifi => Act::Wifi,
             Thing::Bluetooth => Act::Bluetooth,
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
-            Thing::Wifi => return self.flip_wifi(),
             Thing::Profile => Act::Profile,
             Thing::Mute(kind) => return self.flip_mute(kind),
             Thing::Choices(slider) => {
@@ -1184,18 +1173,16 @@ mod tests {
     }
 
     #[test]
-    fn wifi_flips_only_if_it_can() {
+    fn wifi_shows_if_there_is_any() {
         let mut plan = plan();
-        plan.status.levels.wifi = Some(Wifi::On(Some("Home".into())));
-        for on in [false, true] {
-            let change = Act::Change(Change::Wifi(on));
-            assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw, change]);
-        }
-        for stuck in [Wifi::Blocked, Wifi::Denied { is_on: true }] {
-            plan.status.levels.wifi = Some(stuck.clone());
-            assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw]);
-            assert_eq!(plan.status.levels.wifi, Some(stuck));
-        }
+        let is_there = |plan: &Plan| {
+            let things = plan.places().things;
+            things.iter().any(|(thing, _)| *thing == Thing::Wifi)
+        };
+        assert!(!is_there(&plan));
+        plan.status.wifi = Some(Wifi::Off);
+        assert!(is_there(&plan));
+        assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw, Act::Wifi]);
     }
 
     #[test]
@@ -1233,7 +1220,7 @@ mod tests {
     #[test]
     fn only_a_long_hold_turns_the_computer_off() {
         let mut plan = plan();
-        plan.status.levels.can.power_off = true;
+        plan.status.can.power_off = true;
         tap(&mut plan, Thing::PowerMenu);
         assert_eq!(plan.deeds(), [Deed::Lock, Deed::LogOut, Deed::PowerOff]);
         let off = Thing::Deed(Deed::PowerOff);
@@ -1269,7 +1256,7 @@ mod tests {
         assert!(!things.contains(&Thing::PowerMenu));
         assert!(plan.deeds().is_empty());
 
-        plan.status.levels.can.power_off = true;
+        plan.status.can.power_off = true;
         let things: Vec<_> = plan.places().things.into_iter().map(|(t, _)| t).collect();
         assert!(things.contains(&Thing::PowerMenu));
         assert_eq!(plan.deeds(), [Deed::PowerOff]);

@@ -6,7 +6,11 @@ use std::{
 };
 
 use zbus::{
-    block_on, connection::Builder, fdo, interface, zvariant::ObjectPath, zvariant::OwnedObjectPath,
+    block_on,
+    connection::Builder,
+    fdo, interface,
+    object_server::SignalEmitter,
+    zvariant::{ObjectPath, OwnedObjectPath},
     Connection,
 };
 
@@ -71,6 +75,15 @@ impl Manager {
         let name = "org.freedesktop.NetworkManager.enable-disable-wifi";
         [(name, if may { "yes" } else { "no" })].into()
     }
+
+    #[zbus(signal)]
+    async fn check_permissions(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn device_removed(
+        emitter: &SignalEmitter<'_>,
+        device: ObjectPath<'_>,
+    ) -> zbus::Result<()>;
 }
 
 struct Card(Shared);
@@ -128,4 +141,51 @@ pub fn start(bus: &Bus, network: Network) -> (Shared, Connection) {
             .await
     });
     (shared, connection.unwrap())
+}
+
+/// As a switch on the device does it.
+pub fn block(network: &Shared, connection: &Connection, is_blocked: bool) {
+    network.lock().unwrap().is_blocked = is_blocked;
+    block_on(async {
+        let manager = connection.object_server().interface::<_, Manager>(MANAGER);
+        let manager = manager.await?;
+        let inside = manager.get().await;
+        inside
+            .wireless_hardware_enabled_changed(manager.signal_emitter())
+            .await
+    })
+    .unwrap();
+}
+
+pub fn allow(network: &Shared, connection: &Connection, is_allowed: bool) {
+    network.lock().unwrap().is_allowed = is_allowed;
+    let emitter = SignalEmitter::new(connection, MANAGER).unwrap();
+    block_on(Manager::check_permissions(&emitter)).unwrap();
+}
+
+/// Join a network, or do something else with the device.
+pub fn join(network: &Shared, connection: &Connection, state: u32, name: &str) {
+    let mut inside = network.lock().unwrap();
+    inside.state = state;
+    inside.name = name.into();
+    drop(inside);
+    block_on(async {
+        let card = connection
+            .object_server()
+            .interface::<_, Card>(CARD)
+            .await?;
+        let inside = card.get().await;
+        inside.state_changed(card.signal_emitter()).await
+    })
+    .unwrap();
+}
+
+pub fn unplug(connection: &Connection) {
+    block_on(async {
+        let server = connection.object_server();
+        server.remove::<Card, _>(CARD).await?;
+        let emitter = SignalEmitter::new(connection, MANAGER)?;
+        Manager::device_removed(&emitter, ObjectPath::from_static_str(CARD)?).await
+    })
+    .unwrap();
 }

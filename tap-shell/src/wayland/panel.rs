@@ -76,7 +76,7 @@ impl State {
         self.screens.keep(self.brightness.as_ref());
         let status = Status {
             screens: self.screens.clone(),
-            levels: self.levels.clone().unwrap_or_default(),
+            can: self.can.unwrap_or_default(),
             sound: self.sound_state.clone().unwrap_or_default(),
             notes: self.has_notes().then(Vec::new),
             can_rotate: true,
@@ -90,14 +90,14 @@ impl State {
         if !panel.plan.is_corner() {
             view.mark_self_animated(&panel.card.surface);
         }
-        if self.levels.is_some() && self.sound_state.is_some() {
+        if self.can.is_some() && self.sound_state.is_some() {
             panel.is_ready();
         }
         self.panel = Some(panel);
         self.sound = sound::Service::start()
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks sound: {err}"))
             .ok();
-        self.system = System::start(self.sources.clone())
+        self.system = System::start(self.sources.system_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks its controls: {err}"))
             .ok();
     }
@@ -130,19 +130,17 @@ impl State {
             age: entry.age(now),
         };
         let has_notes = self.has_notes();
+        let wifi = self.wifi.as_mut().and_then(|it| it.state().cloned());
         let bluetooth = self.bluetooth.as_mut().and_then(|it| it.state().cloned());
         let profiles = self.profiles.as_mut().and_then(|it| it.state().cloned());
         let notes = has_notes.then(|| self.board.entries.iter().map(line).collect());
         let Some(panel) = &mut self.panel else {
             return Ok(());
         };
-        if let Some(system) = &self.system {
-            let mut levels = panel.plan.status.levels.clone();
-            if system.update(&mut levels) {
-                panel.plan.status.levels = levels.clone();
-                panel.redraw();
-                self.levels = Some(levels);
-            }
+        if let Some(can) = self.system.as_ref().and_then(System::update) {
+            panel.plan.status.can = can;
+            panel.redraw();
+            self.can = Some(can);
         }
         let brightness = self.brightness.as_ref();
         for news in brightness.map_or(Vec::new(), brightness::Service::updates) {
@@ -154,16 +152,17 @@ impl State {
             panel.redraw();
             self.sound_state = Some(panel.plan.status.sound.clone());
         }
-        if self.levels.is_some() && self.sound_state.is_some() {
+        if self.can.is_some() && self.sound_state.is_some() {
             panel.is_ready();
         }
         if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
             panel.scale = view.scale;
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
-                levels: panel.plan.status.levels.clone(),
+                can: panel.plan.status.can,
                 screens: panel.plan.status.screens.clone(),
                 sound: panel.plan.status.sound.clone(),
+                wifi,
                 bluetooth,
                 profiles,
                 rotation_locked: view.strip.rotation_locked,
@@ -195,11 +194,6 @@ impl State {
         for act in panel.follow(acts) {
             let Some(panel) = &mut self.panel else { break };
             match act {
-                Act::Change(change) => {
-                    if let Some(system) = &self.system {
-                        system.change(change);
-                    }
-                }
                 Act::Brightness(screen, level) => {
                     if let Some(brightness) = &self.brightness {
                         brightness.change(screen, level);
@@ -240,6 +234,11 @@ impl State {
                     }
                 }
                 Act::Quiet => self.board.is_quiet ^= true,
+                Act::Wifi => {
+                    if let Some(wifi) = &mut self.wifi {
+                        wifi.flip();
+                    }
+                }
                 Act::Bluetooth => {
                     if let Some(bluetooth) = &mut self.bluetooth {
                         bluetooth.flip();
