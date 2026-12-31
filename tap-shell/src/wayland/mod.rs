@@ -55,8 +55,9 @@ use crate::{
     panel::{Panel, Plan},
     profiles,
     sound::{self, Sound},
-    system::{Levels, Sources, System},
+    system::{Can, Sources, System},
     view::{Ask, Part, View, MOUSE},
+    wifi,
 };
 
 /// The fonts are forgotten after nothing happened for this long.
@@ -101,10 +102,11 @@ pub struct State {
     system: Option<System>,
     brightness: Option<brightness::Service>,
     sound: Option<sound::Service>,
+    wifi: Option<wifi::Service>,
     bluetooth: Option<bluetooth::Service>,
     profiles: Option<profiles::Service>,
     /// As they were when the panel was last open.
-    levels: Option<Levels>,
+    can: Option<Can>,
     screens: Screens,
     sound_state: Option<Sound>,
     sources: Sources,
@@ -209,13 +211,16 @@ pub fn run(
         keys: Keys::default(),
         typing: Typing::default(),
         system: None,
+        wifi: wifi::Service::start(sources.system_bus.as_deref())
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks Wi-Fi: {err}"))
+            .ok(),
         bluetooth: bluetooth::Service::start(sources.system_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
             .ok(),
         profiles: profiles::Service::start(sources.system_bus.as_deref())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks power profiles: {err}"))
             .ok(),
-        levels: None,
+        can: None,
         screens: Screens::default(),
         brightness: None,
         sound: None,
@@ -278,6 +283,9 @@ pub fn run(
         }
         if let Some(sound) = &state.sound {
             waiting.push(sound.as_fd());
+        }
+        if let Some(wifi) = &state.wifi {
+            waiting.push(wifi.as_fd());
         }
         if let Some(bluetooth) = &state.bluetooth {
             waiting.push(bluetooth.as_fd());

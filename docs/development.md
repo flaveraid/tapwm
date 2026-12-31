@@ -74,7 +74,7 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `panel/` | Control panel and power menu |
 | `sound.rs` | Volume, microphones and their devices, through libpulse |
 | `brightness/` | Brightness of the built-in screen through the kernel's backlight files, and of monitors over DDC/CI |
-| `system.rs` | Wi-Fi, power off |
+| `system.rs` | Sleep, restart and power off, through logind |
 | `wifi.rs` | Wi-Fi, through NetworkManager |
 | `bluetooth.rs` | Bluetooth, through BlueZ |
 | `profiles.rs` | Power profiles, through power-profiles-daemon or TuneD |

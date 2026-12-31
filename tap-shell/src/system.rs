@@ -1,27 +1,21 @@
-//! Wi-Fi, and turning the computer off.
+//! Sleep, and turning the computer off.
 //!
-//! This only runs while the panel is open, in a thread of its own, as other programs can take
-//! long to answer. It looks every now and then instead of waiting for messages, because
-//! nobody sees the difference in that time.
+//! This only runs while the panel is open, in a thread of its own, as logind can take long to
+//! answer.
 
 use std::{
     error::Error,
     os::fd::{AsFd, BorrowedFd},
     path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::mpsc,
     time::Duration,
 };
 
 use tapdraw::Library;
-use zbus::{block_on, Connection};
+use zbus::{block_on, connection::Builder, Connection};
 
-use crate::{
-    bus::{self, Inbox, Outbox},
-    wifi::{self, Wifi},
-};
+use crate::bus::{self, Inbox, Outbox};
 
-/// How often to look for changes that came from elsewhere.
-const PAUSE: Duration = Duration::from_secs(2);
 /// A service that does not answer for this long is stuck.
 const PATIENCE: Duration = Duration::from_secs(1);
 
@@ -71,13 +65,6 @@ impl Default for Sources {
     }
 }
 
-/// How everything is set. `None` is for what this tablet does not have.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Levels {
-    pub wifi: Option<Wifi>,
-    pub can: Can,
-}
-
 /// What the computer lets this user do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Can {
@@ -88,42 +75,26 @@ pub struct Can {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
-    Wifi(bool),
     Sleep,
     Reboot,
     PowerOff,
 }
 
-impl Change {
-    /// Whether nothing is left of this once the other one is done.
-    fn is_undone_by(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
-    }
-}
-
-/// Whatever is waiting. Only the last change of each kind counts.
-fn waiting(first: Change, changes: &mpsc::Receiver<Change>) -> Vec<Change> {
-    let mut all = vec![first];
-    for change in changes.try_iter() {
-        all.retain(|old| !old.is_undone_by(&change));
-        all.push(change);
-    }
-    all
-}
-
 /// It ends when this is dropped, after all changes are done.
 pub struct System {
     changes: mpsc::Sender<Change>,
-    inbox: Inbox<Levels>,
+    inbox: Inbox<Can>,
 }
 
 impl System {
-    pub fn start(sources: Sources) -> Result<Self, Box<dyn Error>> {
+    /// `address` is for the D-Bus of the system, if it is not the usual one.
+    pub fn start(address: Option<&str>) -> Result<Self, Box<dyn Error>> {
+        let builder = bus::system(address)?;
         let (outbox, inbox) = bus::channel()?;
         let (changes, for_all) = mpsc::channel();
         std::thread::Builder::new()
             .name("system".into())
-            .spawn(move || run(&sources, &for_all, &outbox))?;
+            .spawn(move || run(builder, &for_all, &outbox))?;
         Ok(Self { changes, inbox })
     }
 
@@ -131,14 +102,9 @@ impl System {
         let _ = self.changes.send(change);
     }
 
-    /// Put what is new since the last call in `levels`. Returns whether anything changed.
-    pub fn update(&self, levels: &mut Levels) -> bool {
-        let mut is_new = false;
-        for new in self.inbox.updates() {
-            *levels = new;
-            is_new = true;
-        }
-        is_new
+    /// What this user can do, once that is known.
+    pub fn update(&self) -> Option<Can> {
+        self.inbox.updates().pop()
     }
 }
 
@@ -149,62 +115,24 @@ impl AsFd for System {
     }
 }
 
-fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Levels>) {
-    let bus = Bus::connect(sources.system_bus.as_deref());
-    let can = bus.as_ref().map(Bus::can).unwrap_or_default();
-    let wifi = bus.as_ref().map(|bus| block_on(wifi::Service::new(&bus.0)));
-    let mut last = None;
-    loop {
-        let levels = Levels {
-            wifi: wifi
-                .as_ref()
-                .and_then(|service| block_on(service.read()).ok().flatten()),
-            can,
-        };
-        if last.as_ref() != Some(&levels) {
-            last = Some(levels.clone());
-            outbox.send(levels);
-        }
-        // After a change, everything gets some time to take effect before the next look.
-        loop {
-            let first = match changes.recv_timeout(PAUSE) {
-                Ok(change) => change,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            for change in waiting(first, changes) {
-                let logind = |method| {
-                    if let Some(bus) = &bus {
-                        bus.logind(method);
-                    }
-                };
-                match change {
-                    Change::Wifi(on) => {
-                        let result = wifi.as_ref().map(|service| block_on(service.set(on)));
-                        if let Some(Err(err)) = result {
-                            eprintln!("tap-shell: could not switch Wi-Fi: {err}");
-                        }
-                    }
-                    Change::Sleep => logind("Suspend"),
-                    Change::Reboot => logind("Reboot"),
-                    Change::PowerOff => logind("PowerOff"),
-                }
-                // Whatever comes of it is worth telling, also when it is the same as before.
-                last = None;
-            }
-        }
+fn run(builder: Builder<'static>, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Can>) {
+    let connection = block_on(builder.method_timeout(PATIENCE).build());
+    let Ok(bus) = connection.map(Bus) else {
+        return outbox.send(Can::default());
+    };
+    outbox.send(bus.can());
+    for change in changes {
+        bus.logind(match change {
+            Change::Sleep => "Suspend",
+            Change::Reboot => "Reboot",
+            Change::PowerOff => "PowerOff",
+        });
     }
 }
 
 struct Bus(Connection);
 
 impl Bus {
-    fn connect(address: Option<&str>) -> Option<Self> {
-        let builder = bus::system(address).ok()?;
-        let connection = block_on(builder.method_timeout(PATIENCE).build());
-        connection.ok().map(Self)
-    }
-
     fn manager<B>(&self, method: &str, body: &B) -> zbus::Result<zbus::Message>
     where
         B: serde::Serialize + zbus::zvariant::DynamicType,

@@ -153,6 +153,13 @@ pub async fn process_of(connection: &Connection, sender: &str) -> Option<u32> {
     call.await.ok()?.body().deserialize().ok()
 }
 
+/// Whether a service is there. Asking the service itself could start it.
+pub async fn is_running(connection: &Connection, name: &str) -> bool {
+    let call = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "NameHasOwner", &name);
+    let reply = call.await.ok();
+    reply.is_some_and(|reply| reply.body().deserialize().unwrap_or(false))
+}
+
 /// Everything that a service has below a path.
 pub async fn objects(connection: &Connection, name: &str, root: &str) -> zbus::Result<Objects> {
     let call = connection.call_method(Some(name), root, Some(OBJECTS), "GetManagedObjects", &());

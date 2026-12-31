@@ -152,7 +152,7 @@ impl Canvas {
                     );
                 }
                 Thing::Wifi => {
-                    if let Some(wifi) = &plan.status.levels.wifi {
+                    if let Some(wifi) = &plan.status.wifi {
                         let is_lit = is_lit && wifi.flipped().is_some();
                         let on = Some(wifi.is_on());
                         self.switch(labels, *place, (wifi.title(), WIFI), on, is_lit);

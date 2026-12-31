@@ -1,13 +1,21 @@
-//! Turns Wi-Fi on and off, through NetworkManager. It keeps the choice after a restart.
+//! Turns Wi-Fi on and off, through NetworkManager. It keeps the choice after a restart, and
+//! tells about every change by itself.
 
-use std::collections::HashMap;
-
-use zbus::{
-    zvariant::{OwnedObjectPath, Value},
-    Connection,
+use std::{
+    collections::HashMap,
+    error::Error,
+    os::fd::{AsFd, BorrowedFd},
 };
 
-use crate::bus::{self, property, Objects, Properties};
+use async_channel::{Receiver, Sender};
+use futures_util::{pin_mut, stream::SelectAll, StreamExt};
+use zbus::{
+    message::{Message, Type},
+    zvariant::{OwnedObjectPath, Value},
+    Connection, MatchRule, MessageStream,
+};
+
+use crate::bus::{self, property, Inbox, Objects, Outbox, Properties, PROPERTIES};
 
 const NAME: &str = "org.freedesktop.NetworkManager";
 const PATH: &str = "/org/freedesktop/NetworkManager";
@@ -18,6 +26,8 @@ const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const SWITCHING: &str = "org.freedesktop.NetworkManager.enable-disable-wifi";
 const ENABLED: &str = "WirelessEnabled";
+/// What the switch depends on. A device that joins a network changes its state.
+const TELLING: [&str; 4] = [ENABLED, "WirelessHardwareEnabled", "RadioFlags", "State"];
 const IS_WIFI: u32 = 2;
 const IS_CONNECTED: u32 = 100;
 /// In `RadioFlags`: there is Wi-Fi, even if a switch took its device away.
@@ -62,37 +72,141 @@ impl Wifi {
     }
 }
 
+/// It ends when this is dropped.
 pub struct Service {
-    connection: Connection,
-    may_switch: bool,
+    switch: Sender<bool>,
+    inbox: Inbox<Option<Wifi>>,
+    state: Option<Wifi>,
 }
 
 impl Service {
-    pub async fn new(connection: &Connection) -> Self {
-        let call = connection.call_method(Some(NAME), PATH, Some(NAME), "GetPermissions", &());
-        let reply = call.await.ok();
-        let all: Option<HashMap<String, String>> =
-            reply.and_then(|reply| reply.body().deserialize().ok());
-        // Without an answer, trying shows it. Nothing here can ask for a password.
-        let may_switch = all
-            .and_then(|mut all| all.remove(SWITCHING))
-            .is_none_or(|may| may == "yes");
-        Self {
-            connection: connection.clone(),
-            may_switch,
-        }
+    /// `address` is for the D-Bus of the system, if it is not the usual one.
+    pub fn start(address: Option<&str>) -> Result<Self, Box<dyn Error>> {
+        let (switch, switched) = async_channel::unbounded();
+        let inbox = bus::start("Wi-Fi controls", bus::system(address)?, |bus, outbox| {
+            run(bus, outbox, switched)
+        })?;
+        Ok(Self {
+            switch,
+            inbox,
+            state: None,
+        })
     }
 
     /// `None` without Wi-Fi.
-    pub async fn read(&self) -> zbus::Result<Option<Wifi>> {
-        let objects = bus::objects(&self.connection, NAME, ROOT).await?;
-        Ok(state(&objects, self.may_switch))
+    pub fn state(&mut self) -> Option<&Wifi> {
+        if let Some(state) = self.inbox.updates().pop() {
+            self.state = state;
+        }
+        self.state.as_ref()
     }
 
-    pub async fn set(&self, on: bool) -> zbus::Result<()> {
-        let manager = (NAME, PATH, NAME);
-        bus::set_property(&self.connection, manager, ENABLED, Value::from(on)).await
+    /// Shows the change right away. NetworkManager tells what came of it.
+    pub fn flip(&mut self) {
+        let Some(on) = self.state().and_then(Wifi::flipped) else {
+            return;
+        };
+        self.state = Some(if on { Wifi::On(None) } else { Wifi::Off });
+        let _ = self.switch.try_send(on);
     }
+}
+
+/// Readable when something changed.
+impl AsFd for Service {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.inbox.as_fd()
+    }
+}
+
+async fn run(
+    connection: Connection,
+    outbox: Outbox<Option<Wifi>>,
+    switched: Receiver<bool>,
+) -> zbus::Result<()> {
+    let signals = || MatchRule::builder().msg_type(Type::Signal).sender(NAME);
+    let rules = [
+        signals()?.path(PATH)?.interface(NAME)?,
+        signals()?.interface(PROPERTIES)?.arg(0, NAME)?,
+        // Not for what else a device has. Its speed and networks nearby change all the time.
+        signals()?.interface(PROPERTIES)?.arg(0, DEVICE)?,
+    ];
+    let mut news = SelectAll::new();
+    for rule in rules {
+        news.push(MessageStream::for_match_rule(rule.build(), &connection, None).await?);
+    }
+    // NetworkManager can start later, or again.
+    news.push(bus::owner_changes(&connection, NAME).await?);
+    let news =
+        news.filter_map(|signal| std::future::ready(signal.ok().and_then(|it| news_in(&it))));
+    pin_mut!(news, switched);
+    let mut may_switch = may_switch(&connection).await;
+    loop {
+        let state = read(&connection, may_switch).await;
+        // Whoever switched it meanwhile waits for that, and not for what was before.
+        if switched.is_empty() {
+            outbox.send(state);
+        }
+        let is_about_permission = futures_util::select! {
+            news = news.select_next_some() => news == News::Permission,
+            on = switched.next() => {
+                let Some(on) = on else { return Ok(()) };
+                let manager = (NAME, PATH, NAME);
+                let result = bus::set_property(&connection, manager, ENABLED, Value::from(on)).await;
+                if let Err(err) = &result {
+                    eprintln!("tap-shell: could not switch Wi-Fi: {err}");
+                }
+                result.is_err()
+            }
+        };
+        if is_about_permission {
+            may_switch = self::may_switch(&connection).await;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum News {
+    State,
+    /// Whether this user may switch it can be different as well.
+    Permission,
+}
+
+/// `None` if a signal changes nothing here.
+fn news_in(signal: &Message) -> Option<News> {
+    let header = signal.header();
+    match header.member()?.as_str() {
+        "NameOwnerChanged" | "CheckPermissions" => Some(News::Permission),
+        "DeviceAdded" | "DeviceRemoved" => Some(News::State),
+        "PropertiesChanged" => {
+            let body = signal.body();
+            let (_, changed, _): (String, Properties, Vec<String>) = body.deserialize().ok()?;
+            let matters = TELLING.iter().any(|name| changed.contains_key(*name));
+            matters.then_some(News::State)
+        }
+        _ => None,
+    }
+}
+
+async fn may_switch(connection: &Connection) -> bool {
+    // Whoever stopped it wants it to stay that way, and a call would start it.
+    if !bus::is_running(connection, NAME).await {
+        return true;
+    }
+    let call = connection.call_method(Some(NAME), PATH, Some(NAME), "GetPermissions", &());
+    let reply = call.await.ok();
+    let all: Option<HashMap<String, String>> =
+        reply.and_then(|reply| reply.body().deserialize().ok());
+    // Without an answer, trying shows it. Nothing here can ask for a password.
+    all.and_then(|mut all| all.remove(SWITCHING))
+        .is_none_or(|may| may == "yes")
+}
+
+async fn read(connection: &Connection, may_switch: bool) -> Option<Wifi> {
+    if !bus::is_running(connection, NAME).await {
+        return None;
+    }
+    let objects = bus::objects(connection, NAME, ROOT).await.ok()?;
+    state(&objects, may_switch)
 }
 
 fn state(objects: &Objects, may_switch: bool) -> Option<Wifi> {
