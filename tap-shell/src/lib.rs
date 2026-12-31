@@ -18,6 +18,7 @@ mod popup;
 mod protocol;
 mod sheet;
 mod show_keys;
+pub mod sound;
 pub mod system;
 mod touch;
 mod view;

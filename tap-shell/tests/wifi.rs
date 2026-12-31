@@ -80,7 +80,6 @@ fn the_panel_switches_it() {
     let system = System::start(Sources {
         system_bus: Some(bus.address.clone()),
         backlights: "/nowhere".into(),
-        mixer: "/nowhere".into(),
         ..Sources::default()
     })
     .unwrap();

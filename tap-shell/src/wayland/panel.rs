@@ -8,7 +8,7 @@ use super::{is_panel, State};
 use crate::{
     notices::Entry,
     panel::{Act, Deed, Line, Page, Panel, Place, Plan, Status},
-    show_keys,
+    show_keys, sound,
     system::{Change, System},
     view::Part,
 };
@@ -71,6 +71,7 @@ impl State {
         };
         let status = Status {
             levels: self.levels.clone().unwrap_or_default(),
+            sound: self.sound_state.clone().unwrap_or_default(),
             notes: self.has_notes().then(Vec::new),
             can_rotate: true,
             can_session: true,
@@ -83,10 +84,13 @@ impl State {
         if !panel.plan.is_corner() {
             view.mark_self_animated(&panel.card.surface);
         }
-        if self.levels.is_some() {
+        if self.levels.is_some() && self.sound_state.is_some() {
             panel.is_ready();
         }
         self.panel = Some(panel);
+        self.sound = sound::Service::start()
+            .inspect_err(|err| eprintln!("tap-shell: the panel lacks sound: {err}"))
+            .ok();
         self.system = System::start(self.sources.clone())
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks its controls: {err}"))
             .ok();
@@ -94,6 +98,7 @@ impl State {
 
     pub(super) fn drop_panel(&mut self) {
         self.system = None;
+        self.sound = None;
         self.bar_backend.panel_dropped();
         if let Some(panel) = self.panel.take() {
             panel.destroy();
@@ -130,7 +135,12 @@ impl State {
                 self.levels = Some(panel.plan.status.levels.clone());
             }
         }
-        if self.levels.is_some() {
+        if let Some(sound) = self.sound.as_ref().and_then(sound::Service::update) {
+            panel.plan.set_sound(sound);
+            panel.redraw();
+            self.sound_state = Some(panel.plan.status.sound.clone());
+        }
+        if self.levels.is_some() && self.sound_state.is_some() {
             panel.is_ready();
         }
         if let Some(view) = self.views.iter().find(|view| view.id == panel.view) {
@@ -138,6 +148,7 @@ impl State {
             panel.set_status(Status {
                 now: self.clock.as_ref().map(|clock| clock.now.clone()),
                 levels: panel.plan.status.levels.clone(),
+                sound: panel.plan.status.sound.clone(),
                 bluetooth,
                 rotation_locked: view.strip.rotation_locked,
                 show_keys: view.strip.show_keys,
@@ -171,6 +182,11 @@ impl State {
                 Act::Change(change) => {
                     if let Some(system) = &self.system {
                         system.change(change);
+                    }
+                }
+                Act::Sound(change) => {
+                    if let Some(sound) = &self.sound {
+                        sound.change(change);
                     }
                 }
                 Act::Deed(deed) => {

@@ -24,7 +24,6 @@ impl Bar {
             system_bus: address.or(Some("unix:path=/nowhere".into())),
             backlights: "/nowhere".into(),
             batteries: "/nowhere".into(),
-            mixer: "/nowhere".into(),
             show_keys: None,
             others: Duration::ZERO,
             apps: tapdraw::Library::of(Vec::new()),

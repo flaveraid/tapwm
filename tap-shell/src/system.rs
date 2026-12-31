@@ -1,4 +1,4 @@
-//! Brightness, volume, Wi-Fi and power profiles, and turning the computer off.
+//! Brightness, Wi-Fi and power profiles, and turning the computer off.
 //!
 //! This only runs while the panel is open, in a thread of its own, as other programs can take
 //! long to answer. It looks every now and then instead of waiting for messages, because
@@ -9,7 +9,6 @@ use std::{
     fs,
     os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
@@ -27,9 +26,8 @@ use crate::{
 const PAUSE: Duration = Duration::from_secs(2);
 /// A service that does not answer for this long is stuck.
 const PATIENCE: Duration = Duration::from_secs(1);
-/// The screen should never be black, and louder than this distorts.
+/// The screen should never be black.
 const DARKEST: f64 = 0.01;
-const LOUDEST: f64 = 1.0;
 
 /// Where to find these things.
 #[derive(Debug, Clone)]
@@ -39,8 +37,6 @@ pub struct Sources {
     pub system_bus: Option<String>,
     pub backlights: PathBuf,
     pub batteries: PathBuf,
-    /// Controls the volume.
-    pub mixer: PathBuf,
     /// How long another program has to be the first that shows notifications.
     pub others: Duration,
     /// Where apps are installed.
@@ -65,7 +61,6 @@ impl Default for Sources {
             system_bus: None,
             backlights: "/sys/class/backlight".into(),
             batteries: "/sys/class/power_supply".into(),
-            mixer: "wpctl".into(),
             others: Duration::from_secs(5),
             apps: Library::system(),
             pinned: state_dir().map(|dir| dir.join("tap-shell/pinned.toml")),
@@ -80,10 +75,6 @@ impl Default for Sources {
 pub struct Levels {
     /// From 0 to 1, for the tablet's own screen.
     pub brightness: Option<f64>,
-    /// From 0 to 1, for the default output.
-    pub volume: Option<f64>,
-    /// From 0 to 1, for the default input.
-    pub input: Option<f64>,
     pub wifi: Option<Wifi>,
     pub profiles: Option<Profiles>,
     pub can: Can,
@@ -100,8 +91,6 @@ pub struct Can {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
     Brightness(f64),
-    Volume(f64),
-    Input(f64),
     Wifi(bool),
     Profile(Profile),
     Sleep,
@@ -172,13 +161,10 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
         .and_then(|bus| block_on(profiles::Service::find(&bus.0)));
     let wifi = bus.as_ref().map(|bus| block_on(wifi::Service::new(&bus.0)));
     let backlight = Backlight::find(&sources.backlights);
-    let mixer = Mixer(&sources.mixer);
     let mut last = None;
     loop {
         let levels = Levels {
             brightness: backlight.as_ref().and_then(Backlight::level),
-            volume: mixer.volume(SPEAKER),
-            input: mixer.volume(MICROPHONE),
             wifi: wifi
                 .as_ref()
                 .and_then(|service| block_on(service.read()).ok().flatten()),
@@ -210,8 +196,6 @@ fn run(sources: &Sources, changes: &mpsc::Receiver<Change>, outbox: &Outbox<Leve
                             backlight.set(level, bus.as_ref());
                         }
                     }
-                    Change::Volume(level) => mixer.set(SPEAKER, level),
-                    Change::Input(level) => mixer.set(MICROPHONE, level),
                     Change::Wifi(on) => {
                         let result = wifi.as_ref().map(|service| block_on(service.set(on)));
                         if let Some(Err(err)) = result {
@@ -333,83 +317,24 @@ fn number(path: &Path) -> Option<f64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// What plays and records sound, through the program that comes with WirePlumber.
-struct Mixer<'a>(&'a Path);
-
-const SPEAKER: &str = "@DEFAULT_AUDIO_SINK@";
-const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
-
-impl Mixer<'_> {
-    fn call(&self, args: &[&str]) -> Option<String> {
-        let mut command = Command::new(self.0);
-        command.args(args).env("LC_ALL", "C");
-        command.stdin(Stdio::null()).stderr(Stdio::null());
-        let output = command.output().ok()?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        output.status.success().then_some(text)
-    }
-
-    fn volume(&self, what: &str) -> Option<f64> {
-        parse_volume(&self.call(&["get-volume", what])?)
-    }
-
-    fn set(&self, what: &str, level: f64) {
-        let volume = format!("{:.2}", level.clamp(0.0, LOUDEST));
-        self.call(&["set-volume", what, &volume]);
-        self.call(&["set-mute", what, "0"]);
-    }
-}
-
-/// Such as `Volume: 0.45 [MUTED]`.
-fn parse_volume(text: &str) -> Option<f64> {
-    let mut words = text.strip_prefix("Volume:")?.split_whitespace();
-    let volume: f64 = words.next()?.trim_end_matches(']').parse().ok()?;
-    let is_muted = words.next() == Some("[MUTED]");
-    Some(if is_muted { 0.0 } else { volume.min(LOUDEST) })
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::PermissionsExt, time::Instant};
+    use std::time::Instant;
 
     use super::*;
 
     #[test]
-    fn volumes_are_read() {
-        assert_eq!(parse_volume("Volume: 0.45\n"), Some(0.45));
-        assert_eq!(parse_volume("Volume: 0.45 [MUTED]\n"), Some(0.0));
-        assert_eq!(parse_volume("Volume: 1.30\n"), Some(1.0));
-        assert_eq!(parse_volume("Object not found"), None);
-    }
-
-    #[test]
-    fn brightness_and_volume_change() {
+    fn brightness_changes() {
         let dir = tempfile::tempdir().unwrap();
         let light = dir.path().join("lights/panel");
         fs::create_dir_all(&light).unwrap();
         fs::write(light.join("max_brightness"), "400\n").unwrap();
         fs::write(light.join("brightness"), "100\n").unwrap();
-        // Remembers each volume in a file.
-        let mixer = dir.path().join("mixer");
-        for (name, volume) in [
-            ("@DEFAULT_AUDIO_SINK@", "0.30"),
-            ("@DEFAULT_AUDIO_SOURCE@", "0.60"),
-        ] {
-            fs::write(dir.path().join(name), volume).unwrap();
-        }
-        let script = format!(
-            "#!/bin/sh\ncase $1 in\nget-volume) echo \"Volume: $(cat {0}/$2)\";;\n\
-             set-volume) echo $3 > {0}/$2;;\n*) false;;\nesac\n",
-            dir.path().display()
-        );
-        fs::write(&mixer, script).unwrap();
-        fs::set_permissions(&mixer, fs::Permissions::from_mode(0o755)).unwrap();
         let system = System::start(Sources {
             session_bus: None,
             system_bus: Some("unix:path=/nowhere".into()),
             backlights: dir.path().join("lights"),
             batteries: "/nowhere".into(),
-            mixer,
             others: Duration::ZERO,
             ..Sources::default()
         })
@@ -424,17 +349,13 @@ mod tests {
         };
         let mut levels = Levels {
             brightness: Some(0.5),
-            volume: Some(0.3),
-            input: Some(0.6),
             ..Levels::default()
         };
         until(&levels);
         for level in [0.1, 0.9, 1.0] {
             system.change(Change::Brightness(level));
-            system.change(Change::Volume(level));
-            system.change(Change::Input(level / 2.0));
         }
-        (levels.brightness, levels.volume, levels.input) = (Some(1.0), Some(1.0), Some(0.5));
+        levels.brightness = Some(1.0);
         until(&levels);
         // It never goes dark.
         system.change(Change::Brightness(0.0));

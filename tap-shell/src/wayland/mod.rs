@@ -52,6 +52,7 @@ use crate::{
     notices::{Board, Notices},
     page::Page,
     panel::{Panel, Plan},
+    sound::{self, Sound},
     system::{Levels, Sources, System},
     view::{Ask, Part, View, MOUSE},
 };
@@ -96,9 +97,11 @@ pub struct State {
     typing: Typing,
     /// Only there along with the panel.
     system: Option<System>,
+    sound: Option<sound::Service>,
     bluetooth: Option<bluetooth::Service>,
     /// As they were when the panel was last open.
     levels: Option<Levels>,
+    sound_state: Option<Sound>,
     sources: Sources,
     config: Config,
     /// Whether the desktop portal prefers a light color scheme (dark when unknown).
@@ -205,6 +208,8 @@ pub fn run(
             .inspect_err(|err| eprintln!("tap-shell: the panel lacks Bluetooth: {err}"))
             .ok(),
         levels: None,
+        sound: None,
+        sound_state: None,
         labels: Labels::new(&config, &sources.apps),
         sources,
         config,
@@ -257,6 +262,9 @@ pub fn run(
         }
         if let Some(system) = &state.system {
             waiting.push(system.as_fd());
+        }
+        if let Some(sound) = &state.sound {
+            waiting.push(sound.as_fd());
         }
         if let Some(bluetooth) = &state.bluetooth {
             waiting.push(bluetooth.as_fd());
