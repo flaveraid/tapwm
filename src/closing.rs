@@ -114,7 +114,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                     .push((Subject::Window(window.clone()), picture));
             }
         }
-        for float in app.visible_floats() {
+        for float in app.monitor.visible_floats() {
             let window = float.window;
             // It may have been on the strip just now.
             if strip.closing().any(|(p, _)| p.item == window) {
@@ -127,7 +127,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
                     .push((Subject::Window(window.clone()), picture));
             }
         }
-        for (panel, _) in app.layers(&ABOVE) {
+        for (panel, _) in app.monitor.layers(&ABOVE) {
             let surface = panel.wl_surface();
             if has_content(surface) && !app.monitor.panels.is_leaving(&panel) {
                 let picture = picture(renderer, surface, Point::default());

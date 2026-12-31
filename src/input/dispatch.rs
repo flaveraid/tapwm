@@ -314,14 +314,14 @@ impl App {
         match command {
             // Handled while the fingers move.
             Command::Action(ActionKind::Scroll) | Command::Action(ActionKind::Previews) => {}
-            Command::Action(ActionKind::FocusLeft) => self.move_focus(-1),
-            Command::Action(ActionKind::FocusRight) => self.move_focus(1),
+            Command::Action(ActionKind::FocusLeft) => self.monitor.move_focus(-1, self.now()),
+            Command::Action(ActionKind::FocusRight) => self.monitor.move_focus(1, self.now()),
             Command::Action(ActionKind::CloseWindow) => {
                 // An open launcher is on top, so it goes first.
                 if self.dismiss_launcher_outside(None) {
                     return;
                 }
-                if let Some(window) = self.focused_window().cloned() {
+                if let Some(window) = self.monitor.focused_window().cloned() {
                     self.close_window(&window);
                 }
             }
@@ -339,7 +339,7 @@ impl App {
                 self.monitor.needs_redraw = true;
             }
             Command::Action(ActionKind::Float) => {
-                if let Some(window) = self.focused_window().cloned() {
+                if let Some(window) = self.monitor.focused_window().cloned() {
                     self.toggle_float(&window);
                 }
             }

@@ -241,7 +241,10 @@ impl App {
         &mut self,
         event: &impl AbsolutePositionEvent<B>,
     ) -> Point<f64, Logical> {
-        let place = |app: &mut Self| app.from_panel(|size| event.position_transformed(size));
+        let place = |app: &mut Self| {
+            app.monitor
+                .from_panel(|size| event.position_transformed(size))
+        };
         self.on(self.tablet, place).unwrap_or_default()
     }
 
@@ -299,8 +302,8 @@ impl App {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let found = self.on(self.pointer_on, |app| {
-            let (surface, corner) = app.surface_under(pos - app.origin())?;
-            Some((surface, corner + app.origin()))
+            let (surface, corner) = app.surface_under(pos - app.monitor.origin())?;
+            Some((surface, corner + app.monitor.origin()))
         });
         found.flatten()
     }
@@ -317,7 +320,7 @@ impl App {
             self.pressed_on.take().unwrap_or(self.pointer_on)
         };
         let taken = self.on(monitor, |app| {
-            let at = app.pointer.current_location() - app.origin();
+            let at = app.pointer.current_location() - app.monitor.origin();
             if pressed && !app.is_on_keys(at) {
                 app.use_this_monitor();
             }
@@ -383,11 +386,12 @@ impl App {
     fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
         // What is held stays on its screen.
         let monitor = self.pressed_on.unwrap_or(self.pointer_on);
+        let now = self.now();
         let held = self.on(monitor, |app| {
-            let pos = pos - app.origin();
-            app.drag_overview(Holder::Mouse, pos)
-                || app.drag_separator(Holder::Mouse, pos)
-                || app.drag_float(Holder::Mouse, pos)
+            let pos = pos - app.monitor.origin();
+            app.monitor.drag_overview(Holder::Mouse, pos, now)
+                || app.monitor.drag_separator(Holder::Mouse, pos)
+                || app.monitor.drag_float(Holder::Mouse, pos)
         });
         let under = if held == Some(true) {
             None
@@ -726,7 +730,7 @@ impl App {
             return;
         };
         if let Some(window) = self.window_for(&root).cloned() {
-            self.where_window_is(&window, |app| app.focus_touched(&window));
+            self.where_window_is(&window, |app| app.monitor.focus_touched(&window));
         }
     }
 
@@ -754,9 +758,10 @@ impl App {
 
     fn forward_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
         self.text_fields.tap.moved(slot, pos);
-        if self.drag_overview(Holder::Finger(slot), pos)
-            || self.drag_separator(Holder::Finger(slot), pos)
-            || self.drag_float(Holder::Finger(slot), pos)
+        let now = self.now();
+        if self.monitor.drag_overview(Holder::Finger(slot), pos, now)
+            || self.monitor.drag_separator(Holder::Finger(slot), pos)
+            || self.monitor.drag_float(Holder::Finger(slot), pos)
         {
             return;
         }

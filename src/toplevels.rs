@@ -171,7 +171,7 @@ impl App {
     /// even when none are listening, so that a new one gets the full list at once.
     pub fn update_toplevels(&mut self) {
         let windows: Vec<_> = self.windows().cloned().collect();
-        let focused = self.focused_window().cloned();
+        let focused = self.monitor.focused_window().cloned();
         self.toplevels.entries.retain(|entry| {
             let open = windows.contains(&entry.window);
             if !open {

@@ -42,7 +42,11 @@ fn screen_turns_with_the_tablet() {
     assert_eq!(panel.size().0, HEIGHT);
     assert_eq!(rig.row().iter().filter(|c| **c == GREEN).count(), 40);
     // What is the top left corner now was the bottom left one.
-    let corner = |rig: &Rig| rig.app.from_panel(|size| (0.0, f64::from(size.h)).into());
+    let corner = |rig: &Rig| {
+        rig.app
+            .monitor
+            .from_panel(|size| (0.0, f64::from(size.h)).into())
+    };
     assert_eq!(corner(&rig), (0.0, 0.0).into());
 
     rig.app.tablet_turned("undefined");
@@ -60,7 +64,7 @@ fn screen_turns_with_the_tablet() {
 
 #[test]
 fn screen_turns_only_without_a_keyboard_and_unless_it_is_locked() {
-    let turned = |rig: &Rig| rig.app.output_size() == (HEIGHT, WIDTH).into();
+    let turned = |rig: &Rig| rig.app.monitor.output_size() == (HEIGHT, WIDTH).into();
     let mut rig = Rig::new(1);
     rig.app.config.on_screen_keyboard.clear();
     rig.app.keyboard_added("cover".into());

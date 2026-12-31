@@ -326,7 +326,7 @@ fn closed_window_slides_away_without_leaving_a_hole() {
         let green = rig.open(GREEN);
         rig.settle();
         let (mut closed, order) = if first {
-            rig.app.move_focus(-1);
+            rig.app.monitor.move_focus(-1, rig.app.now());
             rig.settle();
             (red, [RED, GREEN])
         } else {

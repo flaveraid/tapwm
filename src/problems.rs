@@ -133,7 +133,7 @@ impl App {
             return;
         };
         let scale = output.current_scale().integer_scale();
-        let width = WIDEST.min(self.output_size().w - 2 * MARGIN);
+        let width = WIDEST.min(self.monitor.output_size().w - 2 * MARGIN);
         self.problems.is_painted = true;
         let files = self.problems.files.iter();
         let mut lines: Vec<_> = files.flat_map(|file| lines(&file.0, &file.1)).collect();

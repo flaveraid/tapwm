@@ -1222,7 +1222,7 @@ impl Rig {
         let (config, problems) = Config::parse(&text);
         assert_eq!(problems, Vec::<String>::new());
         self.app.config.animations = config.animations;
-        self.app.set_timings();
+        self.app.monitor.set_timings(&self.app.config.animations);
     }
 
     fn open(&mut self, color: u32) -> Client {
@@ -1447,7 +1447,11 @@ fn tap_button(rig: &mut Rig, wanted: Button) {
     let middle = |shown: &Shown| shown.place.loc + shown.place.size.downscale(2.0).to_point();
     let mut place = None;
     rig.until("the button", |rig| {
-        let shown = rig.app.overview_buttons().into_iter();
+        let shown = rig
+            .app
+            .monitor
+            .overview_buttons(&rig.app.config.overview, &rig.app.labels)
+            .into_iter();
         let mut places = shown
             .filter(|shown| shown.button == wanted && shown.clip.contains(middle(shown)))
             .map(|shown| (shown.place, middle(&shown)));

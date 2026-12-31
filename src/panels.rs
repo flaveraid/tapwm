@@ -153,12 +153,12 @@ impl Panels {
 impl App {
     /// Bring the panels up to date with the layers. Run before drawing.
     pub fn update_panels(&mut self, now: Duration) {
-        let screen = self.output_size().to_f64();
+        let screen = self.monitor.output_size().to_f64();
         let hiding = self.is_keyboard_leaving();
         let mut found = Vec::new();
         let mut lingering = Vec::new();
         for layer in ABOVE {
-            for (surface, corner) in self.layers(&[layer]) {
+            for (surface, corner) in self.monitor.layers(&[layer]) {
                 if is_self_animated(surface.wl_surface()) {
                     continue;
                 }

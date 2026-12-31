@@ -24,7 +24,7 @@ use crate::{
     animation::Kind,
     config::{ActionKind, Command, ShowKeys},
     layers::{set_layer_role, LayerRole, ABOVE},
-    monitors::MonitorId,
+    monitors::{Monitor, MonitorId},
     sandbox::is_trusted,
     state::{app_id, window_title, App, ClientState},
 };
@@ -231,47 +231,43 @@ impl Shrunk {
     }
 }
 
-impl App {
+impl Monitor {
     /// How to draw the strip, if not in the normal way.
     pub fn shrunk(&self) -> Option<Shrunk> {
-        let area = self.monitor.usable.to_f64();
-        if self.monitor.bar.room.spring.value <= 0.0 || area.size.h <= 0.0 {
+        let area = self.usable.to_f64();
+        if self.bar.room.spring.value <= 0.0 || area.size.h <= 0.0 {
             return None;
         }
-        let room = self
-            .monitor
-            .bar
-            .room
-            .spring
-            .value
-            .min(area.size.h * MOST_ROOM);
+        let room = self.bar.room.spring.value.min(area.size.h * MOST_ROOM);
         Some(Shrunk {
             zoom: 1.0 - room / area.size.h,
             gap: GAP * (room / ALL_GAP).min(1.0),
             area,
-            position: self.monitor.strip.position(),
+            position: self.strip.position(),
         })
     }
 
     /// Where the strip or the overview is, in pages from the first one.
     pub fn position_in_pages(&self) -> f64 {
-        let position = self.monitor.overview.position();
-        position.unwrap_or_else(|| self.monitor.strip.position())
+        let position = self.overview.position();
+        position.unwrap_or_else(|| self.strip.position())
     }
 
     /// How far the empty page is from where it fills the screen.
     pub fn empty_page_offset(&self) -> Point<f64, Logical> {
-        let page = self.monitor.strip.empty_page();
+        let page = self.strip.empty_page();
         match self.shrunk() {
             Some(shrunk) => {
                 let lift = shrunk.area.size.h * (1.0 - shrunk.zoom);
                 let away = (page as f64 - shrunk.position) * shrunk.pitch();
                 (away, -lift).into()
             }
-            None => (self.monitor.strip.offset(page), 0.0).into(),
+            None => (self.strip.offset(page), 0.0).into(),
         }
     }
+}
 
+impl App {
     /// Whether a finger that lands here is for the bar.
     pub fn is_on_bar(&self, pos: Point<f64, Logical>) -> bool {
         let Some(link) = &self.monitor.bar.link else {
@@ -279,6 +275,7 @@ impl App {
         };
         !self.lock.is_locked()
             && self
+                .monitor
                 .layer_surface_under(&ABOVE, pos)
                 .is_some_and(|(surface, _)| surface == link.surface)
     }
@@ -291,7 +288,7 @@ impl App {
         if self.monitor.bar.room.is_moving() {
             self.monitor.bar.room.tick(passed, instant);
         }
-        let position = self.position_in_pages();
+        let position = self.monitor.position_in_pages();
         if let Some(link) = &self.monitor.bar.link {
             if self.monitor.bar.position != Some(position) {
                 self.monitor.bar.position = Some(position);
@@ -354,7 +351,9 @@ impl App {
             active: self.monitor.strip.focused().map_or(0, number),
             page_width: self.monitor.usable.size.w + self.config.separator_width,
             height: self.monitor.usable.size.h,
-            below: self.output_size().h - self.monitor.usable.loc.y - self.monitor.usable.size.h,
+            below: self.monitor.output_size().h
+                - self.monitor.usable.loc.y
+                - self.monitor.usable.size.h,
             keyboard: self.keyboards.is_attached(),
             rotation_locked,
             show_keys: self.show_keys_setting(),
@@ -605,7 +604,7 @@ impl App {
             return;
         }
         self.dismiss_popups();
-        let x = x.unwrap_or(f64::from(self.output_size().w) / 2.0);
+        let x = x.unwrap_or(f64::from(self.monitor.output_size().w) / 2.0);
         if let Some(link) = &self.monitor.bar.link {
             self.monitor.bar.gesture = Some(kind);
             link.bar.gesture_begin(kind, x);
@@ -646,7 +645,9 @@ impl App {
     /// Strip pixels for one that a finger moves over windows, which are smaller with a bar.
     fn bar_scale(&self) -> f64 {
         let stride = f64::from(self.monitor.usable.size.w + self.config.separator_width);
-        self.shrunk().map_or(1.0, |shrunk| stride / shrunk.pitch())
+        self.monitor
+            .shrunk()
+            .map_or(1.0, |shrunk| stride / shrunk.pitch())
     }
 
     fn bar_moves_strip(&mut self) {

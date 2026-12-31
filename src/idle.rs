@@ -153,7 +153,7 @@ impl App {
             && self.idle.inhibitors.iter().any(|surface| {
                 let root = crate::handlers::surface_root(surface);
                 let on_strip = self.monitor.strip.visible().map(|placed| placed.item);
-                let floating = self.visible_floats().map(|float| float.window);
+                let floating = self.monitor.visible_floats().map(|float| float.window);
                 on_strip
                     .chain(floating)
                     .any(|window| window.wl_surface().as_deref() == Some(&root))

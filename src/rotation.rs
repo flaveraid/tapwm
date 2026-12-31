@@ -13,7 +13,7 @@ use zbus::{
     proxy::CacheProperties,
 };
 
-use crate::{backend::Backend, state::App};
+use crate::{backend::Backend, monitors::Monitor, state::App};
 
 const SERVICE: &str = "net.hadess.SensorProxy";
 const PATH: &str = "/net/hadess/SensorProxy";
@@ -44,6 +44,19 @@ impl Default for Rotation {
 impl Rotation {
     pub fn current(&self) -> Transform {
         self.current
+    }
+
+    /// How the sensor wants the picture turned. With a keyboard attached, the tablet stands on
+    /// its long side, whatever a sensor makes of the bumps on the way. `None` if there is no
+    /// sensor, or if it was turned by hand or locked.
+    fn wanted(&self, has_keyboard: bool) -> Option<Transform> {
+        let sensor = self.sensor.filter(|_| !self.held)?;
+        let turn = if has_keyboard {
+            Transform::Normal
+        } else {
+            sensor
+        };
+        Some(add(self.panel, turn))
     }
 }
 
@@ -145,6 +158,32 @@ fn claim(sensors: &Proxy) -> zbus::Result<String> {
     sensors.get_property("AccelerometerOrientation")
 }
 
+impl Monitor {
+    /// Turn the picture. Returns false if it was that way, or there is no output.
+    fn turn(&mut self, transform: Transform) -> bool {
+        let Some(output) = &self.output else {
+            return false;
+        };
+        if transform == self.rotation.current {
+            return false;
+        }
+        output.change_current_state(None, Some(transform), None, None);
+        self.rotation.current = transform;
+        true
+    }
+
+    /// Where a touch lands on the screen as it is turned now. `place` says where it is
+    /// on the panel itself, given the size of that.
+    pub fn from_panel(
+        &self,
+        place: impl FnOnce(Size<i32, Logical>) -> Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let turn = self.rotation.current;
+        let panel = turn.invert().transform_size(self.output_size());
+        turn.transform_point_in(place(panel), &panel.to_f64())
+    }
+}
+
 impl App {
     /// The panel sits in the tablet with another side up.
     pub fn set_panel_rotation(&mut self, side_up: &str) {
@@ -164,25 +203,16 @@ impl App {
         }
     }
 
-    /// Turn the screen to match the tablet. With a keyboard attached, the tablet
-    /// stands on its long side, whatever a sensor makes of the bumps on the way.
+    /// Turn the screen to match the tablet.
     pub fn follow_tablet(&mut self) {
-        self.on(self.tablet, Self::follow_sensor);
-    }
-
-    fn follow_sensor(&mut self) {
-        let Some(sensor) = self.monitor.rotation.sensor else {
-            return;
-        };
-        if self.monitor.rotation.held || !self.config.auto_rotate {
+        if !self.config.auto_rotate {
             return;
         }
-        let turn = if self.keyboards.is_attached() {
-            Transform::Normal
-        } else {
-            sensor
-        };
-        self.set_rotation(add(self.monitor.rotation.panel, turn));
+        let has_keyboard = self.keyboards.is_attached();
+        let tablet = self.monitor_by_id(self.tablet);
+        if let Some(turn) = tablet.and_then(|tablet| tablet.rotation.wanted(has_keyboard)) {
+            self.on(self.tablet, |app| app.set_rotation(turn));
+        }
     }
 
     /// Turn the screen by hand. It then stays that way.
@@ -210,9 +240,9 @@ impl App {
         self.follow_tablet();
     }
 
-    pub fn is_rotation_locked(&mut self) -> bool {
-        let held = self.on(self.tablet, |app| app.monitor.rotation.held);
-        held.unwrap_or_default()
+    pub fn is_rotation_locked(&self) -> bool {
+        let tablet = self.monitor_by_id(self.tablet);
+        tablet.is_some_and(|tablet| tablet.rotation.held)
     }
 
     /// In a window, turning is up to the desktop around it.
@@ -221,15 +251,9 @@ impl App {
     }
 
     fn set_rotation(&mut self, transform: Transform) {
-        let Some(output) = &self.monitor.output else {
-            return;
-        };
-        if transform == self.monitor.rotation.current || !self.can_rotate() {
+        if !self.can_rotate() || !self.monitor.turn(transform) {
             return;
         }
-        let output = output.clone();
-        output.change_current_state(None, Some(transform), None, None);
-        self.monitor.rotation.current = transform;
         // What the fingers were doing makes no sense any more.
         if self.monitor.id == self.tablet {
             self.touch_cancelled();
@@ -239,17 +263,6 @@ impl App {
             "Screen turned to {}°",
             90 * quarter_turns(transform)
         ));
-    }
-
-    /// Where a touch lands on the screen as it is turned now. `place` says where it is
-    /// on the panel itself, given the size of that.
-    pub fn from_panel(
-        &self,
-        place: impl FnOnce(Size<i32, Logical>) -> Point<f64, Logical>,
-    ) -> Point<f64, Logical> {
-        let turn = self.monitor.rotation.current;
-        let panel = turn.invert().transform_size(self.output_size());
-        turn.transform_point_in(place(panel), &panel.to_f64())
     }
 }
 

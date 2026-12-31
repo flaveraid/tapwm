@@ -331,7 +331,7 @@ impl App {
             let wanted = Wanted {
                 app_id: String::new(),
                 title: button.text().into(),
-                width: self.output_size().w,
+                width: self.monitor.output_size().w,
                 scale,
                 style: Style {
                     text_size: overview_buttons::TEXT,

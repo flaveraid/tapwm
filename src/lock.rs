@@ -375,7 +375,7 @@ impl App {
         else {
             return;
         };
-        let size = self.output_size();
+        let size = self.monitor.output_size();
         // It has to start in the corner, so only what is below it can be left out.
         let height = self
             .unreserved_area(true)
@@ -451,17 +451,17 @@ impl App {
     /// files on a desktop.
     pub fn wallpaper_below_lock(&self) -> Option<(LayerSurface, Point<f64, Logical>)> {
         self.monitor.lock_screen.is_ready().filter(|ready| *ready)?;
-        let (layer, origin) = self.layers(&[Layer::Background]).pop()?;
+        let (layer, origin) = self.monitor.layers(&[Layer::Background]).pop()?;
         let place = Rectangle::new(origin, layer.bbox().size.to_f64());
-        let screen = Rectangle::from_size(self.output_size()).to_f64();
+        let screen = Rectangle::from_size(self.monitor.output_size()).to_f64();
         place.contains_rect(screen).then_some((layer, origin))
     }
 
     /// Layers to draw and to touch, with the space of those that are hidden given up.
     pub fn layers_over_lock(&self) -> Vec<(LayerSurface, Point<f64, Logical>)> {
-        let mut layers = self.layers(&ABOVE);
+        let mut layers = self.monitor.layers(&ABOVE);
         layers.retain(|(layer, _)| self.is_allowed_over_lock(layer.wl_surface()));
-        let screen = self.output_size().h;
+        let screen = self.monitor.output_size().h;
         for (layer, origin) in &mut layers {
             let area = Rectangle::new(origin.to_i32_round(), layer.bbox().size);
             origin.y += f64::from(drop_to_edge(layer, area, screen));
@@ -516,7 +516,9 @@ impl SessionLockHandler for App {
             return;
         };
         self.on(monitor, |app| {
-            with_states(surface.wl_surface(), |states| app.send_scale(states));
+            with_states(surface.wl_surface(), |states| {
+                app.monitor.send_scale(states)
+            });
             app.monitor.lock_screen.surface = Some(surface);
             app.monitor.lock_screen.size = None;
             app.resize_lock_surface();

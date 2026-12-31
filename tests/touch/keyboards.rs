@@ -12,7 +12,7 @@ fn tapboard_takes_new_settings_while_it_shows() {
     std::fs::write(dir.path().join("colors.toml"), text).unwrap();
     rig.until("the new color", |rig| rig.color_at(300, 398) == 0x201112);
 
-    let whole = rig.app.output_size().h;
+    let whole = rig.app.monitor.output_size().h;
     std::fs::write(&settings, "height = 150\ntheme = 'light'").unwrap();
     rig.until("the new height", |rig| {
         rig.app.monitor.usable.size.h == whole - 150
