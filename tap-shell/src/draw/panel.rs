@@ -1,6 +1,8 @@
 //! Draws the control panel and power page.
 
-use super::{behind, mix, Canvas, Labels, Shape, Style, BETWEEN, HIGHLIGHT, KEYBOARD, NORMAL};
+use super::{
+    behind, mix, Canvas, Labels, Shape, Style, BETWEEN, FAINT, HIGHLIGHT, KEYBOARD, NORMAL,
+};
 use crate::{
     backend::ShowKeys,
     config::Color,
@@ -16,6 +18,7 @@ const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
 const MICROPHONE: &str =
     "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7";
 const WIFI: &str = "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
+const BLUETOOTH: &str = "M7 7l10 10-5 4V3l5 4L7 17";
 const TURN: &str = "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5";
 const LEAF: &str = "M5 19c0-9 5-14 15-14 0 10-5 14-12 14-1 0-2 0-3-1M4 21c2-5 5-8 10-10";
 const GAUGE: &str = "M5 18a9 9 0 1114 0M12 14l4-5";
@@ -114,16 +117,30 @@ impl Canvas {
                 }
                 Thing::Rotation => {
                     let on = plan.status.rotation_locked;
-                    self.switch(labels, *place, ("Rotation lock", TURN), on, is_lit);
+                    self.switch(labels, *place, ("Rotation lock", TURN), Some(on), is_lit);
                 }
                 Thing::ShowKeys => {
                     let on = plan.status.show_keys != Some(ShowKeys::Never);
-                    self.switch(labels, *place, ("Auto keyboard", KEYBOARD), on, is_lit);
+                    self.switch(
+                        labels,
+                        *place,
+                        ("Auto keyboard", KEYBOARD),
+                        Some(on),
+                        is_lit,
+                    );
                 }
                 Thing::Wifi => {
                     if let Some(wifi) = &plan.status.levels.wifi {
                         let is_lit = is_lit && wifi.flipped().is_some();
-                        self.switch(labels, *place, (wifi.title(), WIFI), wifi.is_on(), is_lit);
+                        let on = Some(wifi.is_on());
+                        self.switch(labels, *place, (wifi.title(), WIFI), on, is_lit);
+                    }
+                }
+                Thing::Bluetooth => {
+                    if let Some(bluetooth) = &plan.status.bluetooth {
+                        let on = bluetooth.flipped().map(|turns_on| !turns_on);
+                        let name = (bluetooth.title(), BLUETOOTH);
+                        self.switch(labels, *place, name, on, is_lit);
                     }
                 }
                 Thing::Profile => {
@@ -140,11 +157,11 @@ impl Canvas {
                     };
                     let name = active.map_or("Power profile", Profile::title);
                     let on = active.is_some_and(|active| active != Profile::Balanced);
-                    self.switch(labels, *place, (name, symbol), on, is_lit);
+                    self.switch(labels, *place, (name, symbol), Some(on), is_lit);
                 }
                 Thing::Quiet => {
                     let on = plan.status.is_quiet;
-                    self.switch(labels, *place, ("Do not disturb", BELL), on, is_lit);
+                    self.switch(labels, *place, ("Do not disturb", BELL), Some(on), is_lit);
                 }
                 Thing::Clear => {
                     if is_lit {
@@ -181,14 +198,14 @@ impl Canvas {
                         let light = mix(behind, colors.text, 2.0 * HIGHLIGHT);
                         self.block(*place, [place.h / 2.0; 4], light);
                     }
-                    self.sign(labels, tapui::labels::BACK, middle(*place));
+                    self.sign(labels, tapui::labels::BACK, middle(*place), 1.0);
                 }
                 Thing::Deed(what) => self.deed(labels, plan, *what, *place, behind),
                 _ => {}
             }
         }
         let title = (places.title.x, places.title.y + places.title.h / 2.0);
-        self.write_within(labels, ("Power", TITLE), title, places.title.w);
+        self.write_within(labels, ("Power", TITLE), title, places.title.w, 1.0);
     }
 
     fn deed(&mut self, labels: &mut Labels, plan: &Plan, what: Deed, place: Rect, behind: Color) {
@@ -216,15 +233,15 @@ impl Canvas {
         }
         let (name, symbol) = deed_label(what);
         let at = (place.x + 24.0, place.y + place.h / 2.0);
-        self.sign(labels, symbol, at);
+        self.sign(labels, symbol, at, 1.0);
         let left = place.x + 48.0;
         let room = place.w - 58.0;
         let mid = place.y + place.h / 2.0;
         if state.is_empty() {
-            self.write_within(labels, (name, NORMAL), (left, mid), room);
+            self.write_within(labels, (name, NORMAL), (left, mid), room, 1.0);
         } else {
             let apart = place.h * 0.17;
-            self.write_within(labels, (name, NORMAL), (left, mid - apart), room);
+            self.write_within(labels, (name, NORMAL), (left, mid - apart), room, 1.0);
             if let Some((_, label)) =
                 labels.text_within(state, SMALL, colors.text, (room, self.scale))
             {
@@ -307,15 +324,19 @@ impl Canvas {
         }
     }
 
+    /// `on` is `None` if it is disabled.
     fn switch(
         &mut self,
         labels: &mut Labels,
         place: Rect,
         (name, symbol): (&str, &'static str),
-        on: bool,
+        on: Option<bool>,
         lit: bool,
     ) {
         let colors = labels.colors;
+        let shown = if on.is_some() { 1.0 } else { FAINT };
+        let lit = lit && on.is_some();
+        let on = on == Some(true);
         let on_part = if on { ON } else { 0.0 };
         let mut color = mix(colors.piece, colors.active, on_part);
         if lit {
@@ -327,20 +348,21 @@ impl Canvas {
             place.x + place.h * 0.32 + SYMBOL / 2.0,
             place.y + place.h / 2.0,
         );
-        self.sign(labels, symbol, at);
+        self.sign(labels, symbol, at, shown);
         let left = at.0 + SYMBOL / 2.0 + BETWEEN + 2.0;
         self.write_within(
             labels,
             (name, NORMAL),
             (left, at.1),
             place.right() - left - 6.0,
+            shown,
         );
     }
 
-    fn sign(&mut self, labels: &mut Labels, symbol: &'static str, at: (f64, f64)) {
+    fn sign(&mut self, labels: &mut Labels, symbol: &'static str, at: (f64, f64), shown: f64) {
         let color = labels.colors.text;
         if let Some(symbol) = labels.symbol(symbol, SYMBOL, color, self.scale) {
-            self.put(&symbol, at, None, 1.0);
+            self.put(&symbol, at, None, shown);
         }
     }
 
@@ -350,10 +372,11 @@ impl Canvas {
         (text, style): (&str, Style),
         (x, y): (f64, f64),
         room: f64,
+        shown: f64,
     ) {
         let color = labels.colors.text;
         if let Some((_, label)) = labels.text_within(text, style, color, (room, self.scale)) {
-            self.put(&label.picture, (x + label.width / 2.0, y), None, 1.0);
+            self.put(&label.picture, (x + label.width / 2.0, y), None, shown);
         }
     }
 }

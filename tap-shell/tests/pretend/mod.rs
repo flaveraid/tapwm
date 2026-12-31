@@ -12,6 +12,7 @@ use std::{
 
 use zbus::{block_on, blocking::MessageIterator, message, zvariant::Value, Connection, MatchRule};
 
+pub mod bluez;
 pub mod network;
 pub mod profiles;
 

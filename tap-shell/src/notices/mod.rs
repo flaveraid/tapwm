@@ -71,9 +71,11 @@ impl Notices {
     /// Others get this much time to be first.
     pub fn start(address: Option<&str>, others: Duration) -> Result<Self, Box<dyn Error>> {
         let (commands, received) = async_channel::unbounded();
-        let updates = bus::start("notifications", address, move |connection, outbox| {
-            run(connection, outbox, received, others)
-        })?;
+        let updates = bus::start(
+            "notifications",
+            bus::session(address)?,
+            move |connection, outbox| run(connection, outbox, received, others),
+        )?;
         Ok(Self { commands, updates })
     }
 

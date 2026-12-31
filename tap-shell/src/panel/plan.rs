@@ -9,6 +9,7 @@ use tap_gesture::{duration_from_millis, Axis, Momentum, VelocityTracker, SLOP};
 
 use crate::{
     backend::ShowKeys,
+    bluetooth::Bluetooth,
     clock::Now,
     map::Rect,
     notices::Note,
@@ -36,6 +37,7 @@ pub enum Page {
 pub struct Status {
     pub now: Option<Now>,
     pub levels: Levels,
+    pub bluetooth: Option<Bluetooth>,
     pub rotation_locked: bool,
     /// When the on-screen keyboard comes up by itself. `None` if there is none.
     pub show_keys: Option<ShowKeys>,
@@ -80,6 +82,7 @@ pub enum Thing {
     ShowKeys,
     Quiet,
     Wifi,
+    Bluetooth,
     /// To the next power profile.
     Profile,
     /// A notification, by its number.
@@ -187,6 +190,7 @@ pub enum Act {
     ShowKeys,
     Pull(f64),
     Quiet,
+    Bluetooth,
     Open(u32),
     Dismiss(u32),
     Clear,
@@ -350,6 +354,7 @@ impl Plan {
         }
         let toggles = [
             (Thing::Wifi, levels.wifi.is_some()),
+            (Thing::Bluetooth, self.status.bluetooth.is_some()),
             (Thing::Quiet, self.status.notes.is_some()),
             (
                 Thing::Rotation,
@@ -703,6 +708,7 @@ impl Plan {
             Thing::Rotation => Act::Rotation,
             Thing::ShowKeys => Act::ShowKeys,
             Thing::Quiet => Act::Quiet,
+            Thing::Bluetooth => Act::Bluetooth,
             Thing::Note(id) => Act::Open(id),
             Thing::Clear => Act::Clear,
             Thing::Deed(deed) if !deed.takes_a_hold() => Act::Deed(deed),
@@ -937,6 +943,22 @@ mod tests {
             assert_eq!(tap(&mut plan, Thing::Wifi), [Act::Redraw]);
             assert_eq!(plan.status.levels.wifi, Some(stuck));
         }
+    }
+
+    #[test]
+    fn bluetooth_shows_if_there_is_any() {
+        let mut plan = plan();
+        let is_there = |plan: &Plan| {
+            let things = plan.places().things;
+            things.iter().any(|(thing, _)| *thing == Thing::Bluetooth)
+        };
+        assert!(!is_there(&plan));
+        plan.status.bluetooth = Some(Bluetooth::Off);
+        assert!(is_there(&plan));
+        assert_eq!(
+            tap(&mut plan, Thing::Bluetooth),
+            [Act::Redraw, Act::Bluetooth]
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ Controls only appear if the hardware and software for them are present:
 | Brightness | logind or elogind, or write access to `/sys/class/backlight` |
 | Volume and microphone | PipeWire and `wpctl` (WirePlumber) |
 | [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
+| [Bluetooth](#bluetooth) | Bluetooth and BlueZ |
 | Do not disturb | tap-shell owns notifications |
 | Rotation lock | tapwm, and no physical keyboard attached |
 | Auto keyboard | tapwm, an on-screen keyboard, and no physical one attached |
@@ -33,6 +34,18 @@ join a new network, use another program, such as `nmtui`.
 | Wi-Fi | Off |
 | Wi-Fi blocked | Turned off by a switch on the device or its firmware |
 | Wi-Fi not allowed | Your user may not turn it on or off |
+
+## Bluetooth
+
+Tap to turn it on or off. This disconnects everything, also keyboards and mice. BlueZ turns it on again after a restart,
+unless `AutoEnable=false` is in `/etc/bluetooth/main.conf`. To pair a new device, use another program, such as
+`bluetoothctl`.
+
+| Text | Meaning |
+|---|---|
+| Name of a device, or how many | Connected |
+| Bluetooth | On without a device, or off |
+| Bluetooth, faded | Something blocks it, such as airplane mode, or your user may not turn it on or off |
 
 ## Power menu
 
