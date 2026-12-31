@@ -37,7 +37,6 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Control panel | Pairing Bluetooth devices | Not supported |
 | Control panel | Bluetooth switch | Tested with a simulated BlueZ only |
 | Control panel | Microphones | Tested with simulated devices only |
-| Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
 | Notifications | Everyday apps | Untested |
 
