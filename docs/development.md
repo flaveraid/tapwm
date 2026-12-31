@@ -72,7 +72,8 @@ Each picture is a list of shapes, text and icons. Only rows that differ from the
 | `home/` | Home: search bar, pinned apps, and all-apps grid |
 | `page.rs`, `finder.rs`, `launch.rs` | Home and search surfaces, search, starting apps |
 | `panel/` | Control panel and power menu |
-| `system.rs` | Brightness, volume, power profiles, power off |
+| `system.rs` | Brightness, volume, Wi-Fi, power profiles, power off |
+| `wifi.rs` | Wi-Fi, through NetworkManager |
 | `show_keys.rs` | Auto keyboard |
 | `notices/`, `bubble.rs` | Notifications |
 | `bus.rs` | Shared D-Bus code |

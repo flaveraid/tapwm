@@ -15,6 +15,7 @@ const SUN: &str =
 const SPEAKER: &str = "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 010 6";
 const MICROPHONE: &str =
     "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M8.5 21h7";
+const WIFI: &str = "M3 9a13 13 0 0118 0M6 13a8.5 8.5 0 0112 0M9.5 16.5a4 4 0 015 0M12 20h.01";
 const TURN: &str = "M4 12a8 8 0 0114-5l2 2M20 4v5h-5M20 12a8 8 0 01-14 5l-2-2M4 20v-5h5";
 const LEAF: &str = "M5 19c0-9 5-14 15-14 0 10-5 14-12 14-1 0-2 0-3-1M4 21c2-5 5-8 10-10";
 const GAUGE: &str = "M5 18a9 9 0 1114 0M12 14l4-5";
@@ -118,6 +119,12 @@ impl Canvas {
                 Thing::ShowKeys => {
                     let on = plan.status.show_keys != Some(ShowKeys::Never);
                     self.switch(labels, *place, ("Auto keyboard", KEYBOARD), on, is_lit);
+                }
+                Thing::Wifi => {
+                    if let Some(wifi) = &plan.status.levels.wifi {
+                        let is_lit = is_lit && wifi.flipped().is_some();
+                        self.switch(labels, *place, (wifi.title(), WIFI), wifi.is_on(), is_lit);
+                    }
                 }
                 Thing::Profile => {
                     let active = plan

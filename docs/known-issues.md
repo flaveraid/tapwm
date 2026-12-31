@@ -32,6 +32,8 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Shortcuts | Terminals inside other apps, such as code editors, get the normal keys. Workaround: set keys for that app | Open |
 | Shortcuts | Keys missing from the keyboard layout do nothing | Open |
 | Search | File and web search, hiding apps, opening private windows | Not supported |
+| Control panel | Joining new Wi-Fi networks | Not supported |
+| Control panel | Wi-Fi without NetworkManager, such as with only iwd | Not supported |
 | Control panel | Microphones | Tested with simulated devices only |
 | Control panel | Power profiles with TuneD | Untested |
 | Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
