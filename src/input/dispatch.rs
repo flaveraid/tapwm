@@ -3,23 +3,98 @@
 use std::time::Duration;
 
 use smithay::{
-    backend::{input::KeyState, session::Session},
-    input::keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
-    reexports::calloop::timer::{TimeoutAction, Timer},
+    backend::{
+        input::{KeyState, TouchSlot},
+        session::Session,
+    },
+    input::keyboard::{keysyms, FilterResult, Keycode, Keysym, ModifiersState},
+    reexports::calloop::{
+        timer::{TimeoutAction, Timer},
+        RegistrationToken,
+    },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use tapdraw::Modifier;
 use tracing::{debug, warn};
 
-use super::{works_when_locked, Shortcut, TOUCHPAD_PAGE};
+use super::Input;
 use crate::{
     backend::Backend,
     bar::{GestureKind, ON_BAR},
     config::{ActionKind, Command, KeyBinding, KeyBindings},
-    gesture::{ContinuousKind, GestureEvent, GesturePhase, HOLD_TIME, LONG_HOLD},
+    gesture::{ContinuousKind, GestureEvent, GesturePhase, Recognizer, HOLD_TIME, LONG_HOLD},
     monitors::MonitorId,
     state::App,
 };
+
+/// How far three fingers on a touchpad go for each screenful in the overview, before the swipe
+/// speed of the settings.
+const TOUCHPAD_PAGE: f64 = 200.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shortcut {
+    Command(Command),
+    /// A binding from the settings, and whether it works while locked.
+    Bound(Command, bool),
+    SwitchVt(i32),
+    /// In the overview: go to the window that has focus.
+    Pick,
+    /// Release of a key whose press was a shortcut.
+    Nothing,
+}
+
+impl Shortcut {
+    pub fn works_when_locked(&self) -> bool {
+        match self {
+            Self::Command(command) => works_when_locked(command),
+            Self::Bound(_, when_locked) => *when_locked,
+            // Logging in on another terminal is the way out if the lock program
+            // does not work.
+            Self::SwitchVt(_) | Self::Nothing => true,
+            Self::Pick => false,
+        }
+    }
+}
+
+fn works_when_locked(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Action(ActionKind::OnScreenKeyboard)
+            | Command::Action(ActionKind::Sleep)
+            | Command::Action(ActionKind::PowerMenu)
+            | Command::Action(ActionKind::ScreenOff)
+            | Command::Action(ActionKind::PowerOff)
+    )
+}
+
+impl Input {
+    fn recognizer_for(&self, on_touchpad: bool) -> &Recognizer<TouchSlot> {
+        if on_touchpad {
+            &self.touchpad
+        } else {
+            &self.recognizer
+        }
+    }
+
+    fn long_hold_timer(&mut self, on_touchpad: bool) -> &mut Option<RegistrationToken> {
+        if on_touchpad {
+            &mut self.touchpad_hold_timer
+        } else {
+            &mut self.touchscreen_hold_timer
+        }
+    }
+
+    /// Whether the press of this key was a shortcut, and it is still down.
+    pub fn is_suppressed(&self, key: Keycode) -> bool {
+        self.suppressed_keys.contains(&key)
+    }
+
+    /// The same for a key that was let go, which ends that.
+    fn take_suppressed(&mut self, key: Keycode) -> bool {
+        let index = self.suppressed_keys.iter().position(|k| *k == key);
+        index.map(|i| self.suppressed_keys.swap_remove(i)).is_some()
+    }
+}
 
 /// Whether a gesture on the tablet's screen leaves another one in use. The on-screen keyboard is
 /// always on the tablet, but may be for typing into a window elsewhere.
@@ -167,29 +242,6 @@ impl App {
         }
     }
 
-    /// Give the app the fingers it was not told about while they might have
-    /// been a gesture.
-    pub(super) fn release_held_fingers(&mut self, lifted: bool, time: Duration) {
-        let fingers = self.input.recognizer.held();
-        for finger in &fingers {
-            let landed = finger.landed.into();
-            let owner = self.forward_down(finger.slot, landed, time);
-            if !lifted {
-                self.input.track(finger.slot, landed, owner);
-            }
-        }
-        self.touch_frame();
-        for finger in fingers {
-            if lifted {
-                self.forward_up(finger.slot, time);
-            } else if finger.current != finger.landed {
-                let current = finger.current.into();
-                self.input.move_touch(finger.slot, current);
-                self.forward_motion(finger.slot, current, time);
-            }
-        }
-    }
-
     pub(super) fn start_hold_timer(&mut self) {
         if let Some(timer) = self.input.hold_timer.take() {
             self.loop_handle.remove(timer);
@@ -233,7 +285,7 @@ impl App {
     }
 
     /// A key was pressed or let go, on a keyboard or by a shortcut.
-    pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+    pub fn key(&mut self, code: Keycode, state: KeyState, time: u32) {
         if self.lock.is_locked() {
             // Something may have asked for the keys since the last batch of events.
             self.focus_lock_screen();
