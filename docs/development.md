@@ -19,6 +19,8 @@
 | File in `src/` | Purpose |
 |---|---|
 | `state.rs` | Main loop, and `App`, which connects the parts |
+| `frames.rs` | When screens are drawn, and when windows draw their next frame |
+| `client.rs` | Programs that are connected |
 | `handlers.rs`, `protocols.rs` | Wayland protocols; what Smithay keeps for them |
 | `input/` | Input routing (`mod.rs`), fingers (`touch.rs`), mouse (`pointer.rs`), touchpad (`touchpad.rs`), grabs (`grabs.rs`), gestures, shortcuts and commands (`dispatch.rs`) |
 | `gesture/` | Gesture recognition; decides which touches apps get (`mod.rs`), pinches (`pinch.rs`), touchpads (`touchpad.rs`) |
@@ -26,11 +28,13 @@
 | `render.rs` | Turns a scene into things to draw |
 | `backend/` | Screen, desktop window, and in-memory for tests |
 | `settings.rs` | The settings in use: command line, files and colors |
+| `reload.rs` | Using the settings files, now and whenever they change |
 | `config.rs`, `colors.rs` | Reading the settings file, and `colors.toml` |
 | `problems.rs` | Shows mistakes in the settings on the screen |
-| `strip.rs` | Window positions and scrolling |
+| `strip/` | Window positions: pages and focus (`mod.rs`), drags and springs (`motion.rs`), windows that change place (`rearrange.rs`) |
 | `floating.rs`, `foreign.rs` | Floating windows; dialogs of other programs |
-| `overview.rs`, `overview_buttons.rs`, `labels.rs` | Overview, its buttons, and its icons and names |
+| `overview/` | Overview: its windows and row (`mod.rs`), places for screenfuls (`layout.rs`), taps and dragging windows (`press.rs`) |
+| `overview_buttons.rs`, `labels.rs` | Buttons, icons and names in the overview |
 | `activation.rs` | Which programs may bring a window to the front |
 | `monitors/` | All screens (`all.rs`), what one does by itself (`monitor.rs`), and plugging them in (`mod.rs`) |
 | `rotation.rs`, `screen.rs` | Rotation; screen off and night light |
@@ -62,7 +66,7 @@ A new job gets a new type, and `App` one field for it.
 
 **Drawing:** `App::scene` gives the backend and a read-only `Scene` of one screen at one moment. Drawing and recording
 get only that, never `App`. A backend changes nothing outside itself: it returns what became of the frame (`Drawn`), and
-`state.rs` plans the next one. What drawing newly needs to know becomes a field of `Scene`.
+`frames.rs` plans the next one. What drawing newly needs to know becomes a field of `Scene`.
 
 **At rest:** no repeating timers. Settings files are watched, and frames for windows off screen are only sent after
 one of them has drawn.

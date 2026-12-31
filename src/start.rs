@@ -1,5 +1,5 @@
-//! Starting a program with a connection that tapwm makes for it, so that tapwm knows who is at
-//! the other end without asking.
+//! Starting programs. The on-screen keyboard gets a connection that tapwm makes for it, so that
+//! tapwm knows who is at the other end without asking.
 
 use std::{
     io,
@@ -7,7 +7,7 @@ use std::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    process::Child,
+    process::{Child, Command},
     sync::Arc,
 };
 
@@ -15,8 +15,9 @@ use smithay::reexports::{
     rustix::io::{fcntl_setfd, FdFlags},
     wayland_server::backend::ClientId,
 };
+use tracing::warn;
 
-use crate::state::{App, ClientState};
+use crate::{client::ClientState, state::App};
 
 /// What the program is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,4 +48,24 @@ impl App {
         let client = self.display.clone().insert_client(ours, Arc::new(state))?;
         Ok((child, Some(client.id())))
     }
+
+    /// Start a program as a client of this compositor.
+    pub fn spawn(&self, command: &str) {
+        match self.start(command, Purpose::Other) {
+            Ok((child, _)) => wait_for(child),
+            Err(err) => warn!(command, %err, "could not start program"),
+        }
+    }
+
+    pub fn run_in_background(&self, command: &mut Command) {
+        match command.spawn() {
+            Ok(child) => wait_for(child),
+            Err(err) => warn!(?command, %err, "could not start program"),
+        }
+    }
+}
+
+/// Wait on a thread so finished programs do not linger as zombies.
+fn wait_for(mut child: Child) {
+    std::thread::spawn(move || child.wait());
 }
