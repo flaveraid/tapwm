@@ -1,6 +1,6 @@
 # Development
 
-This doc holds the repo invariants that you cannot guess from the file tree: screen ownership, rendering boundaries, `unsafe` exceptions, and protocols. Read [AGENTS.md](../AGENTS.md) first for coding and documentation rules.
+This doc holds the repo invariants that you cannot guess from the file tree: screen ownership, rendering boundaries, and `unsafe` exceptions. Read [AGENTS.md](../AGENTS.md) first for coding and documentation rules.
 
 ```sh
 cargo test -q --workspace --locked
@@ -57,26 +57,4 @@ cargo test -q --workspace --locked
 
 ## Protocols
 
-| Purpose | Protocol |
-|---|---|
-| Panels, launchers, wallpaper, keyboards | `wlr-layer-shell` |
-| On-screen typing | `virtual-keyboard` |
-| Touchpad gestures in apps | `pointer-gestures` v3 |
-| Input methods | `input-method` v2, `text-input` v3 |
-| Window lists | `wlr-foreign-toplevel-management`, `ext-foreign-toplevel-list` |
-| Activation | `xdg-activation` |
-| Dialogs | `xdg-dialog`, `xdg-foreign` v1 and v2 |
-| Window icons | `xdg-toplevel-icon` |
-| Lock screen | `ext-session-lock` |
-| Idle | `ext-idle-notify`, `idle-inhibit` |
-| Screen off | `wlr-output-power-management` |
-| Output configuration | `wlr-output-management` |
-| Night light | `wlr-gamma-control` |
-| Output info | `xdg-output` |
-| Screenshots and recording | `wlr-screencopy`, `ext-image-copy-capture` |
-| Clipboard and primary selection | `wlr-data-control`, `ext-data-control`, `primary-selection` |
-| Exact frame times for video players | `presentation-time` v2 |
-| Explicit GPU sync (real screens only) | `linux-drm-syncobj` |
-| Rendering, scaling, cursor, decorations | `linux-dmabuf`, `viewporter`, `fractional-scale`, `cursor-shape`, `xdg-decoration` |
-| Sandboxed apps | `security-context` |
-| `tap-shell` | `tapwm-bar` v1 (private; may change between versions) |
+[Wayland protocols](protocols.md) lists what `tapwm` offers and what is on the roadmap. Update it whenever you add, remove, or raise the version of a protocol.

@@ -106,7 +106,7 @@ See [all gestures and shortcuts](docs/controls.md).
 - **Keyboard:** [On-screen keyboard](docs/on-screen-keyboard.md) · [Input methods](docs/on-screen-keyboard.md#input-methods) · [tapboard](tapboard/README.md)
 - **Configuration:** [Config files](docs/config-files.md) · [Themes](docs/themes.md) · [Other programs](docs/programs.md)
 - **Security:** [App permissions](docs/app-permissions.md)
-- **Project:** [Known issues & roadmap](docs/known-issues.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Packaging](docs/packaging.md)
+- **Project:** [Known issues & roadmap](docs/known-issues.md) · [Wayland protocols](docs/protocols.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Packaging](docs/packaging.md)
 
 ## License
 
