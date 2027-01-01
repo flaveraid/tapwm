@@ -1,8 +1,8 @@
 # tapwm
 
-A touch-first scrolling Wayland compositor for Linux tablets, built in Rust with [Smithay](https://github.com/Smithay/smithay). Windows sit full-screen on a horizontal strip, with split view for pairs and floating dialogs on top.
+A touch-first scrolling Wayland compositor for Linux tablets, built in Rust with [Smithay](https://github.com/Smithay/smithay). Each window fills the screen on a horizontal strip that scrolls sideways. You can put two windows side by side in split view, and dialogs float above them.
 
-> **Warning:** Early prototype. Check [Known issues](docs/known-issues.md) before relying on it daily.
+> **Warning:** `tapwm` is an early prototype. Check [Known issues](docs/known-issues.md) before relying on it every day.
 
 ## Quick start
 
@@ -15,7 +15,7 @@ sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
 sudo dnf install tapwm tap-shell
 ```
 
-`tapwm` (compositor) and `tapboard` (on-screen keyboard) install together by default. `tap-shell` (bar, Home, control panel, notifications) is optional.
+Installing `tapwm` also installs `tapboard` (the on-screen keyboard) by default. `tap-shell` (which provides the bar, Home screen, control panel, and notifications) is optional, though the command above installs it too.
 
 **Build from source:**
 
@@ -44,7 +44,7 @@ Near the top of the file, enable `tap-shell` by changing `startup = []` to:
 startup = ["tap-shell"]
 ```
 
-If you want colors generated from your wallpaper with `matugen`, fill in the lines right below it:
+If you want colors generated from your wallpaper with `matugen`, add these lines right below `startup`:
 
 ```toml
 wallpaper = "/usr/share/tapwm/wallpaper.jpg"

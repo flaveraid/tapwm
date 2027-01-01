@@ -17,7 +17,7 @@ buttons = true
 | Action | Touch or mouse | Keyboard |
 |---|---|---|
 | Browse | Slide sideways, scroll, or three-finger swipe sideways | `Left`, `Right` |
-| Jump to window | Tap it | `Return`, or `Escape` (returns to previous window if unmoved and no panel has focus) |
+| Jump to window | Tap it | `Return` opens the selected window. `Escape` returns to the previous window if you haven't moved the selection and no panel has focus |
 | Close window | Swipe it up | |
 | Move window | Hold or pull down, then drag (or drag sideways in another monitor's area) | |
 | Move to [monitor](displays.md#external-monitors) | Drag it into that monitor's area | |

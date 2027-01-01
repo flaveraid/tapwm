@@ -19,36 +19,36 @@ cargo build --release -p tapboard
 
 | Action | Result |
 |---|---|
-| Tap `Shift` | One capital letter |
-| Double-tap `Shift` | Shift lock |
-| Tap `Ctrl`, `Alt`, or `Super` | Combine with next key |
-| Hold a letter or punctuation key | Accents/symbols; slide to pick, or slide below the key to cancel |
-| Slide on `Space` | Move cursor (combine with `Shift` to select) |
-| Hold other keys | Repeat |
+| Tap `Shift` | Type one capital letter |
+| Double-tap `Shift` | Turn Shift lock on or off |
+| Tap `Ctrl`, `Alt`, or `Super` | Apply that modifier to the next key you tap |
+| Hold a letter or punctuation key | Show accents or symbols. Slide to one to type it, or slide below the key to cancel |
+| Slide on `Space` | Move the text cursor (combine with `Shift` to select text) |
+| Hold other keys | Repeat the key |
 | `{&=` | Switch between letters and symbols |
-| Two boxes | Split keyboard |
-| Globe | Next [language](#languages) |
-| Last key | Close |
+| Two boxes | Split the keyboard into left and right halves, or join it back |
+| Globe | Switch to the next [language](#languages) |
+| Last key | Close the keyboard |
 
-Character keys fire on release and only repeat when combined with `Ctrl`, `Alt`, or `Super`.
+Character keys type when you lift your finger, and they only repeat when combined with `Ctrl`, `Alt`, or `Super`.
 
 ## Settings
 
-Edit `~/.config/tapboard/config.toml`; changes apply immediately. Print all defaults and comments with:
+Edit `~/.config/tapboard/config.toml`; changes apply immediately. To print all default settings with comments:
 
 ```sh
 mkdir -p ~/.config/tapboard
 tapboard --print-config > ~/.config/tapboard/config.toml
 ```
 
-- **Theme:** `"auto"` follows `xdg-desktop-portal` and falls back to dark without it.
-- **Side margins:** Ignore touches along screen edges so you can grip the tablet.
-- **Split mode:** Covers windows by default; set `split-over-windows = false` to shrink them instead.
-- **Colors:** Set `key`, `text`, `active`, and `active-text` (the rest are derived). Colors can also [follow the wallpaper](../docs/themes.md#colors-from-the-wallpaper).
+- **Theme:** `"auto"` follows the system light or dark preference reported by `xdg-desktop-portal`, and falls back to dark if no portal is running.
+- **Side margins:** Ignore touches along the left and right edges of the screen so you can grip the tablet without typing.
+- **Split mode:** When split into two halves, the keyboard floats over windows by default. Set `split-over-windows = false` to resize windows so they sit above it instead.
+- **Colors:** Set `key`, `text`, `active`, and `active-text`. The remaining colors are calculated from those four automatically. Colors can also [follow the wallpaper](../docs/themes.md#colors-from-the-wallpaper).
 
 ### Languages
 
-The globe key cycles through `layouts`:
+The globe key cycles through the languages listed in `layouts`:
 
 ```toml
 layouts = ["en", "de"]
@@ -56,15 +56,15 @@ layouts = ["en", "de"]
 
 Supported codes: `cs` (Czech), `da` (Danish), `de` (German), `el` (Greek), `en` (English), `es` (Spanish), `fi` (Finnish), `fr` (French), `it` (Italian), `nb` (Norwegian), `nl` (Dutch), `pl` (Polish), `pt` (Portuguese), `ru` (Russian), `sv` (Swedish), `uk` (Ukrainian).
 
-With `Ctrl`, `Alt`, or `Super`, Greek, Russian, and Ukrainian switch to English letters. For Chinese, Japanese, and similar languages, see [Input methods](../docs/on-screen-keyboard.md#input-methods).
+While `Ctrl`, `Alt`, or `Super` is active, Greek, Russian, and Ukrainian layouts temporarily show English letters so standard keyboard shortcuts work. For Chinese, Japanese, and similar languages, see [Input methods](../docs/on-screen-keyboard.md#input-methods).
 
 ### Custom layouts
 
-Save a file like `~/.config/tapboard/layouts/dvorak.toml`, add `"dvorak"` to `layouts`, and restart `tapboard`. Naming a file after a built-in language overrides it; surrounding keys live under `[layout]` in `config.toml`.
+Create a file such as `~/.config/tapboard/layouts/dvorak.toml`, add `"dvorak"` to `layouts` in `config.toml`, and restart `tapboard`. To override a built-in language, name the file after its code (for example `de.toml`). Non-letter keys around the edges of the keyboard (such as `Shift`, `Enter`, and `Backspace`) are configured under `[layout]` in `config.toml`.
 
 ```toml
 name = "Dvorak"
-# "gap" marks where the keyboard splits.
+# "gap" marks where the keyboard splits into two halves.
 rows = [
     "' , . p y gap f g c r l",
     "a o e u i gap d h t n s",
@@ -77,7 +77,7 @@ n = "ñ"
 
 ### Held keys
 
-Override held-key popups across all languages (replaces built-in accents for that key):
+You can override the accents and symbols shown when holding a key across all languages. This replaces the built-in choices for that key:
 
 ```toml
 [hold]
@@ -86,8 +86,8 @@ s = "ß # ś š"
 j = ""
 ```
 
-- **First character:** Shown on the key and sent if you release without sliding (`""` disables the key).
-- **Timing & repeat:** `hold-delay` sets hold time in milliseconds. Setting `hold-keys = false` and `slide-on-space = false` makes keys repeat instead.
+- **First character:** The first character is shown on the key and typed if you release without sliding. An empty string (`""`) disables the key.
+- **Timing and repeat:** `hold-delay` sets how long to hold a key in milliseconds. Setting both `hold-keys = false` and `slide-on-space = false` makes holding a key repeat it instead of opening a popup or moving the cursor.
 
 ## Known issues
 
@@ -95,4 +95,4 @@ See [Known issues](../docs/known-issues.md#keyboard).
 
 ## License
 
-[MIT](../LICENSE), except `assets/DejaVuSans.ttf` (fallback font): [license](assets/DejaVuSans-LICENSE.txt).
+[MIT](../LICENSE), except for `assets/DejaVuSans.ttf` (the fallback font), which has its own [license](assets/DejaVuSans-LICENSE.txt).

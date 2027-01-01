@@ -19,8 +19,8 @@
 | Monitors | Setting position from a shell's display settings | Not supported |
 | Monitors | Monitors on a second GPU (some docks) | Not supported |
 | Monitors | Clamshell mode or turning off one screen | Not supported |
-| Monitors | Touching a touchscreen monitor acts on the tablet | Open |
-| Monitors | Identical monitors without serial numbers swap windows if cables swap | Open |
+| Monitors | Touches on an external touchscreen monitor register on the tablet's screen instead | Open |
+| Monitors | If two identical monitors lack serial numbers and you swap their cables, their windows swap too | Open |
 | Monitors | Multi-monitor setups | Untested on hardware |
 | Pen | Pressure curves and button remapping | Not supported |
 | Recording | CPU usage | Measured in a VM only |
@@ -30,16 +30,16 @@
 
 | Area | Issue | Status |
 |---|---|---|
-| Shortcuts | Embedded terminals (e.g. inside code editors) get normal keys; add per-app overrides | Open |
-| Shortcuts | Keys missing from the active layout do nothing | Open |
-| Search | File/web search, hiding apps, private windows | Not supported |
+| Shortcuts | Embedded terminals (such as inside code editors) receive regular shortcuts instead of terminal shortcuts; add a per-app override | Open |
+| Shortcuts | Shortcuts using keys missing from the active keyboard layout do nothing | Open |
+| Search | Searching files or the web, hiding apps from Home, and launching private browser windows | Not supported |
 | Control panel | Joining new Wi-Fi networks | Not supported |
 | Control panel | Wi-Fi without NetworkManager (e.g. `iwd` only) | Not supported |
 | Control panel | Pairing Bluetooth devices | Not supported |
 | Control panel | Bluetooth toggle | Tested with simulated BlueZ only |
 | Control panel | Microphones | Tested with simulated devices only |
-| Notifications | Sounds, inline replies, grouping, panel buttons | Not supported |
-| Notifications | Everyday apps | Untested |
+| Notifications | Sounds, inline replies, grouping, and action buttons inside the panel list | Not supported |
+| Notifications | Behavior with everyday desktop apps | Untested |
 
 ## Keyboard
 
@@ -49,7 +49,7 @@
 | On-screen keyboard | Autocorrect | Not supported |
 | On-screen keyboard | Right-to-left languages | Not supported |
 | On-screen keyboard | Non-English layouts | Untested by native speakers |
-| Input methods | Anything other than `fcitx5` pinyin | Untested |
+| Input methods | Input methods other than `fcitx5` pinyin | Untested |
 
 ## Security
 

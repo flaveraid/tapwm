@@ -1,6 +1,6 @@
 # Bar
 
-`tap-shell` is the optional touch shell for `tapwm`: this bar, [Home](home.md), the [control panel](control-panel.md), and [notifications](notifications.md). The bar maps the window strip—each item is a window, touching items are a split pair, and the last item is Home.
+`tap-shell` is the optional touch shell for `tapwm`. It provides this bar, [Home](home.md), the [control panel](control-panel.md), and [notifications](notifications.md). The bar is a map of the window strip: each item is a window, two items placed directly next to each other with no gap are a split pair, and the last item is Home.
 
 ```toml
 # ~/.config/tapwm/config.toml
@@ -15,35 +15,35 @@ startup = ["tap-shell"]
 
 ## Gestures
 
-Taps, holds, and horizontal slides go straight to `tap-shell` with no delay. Swipe-up, region swipes, two-finger region pinches, and three- or four-finger gestures follow [`tapwm`'s gesture settings](controls.md#custom-gestures).
+Taps, holds, and horizontal slides go straight to `tap-shell` with no delay so the bar stays responsive. Swipe-up gestures, region swipes, two-finger region pinches, and three- or four-finger gestures follow [`tapwm`'s gesture settings](controls.md#custom-gestures).
 
 | On the bar | Action |
 |---|---|
 | Tap an item | Go to that window |
-| Flick left or right | Next or previous window |
+| Flick left or right | Move to the next or previous window |
 | Slide left or right | Move along the strip |
-| Hold | [Previews](#previews) |
-| Swipe up | Launcher (uses `tapwm`'s bottom-edge gesture) |
-| Two-finger swipe up | [On-screen keyboard](on-screen-keyboard.md) (uses `tapwm`'s bottom-edge gesture) |
+| Hold | Open [previews](#previews) |
+| Swipe up | Open the launcher (uses `tapwm`'s bottom-edge gesture) |
+| Two-finger swipe up | Show or hide the [on-screen keyboard](on-screen-keyboard.md) (uses `tapwm`'s bottom-edge gesture) |
 
 ## Previews
 
-Hold the bar or hold three fingers anywhere to open previews. Slide to a window and lift—or lift and tap one—and use the search field above to find [apps and windows](home.md#search).
+Hold the bar, or hold three fingers anywhere on the screen, to open window previews. Slide your finger to a window and lift (or lift first and tap one) to switch to it. You can also use the search field above the previews to find [apps and windows](home.md#search).
 
 ## Desktop layout
 
-When a physical keyboard is attached, items show window names and the right end shows time and battery.
+When a physical keyboard is attached, bar items show window names, and the clock and battery appear at the right end.
 
 | Mouse | Action |
 |---|---|
-| Hover an item | Preview |
+| Hover an item | Preview the window |
 | Scroll | Move between windows |
-| Right-click an item | Menu to close the window |
-| Click the time | [Control panel](control-panel.md) |
+| Right-click an item | Open a menu to close the window |
+| Click the time | Open the [control panel](control-panel.md) |
 
 ## Shortcuts
 
-The left end shows `Ctrl+C`, `Ctrl+V`, and `Ctrl+Z` by default. Tapping sends them to the focused app (terminals get `Ctrl+Shift+C` and `Ctrl+Shift+V`), and shortcuts the app lacks appear faint.
+The left end of the bar shows `Ctrl+C`, `Ctrl+V`, and `Ctrl+Z` by default. Tapping a shortcut sends those keys to the focused app (terminals receive `Ctrl+Shift+C` and `Ctrl+Shift+V` for copy and paste). Shortcuts that do not apply to the focused app appear dimmed.
 
 Change the list in `~/.config/tap-shell/config.toml`:
 
@@ -51,24 +51,24 @@ Change the list in `~/.config/tap-shell/config.toml`:
 shortcuts = ["Copy", "Paste", "Select all", "Esc", "Ctrl+Shift+T"]
 ```
 
-Override keys for named shortcuts (including terminal and per-app rules) in [`tapwm`](controls.md#send-shortcuts).
+To override the keys sent by named shortcuts (including rules for terminals or specific apps), edit [`tapwm`'s config](controls.md#send-shortcuts).
 
 ## Settings
 
-Set these in `~/.config/tap-shell/config.toml`. Run `tap-shell --print-config` to see every option; colors can [follow the wallpaper](themes.md).
+Set these in `~/.config/tap-shell/config.toml`. Run `tap-shell --print-config` to see every option with comments. Bar colors can also [follow the wallpaper](themes.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `start-anywhere` | `true` | Start slides anywhere along the bottom edge |
-| `short-slides` | `true` | Move ~9 mm per window instead of one item width |
-| `mode` | `"auto"` | Pin `"tablet"` or `"desktop"` layout |
-| `icons` | `"color"` | `"themed"` matches bar colors |
-| `icon-theme` | `""` | Icon theme name (empty uses system default) |
-| `shortcut-labels` | `"keys"` | `"keys"`, `"names"`, or `"icons"` (falls back when crowded) |
-| `desktop-shortcuts` | `true` | Show shortcuts in desktop layout |
-| `clock`, `tablet-clock` | `true`, `false` | Show time and battery in desktop / tablet layouts |
-| `hours` | `"auto"` | `"12"`, `"24"`, or `"auto"` |
-| `keyboard-button` | `true` | Show the on-screen keyboard button (when `on-screen-keyboard` is set) |
+| `start-anywhere` | `true` | Let horizontal slides start anywhere along the bottom edge, not just on a bar item |
+| `short-slides` | `true` | Switch windows every ~9 mm of finger movement instead of one full item width |
+| `mode` | `"auto"` | Set `"tablet"` or `"desktop"` to force one layout instead of switching automatically |
+| `icons` | `"color"` | `"themed"` recolors icons to match the bar |
+| `icon-theme` | `""` | Icon theme name (leave empty to use the system default) |
+| `shortcut-labels` | `"keys"` | Show `"keys"`, `"names"`, or `"icons"` on shortcut buttons (falls back when space is tight) |
+| `desktop-shortcuts` | `true` | Show shortcut buttons in the desktop layout |
+| `clock`, `tablet-clock` | `true`, `false` | Show the clock and battery in the desktop and tablet layouts |
+| `hours` | `"auto"` | `"12"`, `"24"`, or `"auto"` (follows system locale) |
+| `keyboard-button` | `true` | Show the on-screen keyboard button (only when `on-screen-keyboard` is set in `tapwm`) |
 
 ## Requirements
 

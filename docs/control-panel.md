@@ -19,7 +19,7 @@ Each control appears only when its hardware and service exist:
 | [Volume and microphone](#sound) | PipeWire with `pipewire-pulse`, or PulseAudio |
 | [Wi-Fi](#wi-fi) | Wi-Fi hardware and NetworkManager |
 | [Bluetooth](#bluetooth) | Bluetooth hardware and BlueZ |
-| Do not disturb | `tap-shell` owns notifications |
+| Do not disturb | `tap-shell` is handling notifications (not another daemon like `mako`) |
 | Rotation lock | `tapwm`, with no physical keyboard attached |
 | Auto keyboard | `tapwm`, an on-screen keyboard set, and no physical keyboard attached |
 | [Power profile](power.md#power-profiles) | `power-profiles-daemon` or `TuneD` |

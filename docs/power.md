@@ -14,7 +14,7 @@ sleep-after = 15        # locks first
 | Value | Short press |
 |---|---|
 | `"sleep"` | Sleep (locks first if `lock-on-sleep = true`) |
-| `"power-menu"` | Open the [power menu](control-panel.md#power-menu) of `tap-shell`; sleeps if unavailable or locked |
+| `"power-menu"` | Open `tap-shell`'s [power menu](control-panel.md#power-menu), or sleep if `tap-shell` is not running or the screen is locked |
 | `"lock"` | Lock the screen |
 | `"screen-off"` | Turn off the screen **without locking** |
 | `"power-off"` | Power off immediately |
@@ -22,8 +22,8 @@ sleep-after = 15        # locks first
 
 > **Warning:** `"power-off"` shuts down immediately without confirmation. `"screen-off"` does **not** lock the screen.
 
-- **Waking up:** When the screen is off or within 2 seconds of waking, a press only turns the screen back on.
-- **Long presses:** Presses of 2 seconds or longer are ignored.
+- **Waking up:** When the screen is off, or within 2 seconds of waking from sleep, pressing the power button only turns the screen back on instead of running the action above.
+- **Long presses:** Presses lasting 2 seconds or longer are ignored.
 - **System override:** While `tapwm` runs, this overrides `HandlePowerKey` in `logind.conf`. With `seatd` alone, tools like `acpid` may also react.
 - **Custom command:** Override with `[[key]]` and `keys = "Power"` ([custom keys](controls.md#custom-keys)).
 

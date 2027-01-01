@@ -19,7 +19,7 @@ Swipe up with three fingers or press `Super+S` to share the screen with the next
 Dialogs, file pickers, apps listed in `floating-apps`, and non-fullscreen windows with a fixed size smaller than the screen float above the strip. Floating windows stay attached to the window they opened over.
 
 - **Move:** Drag the handle above the window or its title bar.
-- **Close:** Press `Super+Q`, or swipe it up in the [overview](overview.md) (except floats over the empty slot).
+- **Close:** Press `Super+Q`, or swipe it up in the [overview](overview.md). Floating windows opened over the empty slot are not shown in the overview.
 - **Toggle floating:** Press `Super+F`, or bind a gesture to `action = "float"`.
 
 To find an app ID and see why a window floated, check the [log](troubleshooting.md#logs):

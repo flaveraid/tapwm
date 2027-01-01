@@ -1,6 +1,6 @@
 # Notifications
 
-`tap-shell` displays desktop notifications next to their window's [bar](bar.md) item (or above the clock / centered when no window matches). Popups stay for 8 seconds by default; app timeouts clamp to 3–20 seconds, critical alerts stay until dismissed, and hovering or holding pauses the timer.
+`tap-shell` shows desktop notifications next to their window's [bar](bar.md) item, or above the clock (centered when no window matches). Popups stay visible for 8 seconds by default. App-requested timeouts are clamped to 3–20 seconds, critical alerts stay until you dismiss them, and hovering or holding pauses the timer.
 
 ```toml
 # ~/.config/tap-shell/config.toml

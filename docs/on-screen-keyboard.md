@@ -28,19 +28,19 @@ Apps must report text fields through Wayland `text-input`:
 | GTK 3 and 4 | Yes |
 | Qt 6 | Recent versions (not 6.4) |
 | Qt 5.15 | No |
-| `foot` | Yes, on any tap |
+| `foot` | Yes, tapping anywhere in the window opens it |
 | Electron 38, 41, 43, 45 | Yes |
-| Electron 36 | Yes, also on non-text taps |
+| Electron 36 | Yes, though tapping outside a text field may also open it |
 | X11 apps | No |
 
-Except in GTK 4 and Qt 6, tapping elsewhere in a way that moves the cursor into a text field also opens the keyboard.
+Except in GTK 4 and Qt 6, tapping elsewhere in a window also opens the keyboard if that tap moves the cursor into a text field.
 
 ## Detachable keyboards
 
 - **Caps Lock:** Turns off automatically when the keyboard detaches or folds back.
-- **Ghost keyboards:** After detaching, `tapwm` ignores other keyboards until you type a letter on one. To ignore a fake keyboard permanently, list it in `ignore-keyboards`.
-- **After waking:** The first touch counts as cover folded back; the first key or touchpad event counts as cover open. Type a letter if the keyboard appears while the cover is open.
-- **Hooks:** `keyboard-attached` and `keyboard-detached` run commands on attach/detach.
+- **Extra or fake keyboards:** After a keyboard detaches, `tapwm` ignores any other keyboard devices until you actually type a letter on one. Some tablets report keyboard devices that do not physically exist; to ignore one permanently, list its name in `ignore-keyboards`.
+- **After waking from sleep:** `tapwm` cannot always tell whether a keyboard cover is open or folded back. The first touch makes it treat the cover as folded back (showing the on-screen keyboard), while the first key press or touchpad event makes it treat the cover as open. If the on-screen keyboard appears while your cover is open, type any letter key to dismiss it.
+- **Hooks:** `keyboard-attached` and `keyboard-detached` run shell commands when a keyboard attaches or detaches.
 
 ## Input methods
 

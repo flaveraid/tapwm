@@ -18,16 +18,16 @@ The same flag works for `tap-shell` and `tapboard`. Put top-level keys (such as 
 
 ## Applying changes
 
-Changes apply on save, except:
+Changes apply when you save, except for these settings:
 
-- **`tapwm`:** `scale` and `startup` need a new login; `ignore-keyboards` applies to keyboards attached afterward; `x11-command` needs a new login if it was empty at start or an X11 app already connected.
+- **`tapwm`:** `scale` and `startup` take effect after you log out and back in. `ignore-keyboards` only affects keyboards attached after you save. `x11-command` needs a new login if it was empty at startup or if an X11 app has already connected.
 - **`tap-shell`:** `notifications` requires restarting `tap-shell`.
 
 ## Errors
 
-Run `tapwm --check-config` to validate `config.toml` and `colors.toml`. Invalid individual entries are skipped; `config.toml` and wallpaper errors also show at the top of the screen (`colors.toml` errors only log).
+Run `tapwm --check-config` to validate `config.toml` and `colors.toml`. Invalid individual entries are skipped without crashing. Errors in `config.toml` and wallpaper commands also show in a banner at the top of the screen, while `colors.toml` errors are only written to the log.
 
-> **Warning:** If a config file cannot be parsed—for example, from a misspelled key—**the entire file is ignored** (including `startup` in `tapwm`). `tap-shell` and `tapboard` log errors to stderr and do not have `--check-config`.
+> **Warning:** If a config file cannot be parsed (for example, from a misspelled key), **the entire file is ignored** (including `startup` in `tapwm`). `tap-shell` and `tapboard` print errors to stderr and do not have `--check-config`.
 
 ## Animations
 

@@ -64,7 +64,7 @@ Test `tapwm` nested inside your current desktop without logging out:
 ./target/release/tapwm -e foot -e foot
 ```
 
-When nested, `Super` shortcuts without `Alt` use `Alt` instead.
+When running nested inside another desktop, `Super` shortcuts that do not include `Alt` use `Alt` instead so they do not clash with your outer desktop.
 
 ### Run on a console
 

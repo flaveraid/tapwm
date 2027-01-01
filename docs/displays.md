@@ -37,8 +37,8 @@ Each monitor gets its own strip of windows. New windows open on whichever screen
 | Move window | Four-finger swipe left or right | `Super+Shift+M` |
 | Move any window | Drag it in the overview | |
 
-- **Gesture target:** Four-finger swipes move the window on the tablet; on a touchpad, they move the window on the monitor under the pointer (or the active window's monitor).
-- **Unplugging:** Windows move to the end of the tablet's strip. Strip windows and their attached floats return when you replug the monitor during the same session; empty-slot floats do not.
+- **Gesture target:** Four-finger swipes move the window on the tablet. On a touchpad, they move the window on the monitor under the pointer (or the active window's monitor).
+- **Unplugging:** When you unplug a monitor, its windows move to the end of the tablet's strip. If you plug the monitor back in during the same session, those windows and any floating windows attached to them return to the monitor. Floating windows that were opened over the empty slot stay on the tablet.
 - **Matching:** Monitors without a serial number must reconnect to the same port to reclaim their windows.
 - **On-screen keyboard:** Stays on the tablet and types into whichever window has focus on any screen.
 - **Gesture actions:** `next-monitor` and `move-to-monitor`.

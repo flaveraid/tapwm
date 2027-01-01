@@ -45,12 +45,12 @@ A pen never starts a gesture and always targets the tablet's built-in screen.
 
 Three- and four-finger swipes, pinches, and holds match the touchscreen defaults. Edge swipes and regions do not apply to touchpads.
 
-- **Four-finger tap:** Must lift within 0.3 seconds.
-- **Overview gestures:** A three-finger swipe left or right passes several windows at once. Swiping down to open the overview can turn sideways without lifting on both touchscreen and touchpad.
+- **Four-finger tap:** All four fingers must lift within 0.3 seconds to count as a tap.
+- **Overview gestures:** Once the overview is open, a three-finger swipe left or right scrolls past several windows at once. When swiping down to open the overview, you can turn your fingers sideways without lifting to browse windows immediately (this works on both touchscreens and touchpads).
 
 ## Keyboard
 
-These shortcuts also work from the on-screen keyboard: tap `Super`, then the second key. When running nested in a window, `Super` shortcuts without `Alt` use `Alt` instead.
+These shortcuts also work from the on-screen keyboard: tap `Super`, then tap the second key. When running nested in a window, `Super` shortcuts that do not include `Alt` use `Alt` instead so they don't clash with the host desktop.
 
 | Shortcut | Action |
 |---|---|
@@ -82,14 +82,14 @@ keys = "Super+Q"
 action = "none" # turn off a default
 ```
 
-- **Actions:** Accepts the same actions as gestures (including `sleep`, `power-menu`, `screen-off`, and `power-off`), except `scroll` and `previews`. You can also use `run = "..."` or [send a shortcut](#send-shortcuts).
-- **Power key:** Setting `keys = "Power"` to `action = "none"` also sets `power-button = "nothing"`.
+- **Actions:** Accepts the same actions as gestures (including `sleep`, `power-menu`, `screen-off`, and `power-off`), except `scroll` and `previews`. You can also run a shell command with `run = "..."` or [send a shortcut](#send-shortcuts).
+- **Power key:** Setting `keys = "Power"` to `action = "none"` also disables the default `power-button` action (equivalent to `power-button = "nothing"`).
 - **Lock screen:** Set `when-locked = true` to run a binding while locked. `on-screen-keyboard`, `lock`, `sleep`, `power-menu`, `screen-off`, and `power-off` default to `true`, as do volume, media, and `Power` keys using `run = "..."`.
 - **Reserved:** `Ctrl+Alt+F1` to `F12` always switch virtual terminals.
 
 ## Custom gestures
 
-Triggers accept `swipe`, `pinch = "in" | "out"`, `tap = true`, or `hold = true` (required for `previews`). Set `action = "none"` to turn a default gesture off, or use `run = "..."` / `shortcut = "..."`.
+Triggers accept `swipe`, `pinch = "in" | "out"`, `tap = true`, or `hold = true` (required for `previews`). Set `action = "none"` to turn a default gesture off, or use `run = "..."` or `shortcut = "..."`.
 
 ## Gesture regions
 
@@ -110,13 +110,13 @@ tap = true
 shortcut = "Paste"
 ```
 
-- **Finger count:** One- and two-finger gestures only work inside a region or from an edge.
-- **Touch delay:** Inside regions that bind one- or two-finger gestures, app touches wait briefly for gesture disambiguation.
-- **Over the bar:** Region swipes and two-finger region pinches can take over from `tap-shell`; taps and holds go straight to the bar.
+- **Finger count:** One- and two-finger gestures only work inside a region or when starting from a screen edge.
+- **Touch delay:** Inside regions that bind one- or two-finger gestures, touches wait briefly before reaching the app so `tapwm` can tell a tap apart from a swipe or pinch.
+- **Over the bar:** Region swipes and two-finger region pinches can take over from `tap-shell`; taps and holds still go straight to the bar.
 
 ## Send shortcuts
 
-Set `shortcut` to a named shortcut (like `"Paste"`) or raw keys (like `"Ctrl+Shift+T"` or `"F5"`). A label at your fingers shows what was sent or why nothing was sent, though it cannot confirm how the app reacted.
+Set `shortcut` to a named shortcut (like `"Paste"`) or raw keys (like `"Ctrl+Shift+T"` or `"F5"`). A brief label appears where you touched to show which keys were sent (or why nothing was sent), though Wayland does not let `tapwm` confirm whether the app actually handled them.
 
 Named shortcuts can override keys in terminals and specific apps:
 

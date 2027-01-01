@@ -6,16 +6,16 @@
 
 | Capability | Flatpak (sandboxed) | Unsandboxed programs |
 |---|---|---|
-| Show windows and receive own input | Yes | Yes |
-| Copy, and paste into focused window | Yes | Yes |
-| Read or change clipboard in background | No | Yes |
+| Show its own windows and receive input for them | Yes | Yes |
+| Copy, and paste into the focused window | Yes | Yes |
+| Read or change clipboard in the background | No | Yes |
 | Screenshots or screen recording | Via [portal](programs.md#file-pickers-dark-mode-and-screen-sharing) | Yes |
 | Type or send shortcuts | No | Yes |
 | Act as an input method | No | Yes |
 | List, switch, or close other windows | No | Yes |
-| Draw overlays/panels | No | Yes |
+| Draw screen overlays or panels | No | Yes |
 | Lock or unlock the screen | No | Yes |
-| Turn off screen or change scale/rotation/colors | No | Yes |
+| Turn off the screen or change display scale, rotation, or colors | No | Yes |
 | Create nested sandboxes (`security-context`) | No | Yes |
 
 A sandboxed app that requests a blocked protocol is disconnected.

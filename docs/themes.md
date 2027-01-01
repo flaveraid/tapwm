@@ -81,7 +81,7 @@ input_path = "/usr/share/tapwm/matugen/swaylock"
 output_path = "~/.config/swaylock/colors"
 ```
 
-Point `tapwm` at the generated file (replaces `~/.config/swaylock/config`):
+Point `tapwm` at the generated file. Passing `-C` overrides `~/.config/swaylock/config`:
 
 ```toml
 lock-command = "swaylock --indicator-idle-visible -C ~/.config/swaylock/colors"
