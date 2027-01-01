@@ -15,7 +15,10 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    wayland::{compositor::SurfaceData, presentation::Refresh},
+    wayland::{
+        compositor::{SurfaceAttributes, SurfaceData},
+        presentation::{PresentationFeedbackCachedState, Refresh},
+    },
 };
 
 use crate::{
@@ -26,33 +29,47 @@ use crate::{
 
 /// Questions about a frame that is on its way to a screen. Dropping them answers that nobody saw it.
 #[derive(Debug, Default)]
-pub struct Waiting(Vec<SurfacePresentationFeedback>);
+pub struct Waiting {
+    questions: Vec<SurfacePresentationFeedback>,
+    /// Whether an app will hear about this frame, and may draw another one because of it.
+    pub is_awaited: bool,
+}
 
 impl Waiting {
     /// Take the questions of a surface that may be in the frame. If it is not, they are answered.
     pub fn take(&mut self, surface: &WlSurface, data: &SurfaceData, drawn: &RenderElementStates) {
+        self.note(data);
         let state = drawn.element_render_state(surface);
         let flags = match state.map(|state| state.presentation_state) {
             None | Some(RenderElementPresentationState::Skipped) => return discard(data),
             Some(RenderElementPresentationState::ZeroCopy) => Kind::ZeroCopy,
             Some(RenderElementPresentationState::Rendering { .. }) => Kind::empty(),
         };
-        self.0
+        self.questions
             .extend(SurfacePresentationFeedback::from_states(data, flags));
+    }
+
+    fn note(&mut self, data: &SurfaceData) {
+        let mut surface = data.cached_state.get::<SurfaceAttributes>();
+        let mut questions = data.cached_state.get::<PresentationFeedbackCachedState>();
+        self.is_awaited |= !surface.current().frame_callbacks.is_empty()
+            || !questions.current().callbacks.is_empty();
     }
 
     /// The same for a mouse pointer. Smithay says that all on the cursor plane is there without a
     /// copy, but most of the time it has copied it into a buffer that the plane can use.
     pub fn take_cursor(&mut self, data: &SurfaceData) {
-        self.0.extend(SurfacePresentationFeedback::from_states(
-            data,
-            Kind::empty(),
-        ));
+        self.note(data);
+        self.questions
+            .extend(SurfacePresentationFeedback::from_states(
+                data,
+                Kind::empty(),
+            ));
     }
 
     fn answer(self, output: &Output, clock: u32, shown: Shown) {
-        let refresh = refresh_of(output);
-        for mut feedback in self.0 {
+        let refresh = refresh_interval(output).map_or(Refresh::Unknown, Refresh::fixed);
+        for mut feedback in self.questions {
             feedback.presented(
                 output,
                 clock,
@@ -105,12 +122,10 @@ impl Shown {
     }
 }
 
-fn refresh_of(output: &Output) -> Refresh {
-    let millihertz = output.current_mode().map_or(0, |mode| mode.refresh);
-    if millihertz <= 0 {
-        return Refresh::Unknown;
-    }
-    Refresh::fixed(Duration::from_secs_f64(1_000.0 / f64::from(millihertz)))
+/// The time from one refresh to the next, if that is known.
+pub fn refresh_interval(output: &Output) -> Option<Duration> {
+    let millihertz = output.current_mode()?.refresh;
+    (millihertz > 0).then(|| Duration::from_secs_f64(1_000.0 / f64::from(millihertz)))
 }
 
 /// Answer that what this surface shows was never seen.
@@ -128,15 +143,23 @@ impl App {
         let Some(monitor) = self.monitors.get_mut(id) else {
             return;
         };
+        if shown.flags.contains(Kind::Vsync) {
+            monitor.refreshed = Some(shown.time);
+        }
         let waiting = mem::take(&mut monitor.waiting);
         if let Some(output) = &monitor.output {
             waiting.answer(output, clock, shown);
         }
     }
 
+    /// Whether the screens are off, or another virtual terminal has them.
+    pub fn is_dark(&self) -> bool {
+        self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused())
+    }
+
     /// Answer those who ask about what does not show on a screen, as no frame will.
     pub fn discard_unseen(&self, monitor: &Monitor) {
-        let is_dark = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
+        let is_dark = self.is_dark();
         let is_covered = self.lock.is_covered();
         for window in monitor.windows_here() {
             let mut visible = monitor.visible_windows();

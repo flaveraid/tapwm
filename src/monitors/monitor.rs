@@ -46,6 +46,8 @@ pub struct Monitor {
     pub frame_pending: bool,
     /// Who wants to know when that frame shows.
     pub waiting: Waiting,
+    /// When the display last switched to a new frame, unless it has been off since.
+    pub refreshed: Option<Duration>,
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
@@ -72,6 +74,7 @@ impl Monitor {
             needs_redraw: true,
             frame_pending: false,
             waiting: Waiting::default(),
+            refreshed: None,
             usable: Rectangle::from_size((1, 1).into()),
             strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),

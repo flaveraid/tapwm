@@ -155,10 +155,11 @@ impl Winit {
                 .render_output(renderer, &mut target, age, &elements, background)
                 .map(|drawn| (drawn.damage.cloned(), drawn.states))?
         };
-        if let Some(damage) = damage {
-            if let Err(err) = self.graphics.submit(Some(&damage)) {
-                warn!(%err, "could not show the frame");
-            }
+        let Some(damage) = damage else {
+            return Ok(Drawn::Unchanged(states));
+        };
+        if let Err(err) = self.graphics.submit(Some(&damage)) {
+            warn!(%err, "could not show the frame");
         }
         Ok(Drawn::Unannounced(states))
     }

@@ -26,6 +26,7 @@ pub mod monitors;
 mod output_management;
 pub mod overview;
 pub mod overview_buttons;
+mod pacing;
 mod panels;
 mod power_button;
 pub mod presentation;

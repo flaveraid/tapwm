@@ -84,7 +84,7 @@ use smithay::{
 
 use crate::{
     backend::Backend, client::ClientState, explicit_sync::wait_for_buffers,
-    layers::allow_retired_layers, monitors::Monitor, state::App,
+    layers::allow_retired_layers, monitors::Monitor, pacing::wait_for_time, state::App,
 };
 
 /// Walk up subsurfaces to the root `WlSurface`.
@@ -111,6 +111,7 @@ impl CompositorHandler for App {
     fn new_surface(&mut self, surface: &WlSurface) {
         allow_retired_layers(surface);
         wait_for_buffers(surface);
+        wait_for_time(surface);
     }
 
     fn destroyed(&mut self, _surface: &WlSurface) {
@@ -120,6 +121,7 @@ impl CompositorHandler for App {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
+        self.pacing.committed(surface);
         self.plan_hidden_frames();
         match self.showing(surface) {
             Some((monitor, window)) => {

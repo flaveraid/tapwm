@@ -1149,3 +1149,89 @@ fn programs_are_told_which_frames_were_seen() {
     assert_eq!(fate_of_a_frame(&mut rig, &blue), "discarded");
     unlock(&locker);
 }
+
+#[test]
+fn queued_frames_show_one_after_the_other() {
+    let mut rig = Rig::new(1);
+    let client = rig.open(RED);
+    client.run(|state, qh| {
+        for color in [GREEN, BLUE, RED, GREEN] {
+            state.queue(color, qh);
+        }
+    });
+    let mut seen = vec![RED];
+    rig.until("the last frame", |rig| {
+        let color = *[RED, GREEN, BLUE].iter().find(|c| rig.all(**c)).unwrap();
+        if seen.last() != Some(&color) {
+            seen.push(color);
+        }
+        seen.len() == 5
+    });
+    assert_eq!(seen, [RED, GREEN, BLUE, RED, GREEN]);
+}
+
+#[test]
+fn queued_frames_go_on_while_nobody_sees_them() {
+    let mut rig = Rig::new(1);
+    let hidden = rig.open(RED);
+    let window = rig.app.monitors.in_use().visible_windows().next().cloned();
+    let window = window.unwrap();
+    let _seen = rig.open(BLUE);
+    hidden.run(|state, qh| {
+        state.queue(GREEN, qh);
+        // Lower, to tell it apart.
+        state.log.lock().unwrap().size = (WIDTH, 50);
+        state.queue(GREEN, qh);
+    });
+    rig.until("the second frame", |_| window.bbox().size.h == 50);
+    assert!(rig.all(BLUE));
+}
+
+#[test]
+fn frames_with_a_time_do_not_show_before_it() {
+    let mut rig = Rig::new(1);
+    let client = rig.open(RED);
+    let due = rig.app.now() + Duration::from_millis(150);
+    let time = (due.as_secs(), due.subsec_nanos());
+    client.run(move |state, qh| state.draw_at(GREEN, time, qh));
+    rig.until("the frame that is due", |rig| rig.all(GREEN));
+    assert!(rig.app.now() >= due);
+
+    client.run(|state, qh| state.draw_at(BLUE, (0, 1), qh));
+    rig.until("the late frame", |rig| rig.all(BLUE));
+
+    client.run(|state, qh| state.draw_at(RED, (0, 1_000_000_000), qh));
+    rig.until("the error", |_| {
+        client.events().contains(&"disconnected".into())
+    });
+}
+
+#[test]
+fn empty_frames_do_not_delay_the_next_one() {
+    let mut rig = Rig::new(1);
+    let client = rig.open(RED);
+    rig.settle();
+    let commit = |client: &Client, with_callback: bool| {
+        client.run(move |state, qh| {
+            let surface = state.surface.as_ref().unwrap();
+            if with_callback {
+                surface.frame(qh, ());
+            }
+            surface.commit();
+        });
+    };
+    let pauses = |rig: &mut Rig| {
+        let start = Instant::now();
+        let mut paused = false;
+        while start.elapsed() < Duration::from_millis(50) {
+            rig.step();
+            paused |= rig.app.monitors.in_use().frame_pending;
+        }
+        paused
+    };
+    commit(&client, false);
+    assert!(!pauses(&mut rig));
+    // An app that draws whenever it is told to has to be slowed down.
+    commit(&client, true);
+    assert!(pauses(&mut rig));
+}
