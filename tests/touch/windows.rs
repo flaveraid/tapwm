@@ -675,6 +675,89 @@ fn the_mouse_goes_from_one_monitor_to_the_other() {
 }
 
 #[test]
+fn a_game_holds_the_mouse_while_it_is_in_use() {
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let heard = |client: &Client| std::mem::take(&mut client.log.lock().unwrap().events);
+    rig.mouse_to(300.0, 200.0);
+    red.run(|client, qh| client.hold_pointer(None, Lifetime::Persistent, qh));
+    rig.until("the lock", |_| red.events() == ["locked"]);
+    heard(&red);
+
+    // It only hears how far the mouse moved.
+    rig.app.move_pointer(&RelativeMotionEvent {
+        delta: (20.0, 10.0).into(),
+        delta_unaccel: (8.0, 4.0).into(),
+        utime: 0,
+    });
+    rig.settle();
+    assert_eq!(heard(&red), ["by 20 10, raw 8 4"]);
+    let place = |rig: &Rig| rig.app.input.pointer.current_location();
+    assert_eq!(place(&rig), (300.0, 200.0).into());
+
+    // The overview frees the mouse, and closing it gives it back.
+    open_overview(&mut rig);
+    assert_eq!(heard(&red), ["unlocked"]);
+    let middle = middle_of(&mut rig, RED);
+    rig.tap(middle);
+    rig.until("the lock to return", |_| red.events() == ["locked"]);
+    heard(&red);
+
+    // The pointer goes on from where the game drew its own.
+    red.run(|client, _| {
+        let lock = client.locked.take().unwrap();
+        lock.set_cursor_position_hint(100.0, 100.0);
+        client.surface.as_ref().unwrap().commit();
+        lock.destroy();
+    });
+    rig.until("the hint", |rig| place(rig) == (100.0, 100.0).into());
+    rig.settle();
+    rig.mouse_by(5.0, 0.0);
+    assert_eq!(place(&rig), (105.0, 100.0).into());
+
+    // It can also stay within a part of the window, and get to its edge.
+    let area = Some([50, 50, 100, 100]);
+    red.run(move |client, qh| client.hold_pointer(area, Lifetime::Oneshot, qh));
+    rig.until("the limits", |_| {
+        red.events().contains(&"confined".to_string())
+    });
+    rig.mouse_by(5000.0, 20.0);
+    let at = place(&rig);
+    assert!(at.x > 149.9 && at.x < 150.0 && at.y == 120.0, "{at:?}");
+
+    // Another window takes over, which ends this for good.
+    let green = rig.open(GREEN);
+    rig.until("the end of the limits", |_| {
+        red.events().contains(&"unconfined".to_string())
+    });
+    heard(&red);
+    rig.move_focus(-1);
+    rig.until("the first window", |_| red.focused());
+    rig.mouse_by(300.0, 0.0);
+    assert!(place(&rig).x > 400.0);
+
+    // A lock that ended can be replaced before the app lets go of it.
+    for _ in 0..2 {
+        heard(&red);
+        red.run(|client, qh| client.hold_pointer(None, Lifetime::Oneshot, qh));
+        rig.until("a new lock", |_| {
+            red.events().contains(&"locked".to_string())
+        });
+        rig.settle();
+        let before = place(&rig);
+        rig.mouse_by(10.0, 0.0);
+        assert_eq!(place(&rig), before);
+        rig.move_focus(1);
+        rig.until("the other window", |_| green.focused());
+        rig.until("the end of the lock", |_| {
+            red.events().contains(&"unlocked".to_string())
+        });
+        rig.move_focus(-1);
+        rig.until("the first window", |_| red.focused());
+    }
+}
+
+#[test]
 fn windows_return_when_a_monitor_does() {
     let mut rig = Rig::new(1);
     let red = rig.open(RED);

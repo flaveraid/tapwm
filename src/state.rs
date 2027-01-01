@@ -598,15 +598,18 @@ impl App {
             self.update_bar(id);
         }
         let monitor = self.monitors.with_pointer();
-        let is_stale = monitor.needs_redraw && !monitor.strip.is_dragging();
-        if self.cursor.visible && is_stale {
-            self.refresh_pointer_focus();
-        }
+        let is_changing = monitor.needs_redraw || self.is_moving(monitor);
+        let is_stale = is_changing && !monitor.strip.is_dragging();
         self.update_lock();
         self.update_idle();
         for id in self.monitors.ids() {
             self.draw_if_needed(id);
         }
+        // Drawing moves the windows on, and the last frame of an animation puts them in place.
+        if self.cursor.visible && is_stale {
+            self.refresh_pointer_focus();
+        }
+        self.update_pointer_constraint();
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
