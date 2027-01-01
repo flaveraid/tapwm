@@ -4,19 +4,87 @@ A touch-first scrolling Wayland compositor for Linux tablets, built in Rust with
 
 > **Warning:** Early prototype. Check [Known issues](docs/known-issues.md) before relying on it daily.
 
-## Install
+## Quick start
 
-On Fedora 45:
+### 1. Install
+
+**Fedora 45 (Copr):**
 
 ```sh
 sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
 sudo dnf install tapwm tap-shell
 ```
 
-Log out and pick `tapwm` on the login screen. To start `tap-shell` automatically, [add it to `startup`](docs/bar.md#setup).
+`tapwm` (compositor) and `tapboard` (on-screen keyboard) install together by default. `tap-shell` (bar, Home, control panel, notifications) is optional.
 
-- **What's included:** `tapwm` (compositor) and `tapboard` (on-screen keyboard) install together by default. `tap-shell` (bar, Home, control panel, notifications) is optional.
-- **Other distros:** [Build from source](docs/install.md#from-source) or see [Without systemd](docs/without-systemd.md).
+**Build from source:**
+
+Install the dependencies for your distro from [docs/install.md](docs/install.md#from-source) (or see [Without systemd](docs/without-systemd.md)), then build:
+
+```sh
+cargo build --release
+```
+
+Run the `install` commands in [Add to the login screen](docs/install.md#add-to-the-login-screen) to copy the binaries, session entry, wallpaper, and `matugen` templates into place.
+
+### 2. Generate the default configs
+
+```sh
+mkdir -p ~/.config/tapwm ~/.config/tap-shell ~/.config/tapboard
+tapwm --print-config > ~/.config/tapwm/config.toml
+tap-shell --print-config > ~/.config/tap-shell/config.toml
+tapboard --print-config > ~/.config/tapboard/config.toml
+```
+
+### 3. Edit `~/.config/tapwm/config.toml`
+
+Near the top of the file, enable `tap-shell` by changing `startup = []` to:
+
+```toml
+startup = ["tap-shell"]
+```
+
+If you want colors generated from your wallpaper with `matugen`, fill in the lines right below it:
+
+```toml
+wallpaper = "/usr/share/tapwm/wallpaper.jpg"
+wallpaper-program = "swaybg -m fill -i"
+wallpaper-after = "matugen image --source-color-index 0"
+```
+
+> **Warning:** `matugen` 4 or newer stops to ask which color to pick unless you pass `--source-color-index 0`.
+
+Save the file and check it for typos:
+
+```sh
+tapwm --check-config
+```
+
+### 4. Set up matugen (optional)
+
+If you set `wallpaper-after` above, install `matugen` (on Fedora: `sudo dnf install matugen`) and create `~/.config/matugen/config.toml`:
+
+```toml
+[config]
+
+[templates.tapwm]
+input_path = "/usr/share/tapwm/matugen/tapwm.toml"
+output_path = "~/.config/tapwm/colors.toml"
+
+[templates.tapboard]
+input_path = "/usr/share/tapwm/matugen/tapboard.toml"
+output_path = "~/.config/tapboard/colors.toml"
+
+[templates.tap-shell]
+input_path = "/usr/share/tapwm/matugen/tap-shell.toml"
+output_path = "~/.config/tap-shell/colors.toml"
+```
+
+See [Themes](docs/themes.md) for `foot`, `fuzzel`, `swaylock`, and GTK templates.
+
+### 5. Log in
+
+Log out and pick `tapwm` on the login screen.
 
 ## Main gestures
 
