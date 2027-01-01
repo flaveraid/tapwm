@@ -71,7 +71,6 @@ impl App {
         {
             return;
         }
-        let separator_width = self.settings.config.separator_width;
         let Some(monitor) = self.monitors.get_mut(id) else {
             return;
         };
@@ -83,53 +82,6 @@ impl App {
                     return;
                 };
                 set_layer_role(&surface, role);
-            }
-            Request::GoToWindow { window } => {
-                let page = monitor.numbered(window).and_then(|window| {
-                    monitor.strip.focus_on_page(&window);
-                    monitor.strip.page_of(&window)
-                });
-                if let Some(page) = page {
-                    self.bar_goes_to(id, page);
-                }
-            }
-            Request::Pair { first, second } => {
-                let windows = (monitor.numbered(first), monitor.numbered(second));
-                if let (Some(first), Some(second)) = windows {
-                    if let Some(page) = monitor.strip.pair(&first, &second, now) {
-                        self.bar_goes_to(id, page);
-                    }
-                }
-            }
-            Request::CloseWindow { window } => {
-                if let Some(window) = monitor.numbered(window) {
-                    self.close_window(&window);
-                }
-            }
-            Request::GoToPage { page } => self.bar_goes_to(id, page as usize),
-            Request::Slide { position } if position.is_finite() => {
-                if let Some(monitor) = self.bar_moves_strip(id) {
-                    monitor.strip.slide_to(position, now);
-                }
-            }
-            Request::Grab => {
-                if let Some(monitor) = self.bar_moves_strip(id) {
-                    monitor.strip.drag_begin();
-                }
-            }
-            Request::Drag { distance } => {
-                let scale = monitor.bar_scale(separator_width);
-                let Some(distance) = finite_scaled(distance, scale) else {
-                    return;
-                };
-                monitor.strip.drag_to(distance);
-            }
-            Request::Fling { speed } => {
-                let scale = monitor.bar_scale(separator_width);
-                let Some(speed) = finite_scaled(speed, scale) else {
-                    return;
-                };
-                monitor.strip.fling(speed, now);
             }
             Request::SetRoom { height } => {
                 monitor.bar.room.spring.target = f64::from(height.max(0));
@@ -171,9 +123,66 @@ impl App {
                 };
                 self.run_command(&Command::Action(command));
             }
-            _ => {}
+            request => {
+                if self.strip_request(id, request).is_none() {
+                    return;
+                }
+            }
         }
         self.monitors.redraw(id);
+    }
+
+    /// The same for what is about the strip and its windows. Returns `None` if it makes no sense.
+    fn strip_request(&mut self, id: MonitorId, request: tapwm_bar_v1::Request) -> Option<()> {
+        use tapwm_bar_v1::Request;
+        let now = self.now();
+        let separator_width = self.settings.config.separator_width;
+        let monitor = self.monitors.get_mut(id)?;
+        match request {
+            Request::GoToWindow { window } => {
+                let page = monitor.numbered(window).and_then(|window| {
+                    monitor.strip.focus_on_page(&window);
+                    monitor.strip.page_of(&window)
+                });
+                if let Some(page) = page {
+                    self.bar_goes_to(id, page);
+                }
+            }
+            Request::Pair { first, second } => {
+                let windows = (monitor.numbered(first), monitor.numbered(second));
+                if let (Some(first), Some(second)) = windows {
+                    if let Some(page) = monitor.strip.pair(&first, &second, now) {
+                        self.bar_goes_to(id, page);
+                    }
+                }
+            }
+            Request::CloseWindow { window } => {
+                if let Some(window) = monitor.numbered(window) {
+                    self.close_window(&window);
+                }
+            }
+            Request::GoToPage { page } => self.bar_goes_to(id, page as usize),
+            Request::Slide { position } if position.is_finite() => {
+                if let Some(monitor) = self.bar_moves_strip(id) {
+                    monitor.strip.slide_to(position, now);
+                }
+            }
+            Request::Grab => {
+                if let Some(monitor) = self.bar_moves_strip(id) {
+                    monitor.strip.drag_begin();
+                }
+            }
+            Request::Drag { distance } => {
+                let scale = monitor.bar_scale(separator_width);
+                monitor.strip.drag_to(finite_scaled(distance, scale)?);
+            }
+            Request::Fling { speed } => {
+                let scale = monitor.bar_scale(separator_width);
+                monitor.strip.fling(finite_scaled(speed, scale)?, now);
+            }
+            _ => {}
+        }
+        Some(())
     }
 }
 
