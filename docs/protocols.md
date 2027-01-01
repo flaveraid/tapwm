@@ -45,6 +45,7 @@ wayland-info | grep interface
 | GPU buffers | `linux-dmabuf` | 5 | Yes |
 | Explicit GPU sync | `linux-drm-syncobj` | 1 | Yes |
 | Cropping and scaling | `viewporter` | 1 | Yes |
+| Solid colors without a full-size buffer | `single-pixel-buffer` | 1 | Yes |
 | Fractional scaling | `fractional-scale` | 1 | Yes |
 | Exact frame times for video players | `presentation-time` | 2 | Yes |
 
@@ -83,7 +84,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 
 | Protocol | What it is for | Smithay |
 |---|---|---|
-| `single-pixel-buffer` | Solid colors without a full-size buffer | Yes |
 | `wlr-virtual-pointer` | Remote control and automation tools that move the pointer | `master` only |
 | `xdg-toplevel-drag` | Dragging a browser tab out into its own window | No |
 | `color-management` | HDR and wide-gamut color | No |

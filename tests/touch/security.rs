@@ -321,6 +321,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "wp_cursor_shape_manager_v1",
             "wp_fractional_scale_manager_v1",
             "wp_presentation",
+            "wp_single_pixel_buffer_manager_v1",
             "wp_viewporter",
             "xdg_activation_v1",
             "xdg_toplevel_icon_manager_v1",

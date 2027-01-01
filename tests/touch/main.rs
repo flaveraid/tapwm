@@ -79,6 +79,7 @@ use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
     wp_security_context_v1::WpSecurityContextV1,
 };
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols::wp::tablet::zv2::client::{
     zwp_tablet_manager_v2::ZwpTabletManagerV2,
     zwp_tablet_pad_v2::ZwpTabletPadV2,
@@ -89,6 +90,9 @@ use wayland_protocols::wp::tablet::zv2::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -277,6 +281,8 @@ struct ClientState {
     lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
     presentation: Option<WpPresentation>,
+    single_pixels: Option<WpSinglePixelBufferManagerV1>,
+    viewporter: Option<WpViewporter>,
     dialogs: Option<XdgWmDialogV1>,
     icons: Option<XdgToplevelIconManagerV1>,
     constraints: Option<ZwpPointerConstraintsV1>,
@@ -407,6 +413,8 @@ fn run_client(
         lock_surfaces: Vec::new(),
         kind,
         presentation: None,
+        single_pixels: None,
+        viewporter: None,
         dialogs: None,
         icons: None,
         constraints: None,
@@ -534,6 +542,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "wp_presentation" => state.presentation = Some(registry.bind(name, 2, qh, ())),
+            "wp_single_pixel_buffer_manager_v1" => {
+                state.single_pixels = Some(registry.bind(name, 1, qh, ()));
+            }
+            "wp_viewporter" => state.viewporter = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xdg_toplevel_icon_manager_v1" => state.icons = Some(registry.bind(name, 1, qh, ())),
             "zwp_pointer_constraints_v1" => {
@@ -710,6 +722,19 @@ impl ClientState {
         let surface = state.surface.as_ref().unwrap();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+    }
+
+    /// Fill the surface with one stretched pixel, in parts of red, green, blue and alpha.
+    fn fill(&self, [r, g, b, a]: [u32; 4], qh: &QueueHandle<Self>) {
+        let (w, h) = self.log.lock().unwrap().size;
+        let pixels = self.single_pixels.as_ref().unwrap();
+        let buffer = pixels.create_u32_rgba_buffer(r, g, b, a, qh, ());
+        let surface = self.surface.as_ref().unwrap();
+        let viewport = self.viewporter.as_ref().unwrap();
+        viewport.get_viewport(surface, qh, ()).set_destination(w, h);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 1, 1);
         surface.commit();
     }
 
@@ -1466,6 +1491,9 @@ impl Dispatch<WpPresentationFeedback, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: ignore WpPresentation);
+delegate_noop!(ClientState: WpSinglePixelBufferManagerV1);
+delegate_noop!(ClientState: WpViewporter);
+delegate_noop!(ClientState: WpViewport);
 delegate_noop!(ClientState: ignore ZxdgImportedV1);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
