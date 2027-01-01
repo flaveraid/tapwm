@@ -25,12 +25,14 @@ pub mod settings;
 mod watch;
 #[cfg(feature = "wayland")]
 pub mod wayland;
+mod window_icon;
 pub use apps::App;
 pub use folders::{config_dir, config_dir_in, data_dir, runtime_dir, state_dir};
-use icons::Themes;
 pub use icons::{Entry, Library};
+use icons::{Themes, FALLBACK_ICON};
 pub use keys::{Keys, Modifier};
 pub use watch::{file_version, FileVersion, Watch};
+pub use window_icon::WindowIcon;
 
 /// Parse `#RRGGBB` into `[r, g, b]`.
 pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
@@ -64,6 +66,8 @@ pub struct Painter {
     themes: HashMap<String, Themes>,
     /// By app, theme and size.
     icons: HashMap<(String, String, u32), Option<Pixmap>>,
+    /// The same for icons that do not belong to an app, by name.
+    named: HashMap<(String, String, u32), Option<Pixmap>>,
     /// The fonts there are, without their files.
     fonts: Option<Arc<Database>>,
     spare_font: Option<&'static [u8]>,
@@ -87,6 +91,7 @@ impl Painter {
             entries: HashMap::new(),
             themes: HashMap::new(),
             icons: HashMap::new(),
+            named: HashMap::new(),
             fonts: None,
             spare_font: None,
         }
@@ -119,6 +124,7 @@ impl Painter {
         self.entries = HashMap::new();
         self.themes = HashMap::new();
         self.icons = HashMap::new();
+        self.named = HashMap::new();
         self.options.fontdb = self.fonts.clone().unwrap_or_default();
     }
 
@@ -158,6 +164,39 @@ impl Painter {
     /// The icon of an app, as a square with sides of this many pixels. `theme` may be empty for
     /// the one that GTK apps use.
     pub fn icon(&mut self, app_id: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        self.window_icon(app_id, None, theme, size)
+    }
+
+    /// The same for a window, whose app may have sent an icon. That one is only for apps without
+    /// an installed icon, because some send a worse one, such as that of the browser for a web
+    /// app.
+    pub fn window_icon(
+        &mut self,
+        app_id: &str,
+        sent: Option<&WindowIcon>,
+        theme: &str,
+        size: u32,
+    ) -> Option<Pixmap> {
+        self.installed_icon(app_id, theme, size)
+            .or_else(|| {
+                let sent = sent?;
+                let named = self.named_icon(sent.name(), theme, size);
+                named.or_else(|| shrink(sent.picture()?.clone(), size))
+            })
+            .or_else(|| self.named_icon(FALLBACK_ICON, theme, size))
+    }
+
+    fn named_icon(&mut self, name: &str, theme: &str, size: u32) -> Option<Pixmap> {
+        let key = (name.to_string(), theme.to_string(), size);
+        if let Some(icon) = self.named.get(&key) {
+            return icon.clone();
+        }
+        let icon = self.other_icon(name, theme, size);
+        self.named.insert(key, icon.clone());
+        icon
+    }
+
+    fn installed_icon(&mut self, app_id: &str, theme: &str, size: u32) -> Option<Pixmap> {
         let key = (app_id.to_string(), theme.to_string(), size);
         if let Some(icon) = self.icons.get(&key) {
             return icon.clone();
@@ -326,7 +365,7 @@ fn paint_png(bytes: &[u8], side: u32) -> Option<Pixmap> {
     shrink(Pixmap::decode_png(bytes).ok()?, side)
 }
 
-fn shrink(mut picture: Pixmap, side: u32) -> Option<Pixmap> {
+pub(crate) fn shrink(mut picture: Pixmap, side: u32) -> Option<Pixmap> {
     // Halving it first keeps thin lines when it gets a lot smaller.
     while picture.width().min(picture.height()) >= 2 * side {
         picture = resized(&picture, picture.width() / 2, picture.height() / 2)?;
@@ -361,6 +400,44 @@ mod tests {
     fn apps_cannot_break_anything_with_a_name() {
         assert_eq!(tidy(" a\n\tb\u{0} "), "a b");
         assert_eq!(tidy(&"x".repeat(1000)).len(), LONGEST);
+    }
+
+    #[test]
+    fn icons_from_apps_only_fill_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = dir.path().join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&icons).unwrap();
+        let add = |name: &str, color: &str| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+                 <rect width='16' height='16' fill='{color}'/></svg>"
+            );
+            std::fs::write(icons.join(format!("{name}.svg")), svg).unwrap();
+        };
+        let (red, green, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+        add("installed", "#f00");
+        add("themed", "#0f0");
+        let mut picture = Pixmap::new(300, 300).unwrap();
+        picture.fill(tiny_skia::Color::from_rgba8(0, 0, 255, 255));
+        let sent = |name: &str| WindowIcon::new(name, Some(picture.clone()));
+        let color = |app_id: &str, sent: Option<WindowIcon>| {
+            let mut painter = Painter::new(Library::of(vec![dir.path().into()]));
+            let icon = painter.window_icon(app_id, sent.as_ref(), "", 16)?;
+            let pixel = icon.pixel(8, 8)?;
+            Some([pixel.red(), pixel.green(), pixel.blue()])
+        };
+        assert_eq!(color("installed", sent("themed")), Some(red));
+        assert_eq!(color("other", sent("themed")), Some(green));
+        // An app cannot have any file shown.
+        let path = icons.join("themed.svg").display().to_string();
+        for name in ["", "missing", &path] {
+            assert_eq!(color("other", sent(name)), Some(blue), "{name}");
+        }
+        assert_eq!(WindowIcon::new(&path, None), None);
+        assert_eq!(color("other", None), None);
+        add(FALLBACK_ICON, "#fff");
+        assert_eq!(color("other", None), Some(white));
+        assert_eq!(color("other", sent("")), Some(blue));
     }
 
     #[test]

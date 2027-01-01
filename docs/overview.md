@@ -23,6 +23,8 @@ buttons = true
 | Move to [monitor](displays.md#external-monitors) | Drag it into that monitor's area | |
 | Leave | Tap beside the windows, or repeat the opening gesture | `Super+Tab` |
 
+**Icons:** A window shows the installed icon of its app. If there is none, it shows the one that the app sends (`xdg-toplevel-icon`), or else a generic icon.
+
 Split pairs move together and dialogs move with their parent window. Floating windows over the empty slot are not shown.
 
 ## Buttons

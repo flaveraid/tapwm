@@ -192,6 +192,24 @@
       <arg name="title" type="string"/>
     </event>
 
+    <event name="icon_name">
+      <description summary="an app has another icon for its window">
+        It comes after the window event and counts from the next strip event on, for as long
+        as the window is on this strip. It replaces the icon before, with its picture.
+      </description>
+      <arg name="window" type="uint" summary="number from the window event"/>
+      <arg name="name" type="string" summary="of an icon in the theme, or empty for none"/>
+    </event>
+
+    <event name="icon_picture">
+      <description summary="the picture that belongs to the last icon_name">
+        For when the theme has no icon with that name.
+      </description>
+      <arg name="window" type="uint" summary="number from the window event"/>
+      <arg name="pixels" type="fd" summary="red, green, blue and alpha as bytes, premultiplied"/>
+      <arg name="side" type="uint" summary="width and height in pixels, at most 256"/>
+    </event>
+
     <event name="strip">
       <description summary="the rest of what there is to know about the strip"/>
       <arg name="pages" type="uint" summary="without the empty one at the end"/>

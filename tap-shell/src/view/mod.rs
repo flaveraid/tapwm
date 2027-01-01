@@ -1,7 +1,8 @@
 //! The bar of one screen: puts together the map, the fingers and the drawing.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
+use tapdraw::{tiny_skia::Pixmap, WindowIcon};
 use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
     Proxy, QueueHandle,
@@ -88,6 +89,8 @@ pub struct View {
     pub strip: Strip,
     /// Windows that belong to the next list.
     incoming: Vec<Window>,
+    /// What apps sent for their windows, by the number of the window.
+    icons: HashMap<u32, WindowIcon>,
     /// What `Labels::needs` said about the strip.
     needs: Option<Vec<f64>>,
     /// Those with a name, and those that belong to the next list.
@@ -165,6 +168,7 @@ impl View {
             height: RESERVED,
             strip: Strip::default(),
             incoming: Vec::new(),
+            icons: HashMap::new(),
             needs: None,
             shortcuts: Vec::new(),
             incoming_shortcuts: Vec::new(),
@@ -271,10 +275,31 @@ impl View {
         self.incoming.push(window);
     }
 
+    /// A window has another icon, or none if the name is empty and no picture follows.
+    pub fn icon_named(&mut self, window: u32, name: &str) {
+        self.icons.remove(&window);
+        self.icons
+            .extend(WindowIcon::new(name, None).map(|icon| (window, icon)));
+    }
+
+    /// The picture for it.
+    pub fn icon_pictured(&mut self, window: u32, picture: Pixmap) {
+        let known = self.icons.remove(&window);
+        let name = known.as_ref().map_or("", WindowIcon::name);
+        self.icons
+            .extend(WindowIcon::new(name, Some(picture)).map(|icon| (window, icon)));
+    }
+
     /// All windows are listed, so this is the strip now.
     pub fn strip_changed(&mut self, strip: Strip) {
+        let mut windows = std::mem::take(&mut self.incoming);
+        self.icons
+            .retain(|id, _| windows.iter().any(|window| window.id == *id));
+        for window in &mut windows {
+            window.icon = self.icons.get(&window.id).cloned();
+        }
         self.strip = Strip {
-            windows: std::mem::take(&mut self.incoming),
+            windows,
             position: self.strip.position,
             ..strip
         };

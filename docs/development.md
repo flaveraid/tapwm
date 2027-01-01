@@ -53,6 +53,7 @@ cargo test -q --workspace --locked
 
 - `src/state.rs`, `src/backend/tty/mod.rs`: calls required by Smithay and calloop
 - `src/capture/mod.rs`: copies screenshots into shared memory
+- `src/window_icon.rs`: copies window icons out of shared memory
 
 ## Protocols
 
@@ -65,6 +66,7 @@ cargo test -q --workspace --locked
 | Window lists | `wlr-foreign-toplevel-management`, `ext-foreign-toplevel-list` |
 | Activation | `xdg-activation` |
 | Dialogs | `xdg-dialog`, `xdg-foreign` v1 and v2 |
+| Window icons | `xdg-toplevel-icon` |
 | Lock screen | `ext-session-lock` |
 | Idle | `ext-idle-notify`, `idle-inhibit` |
 | Screen off | `wlr-output-power-management` |

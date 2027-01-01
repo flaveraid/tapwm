@@ -3,6 +3,7 @@
 //! This is plain arithmetic, so it can be tested on its own. All lengths are in logical
 //! pixels.
 
+use tapdraw::WindowIcon;
 pub use tapui::rect::Rect;
 
 use crate::{backend::ShowKeys, pills::Pill};
@@ -18,6 +19,8 @@ pub struct Window {
     pub process: Option<u32>,
     pub app_id: String,
     pub title: String,
+    /// What its app sent for it.
+    pub icon: Option<WindowIcon>,
     /// Its app wants to be looked at.
     pub attention: bool,
 }

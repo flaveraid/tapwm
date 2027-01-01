@@ -323,6 +323,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "wp_presentation",
             "wp_viewporter",
             "xdg_activation_v1",
+            "xdg_toplevel_icon_manager_v1",
             "xdg_wm_base",
             "xdg_wm_dialog_v1",
             "zwp_idle_inhibit_manager_v1",

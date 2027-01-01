@@ -10,7 +10,7 @@ use std::{
 use tapdraw::{
     tidy,
     tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
-    App, Font, Library,
+    App, Font, Library, WindowIcon,
 };
 use tapui::labels::{swap, Label, LabelKey, Labels as Base, ENDS, TEXT, WEIGHT};
 
@@ -32,6 +32,9 @@ const LEAST_TITLE: f64 = 90.0;
 pub(super) const HOME: &str = "Home";
 pub(super) const SEARCH: &str = "Search apps";
 
+/// An app, what it sent, size in pixels, and whether it is for the active window.
+type PictureKey = (String, Option<WindowIcon>, u32, bool);
+
 /// Icons and names, besides the text that `tapui` keeps. Shared by all screens.
 pub struct Labels {
     base: Base,
@@ -48,8 +51,8 @@ pub struct Labels {
     listed: HashMap<(String, u32), Option<Rc<Pixmap>>>,
     /// The same in other sizes, by app, own size and new size. These do not stay for long.
     scaled: HashMap<(String, u32, u32), Option<Rc<Pixmap>>>,
-    /// By app, size and whether it is the active one.
-    pictures: HashMap<(String, u32, bool), Option<Rc<Pixmap>>>,
+    /// The icons on the bar.
+    pictures: HashMap<PictureKey, Option<Rc<Pixmap>>>,
 }
 
 impl Deref for Labels {
@@ -165,7 +168,10 @@ impl Labels {
         let windows: Vec<&Window> = strips.flat_map(|strip| &strip.windows).collect();
         let is_app = |app: &str| windows.iter().any(|w| w.app_id == app);
         self.app_names.retain(|app, _| is_app(app));
-        self.pictures.retain(|(app, ..), _| is_app(app));
+        self.pictures.retain(|(app, sent, ..), _| {
+            let mut windows = windows.iter();
+            windows.any(|w| w.app_id == *app && w.icon == *sent)
+        });
         self.cut
             .retain(|(title, _), _| windows.iter().any(|w| w.title == *title));
         let mut known: Vec<&String> = self.app_names.values().collect();
@@ -267,7 +273,7 @@ impl Labels {
         if let Some(icon) = self.listed.get(&key) {
             return icon.clone();
         }
-        let icon = self.paint_icon(app_id, key.1, false).map(Rc::new);
+        let icon = self.paint_icon(app_id, None, key.1, false).map(Rc::new);
         self.listed.insert(key, icon.clone());
         icon
     }
@@ -345,26 +351,33 @@ impl Labels {
             .retain(|(app, of), _| sizes.contains(of) && apps.contains(app.as_str()));
     }
 
+    /// The icon of an app, or of a window for which the app sent one.
     pub(super) fn icon(
         &mut self,
-        app_id: &str,
+        (app_id, sent): (&str, Option<&WindowIcon>),
         size: f64,
         scale: u32,
         active: bool,
     ) -> Option<Rc<Pixmap>> {
         let size = (size * f64::from(scale)).round() as u32;
-        let key = (app_id.to_string(), size, active);
+        let key = (app_id.to_string(), sent.cloned(), size, active);
         if let Some(icon) = self.pictures.get(&key) {
             return icon.clone();
         }
-        let icon = self.paint_icon(app_id, size, active).map(Rc::new);
+        let icon = self.paint_icon(app_id, sent, size, active).map(Rc::new);
         self.pictures.insert(key, icon.clone());
         icon
     }
 
-    fn paint_icon(&mut self, app_id: &str, size: u32, active: bool) -> Option<Pixmap> {
+    fn paint_icon(
+        &mut self,
+        app_id: &str,
+        sent: Option<&WindowIcon>,
+        size: u32,
+        active: bool,
+    ) -> Option<Pixmap> {
         let theme = self.icon_theme.clone();
-        let mut icon = self.painter().icon(app_id, &theme, size);
+        let mut icon = self.painter().window_icon(app_id, sent, &theme, size);
         if let Some(icon) = &mut icon {
             let colors = self.colors;
             match (self.icons, active) {
@@ -489,7 +502,7 @@ mod tests {
             let (own, text) = ([255, 0, 0], config.colors.text);
             let app = if is_themed { text } else { own };
             let mut labels = Labels::new(&config, &library);
-            assert_eq!(color(labels.icon("app", 16.0, 1, false)), app);
+            assert_eq!(color(labels.icon(("app", None), 16.0, 1, false)), app);
             assert_eq!(color(labels.listed_icon("app", 16.0, 1)), app);
             assert_eq!(color(labels.loose_icon(&named("app".into()), 16.0, 1)), app);
             for name in ["wifi-symbolic", &path] {

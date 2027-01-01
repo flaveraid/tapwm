@@ -1,5 +1,11 @@
 //! The `tapwm-bar-v1` backend for `tap-shell`.
 
+use std::{fs::File, io::Read, os::fd::OwnedFd};
+
+use tapdraw::{
+    tiny_skia::{IntSize, Pixmap},
+    WindowIcon,
+};
 use wayland_client::{
     delegate_noop,
     globals::{BindError, GlobalList},
@@ -222,6 +228,15 @@ impl Dispatch<TapwmBarV1, u32> for State {
                 title,
                 ..Window::default()
             }),
+            tapwm_bar_v1::Event::IconName { window, name } => view.icon_named(window, &name),
+            tapwm_bar_v1::Event::IconPicture {
+                window,
+                pixels,
+                side,
+            } => match picture(pixels, side) {
+                Some(picture) => view.icon_pictured(window, picture),
+                None => eprintln!("tap-shell: could not read the icon of a window"),
+            },
             tapwm_bar_v1::Event::Shortcut {
                 name,
                 keys,
@@ -339,6 +354,14 @@ impl Dispatch<TapwmBarV1, u32> for State {
             }
         }
     }
+}
+
+/// What tapwm wrote into a file.
+fn picture(file: OwnedFd, side: u32) -> Option<Pixmap> {
+    let size = IntSize::from_wh(side, side).filter(|_| side <= WindowIcon::SIDE)?;
+    let mut pixels = vec![0; (side * side * 4) as usize];
+    File::from(file).read_exact(&mut pixels).ok()?;
+    Pixmap::from_vec(pixels, size)
 }
 
 /// Active continuous gesture routed from `tapwm-bar-v1`.
