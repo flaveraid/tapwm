@@ -27,6 +27,7 @@ pub mod overview;
 pub mod overview_buttons;
 mod panels;
 mod power_button;
+pub mod presentation;
 mod problems;
 mod protocols;
 mod reload;

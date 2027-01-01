@@ -3,7 +3,11 @@
 use std::time::Duration;
 
 use smithay::{
-    desktop::{utils::send_frames_surface_tree, Window},
+    backend::renderer::element::RenderElementStates,
+    desktop::{
+        utils::{send_frames_surface_tree, with_surfaces_surface_tree},
+        Window,
+    },
     input::pointer::CursorImageStatus,
     reexports::calloop::timer::{TimeoutAction, Timer},
 };
@@ -13,6 +17,7 @@ use crate::{
     backend::Drawn,
     layers::{ABOVE, BELOW},
     monitors::{Monitor, MonitorId},
+    presentation::{Shown, Waiting},
     scene::pointer_on,
     state::{has_caught_up, App},
 };
@@ -62,25 +67,30 @@ impl App {
         let Some((backend, scene)) = self.scene(id, now) else {
             return;
         };
-        match backend.draw(&scene) {
-            Ok(Drawn::Not) => {}
-            Ok(drawn) => {
-                if drawn == Drawn::Queued {
-                    self.monitors.set_frame_pending(id, true);
-                } else {
-                    self.wait_one_frame(id);
-                }
-                if let Some(monitor) = self.monitors.get_mut(id) {
-                    monitor.lock_screen.drawn = self.lock.is_covered();
-                }
-                self.capture.drawn(id);
-                self.send_visible_frames(id);
-            }
+        let (drawn, is_queued) = match backend.draw(&scene) {
+            Ok(Drawn::Not) => return,
+            Ok(Drawn::Queued(drawn)) => (drawn, true),
+            Ok(Drawn::Unannounced(drawn)) => (drawn, false),
             Err(err) => {
                 warn!(%err, "could not draw a frame");
                 self.monitors.redraw(id);
                 self.wait_one_frame(id);
+                return;
             }
+        };
+        if is_queued {
+            self.monitors.set_frame_pending(id, true);
+        } else {
+            self.wait_one_frame(id);
+        }
+        let waiting = self.send_visible_frames(id, &drawn);
+        if let Some(monitor) = self.monitors.get_mut(id) {
+            monitor.lock_screen.drawn = self.lock.is_covered();
+            monitor.waiting = waiting;
+        }
+        self.capture.drawn(id);
+        if !is_queued {
+            self.frame_shown(id, Shown::unannounced(self.now()));
         }
     }
 
@@ -101,33 +111,35 @@ impl App {
         self.monitors.set_frame_pending(id, timer.is_ok());
     }
 
-    /// Tell windows on a screen that it is time to draw their next frame.
-    fn send_visible_frames(&self, id: MonitorId) {
+    /// Tell windows on a screen that it is time to draw their next frame, and find out who wants to
+    /// know when this one shows.
+    fn send_visible_frames(&self, id: MonitorId, drawn: &RenderElementStates) -> Waiting {
+        let mut waiting = Waiting::default();
         let Some(monitor) = self.monitors.get(id) else {
-            return;
+            return waiting;
         };
         let Some(output) = &monitor.output else {
-            return;
+            return waiting;
         };
         let now = self.now();
         if self.lock.is_covered() {
-            self.send_lock_frames(monitor, output, now);
-            return;
+            return self.send_lock_frames(monitor, output, now, drawn);
         }
-        let placed = monitor.strip.placed().map(|placed| placed.item);
-        let on_strip = placed.filter(|window| monitor.shows_on_strip(window));
-        let floats = monitor.visible_floats().map(|float| float.window);
-        for window in on_strip.chain(floats) {
+        for window in monitor.visible_windows() {
+            window.with_surfaces(|surface, data| waiting.take(surface, data, drawn));
             window.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         let above = monitor.layers(&ABOVE).into_iter();
         for (layer, _) in above.chain(monitor.layers(&BELOW)) {
+            layer.with_surfaces(|surface, data| waiting.take(surface, data, drawn));
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         let pointer = pointer_on(monitor, &self.monitors, &self.input, &self.cursor);
         if let (Some(_), CursorImageStatus::Surface(surface)) = pointer {
+            with_surfaces_surface_tree(surface, |_, data| waiting.take_cursor(data));
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
+        waiting
     }
 
     /// Whether a screen, or a recording, changes when a window of that screen draws.
@@ -147,6 +159,7 @@ impl App {
             app.hidden_frames_planned = false;
             let now = app.now();
             for monitor in app.monitors.iter() {
+                app.discard_unseen(monitor);
                 monitor.send_hidden_frames(now);
             }
             TimeoutAction::Drop

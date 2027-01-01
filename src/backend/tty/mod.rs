@@ -6,7 +6,7 @@
 mod devices;
 mod monitors;
 
-use std::{error::Error, path::PathBuf};
+use std::{error::Error, mem, path::PathBuf};
 
 use smithay::{
     backend::{
@@ -18,7 +18,8 @@ use smithay::{
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager},
-            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventMetadata, DrmNode,
+            NodeType,
         },
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -45,6 +46,7 @@ use crate::{
     capture::{self, Canvases, Shot, Taken},
     closing::Pictures,
     monitors::MonitorId,
+    presentation::Shown,
     render::{self, PointerIn},
     scene::Scene,
     state::App,
@@ -141,8 +143,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
         .map_err(|()| "could not open input devices")?;
 
     app.loop_handle
-        .insert_source(card.events, |event, _, app| {
-            app.screen_event(event);
+        .insert_source(card.events, |event, details, app| {
+            app.screen_event(event, details.as_ref());
         })
         .map_err(|err| err.error)?;
     app.loop_handle
@@ -232,7 +234,8 @@ fn try_card(session: &mut LibSeatSession, path: &std::path::Path) -> Result<Card
 }
 
 impl App {
-    fn screen_event(&mut self, event: DrmEvent) {
+    fn screen_event(&mut self, event: DrmEvent, details: Option<&DrmEventMetadata>) {
+        let now = self.now();
         let Some(Backend::Tty(tty)) = &mut self.backend else {
             return;
         };
@@ -251,6 +254,7 @@ impl App {
                     }
                 }
                 let id = screen.id;
+                self.frame_shown(id, Shown::by_display(details, now));
                 self.monitors.set_frame_pending(id, false);
             }
             DrmEvent::Error(err) => warn!(%err, "display error"),
@@ -268,6 +272,7 @@ impl App {
                 tty.active = false;
                 tty.libinput.suspend();
                 tty.manager.pause();
+                self.monitors.forget_waiting();
                 self.touch_cancelled();
                 self.touchpad_cancelled();
                 self.pen_left(self.now());
@@ -376,7 +381,7 @@ impl Screen {
         let Some(drm) = &mut self.drm else {
             return Ok(Drawn::Not);
         };
-        let frame = drm
+        let mut frame = drm
             .render_frame(renderer, elements, background, FrameFlags::DEFAULT)
             .map_err(|err| format!("{err}"))?;
         if frame.needs_sync() {
@@ -388,13 +393,14 @@ impl Screen {
                 }
             }
         }
-        let empty = frame.is_empty;
+        let is_empty = frame.is_empty;
+        let states = mem::take(&mut frame.states);
         drop(frame);
-        if empty {
+        if is_empty {
             // Nothing visible changed, so the display will not report back.
-            return Ok(Drawn::Unannounced);
+            return Ok(Drawn::Unannounced(states));
         }
         drm.queue_frame(()).map_err(|err| format!("{err}"))?;
-        Ok(Drawn::Queued)
+        Ok(Drawn::Queued(states))
     }
 }

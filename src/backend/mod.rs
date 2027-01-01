@@ -3,7 +3,10 @@
 use std::error::Error;
 
 use smithay::{
-    backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::{element::RenderElementStates, ImportDma},
+    },
     output::{Mode, Output},
 };
 
@@ -26,15 +29,15 @@ pub enum Backend {
     Headless(Box<headless::Headless>),
 }
 
-/// What became of a frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What became of a frame, and of each surface in it.
+#[derive(Debug)]
 pub enum Drawn {
     /// The screen cannot be drawn to now.
     Not,
     /// It is on its way, and the display tells when it shows.
-    Queued,
+    Queued(RenderElementStates),
     /// The display will not tell when it is time for the next one.
-    Unannounced,
+    Unannounced(RenderElementStates),
 }
 
 impl Backend {

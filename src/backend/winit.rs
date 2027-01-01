@@ -146,20 +146,20 @@ impl Winit {
         } else {
             self.graphics.buffer_age().unwrap_or(0)
         };
-        let damage = {
+        let (damage, states) = {
             let (renderer, mut target) = self.graphics.bind()?;
             let (pictures, tracker) = (&mut self.pictures, &mut self.damage);
             let elements = render::elements(scene, renderer, pictures, PointerIn::Host, true);
             let background = scene.colors.background;
             tracker
                 .render_output(renderer, &mut target, age, &elements, background)
-                .map(|drawn| drawn.damage.cloned())?
+                .map(|drawn| (drawn.damage.cloned(), drawn.states))?
         };
         if let Some(damage) = damage {
             if let Err(err) = self.graphics.submit(Some(&damage)) {
                 warn!(%err, "could not show the frame");
             }
         }
-        Ok(Drawn::Unannounced)
+        Ok(Drawn::Unannounced(states))
     }
 }
