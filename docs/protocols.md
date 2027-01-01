@@ -46,6 +46,7 @@ wayland-info | grep interface
 | Explicit GPU sync | `linux-drm-syncobj` | 1 | Yes |
 | Cropping and scaling | `viewporter` | 1 | Yes |
 | Solid colors without a full-size buffer | `single-pixel-buffer` | 1 | Yes |
+| Fading a surface without redrawing it | `alpha-modifier` | 1 | Yes |
 | Fractional scaling | `fractional-scale` | 1 | Yes |
 | Exact frame times for video players | `presentation-time` | 2 | Yes |
 
@@ -96,7 +97,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 |---|---|---|
 | `fifo`, `commit-timing` | Smoother frame pacing in games and video | Yes |
 | `content-type` | Telling `tapwm` that a window shows video or a game | Yes |
-| `alpha-modifier` | Fading a surface without redrawing it | Yes |
 | `xdg-system-bell` | Alert sounds from apps | Yes |
 | `xdg-toplevel-tag` | Telling apart windows of the same app | Yes |
 

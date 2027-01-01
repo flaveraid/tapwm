@@ -23,6 +23,7 @@ use smithay::{
 use crate::{
     layers::{has_content, ABOVE},
     monitors::Monitor,
+    render::opacity,
 };
 
 /// A texture that is still good after the app is gone.
@@ -74,6 +75,8 @@ struct Piece<T> {
     /// The part of the texture to show.
     source: Rectangle<f64, Logical>,
     buffer_scale: i32,
+    /// What the app asked for. The animation fades it further.
+    opacity: f32,
     transform: Transform,
 }
 
@@ -172,6 +175,7 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
             .flat_map(|(_, picture)| &picture.pieces);
         pieces
             .map(|piece| {
+                let alpha = alpha * piece.opacity;
                 let start = corner.to_f64() + piece.offset.to_f64().to_physical(scale);
                 match &piece.content {
                     Content::Texture(texture) => TextureRenderElement::from_static_texture(
@@ -269,6 +273,7 @@ where
                     size: view.dst,
                     source: view.src,
                     buffer_scale: state.buffer_scale(),
+                    opacity: opacity(states),
                     transform: state.buffer_transform(),
                 });
             }
