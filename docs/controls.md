@@ -45,6 +45,8 @@ A pen never starts a gesture and always targets the tablet's built-in screen.
 
 Three- and four-finger swipes, pinches, and holds match the touchscreen defaults. Edge swipes and regions do not apply to touchpads.
 
+- **Gestures in apps:** Two-finger pinches and holds go to the app under the pointer, so you can pinch to zoom in browsers, maps, and PDF readers.
+- **Free up three or four fingers:** If you set every gesture for a finger count to `action = "none"`, apps get the touchpad swipes, pinches, and holds made with that many fingers.
 - **Four-finger tap:** All four fingers must lift within 0.3 seconds to count as a tap.
 - **Overview gestures:** Once the overview is open, a three-finger swipe left or right scrolls past several windows at once. When swiping down to open the overview, you can turn your fingers sideways without lifting to browse windows immediately (this works on both touchscreens and touchpads).
 

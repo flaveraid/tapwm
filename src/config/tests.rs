@@ -53,6 +53,22 @@ fn defaults_apply_and_can_be_replaced_or_turned_off() {
     );
     let off = "[[gesture]]\nfingers = 3\nswipe = 'down'\naction = 'none'";
     assert_eq!(find(off, 3, down, middle), None);
+    // Apps get touchpad gestures with as many fingers as have none left here.
+    let uses = |text: &str| [2, 3, 4, 5].map(|n| Config::parse(text).0.gestures.uses_touchpad(n));
+    assert_eq!(uses(""), [false, true, true, false]);
+    assert_eq!(uses(off), [false, true, true, false]);
+    let triggers = [
+        "swipe = 'up'",
+        "swipe = 'down'",
+        "swipe = 'left'",
+        "swipe = 'right'",
+        "pinch = 'in'",
+        "pinch = 'out'",
+        "tap = true",
+        "hold = true",
+    ];
+    let all_off = triggers.map(|by| format!("[[gesture]]\nfingers = 3\n{by}\naction = 'none'\n"));
+    assert_eq!(uses(&all_off.concat()), [false, false, true, false]);
     let pinch = Trigger::Pinch(Pinch::In);
     assert_eq!(
         find("", 4, pinch, middle),

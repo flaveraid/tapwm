@@ -10,6 +10,7 @@ mod touchpad;
 pub use dispatch::{shortcut, Shortcut};
 pub use pen::{Axes, Pen, PenEvent};
 pub use touch::TouchOwner;
+pub use touchpad::TouchpadGesture;
 
 use std::{collections::HashMap, error::Error, time::Duration};
 
@@ -23,7 +24,7 @@ use smithay::{
     },
     input::{
         keyboard::{KeyboardHandle, Keycode, XkbConfig},
-        pointer::{PointerHandle, RelativeMotionEvent},
+        pointer::{GesturePinchUpdateEvent as PinchUpdate, PointerHandle, RelativeMotionEvent},
         touch::TouchHandle,
         Seat, SeatState,
     },
@@ -88,6 +89,8 @@ pub struct Input {
     touchpad: Recognizer<TouchSlot>,
     /// The screen that a swipe on a touchpad is for.
     touchpad_on: MonitorId,
+    /// What fingers on a touchpad do in the app under the pointer, if tapwm has no use for them.
+    app_gesture: Option<TouchpadGesture>,
     /// Runs out when fingers have been held back from the app for too long.
     hold_timer: Option<RegistrationToken>,
     /// These run out when fingers have stayed where they are for long enough to be a gesture.
@@ -126,6 +129,7 @@ impl Input {
             recognizer: Recognizer::new(gestures.clone()),
             touchpad: Recognizer::touchpad(gestures.clone()),
             touchpad_on: 0,
+            app_gesture: None,
             hold_timer: None,
             touchscreen_hold_timer: None,
             touchpad_hold_timer: None,
@@ -220,7 +224,11 @@ impl App {
                 self.pen_button(&pen, event.button(), event.button_state());
             }
             InputEvent::GestureSwipeBegin { event } => {
-                self.touchpad_begin(event.fingers(), true, micros(event.time()));
+                self.touchpad_begin(
+                    TouchpadGesture::Swipe,
+                    event.fingers(),
+                    micros(event.time()),
+                );
             }
             InputEvent::GestureSwipeUpdate { event } => {
                 self.touchpad_motion(event.delta(), micros(event.time()));
@@ -229,16 +237,28 @@ impl App {
                 self.touchpad_end(event.cancelled(), micros(event.time()));
             }
             InputEvent::GesturePinchBegin { event } => {
-                self.touchpad_begin(event.fingers(), true, micros(event.time()));
+                self.touchpad_begin(
+                    TouchpadGesture::Pinch,
+                    event.fingers(),
+                    micros(event.time()),
+                );
             }
             InputEvent::GesturePinchUpdate { event } => {
-                self.touchpad_pinch(event.scale(), micros(event.time()));
+                self.touchpad_pinch(
+                    &PinchUpdate {
+                        time: event.time_msec(),
+                        delta: event.delta(),
+                        scale: event.scale(),
+                        rotation: event.rotation(),
+                    },
+                    micros(event.time()),
+                );
             }
             InputEvent::GesturePinchEnd { event } => {
                 self.touchpad_end(event.cancelled(), micros(event.time()));
             }
             InputEvent::GestureHoldBegin { event } => {
-                self.touchpad_begin(event.fingers(), false, micros(event.time()));
+                self.touchpad_begin(TouchpadGesture::Hold, event.fingers(), micros(event.time()));
             }
             InputEvent::GestureHoldEnd { event } => {
                 self.touchpad_end(event.cancelled(), micros(event.time()));

@@ -89,6 +89,13 @@ impl Gestures {
             .any(|b| (fingers..=2).contains(&b.fingers) && places.contains(&b.place))
     }
 
+    /// Whether this many fingers on a touchpad can make a gesture. If not, they are for the app.
+    pub fn uses_touchpad(&self, fingers: usize) -> bool {
+        self.bindings
+            .iter()
+            .any(|b| b.fingers == fingers && b.place == Place::Anywhere && self.is_on(b))
+    }
+
     /// Add regions from a settings file.
     pub(super) fn add_regions(&mut self, regions: Vec<Region>, problems: &mut Vec<String>) {
         let mut names = HashSet::new();

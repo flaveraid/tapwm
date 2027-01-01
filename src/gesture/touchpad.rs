@@ -11,6 +11,12 @@ const TOUCHPAD_REACH: f64 = 100.0;
 const RESUME: Duration = Duration::from_millis(100);
 
 impl<S: Copy + Eq + Hash> Recognizer<S> {
+    /// Whether this many fingers are for the compositor and not for the app.
+    pub fn takes_touchpad(&self, fingers: usize) -> bool {
+        debug_assert_eq!(self.source, Source::Touchpad);
+        self.gestures.uses_touchpad(fingers)
+    }
+
     /// Fingers landed on a touchpad, which reports a movement for all of them
     /// together and not where each one is. `moving` is false while they rest.
     pub fn touchpad_begin(&mut self, fingers: usize, moving: bool, time: Duration) -> GestureEvent {

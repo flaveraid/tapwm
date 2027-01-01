@@ -22,7 +22,7 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
     };
 
     // Down and on to the side, past two windows.
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     swipe(&mut rig, (0.0, 100.0));
     assert!(rig.app.monitors.in_use().overview.is_open());
     swipe(&mut rig, (430.0, 0.0));
@@ -33,11 +33,11 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
     assert!(!red.focused());
 
     // A swipe of its own does the same.
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     swipe(&mut rig, (-430.0, 0.0));
     rest(&mut rig);
     assert_eq!(rig.app.monitors.in_use().overview.position(), Some(2.0));
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     swipe(&mut rig, (430.0, 0.0));
     rest(&mut rig);
 
@@ -59,12 +59,12 @@ fn three_fingers_on_a_touchpad_go_through_the_overview() {
         !rig.app.monitors.in_use().overview.is_moving()
     });
     assert_eq!(rig.app.monitors.in_use().overview.position(), Some(1.0));
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     swipe(&mut rig, (200.0, 0.0));
     rest(&mut rig);
 
     // Swiping down again goes to the window in the middle.
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     swipe(&mut rig, (0.0, 100.0));
     rig.app.touchpad_end(false, rig.time);
     rig.until("the red window", |rig| rig.all(RED) && red.focused());
@@ -130,9 +130,10 @@ fn four_finger_pinches_open_the_overview_and_go_to_a_window() {
 
     // The same on a touchpad.
     for (zoom, open) in [(0.4, true), (2.5, false)] {
-        rig.app.touchpad_begin(4, true, rig.time);
-        rig.app.touchpad_pinch((1.0 + zoom) / 2.0, rig.time);
-        rig.app.touchpad_pinch(zoom, rig.time);
+        rig.app.touchpad_begin(TouchpadGesture::Pinch, 4, rig.time);
+        rig.app
+            .touchpad_pinch(&zoomed((1.0 + zoom) / 2.0), rig.time);
+        rig.app.touchpad_pinch(&zoomed(zoom), rig.time);
         rig.app.touchpad_end(false, rig.time);
         assert_eq!(rig.app.monitors.in_use().overview.is_open(), open);
         rig.settle();
@@ -164,7 +165,7 @@ fn four_finger_swipes_move_the_window_to_the_monitor() {
         rig.colors_of(monitor) == [RED] && rig.colors() == [BACKGROUND] && red.focused()
     });
     // On a touchpad, it is the one in use.
-    rig.app.touchpad_begin(4, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 4, rig.time);
     rig.app.touchpad_motion((-100.0, 0.0).into(), rig.time);
     rig.app.touchpad_end(false, rig.time);
     rig.until("the window to come back", |rig| {

@@ -367,7 +367,7 @@ fn a_label_at_the_fingers_says_which_shortcut_was_sent() {
     rig.until("the window", |rig| rig.all(GREEN));
 
     // On a touchpad, there are no fingers to show it at.
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     for _ in 0..10 {
         rig.app.touchpad_motion((0.0, -30.0).into(), rig.time);
     }

@@ -60,6 +60,7 @@ cargo test -q --workspace --locked
 |---|---|
 | Panels, launchers, wallpaper, keyboards | `wlr-layer-shell` |
 | On-screen typing | `virtual-keyboard` |
+| Touchpad gestures in apps | `pointer-gestures` v3 |
 | Input methods | `input-method` v2, `text-input` v3 |
 | Window lists | `wlr-foreign-toplevel-management`, `ext-foreign-toplevel-list` |
 | Activation | `xdg-activation` |
