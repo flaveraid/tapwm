@@ -6,7 +6,7 @@ use super::{Area, Page, Placed, Strip};
 
 /// Windows that get more room only take it once their app has drawn at the new size, so
 /// that there is no hole. This is how long to wait for an app that takes its time.
-const GROW_TIME: Duration = Duration::from_millis(400);
+pub const GROW_TIME: Duration = Duration::from_millis(400);
 /// Part of the way at which a window that gets smaller starts to show its new look.
 const NEW_LOOK: f64 = 0.5;
 

@@ -59,7 +59,6 @@ use crate::{
     menu::Menu,
 };
 
-const HIDE_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait before the first drawing to hear whether the desktop is light. After
 /// that the keyboard shows in dark colors until the answer comes.
 const THEME_WAIT: Duration = Duration::from_millis(100);
@@ -251,14 +250,8 @@ pub fn run(
     let released = state.board.cancel();
     state.send(&released);
     state.draw_menu(&qh)?;
-    if state.board.wants_to_hide() {
-        // Let windows grow behind the keyboard first, so that there is no hole
-        // where it was.
-        layer.set_exclusive_zone(0);
-        state.surface.commit();
-        queue.roundtrip(&mut state)?;
-        std::thread::sleep(HIDE_DELAY);
-    }
+    // Only the compositor knows when windows have filled the space, so covering it until then is
+    // up to that. Waiting here would be a guess, and would hold up the next start.
     layer.destroy();
     state.surface.destroy();
     state.keyboard.destroy();

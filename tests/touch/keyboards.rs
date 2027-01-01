@@ -426,6 +426,34 @@ fn nothing_shows_through_while_tapboard_comes_and_goes() {
 }
 
 #[test]
+fn tapboard_covers_its_place_until_a_slow_window_fills_it() {
+    for animation in [
+        "",
+        "[animations.on-screen-keyboard]\nenabled = true\nduration = 20",
+    ] {
+        let mut rig = Rig::new(1);
+        rig.animate(animation);
+        let red = rig.open(RED);
+        let config = start_tapboard(&mut rig);
+        rig.until("the window to shrink", |_| red.size().1 == HEIGHT - 200);
+        rig.settle();
+        red.run(|_, _| std::thread::sleep(Duration::from_millis(90)));
+        let (x, y) = key(&config, "hide");
+        rig.down(0, x, y);
+        rig.up(0);
+        rig.until("the window behind it", |rig| {
+            for y in [250, 390] {
+                assert_ne!(rig.color_at(300, y), BACKGROUND, "hole at {y}");
+            }
+            rig.color_at(300, 390) == RED
+        });
+        // tapboard did not wait for the window.
+        let overlay = smithay::wayland::shell::wlr_layer::Layer::Overlay;
+        assert!(rig.app.monitors.in_use().layers(&[overlay]).is_empty());
+    }
+}
+
+#[test]
 fn typing_leaves_the_launcher_open() {
     let mut rig = Rig::new(1);
     let config = start_tapboard(&mut rig);

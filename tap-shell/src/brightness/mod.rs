@@ -207,6 +207,8 @@ trait Light {
     /// From 0 to 1. `None` once it is gone.
     fn level(&mut self) -> Option<f64>;
     fn set(&mut self, level: f64) -> Result<(), Box<dyn Error>>;
+    /// Wait until it is ready for the next change.
+    fn rest(&self) {}
     /// A file that the kernel signals after each change, if there is one.
     fn signal(&self) -> Option<&File> {
         None
@@ -247,7 +249,12 @@ fn run(
 ) {
     let mut is_ending = false;
     loop {
-        let news = changes.updates();
+        let mut news = changes.updates();
+        if !news.is_empty() {
+            light.rest();
+            // The finger may have moved on meanwhile.
+            news.extend(changes.updates());
+        }
         is_ending |= news.contains(&None);
         // Only the last position of a finger counts.
         if let Some(level) = news.into_iter().flatten().last() {

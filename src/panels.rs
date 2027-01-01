@@ -17,6 +17,7 @@ use crate::{
     layers::{has_content, is_self_animated, ABOVE},
     monitors::MonitorId,
     state::App,
+    strip::GROW_TIME,
 };
 
 type Rect = Rectangle<f64, Logical>;
@@ -35,6 +36,9 @@ struct Panel {
     /// When it began to come or go, and how much of it there was to see then.
     since: Duration,
     from: f64,
+    /// It is gone, but windows have not filled its place yet. It stays until they have, or until
+    /// this time.
+    covers_until: Option<Duration>,
 }
 
 impl Panel {
@@ -51,11 +55,14 @@ impl Panel {
     }
 
     fn is_over(&self, animations: &Animations, now: Duration) -> bool {
-        self.timing(animations).is_over(self.since, now)
+        self.covers_until.is_none() && self.timing(animations).is_over(self.since, now)
     }
 
     /// How much of it there is to see, from 0 to 1.
     fn shown(&self, animations: &Animations, now: Duration) -> f64 {
+        if self.covers_until.is_some() {
+            return self.from;
+        }
         let to = if self.leaving { 0.0 } else { 1.0 };
         self.from + (to - self.from) * self.timing(animations).progress(self.since, now)
     }
@@ -72,6 +79,17 @@ impl Panel {
         self.from = self.shown(animations, now);
         self.leaving = !self.leaving;
         self.since = now;
+        // Bars reserve space as well, but do not come and go all the time.
+        let covers = self.is_keyboard && self.leaving;
+        self.covers_until = covers.then(|| now + GROW_TIME);
+    }
+
+    /// Begin to go once there is something behind it.
+    fn uncover(&mut self, is_filled: bool, now: Duration) {
+        if self.covers_until.is_some_and(|end| is_filled || now >= end) {
+            self.covers_until = None;
+            self.since = now;
+        }
     }
 }
 
@@ -159,6 +177,7 @@ impl App {
         };
         let screen = monitor.output_size().to_f64();
         let hiding = self.is_keyboard_leaving(monitor);
+        let is_filled = monitor.is_filled();
         let mut found = Vec::new();
         let mut lingering = Vec::new();
         for layer in ABOVE {
@@ -187,6 +206,7 @@ impl App {
             if there == panel.leaving {
                 panel.turn_around(animations, now);
             }
+            panel.uncover(is_filled, now);
             panel.lingers = lingering.contains(&panel.surface);
         }
         panels.retain(|p| !p.leaving || p.lingers || !p.is_over(animations, now));
@@ -208,6 +228,7 @@ impl App {
                     lingers: false,
                     since: now,
                     from: 0.0,
+                    covers_until: None,
                 }),
             }
         }

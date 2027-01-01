@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::animation::Timing;
 use motion::Motion;
+pub use rearrange::GROW_TIME;
 use rearrange::{Closing, Rearranging};
 
 /// Separators this far outside the screen still count as on it, because their
