@@ -42,4 +42,14 @@ copr-cli build-package tapwm --name tapwm
 
 ## CI
 
-`.github/workflows/fedora.yml` builds, installs, and starts the packages on Fedora 45 for release tags and PRs touching packaging, top-level `assets/`, or dependencies. Built RPMs stay attached to the run for 90 days.
+`.github/workflows/fedora.yml` builds, installs, and starts the packages on Fedora 45:
+
+| When | Build |
+|---|---|
+| PRs touching `packaging/fedora/`, `.copr/`, or the workflow | Quick: not optimized, no debug info, no tests |
+| Nightly on `main`, unless that commit already passed | Full, as Copr does |
+| Release tags, and runs started by hand | Full, as Copr does |
+
+Built RPMs stay attached to the run for 90 days.
+
+> **Warning:** PRs that only change dependencies or `assets/` do not build the package, so a break there shows up in the nightly run. Start the workflow by hand on the branch to check sooner.
