@@ -3,6 +3,7 @@
 mod constraints;
 mod dispatch;
 mod grabs;
+mod inhibit;
 mod pen;
 mod pointer;
 mod touch;

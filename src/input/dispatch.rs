@@ -293,6 +293,7 @@ impl App {
         self.use_physical_keymap();
         self.use_physical_modifiers();
         let nested = matches!(self.backend, Some(Backend::Winit(_)));
+        let for_app = self.app_has_shortcuts();
         let keyboard = self.input.keyboard.clone();
         let shortcut = keyboard.input(
             self,
@@ -316,6 +317,7 @@ impl App {
                     key.modified_sym(),
                     plain,
                     nested,
+                    for_app,
                 )
                 .or_else(|| app.overview_key(plain?))
                 .filter(|shortcut| !locked || shortcut.works_when_locked())
@@ -382,6 +384,7 @@ impl App {
             Command::Action(ActionKind::Rotate) => self.rotate_right(),
             Command::Action(ActionKind::RotationLock) => self.toggle_rotation_lock(),
             Command::Action(ActionKind::OnScreenKeyboard) => self.toggle_on_screen_keyboard(),
+            Command::Action(ActionKind::ToggleAppShortcuts) => self.toggle_app_shortcuts(),
             Command::Action(ActionKind::Lock) => self.start_lock_program(),
             Command::Action(ActionKind::Sleep) => self.ask_logind("Suspend"),
             // It would not show on the lock screen, and only tap-shell has one.
@@ -426,13 +429,15 @@ impl App {
 
 /// Look up a key press in `bindings`. Shortcuts that use Super (without Alt)
 /// use Alt when running in a window, because the host desktop usually keeps
-/// Super for itself.
+/// Super for itself. With `for_app`, the app gets all but the few that tapwm
+/// always keeps.
 pub fn shortcut(
     bindings: &KeyBindings,
     modifiers: &ModifiersState,
     modified: Keysym,
     plain: Option<Keysym>,
     nested: bool,
+    for_app: bool,
 ) -> Option<Shortcut> {
     // xkb turns Ctrl+Alt+F1 to F12 into these.
     let vt = modified.raw().wrapping_sub(keysyms::KEY_XF86Switch_VT_1);
@@ -441,11 +446,20 @@ pub fn shortcut(
     }
     let binding = bindings
         .iter()
-        .find(|binding| matches_binding(binding, modifiers, modified, plain, nested))?;
+        .find(|binding| matches_binding(binding, modifiers, modified, plain, nested))
+        .filter(|binding| !for_app || is_kept(binding))?;
     Some(Shortcut::Bound(
         binding.command.clone(),
         binding.when_locked,
     ))
+}
+
+/// Whether a shortcut works even if the app in use has the others: the one that takes them back,
+/// and the buttons of the tablet, such as those for the volume.
+fn is_kept(binding: &KeyBinding) -> bool {
+    // All keysyms with a name that begins with XF86.
+    let is_button = (0x1008_0000..=0x1008_ffff).contains(&binding.keys.key.raw());
+    is_button || binding.command == Command::Action(ActionKind::ToggleAppShortcuts)
 }
 
 fn matches_binding(

@@ -220,6 +220,82 @@ fn tapboard_keys_work_as_shortcuts() {
 }
 
 #[test]
+fn an_app_can_have_the_shortcuts() {
+    const SUPER: u32 = 125;
+    const ESCAPE: u32 = 1;
+    const LEFT: u32 = 105;
+    const PRESSED: [&str; 2] = ["64 +105", "64 -105"];
+    let mut rig = Rig::new(1);
+    let red = rig.open(RED);
+    let green = rig.open(GREEN);
+    rig.until("focus", |_| green.focused());
+    let press = |rig: &mut Rig, code: u32| {
+        for (code, state) in [
+            (SUPER, KeyState::Pressed),
+            (code, KeyState::Pressed),
+            (code, KeyState::Released),
+            (SUPER, KeyState::Released),
+        ] {
+            rig.app.key(Keycode::new(code + 8), state, 0);
+        }
+        rig.settle();
+    };
+    // Super itself always goes to the app.
+    let arrows = |client: &Client| {
+        let mut keys = keys(client);
+        keys.retain(|key| key.ends_with("105"));
+        keys
+    };
+    green.run(|state, qh| state.take_shortcuts(qh));
+    rig.until("the shortcuts", |_| green.events() == ["has shortcuts"]);
+    press(&mut rig, LEFT);
+    rig.until("the keys", |_| arrows(&green) == PRESSED);
+    assert!(green.focused());
+
+    // So do those of the on-screen keyboard.
+    let config = start_tapboard(&mut rig);
+    for name in ["super", "left"] {
+        let (x, y) = key(&config, name);
+        rig.down(0, x, y);
+        rig.up(0);
+    }
+    rig.until("the keys", |_| arrows(&green).len() == 4);
+    assert!(green.focused());
+
+    // The user can take them back, and the app is told.
+    press(&mut rig, ESCAPE);
+    rig.until("the end", |_| green.events().len() == 2);
+    assert_eq!(green.events()[1], "lost shortcuts");
+    press(&mut rig, LEFT);
+    rig.until("the other window", |_| red.focused());
+    assert_eq!(arrows(&green).len(), 4);
+    rig.move_focus(1);
+    rig.until("focus", |_| green.focused());
+    press(&mut rig, ESCAPE);
+    rig.until("the shortcuts", |_| green.events().len() == 3);
+    assert_eq!(green.events()[2], "has shortcuts");
+
+    // They are only for that window, which is not told when it loses the keyboard.
+    rig.move_focus(-1);
+    rig.until("the other window", |_| red.focused());
+    press(&mut rig, 106);
+    rig.until("focus", |_| green.focused());
+    assert_eq!(green.events().len(), 3);
+
+    // The lock screen has none of it.
+    let locker = lock(&mut rig);
+    assert!(!rig.app.app_has_shortcuts());
+    unlock(&locker);
+    rig.until("the shortcuts", |rig| rig.app.app_has_shortcuts());
+
+    // Once the app lets go, they are back.
+    green.run(|state, _| state.inhibitor.take().unwrap().destroy());
+    rig.settle();
+    press(&mut rig, LEFT);
+    rig.until("the other window", |_| red.focused());
+}
+
+#[test]
 fn gestures_send_shortcuts_that_suit_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let mut rig = Rig::new(1);

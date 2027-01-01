@@ -11,6 +11,7 @@ use smithay::{
         drm_syncobj::DrmSyncobjState,
         fractional_scale::FractionalScaleManagerState,
         input_method::InputMethodManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
@@ -47,6 +48,7 @@ pub struct Protocols {
     /// Offered on real screens, if the graphics card can do it.
     pub explicit_sync: Option<DrmSyncobjState>,
     pub seats: SeatState<App>,
+    pub shortcuts_inhibit: KeyboardShortcutsInhibitState,
     pub data_device: DataDeviceState,
     pub primary_selection: PrimarySelectionState,
     /// For clipboard managers. This is the older protocol for the same.
@@ -84,6 +86,7 @@ impl Protocols {
             dmabuf: DmabufState::new(),
             explicit_sync: None,
             seats,
+            shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<App>(dh),
             wlr_data_control: WlrDataControlState::new::<App, _>(dh, primary, is_trusted),
             ext_data_control: ExtDataControlState::new::<App, _>(dh, primary, is_trusted),
             _dialog: XdgDialogState::new::<App>(dh),

@@ -52,6 +52,10 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+    zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
+};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
@@ -277,6 +281,8 @@ struct ClientState {
     icons: Option<XdgToplevelIconManagerV1>,
     constraints: Option<ZwpPointerConstraintsV1>,
     relative: Option<ZwpRelativePointerManagerV1>,
+    shortcuts: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     /// What `hold_pointer` uses.
     mouse: Option<wl_pointer::WlPointer>,
     locked: Option<ZwpLockedPointerV1>,
@@ -405,6 +411,8 @@ fn run_client(
         icons: None,
         constraints: None,
         relative: None,
+        shortcuts: None,
+        inhibitor: None,
         mouse: None,
         locked: None,
         activation: None,
@@ -533,6 +541,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             }
             "zwp_relative_pointer_manager_v1" => {
                 state.relative = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                state.shortcuts = Some(registry.bind(name, 1, qh, ()));
             }
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
@@ -700,6 +711,13 @@ impl ClientState {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
+    }
+
+    /// Ask for the keyboard shortcuts of tapwm.
+    fn take_shortcuts(&mut self, qh: &QueueHandle<Self>) {
+        let (surface, seat) = (self.surface.as_ref().unwrap(), self.seat.as_ref().unwrap());
+        let shortcuts = self.shortcuts.as_ref().unwrap();
+        self.inhibitor = Some(shortcuts.inhibit_shortcuts(surface, seat, qh, ()));
     }
 
     /// Lock the mouse pointer, or keep it within a part of the window, and watch how it moves.
@@ -939,6 +957,23 @@ delegate_noop!(ClientState: ZwpPointerGesturesV1);
 delegate_noop!(ClientState: ignore wl_pointer::WlPointer);
 delegate_noop!(ClientState: ZwpPointerConstraintsV1);
 delegate_noop!(ClientState: ZwpRelativePointerManagerV1);
+delegate_noop!(ClientState: ZwpKeyboardShortcutsInhibitManagerV1);
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.note(match event {
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Active => "has shortcuts".into(),
+            _ => "lost shortcuts".into(),
+        });
+    }
+}
 
 /// A mouse pointer whose motion is noted.
 struct Watched;
