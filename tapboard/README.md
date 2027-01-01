@@ -1,81 +1,70 @@
 # tapboard
 
-An on-screen keyboard for Wayland. It is the default in [tapwm](../README.md) and also works without it.
-
-Requires a compositor with layer-shell and virtual-keyboard:
-
-| Compositor | Status |
-|---|---|
-| tapwm, Sway | Tested |
-| Hyprland, niri, river, labwc | Has the protocols, untested |
-| GNOME | Not supported |
-
-## Run
+A Wayland on-screen keyboard that ships as the default in [`tapwm`](../README.md) and also runs standalone on other compositors with `layer-shell` and `virtual-keyboard`.
 
 ```sh
 cargo build --release -p tapboard
 ./target/release/tapboard
 ```
 
-tapwm [shows and hides it](../docs/on-screen-keyboard.md) by itself. In other compositors, bind
-`tapboard --toggle`. Sway:
+| Compositor | Status |
+|---|---|
+| `tapwm`, Sway | Tested |
+| Hyprland, niri, river, labwc | Has required protocols, untested |
+| GNOME | Not supported |
 
-```
-bindsym $mod+k exec tapboard --toggle
-```
+`tapwm` [shows and hides it automatically](../docs/on-screen-keyboard.md). In other compositors, bind `tapboard --toggle` (for example in Sway: `bindsym $mod+k exec tapboard --toggle`).
 
 ## Keys
 
 | Action | Result |
 |---|---|
-| Tap Shift | One capital |
-| Tap Shift twice | Shift lock |
-| Tap Ctrl, Alt or Super | Combine with the next key |
-| Hold a letter or punctuation mark | Accents and symbols. Slide to one and lift; slide below the key to cancel |
-| Slide on Space | Move the cursor. With Shift, select |
-| Hold another key | Repeat |
-| `{&=` | Letters or symbols |
+| Tap `Shift` | One capital letter |
+| Double-tap `Shift` | Shift lock |
+| Tap `Ctrl`, `Alt`, or `Super` | Combine with next key |
+| Hold a letter or punctuation key | Accents/symbols; slide to pick, or slide below the key to cancel |
+| Slide on `Space` | Move cursor (combine with `Shift` to select) |
+| Hold other keys | Repeat |
+| `{&=` | Switch between letters and symbols |
 | Two boxes | Split keyboard |
 | Globe | Next [language](#languages) |
 | Last key | Close |
 
+Character keys fire on release and only repeat when combined with `Ctrl`, `Alt`, or `Super`.
+
 ## Settings
 
-In `~/.config/tapboard/config.toml`. Changes apply immediately. Print the defaults, with an explanation of every setting:
+Edit `~/.config/tapboard/config.toml`; changes apply immediately. Print all defaults and comments with:
 
 ```sh
 mkdir -p ~/.config/tapboard
 tapboard --print-config > ~/.config/tapboard/config.toml
 ```
 
-- **Theme:** `"auto"` follows the desktop through xdg-desktop-portal, and is dark without it.
-- **Side margins** ignore touches, so you can hold the tablet there.
-- **Split keyboard** covers the window. To make windows shrink instead: `split-over-windows = false`.
-- **Colors:** set `key`, `text`, `active` and `active-text`; the others are derived from them.
-  They can [follow the wallpaper](../docs/themes.md#colors-from-the-wallpaper).
+- **Theme:** `"auto"` follows `xdg-desktop-portal` and falls back to dark without it.
+- **Side margins:** Ignore touches along screen edges so you can grip the tablet.
+- **Split mode:** Covers windows by default; set `split-over-windows = false` to shrink them instead.
+- **Colors:** Set `key`, `text`, `active`, and `active-text` (the rest are derived). Colors can also [follow the wallpaper](../docs/themes.md#colors-from-the-wallpaper).
 
 ### Languages
 
-The globe key switches between the languages in `layouts`:
+The globe key cycles through `layouts`:
 
 ```toml
 layouts = ["en", "de"]
 ```
 
-Czech `cs`, Danish `da`, Dutch `nl`, English `en`, Finnish `fi`, French `fr`, German `de`, Greek `el`, Italian `it`,
-Norwegian `nb`, Polish `pl`, Portuguese `pt`, Russian `ru`, Spanish `es`, Swedish `sv`, Ukrainian `uk`.
+Supported codes: `cs` (Czech), `da` (Danish), `de` (German), `el` (Greek), `en` (English), `es` (Spanish), `fi` (Finnish), `fr` (French), `it` (Italian), `nb` (Norwegian), `nl` (Dutch), `pl` (Polish), `pt` (Portuguese), `ru` (Russian), `sv` (Swedish), `uk` (Ukrainian).
 
-With Ctrl, Alt or Super, Greek, Russian and Ukrainian use English letters.
-
-For Chinese, Japanese and others, see [Input methods](../docs/input-methods.md).
+With `Ctrl`, `Alt`, or `Super`, Greek, Russian, and Ukrainian switch to English letters. For Chinese, Japanese, and similar languages, see [Input methods](../docs/on-screen-keyboard.md#input-methods).
 
 ### Custom layouts
 
-Create a file such as `~/.config/tapboard/layouts/dvorak.toml` and add `"dvorak"` to `layouts`. Restart tapboard.
+Save a file like `~/.config/tapboard/layouts/dvorak.toml`, add `"dvorak"` to `layouts`, and restart `tapboard`. Naming a file after a built-in language overrides it; surrounding keys live under `[layout]` in `config.toml`.
 
 ```toml
 name = "Dvorak"
-# "gap" is where the keyboard splits.
+# "gap" marks where the keyboard splits.
 rows = [
     "' , . p y gap f g c r l",
     "a o e u i gap d h t n s",
@@ -86,9 +75,9 @@ rows = [
 n = "ñ"
 ```
 
-A file named like a built-in language replaces it. The keys around the letters are in `[layout]` in `config.toml`.
-
 ### Held keys
+
+Override held-key popups across all languages (replaces built-in accents for that key):
 
 ```toml
 [hold]
@@ -97,12 +86,8 @@ s = "ß # ś š"
 j = ""
 ```
 
-- The first character is shown on the key and typed without sliding. `""` turns the key off.
-- Applies to all languages and replaces their own characters for that key.
-- `hold-delay`: hold time in milliseconds.
-- `hold-keys = false` and `slide-on-space = false`: keys repeat instead.
-
-Keys with characters type when the finger lifts, and do not repeat except with Ctrl, Alt or Super.
+- **First character:** Shown on the key and sent if you release without sliding (`""` disables the key).
+- **Timing & repeat:** `hold-delay` sets hold time in milliseconds. Setting `hold-keys = false` and `slide-on-space = false` makes keys repeat instead.
 
 ## Known issues
 
@@ -110,6 +95,4 @@ See [Known issues](../docs/known-issues.md#keyboard).
 
 ## License
 
-MIT, except:
-
-- `assets/DejaVuSans.ttf`, the fallback font: [license](assets/DejaVuSans-LICENSE.txt)
+[MIT](../LICENSE), except `assets/DejaVuSans.ttf` (fallback font): [license](assets/DejaVuSans-LICENSE.txt).

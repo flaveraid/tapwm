@@ -1,44 +1,44 @@
-# Known issues
+# Known issues and roadmap
 
-tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ with Fedora 45.
+`tapwm` is an early prototype developed on a Surface Pro 7+ running Fedora 45. Check this list before filing bugs or relying on a feature.
 
 | Status | Meaning |
 |---|---|
-| Open | Does not work correctly |
-| Not supported | Missing |
+| Open | Broken or misbehaving |
+| Not supported | Not built yet |
 | Upstream | Depends on another project |
-| Untested | Built, but not confirmed on real hardware or with real apps |
+| Untested | Built, not verified on real hardware or apps |
 
 ## Compositor
 
 | Area | Issue | Status |
 |---|---|---|
-| Overview | Some apps have a generic icon or none | Upstream |
-| Rotation | Without systemd, the sensor may only work with elogind | Upstream |
-| Monitors | Choosing resolution and refresh rate | Not supported |
-| Monitors | Changing the position from the display settings of a shell | Not supported |
-| Monitors | Monitors on a second graphics card, as in some docks | Not supported |
-| Monitors | Using a monitor with the cover closed, or turning off one screen | Not supported |
-| Monitors | Touching a monitor with a touchscreen acts on the tablet | Open |
-| Monitors | Two monitors of the same model without serial numbers swap windows if their cables are swapped | Open |
-| Monitors | More than one monitor | Untested on hardware |
-| Pen | Pressure curves, and settings for the buttons | Not supported |
-| Recording | Processor use | Measured in a virtual machine only |
-| Night light | Does not work when tapwm runs in a window | Not supported |
+| Overview | Some apps show a generic or missing icon | Upstream |
+| Rotation | Without systemd, sensor may only work with `elogind` | Upstream |
+| Monitors | Picking resolution and refresh rate | Not supported |
+| Monitors | Setting position from a shell's display settings | Not supported |
+| Monitors | Monitors on a second GPU (some docks) | Not supported |
+| Monitors | Clamshell mode or turning off one screen | Not supported |
+| Monitors | Touching a touchscreen monitor acts on the tablet | Open |
+| Monitors | Identical monitors without serial numbers swap windows if cables swap | Open |
+| Monitors | Multi-monitor setups | Untested on hardware |
+| Pen | Pressure curves and button remapping | Not supported |
+| Recording | CPU usage | Measured in a VM only |
+| Night light | Unavailable when running nested in a window | Not supported |
 
 ## Shell
 
 | Area | Issue | Status |
 |---|---|---|
-| Shortcuts | Terminals inside other apps, such as code editors, get the normal keys. Workaround: set keys for that app | Open |
-| Shortcuts | Keys missing from the keyboard layout do nothing | Open |
-| Search | File and web search, hiding apps, opening private windows | Not supported |
+| Shortcuts | Embedded terminals (e.g. inside code editors) get normal keys; add per-app overrides | Open |
+| Shortcuts | Keys missing from the active layout do nothing | Open |
+| Search | File/web search, hiding apps, private windows | Not supported |
 | Control panel | Joining new Wi-Fi networks | Not supported |
-| Control panel | Wi-Fi without NetworkManager, such as with only iwd | Not supported |
+| Control panel | Wi-Fi without NetworkManager (e.g. `iwd` only) | Not supported |
 | Control panel | Pairing Bluetooth devices | Not supported |
-| Control panel | Bluetooth switch | Tested with a simulated BlueZ only |
+| Control panel | Bluetooth toggle | Tested with simulated BlueZ only |
 | Control panel | Microphones | Tested with simulated devices only |
-| Notifications | Sounds, inline replies, grouping, buttons in the control panel | Not supported |
+| Notifications | Sounds, inline replies, grouping, panel buttons | Not supported |
 | Notifications | Everyday apps | Untested |
 
 ## Keyboard
@@ -47,21 +47,16 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 |---|---|---|
 | On-screen keyboard | [Some apps](on-screen-keyboard.md#when-it-shows) do not report text fields | Upstream |
 | On-screen keyboard | Autocorrect | Not supported |
-| On-screen keyboard | Languages written from right to left | Not supported |
-| On-screen keyboard | Layouts have not been checked by native speakers | Untested |
-| Input methods | Anything other than pinyin with fcitx5 | Untested |
-
-## Configuration
-
-| Area | Issue | Status |
-|---|---|---|
+| On-screen keyboard | Right-to-left languages | Not supported |
+| On-screen keyboard | Non-English layouts | Untested by native speakers |
+| Input methods | Anything other than `fcitx5` pinyin | Untested |
 
 ## Security
 
 | Area | Issue | Status |
 |---|---|---|
 | App permissions | No review by a security expert | Open |
-| App permissions | Flatpak in Alpine lacks security-context support (end of 2026) | Upstream |
+| App permissions | Flatpak in Alpine lacks `security-context` support (late 2026) | Upstream |
 | App permissions | X11 apps can [see each other's input](app-permissions.md#not-protected) | Upstream |
 
 ## Platform
@@ -69,5 +64,19 @@ tapwm is an early prototype. It is developed on one tablet, a Surface Pro 7+ wit
 | Area | Issue | Status |
 |---|---|---|
 | Login screen | Display managers other than GDM and SDDM | Untested |
-| Fedora | Packages for other versions (spec targets `x86_64` and `aarch64`; Copr setup documents `x86_64`) | Not supported |
-| Without systemd | Alpine and Void | Tested in a virtual machine only |
+| Fedora | Releases other than Fedora 45 (spec targets `x86_64`/`aarch64`; Copr guide uses `x86_64`) | Not supported |
+| Without systemd | Alpine and Void | Tested in a VM only |
+
+## Roadmap
+
+No dates.
+
+**Planned:**
+
+- **Bar:** Drag an app onto the screen to pair it with the current window.
+
+**Considering:**
+
+- **On-screen keyboard:** Swipe typing.
+- **Security:** Administrator password prompts (`polkit`).
+- **Platform:** Whether to support Linux phones.

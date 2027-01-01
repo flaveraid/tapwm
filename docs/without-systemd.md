@@ -1,14 +1,16 @@
 # Without systemd
 
-Requirements:
+`tapwm` runs without systemd as long as you have `udev` or `eudev`, plus `seatd` or `elogind` for device access. Start it with `dbus-run-session` so notifications and file pickers work.
 
-- `udev` or `eudev`
-- `seatd` or `elogind`
-- `XDG_RUNTIME_DIR`: set by elogind; with seatd, set it yourself
+```sh
+dbus-run-session -- ./target/release/tapwm
+```
 
-With seatd only, tapwm cannot sleep or power off. Use another program, such as acpid.
+> **Warning:** With `seatd` alone, `tapwm` cannot sleep or power off. Handle those with another tool such as `acpid`.
 
 ## Alpine
+
+Install dependencies, enable `udev` and `seatd`, and add your user to the `seat` group:
 
 ```sh
 apk add cargo gcc musl-dev pkgconf wayland-dev libinput-dev libseat-dev eudev-dev \
@@ -18,10 +20,10 @@ apk add cargo gcc musl-dev pkgconf wayland-dev libinput-dev libseat-dev eudev-de
 for service in udev udev-trigger udev-settle; do rc-update add $service sysinit; done
 rc-update add udev-postmount default
 rc-update add seatd default
-adduser YOUR_NAME seat
+adduser "$USER" seat
 ```
 
-Add this to `~/.profile`, then restart:
+`seatd` does not set `XDG_RUNTIME_DIR`. Add this to `~/.profile`, then restart:
 
 ```sh
 if [ -z "$XDG_RUNTIME_DIR" ]; then
@@ -32,6 +34,8 @@ fi
 
 ## Void
 
+Install dependencies and enable `dbus` and `elogind`, then log out and back in:
+
 ```sh
 xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel \
     eudev-libudev-devel libgbm-devel MesaLib-devel libxkbcommon-devel libdrm-devel \
@@ -39,12 +43,17 @@ xbps-install -S cargo gcc pkg-config wayland-devel libinput-devel libseat-devel 
 ln -s /etc/sv/dbus /etc/sv/elogind /var/service/
 ```
 
-Log out and in again.
+`elogind` sets `XDG_RUNTIME_DIR` automatically.
 
 ## Start
 
-[Build](install.md#from-source), then start with D-Bus, which notifications and file pickers need:
+[Build from source](install.md#from-source), then launch inside a D-Bus session:
 
 ```sh
 dbus-run-session -- ./target/release/tapwm
 ```
+
+## Edge cases
+
+- **No rotation sensor:** Without systemd, `iio-sensor-proxy` may only work under `elogind`.
+- **External monitor brightness:** `60-tap-shell.rules` grants `/dev/i2c-*` access under `logind` or `elogind`. With `seatd` alone, add your user to the `i2c` group or configure equivalent permissions.

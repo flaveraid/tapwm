@@ -1,8 +1,6 @@
 # Packaging
 
-To install the Fedora packages, see [Install](install.md#fedora).
-
-## Build
+Build Fedora RPMs from the latest commit using `packaging/fedora/srpm.sh` and `rpmbuild`. For end-user installation from Copr, see [Install](install.md#fedora).
 
 ```sh
 sudo dnf install cargo git-core rpm-build zstd 'dnf5-command(builddep)'
@@ -13,31 +11,30 @@ sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm 
     /tmp/tapwm/*/tap-shell-[0-9]*.rpm
 ```
 
-Packs the last commit, without uncommitted changes. The build runs the tests.
+> **Warning:** `srpm.sh` packs the latest commit and ignores uncommitted changes. The RPM build runs the full test suite.
 
-## Files
+## Installed files
 
 | File | Path |
 |---|---|
 | Session wrapper | `/usr/bin/tapwm-session` |
 | Login screen entry | `/usr/share/wayland-sessions/tapwm.desktop` |
-| Portal settings | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
-| Access to monitors for their brightness (`tap-shell`) | `/usr/lib/udev/rules.d/60-tap-shell.rules` |
-| Wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
-| matugen templates | `/usr/share/tapwm/matugen/` |
+| Portal config | `/usr/share/xdg-desktop-portal/tapwm-portals.conf` |
+| Monitor brightness udev rule (`tap-shell`) | `/usr/lib/udev/rules.d/60-tap-shell.rules` |
+| Default wallpaper | `/usr/share/tapwm/wallpaper.jpg` |
+| `matugen` templates | `/usr/share/tapwm/matugen/` |
 
-## Versions
+## Version format
 
-| Version | Build |
+| Example version | Meaning |
 |---|---|
-| `0.3.0~20261224120000.g1234567` | Before the release of 0.3.0 |
-| `0.3.0` | Release tag `v0.3.0` |
-| `0.3.0^20261224193437.gc9c40dc` | After the release, before `Cargo.toml` says 0.4.0 |
+| `0.9.0~20261224120000.g1234567` | Before release `0.9.0` |
+| `0.9.0` | Release tag `v0.9.0` |
+| `0.9.0^20261224193437.gc9c40dc` | After `0.9.0`, before `Cargo.toml` bumps to `0.10.0` |
 
 ## Copr
 
-Source type SCM, build method `make srpm`, with `.copr/Makefile`. Builds `main` or a release tag; `srpm.sh` fetches tags
-and vendors crates, then the RPM build runs without network access. The owner starts a build:
+Configured with source type SCM and build method `make srpm` via `.copr/Makefile`. `srpm.sh` fetches tags and vendors crates so the RPM build runs offline:
 
 ```sh
 copr-cli build-package tapwm --name tapwm
@@ -45,5 +42,4 @@ copr-cli build-package tapwm --name tapwm
 
 ## CI
 
-`.github/workflows/fedora.yml` builds, installs and starts the packages on Fedora 45, for release tags and for pull
-requests that change packaging, top-level `assets/` or dependencies. The packages are attached to the run for 90 days.
+`.github/workflows/fedora.yml` builds, installs, and starts the packages on Fedora 45 for release tags and PRs touching packaging, top-level `assets/`, or dependencies. Built RPMs stay attached to the run for 90 days.

@@ -1,45 +1,53 @@
 # On-screen keyboard
 
-Show or hide it with a two-finger swipe up from the bottom edge, Super+K, or the button on the [bar](bar.md) (tapwm, with
-`on-screen-keyboard` set). Opened this way, it stays until you close it.
-
-The default is [tapboard](../tapboard/README.md): keys, held keys, languages, split keyboard and themes. To use another one, set `on-screen-keyboard`.
-
-## When it shows
-
-While no physical keyboard is attached. Set it in `~/.config/tapwm/config.toml`:
+The default on-screen keyboard is [`tapboard`](../tapboard/README.md), which supports held-key accents, multiple languages, split layout, and themes. Toggle it manually with a two-finger swipe up from the bottom edge, `Super+K`, or the [bar](bar.md) button—opened manually, it stays visible until you close it.
 
 ```toml
+# ~/.config/tapwm/config.toml
 on-screen-keyboard-auto = "tap"
 ```
 
-| Value | Shows |
-|---|---|
-| `"tap"` | When you tap a text field |
-| `"focus"` | When a text field is active |
-| `"auto"` | Always |
-| `"never"` | Only by hand |
+To use a different keyboard, set `on-screen-keyboard` in `~/.config/tapwm/config.toml`.
 
-The app has to report its text fields:
+## When it shows
+
+Auto-show only runs while no physical keyboard is attached:
+
+| Value | Behavior |
+|---|---|
+| `"tap"` | Shows when you tap a text field |
+| `"focus"` | Shows whenever a text field is focused |
+| `"auto"` | Always shown |
+| `"never"` | Manual toggle only |
+
+Apps must report text fields through Wayland `text-input`:
 
 | App | `"tap"` works |
 |---|---|
 | Firefox 162, Chromium 159 | Yes |
 | GTK 3 and 4 | Yes |
-| Qt 6 | Yes, with recent versions; not with 6.4 |
+| Qt 6 | Recent versions (not 6.4) |
 | Qt 5.15 | No |
-| foot | Yes, on any tap |
+| `foot` | Yes, on any tap |
 | Electron 38, 41, 43, 45 | Yes |
-| Electron 36 | Yes, but also on other taps |
+| Electron 36 | Yes, also on non-text taps |
 | X11 apps | No |
 
-Except in GTK 4 and Qt 6 apps, it also appears when a tap elsewhere puts the cursor in a text field.
+Except in GTK 4 and Qt 6, tapping elsewhere in a way that moves the cursor into a text field also opens the keyboard.
 
 ## Detachable keyboards
 
-- **Caps Lock** turns off when the keyboard is detached or folded back.
-- **Second keyboard:** after detaching, tapwm ignores other keyboards until you type a letter on one. Some tablets
-  report keyboards that do not exist. To always ignore one, use `ignore-keyboards`.
-- **After waking:** the first touch counts as cover folded back, the first key or touchpad use as cover open. If the
-  on-screen keyboard appears with the cover open, type a letter.
-- **Commands:** `keyboard-attached` and `keyboard-detached` run a command.
+- **Caps Lock:** Turns off automatically when the keyboard detaches or folds back.
+- **Ghost keyboards:** After detaching, `tapwm` ignores other keyboards until you type a letter on one. To ignore a fake keyboard permanently, list it in `ignore-keyboards`.
+- **After waking:** The first touch counts as cover folded back; the first key or touchpad event counts as cover open. Type a letter if the keyboard appears while the cover is open.
+- **Hooks:** `keyboard-attached` and `keyboard-detached` run commands on attach/detach.
+
+## Input methods
+
+For Chinese, Japanese, and other input methods, add `fcitx5` to `startup` in `~/.config/tapwm/config.toml`:
+
+```toml
+startup = ["fcitx5"]
+```
+
+It works with physical and on-screen keyboards in apps that support Wayland text fields. Suggestions appear at the cursor (tap one to accept) and input is blocked on the lock screen.

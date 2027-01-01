@@ -1,34 +1,33 @@
 # Home
 
-Home comes after the last window. Requires [tap-shell](bar.md).
+Home sits after the last window on the strip and shows a search bar, pinned apps, and all installed apps. It requires [`tap-shell`](bar.md).
 
-Home shows a search bar, pinned apps, and a grid of installed apps.
+```toml
+# ~/.config/tapwm/config.toml
+launcher = "bar"
+```
 
 | Action | Result |
 |---|---|
-| Tap an app | Start it |
+| Tap an app | Launch it |
 | Hold an app, or right-click it | Open a menu to pin or unpin it |
 | Drag or scroll | Scroll the app grid |
 | Type on a keyboard | [Search](#search) |
-| Swipe sideways | Back to the windows |
+| Swipe sideways | Return to the windows |
 
 ## Search
 
-On Home and above the [previews](bar.md#previews). Finds apps by name and keyword, and open windows by title. Return opens the first match.
+Available on Home and above the [previews](bar.md#previews). It matches app names, keywords, and open window titles; press `Return` to open the top result.
 
-To use it for Super+D and the launcher gestures too, set this in `~/.config/tapwm/config.toml`:
-
-```toml
-launcher = "bar"
-```
+Set `launcher = "bar"` in `~/.config/tapwm/config.toml` to route `Super+D` and launcher gestures here too.
 
 ## Settings
 
 In `~/.config/tap-shell/config.toml`:
 
-| Setting | Default | |
+| Setting | Default | Notes |
 |---|---|---|
-| `search` | `true` | `false` leaves Home empty and uses the launcher of tapwm |
-| `terminal` | `"foot"` | For apps that run in a terminal |
+| `search` | `true` | `false` leaves Home empty and uses `tapwm`'s launcher |
+| `terminal` | `"foot"` | Terminal used for apps that run in a terminal |
 
-Pins are in `tap-shell/pinned.toml` and recent apps in `recent-apps` next to it, under `$XDG_STATE_HOME` (default: `~/.local/state`).
+Pinned apps live in `tap-shell/pinned.toml` and recent apps in `recent-apps` under `$XDG_STATE_HOME` (default: `~/.local/state`).

@@ -1,54 +1,54 @@
 # Displays
 
+`tapwm` handles screen rotation, scaling, external monitors, and touch-dot overlays. Configure monitor layout and scale in `~/.config/tapwm/config.toml`.
+
+```toml
+scale = 2
+
+[monitors]
+position = "right"    # "left", "above", or "below"
+scale = 1.5           # default: automatic
+```
+
 ## Rotation
 
-The screen rotates with the tablet while no keyboard is attached, and resets upright when one attaches (with auto-rotate
-on and unlocked). Requires `iio-sensor-proxy`:
+The screen rotates automatically while no keyboard is attached and resets upright when one attaches (if auto-rotate is on and unlocked). Install `iio-sensor-proxy` first:
 
 ```sh
 sudo dnf install iio-sensor-proxy
 ```
 
-- **Rotation lock:** Super+Shift+R, or the [control panel](control-panel.md).
-- **Rotate by hand:** Super+R. The rotation stays until you turn the lock off.
-- **Gestures:** actions `rotation-lock` and `rotate`.
-- **Turn off:** `auto-rotate = false`.
+- **Rotation lock:** Press `Super+Shift+R` or toggle it in the [control panel](control-panel.md).
+- **Rotate manually:** Press `Super+R` to rotate 90° and lock until you unlock rotation.
+- **Gestures:** Bind actions `rotation-lock` and `rotate`.
+- **Disable:** Set `auto-rotate = false`.
 
 ## Scale
 
-Chosen automatically. To set it, use `scale = 2` (whole numbers, requires a new login).
+`tapwm` picks a scale automatically. To override the tablet screen's scale, set `scale = 2` (whole numbers only; takes effect at next login).
 
 ## External monitors
 
-Each monitor has its own strip of windows. New windows open on the screen last touched or clicked.
+Each monitor gets its own strip of windows. New windows open on whichever screen you touched or clicked last.
 
 | Action | Touch | Keyboard |
 |---|---|---|
-| Next monitor | Tap beside the windows in its [overview](overview.md) area | Super+M |
-| Move the window | Four-finger swipe left or right | Super+Shift+M |
+| Focus next monitor | Tap beside the windows in its [overview](overview.md) area | `Super+M` |
+| Move window | Four-finger swipe left or right | `Super+Shift+M` |
 | Move any window | Drag it in the overview | |
 
-- The four-finger swipe takes the window on the tablet; on a touchpad, the monitor under the cursor if visible (otherwise
-  the active window's monitor).
-- Unplugging moves windows to the end of the tablet's strip. Strip windows (and their attached floats) return when the
-  monitor is plugged in again, until tapwm restarts; empty-screen floating windows do not. A monitor without a serial number has to be on the same port.
-- The on-screen keyboard stays on the tablet and types into the active window on any screen.
-
-```toml
-[monitors]
-position = "right"    # "left", "above" or "below"
-scale = 1.5           # default: automatic
-```
-
-Gesture actions: `next-monitor`, `move-to-monitor`.
+- **Gesture target:** Four-finger swipes move the window on the tablet; on a touchpad, they move the window on the monitor under the pointer (or the active window's monitor).
+- **Unplugging:** Windows move to the end of the tablet's strip. Strip windows and their attached floats return when you replug the monitor during the same session; empty-slot floats do not.
+- **Matching:** Monitors without a serial number must reconnect to the same port to reclaim their windows.
+- **On-screen keyboard:** Stays on the tablet and types into whichever window has focus on any screen.
+- **Gesture actions:** `next-monitor` and `move-to-monitor`.
 
 ## Show touches
 
-Shows a dot under each finger, also in screenshots and recordings:
+Draw a dot under each finger—useful for demos and screen recordings:
 
 ```toml
 show-touches = true
 ```
 
-The on-screen keyboard and the lock screen show no dots. **Keys drawn by an app, such as a PIN pad, do.** Turn the
-dots off before you use one in a recording.
+> **Warning:** Dots appear in screenshots and recordings. The on-screen keyboard and lock screen hide them, **but PIN pads drawn by apps still show dots**. Turn `show-touches` off before recording one.

@@ -1,34 +1,36 @@
 # Install
 
-## Fedora
-
-Fedora 45 (`x86_64` and `aarch64` in the spec; Copr instructions below use `x86_64`). Packages come
-from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/), not from Fedora itself.
+Install `tapwm` from Fedora Copr packages or build it from source with Cargo. Packages give you automatic updates and login-screen entries; source builds let you run nested in a window or on non-Fedora distros.
 
 ```sh
 sudo dnf copr enable flaveraid/tapwm fedora-45-x86_64
-sudo dnf install tapwm
+sudo dnf install tapwm tap-shell
 ```
 
-Log out and choose tapwm on the login screen.
+## Fedora
 
-| Package | Contents | Installed by default |
+Fedora 45 packages come from [Copr](https://copr.fedorainfracloud.org/coprs/flaveraid/tapwm/), not official Fedora repos. The spec targets `x86_64` and `aarch64`; the command above enables `x86_64`.
+
+| Package | Contents | Default |
 |---|---|---|
 | `tapwm` | Compositor | Yes |
 | `tapboard` | [On-screen keyboard](on-screen-keyboard.md) | Yes |
-| `tap-shell` | [Shell](bar.md) | Optional |
+| `tap-shell` | [Bar, Home, control panel, notifications](bar.md) | Optional |
 
-- To enable the shell at login, [add it to `startup`](bar.md#setup).
-- To skip optional programs, add `--setopt=install_weak_deps=False`. Keep `swaylock`; it is the default lock screen.
-- Log out and in again after an update.
-- Where other pages say `assets/`, use `/usr/share/tapwm/`.
+Log out and pick `tapwm` on the login screen.
 
-**Switching from a manual install:** [remove it](#uninstall) first. Copies in `/usr/local/bin` take precedence
-over the package.
+- **Enable the shell:** Add `tap-shell` to `startup` in `~/.config/tapwm/config.toml` ([setup](bar.md#setup)).
+- **Skip optional apps:** Pass `--setopt=install_weak_deps=False`, but keep `swaylock` because it is the default lock screen.
+- **After updates:** Log out and back in so the new compositor binary loads.
+- **Asset paths:** Where other docs say `assets/`, use `/usr/share/tapwm/`.
+
+> **Warning:** If you installed manually before, [uninstall it](#uninstall) first. Binaries in `/usr/local/bin` override the packaged ones.
 
 ## From source
 
-Requires Rust 1.87 or newer and 2 to 3 GB of free memory. Dependencies on Fedora:
+Requires Rust 1.87 or newer and 2–3 GB of free RAM. Install build and runtime dependencies first.
+
+**Fedora:**
 
 ```sh
 sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
@@ -37,7 +39,7 @@ sudo dnf install cargo gcc pkgconf-pkg-config wayland-devel libinput-devel \
     dbus-daemon xorg-x11-server-Xvfb foot fuzzel swaylock
 ```
 
-Dependencies on Debian and Ubuntu:
+**Debian and Ubuntu:**
 
 ```sh
 sudo apt-get install -y --no-install-recommends \
@@ -46,35 +48,36 @@ sudo apt-get install -y --no-install-recommends \
     libxkbcommon-dev libdrm-dev libpixman-1-dev libpulse-dev xkb-data xvfb
 ```
 
-For Alpine and Void, see [Without systemd](without-systemd.md).
+For Alpine and Void, see [Without systemd](without-systemd.md). Build with:
 
 ```sh
 cargo build --release
 ```
 
-During development, `cargo build` (debug) avoids the slow `lto = "fat"` release link.
+> **Warning:** Release builds use `lto = "fat"` and link slowly. Use `cargo build` (debug) while iterating.
 
 ### Run in a window
+
+Test `tapwm` nested inside your current desktop without logging out:
 
 ```sh
 ./target/release/tapwm -e foot -e foot
 ```
 
-Shortcuts use Alt instead of Super.
+When nested, `Super` shortcuts without `Alt` use `Alt` instead.
 
 ### Run on a console
 
-Requires systemd-logind, elogind or seatd. Surface touchscreens also need the
-[linux-surface](https://github.com/linux-surface/linux-surface) kernel.
+Requires `systemd-logind`, `elogind`, or `seatd`. Surface touchscreens also need the [linux-surface](https://github.com/linux-surface/linux-surface) kernel.
 
-1. Attach a keyboard. No default touch gesture quits tapwm.
-2. Press Ctrl+Alt+F3 and log in.
+1. Attach a keyboard (no default touch gesture quits `tapwm`).
+2. Press `Ctrl+Alt+F3` and log in.
 3. Run `./target/release/tapwm -e foot -e foot`.
-4. Press Super+Shift+E to quit.
+4. Press `Super+Shift+E` to quit.
 
 ### Add to the login screen
 
-Repeat after each build.
+Repeat this step after each rebuild:
 
 ```sh
 sudo install -Dm755 target/release/tapwm target/release/tapboard target/release/tap-shell \
@@ -89,7 +92,7 @@ sudo install -Dm644 assets/matugen/* tapui/assets/matugen/* tapboard/assets/matu
 
 ### Uninstall
 
-Run this before installing the packages, not after: some of the paths are the same.
+> **Warning:** Run this *before* installing Fedora packages, not after. They share the same file paths.
 
 ```sh
 sudo rm -f /usr/bin/tapwm /usr/bin/tapboard /usr/bin/tap-shell /usr/bin/tapwm-session \

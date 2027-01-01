@@ -1,29 +1,6 @@
 # Overview
 
-Shows all windows. Open it with a three-finger swipe down, a four-finger pinch in (pinch out closes it), a swipe in from
-the left edge, or Super+Tab.
-
-| Action | Touch or mouse | Keyboard |
-|---|---|---|
-| Browse | Slide sideways, scroll, or swipe sideways with three fingers | Left, Right |
-| Go to a window | Tap it | Return, Escape (when no panel has focus; returns to the previous window if unmoved) |
-| Close a window | Swipe it up | |
-| Move a window | Hold it, or pull it down, then drag (or drag sideways in another monitor's area) | |
-| Move to a [monitor](displays.md#external-monitors) | Drag it to the monitor's area | |
-| Leave | Tap beside the windows, or repeat the gesture | Super+Tab |
-
-Split pairs move together. Dialogs move with their window; floating windows over the empty screen are not shown.
-
-## Buttons
-
-| Button | Action |
-|---|---|
-| Pair with next | [Split the screen](windows.md#split-view) with the next window |
-| Split apart | Give each window its own screen |
-
-## Settings
-
-In `~/.config/tapwm/config.toml`:
+The overview zooms out to show every open window on the strip so you can jump, close, rearrange, or move windows between monitors. Open it with a three-finger swipe down, a four-finger pinch in, a swipe from the left edge, or `Super+Tab`.
 
 ```toml
 [overview]
@@ -31,6 +8,26 @@ icons = true
 names = "title"      # "app" or "none"
 icon-size = 24
 text-size = 14
-icon-theme = ""      # default: the GTK icon theme
+icon-theme = ""      # empty uses the GTK icon theme
 buttons = true
 ```
+
+## Controls
+
+| Action | Touch or mouse | Keyboard |
+|---|---|---|
+| Browse | Slide sideways, scroll, or three-finger swipe sideways | `Left`, `Right` |
+| Jump to window | Tap it | `Return`, or `Escape` (returns to previous window if unmoved and no panel has focus) |
+| Close window | Swipe it up | |
+| Move window | Hold or pull down, then drag (or drag sideways in another monitor's area) | |
+| Move to [monitor](displays.md#external-monitors) | Drag it into that monitor's area | |
+| Leave | Tap beside the windows, or repeat the opening gesture | `Super+Tab` |
+
+Split pairs move together and dialogs move with their parent window. Floating windows over the empty slot are not shown.
+
+## Buttons
+
+| Button | Action |
+|---|---|
+| Pair with next | [Split the screen](windows.md#split-view) with the next window |
+| Split apart | Give each window its own full-screen slot |

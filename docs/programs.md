@@ -1,41 +1,34 @@
 # Other programs
 
-tapwm handles the screen, input, gestures and windows. Other programs do the rest: [tap-shell](bar.md) or single
-programs.
+`tapwm` handles screens, input, gestures, and windows. Pair it with [`tap-shell`](bar.md) or standalone Wayland tools that use the same [protocols](development.md#protocols).
 
-## Single programs
+```sh
+sudo dnf install xwayland-satellite xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr bemenu
+```
 
-| Purpose | Program |
+## Standalone tools
+
+| Purpose | Recommended tool |
 |---|---|
-| [Wallpaper](themes.md#wallpaper) | `swaybg` |
+| [Wallpaper](themes.md#colors-from-the-wallpaper) | `swaybg` |
 | Notifications | `mako` |
 | Lock screen | `swaylock` |
-| [Idle](power.md#idle) | Built in, or `swayidle` with `wlopm` |
+| [Idle](power.md#idle) | Built-in, or `swayidle` with `wlopm` |
 | Screenshots | `grim` |
 | Clipboard history | `cliphist` with `wl-paste --watch` |
 | Night light | `wlsunset` |
-| [Input methods](input-methods.md) | `fcitx5` |
-
-Programs that use the same [protocols](development.md#protocols) should work too.
+| [Input methods](on-screen-keyboard.md#input-methods) | `fcitx5` |
 
 ## X11 apps
 
-Install `xwayland-satellite` 0.7 or newer. tapwm starts it when needed. To turn it off: `x11-command = ""`.
+Install `xwayland-satellite` 0.7 or newer; `tapwm` launches it on demand. Set `x11-command = ""` in `~/.config/tapwm/config.toml` to disable X11 support.
 
-```sh
-sudo dnf install xwayland-satellite
-```
+## File pickers, dark mode, and screen sharing
 
-## File pickers, dark mode and screen sharing
+Install `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `xdg-desktop-portal-wlr`, and a chooser like `bemenu` (same package names on Alpine and Void).
 
-Install the portals. The packages have the same names on Alpine and Void.
-
-```sh
-sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr bemenu
-```
-
-- Without systemd, start tapwm with [`dbus-run-session`](without-systemd.md#start).
-- From source, with portals older than 1.22:
+- **Without systemd:** Start `tapwm` with [`dbus-run-session`](without-systemd.md#start).
+- **Source installs with portals older than 1.22:** Copy the portal config manually:
 
   ```sh
   mkdir -p ~/.config/xdg-desktop-portal
@@ -44,7 +37,6 @@ sudo dnf install xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wl
 
 ### Screen sharing
 
-Requires PipeWire and a program to choose the screen: `slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, or `fuzzel` with
-newer portals. `slurp` is not used when the app can also share single windows, as in Firefox.
+Screen sharing needs PipeWire and a picker (`slurp`, `wmenu`, `wofi`, `rofi`, `bemenu`, or `fuzzel` on newer portals). Apps that can share individual windows (like Firefox) do not need `slurp`.
 
-If sharing fails without asking for a screen, that program is missing.
+If sharing fails without prompting for a screen, one of those picker programs is missing.

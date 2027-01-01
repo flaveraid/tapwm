@@ -1,32 +1,29 @@
 # Themes
 
-## Wallpaper
-
-Set the file and the program that shows it in `~/.config/tapwm/config.toml`:
+Set a wallpaper program and run a color generator like [`matugen`](https://github.com/InioX/matugen) whenever the wallpaper changes. `tapwm`, `tap-shell`, and `tapboard` reload generated `colors.toml` files immediately.
 
 ```toml
+# ~/.config/tapwm/config.toml
 wallpaper = "~/Downloads/beach.jpg"
-wallpaper-program = "swaybg -m fill -i"   # the file is added at the end
+wallpaper-program = "swaybg -m fill -i"
+wallpaper-after = "matugen image --source-color-index 0"
 ```
+
+`tapwm` appends the `wallpaper` file path to the end of both `wallpaper-program` and `wallpaper-after`.
 
 ## Colors from the wallpaper
 
-`wallpaper-after` is a command that runs at login and whenever `wallpaper` names another file. The file is added
-at the end. With a program that makes colors from a picture, such as [matugen](https://github.com/InioX/matugen),
-everything follows the wallpaper:
+`wallpaper-after` runs at login and whenever `wallpaper` changes to a different file path.
 
-```toml
-wallpaper-after = "matugen image"
-```
+> **Warning:** Two common traps:
+> - **matugen 4 or newer** stops to ask which color to pick unless you pass `--source-color-index 0`.
+> - **Same filename:** Overwriting the same image path does not re-run `wallpaper-after`.
 
-- **matugen 4 or newer** needs `matugen image --source-color-index 0`, or it stops to ask which color to use.
-- **Light theme:** add `-m light` for fuzzel, swaylock and GTK apps. The other templates contain both themes.
-- **Same file name:** saving another picture under the same name does not run it.
+- **Light theme:** Add `-m light` to `matugen` for `fuzzel`, `swaylock`, and GTK apps. The `tapwm`, `tapboard`, and `tap-shell` templates already include both dark and light palettes.
 
 ### matugen
 
-On Fedora: `sudo dnf install matugen`. It fills in templates, which tapwm installs in `/usr/share/tapwm/matugen`.
-List the ones you want in `~/.config/matugen/config.toml`. A new file has to begin with a line `[config]`.
+On Fedora: `sudo dnf install matugen`. Add templates from `/usr/share/tapwm/matugen` to `~/.config/matugen/config.toml` (start a new file with `[config]`):
 
 ```toml
 [templates.tapwm]
@@ -42,14 +39,13 @@ input_path = "/usr/share/tapwm/matugen/tap-shell.toml"
 output_path = "~/.config/tap-shell/colors.toml"
 ```
 
-These three apply immediately. In them, `colors.toml` overrides `[colors]` and `[light-colors]` in the
-[config files](config-files.md).
+In all three programs, `colors.toml` overrides `[colors]` and `[light-colors]` from [config files](config-files.md).
 
 ### Other apps
 
-Each needs an entry in the same file, and a line in its own settings, once.
+Add the template to `~/.config/matugen/config.toml`, then include the generated file in each app once.
 
-**foot** 1.26 or newer. New windows get the colors; open ones keep theirs.
+**`foot` 1.26 or newer** (applies to new windows):
 
 ```toml
 [templates.foot]
@@ -57,13 +53,13 @@ input_path = "/usr/share/tapwm/matugen/foot.ini"
 output_path = "~/.config/foot/colors.ini"
 ```
 
-In `~/.config/foot/foot.ini`, above the first line in square brackets:
+Add above the first `[section]` in `~/.config/foot/foot.ini`:
 
 ```ini
 include=~/.config/foot/colors.ini
 ```
 
-**fuzzel**
+**`fuzzel`:**
 
 ```toml
 [templates.fuzzel]
@@ -71,13 +67,13 @@ input_path = "/usr/share/tapwm/matugen/fuzzel.ini"
 output_path = "~/.config/fuzzel/colors.ini"
 ```
 
-In `~/.config/fuzzel/fuzzel.ini`, above the first line in square brackets:
+Add above the first `[section]` in `~/.config/fuzzel/fuzzel.ini`:
 
 ```ini
 include=~/.config/fuzzel/colors.ini
 ```
 
-**swaylock**
+**`swaylock`:**
 
 ```toml
 [templates.swaylock]
@@ -85,14 +81,13 @@ input_path = "/usr/share/tapwm/matugen/swaylock"
 output_path = "~/.config/swaylock/colors"
 ```
 
-In `~/.config/tapwm/config.toml`. swaylock then reads this file instead of `~/.config/swaylock/config`:
+Point `tapwm` at the generated file (replaces `~/.config/swaylock/config`):
 
 ```toml
 lock-command = "swaylock --indicator-idle-visible -C ~/.config/swaylock/colors"
 ```
 
-**GTK apps.** GTK 4 apps follow if they use libadwaita, GTK 3 apps if they use the `adw-gtk3` theme. Apps show new
-colors after a restart.
+**GTK apps** (libadwaita for GTK 4, `adw-gtk3` for GTK 3; restart apps to apply):
 
 ```toml
 [templates.gtk3]
@@ -104,32 +99,31 @@ input_path = "/usr/share/tapwm/matugen/gtk.css"
 output_path = "~/.config/gtk-4.0/colors.css"
 ```
 
-At the top of both `~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-4.0/gtk.css`:
+Add to the top of both `~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-4.0/gtk.css`:
 
 ```css
 @import "colors.css";
 ```
 
-For GTK 3, on Fedora (`adw-gtk3` instead of `adw-gtk3-dark` with a light theme):
+On Fedora, install `adw-gtk3-theme` for GTK 3 (use `adw-gtk3` instead of `adw-gtk3-dark` for light mode):
 
 ```sh
 sudo dnf install adw-gtk3-theme
 gsettings set org.gnome.desktop.interface gtk-theme adw-gtk3-dark
 ```
 
-### No colors
+### Colors not updating
 
-Run matugen by hand. It prints errors, or turns everything in its list blue until the next wallpaper change:
+Run `matugen` manually to see errors or test with a fixed color:
 
 ```sh
 matugen color hex "#3060c0" -m dark
 ```
 
-If that works, look for errors of `wallpaper-after` in the [log](troubleshooting.md).
+If that works, check `wallpaper-after` errors in the [log](troubleshooting.md#logs).
 
-## Dark and light
+## Dark and light mode
 
-tapwm, tap-shell and tapboard default to neutral dark and light palettes with `theme = "auto"`, following
-the desktop settings portal (`org.freedesktop.portal.Settings`, `org.freedesktop.appearance.color-scheme`). Without a
-portal, `auto` uses dark; if the portal reports `0` (no preference), it uses light to match GTK/GNOME. Set
-`theme = "dark"` or `theme = "light"` in a program's config to pin it.
+`tapwm`, `tap-shell`, and `tapboard` default to `theme = "auto"`, following `org.freedesktop.portal.Settings` (`org.freedesktop.appearance.color-scheme`). Without a portal, `auto` uses dark; if the portal reports `0` (no preference), it uses light to match GTK/GNOME.
+
+Set `theme = "dark"` or `theme = "light"` in a program's config to pin it.

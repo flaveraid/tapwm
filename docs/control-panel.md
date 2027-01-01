@@ -1,76 +1,75 @@
 # Control panel
 
-Swipe down from the top edge (tapwm), press Super+C, or tap the time on the bar. Push it up (when opened from the top
-edge) or tap beside it to close. From the time, or with Super+C in desktop mode, it opens in the corner next to it.
-Requires [tap-shell](bar.md).
+The control panel gives quick access to brightness, audio, Wi-Fi, Bluetooth, rotation lock, auto keyboard, power profiles, power actions, and [notifications](notifications.md). It requires [`tap-shell`](bar.md).
 
-Controls only appear if the hardware and software for them are present:
+```toml
+# ~/.config/tapwm/config.toml
+power-button = "power-menu"
+```
+
+Open it by swiping down from the top edge, pressing `Super+C`, or tapping the clock on the bar. Push it back up or tap outside to close (when opened from the clock, or with `Super+C` in desktop mode, it opens beside the clock).
+
+## Available controls
+
+Each control appears only when its hardware and service exist:
 
 | Control | Requires |
 |---|---|
-| [Brightness](#brightness) | logind or elogind, or write access to `/sys/class/backlight`. Monitors need DDC/CI |
+| [Brightness](#brightness) | `logind` or `elogind`, or write access to `/sys/class/backlight` (monitors need DDC/CI) |
 | [Volume and microphone](#sound) | PipeWire with `pipewire-pulse`, or PulseAudio |
-| [Wi-Fi](#wi-fi) | Wi-Fi and NetworkManager |
-| [Bluetooth](#bluetooth) | Bluetooth and BlueZ |
-| Do not disturb | tap-shell owns notifications |
-| Rotation lock | tapwm, and no physical keyboard attached |
-| Auto keyboard | tapwm, an on-screen keyboard, and no physical one attached |
-| [Power profile](power.md#power-profiles) | power-profiles-daemon or TuneD |
-| [Power menu](#power-menu) | tapwm (Lock, Log out) and/or logind or elogind (Sleep, Reboot, Power off) |
+| [Wi-Fi](#wi-fi) | Wi-Fi hardware and NetworkManager |
+| [Bluetooth](#bluetooth) | Bluetooth hardware and BlueZ |
+| Do not disturb | `tap-shell` owns notifications |
+| Rotation lock | `tapwm`, with no physical keyboard attached |
+| Auto keyboard | `tapwm`, an on-screen keyboard set, and no physical keyboard attached |
+| [Power profile](power.md#power-profiles) | `power-profiles-daemon` or `TuneD` |
+| [Power menu](#power-menu) | `tapwm` (Lock, Log out) and/or `logind`/`elogind` (Sleep, Reboot, Power off) |
 
-Below them are [notifications](notifications.md).
-
-- **Auto keyboard:** turns [showing by itself](on-screen-keyboard.md#when-it-shows) on or off.
+**Auto keyboard** toggles whether the keyboard [shows automatically](on-screen-keyboard.md#when-it-shows).
 
 ## Brightness
 
-The slider is for the built-in screen, and follows the brightness buttons and other programs.
+The slider controls the built-in screen and stays in sync with hardware keys and other tools. Tap the arrow (shown when multiple screens support brightness) to pick an external monitor.
 
-- **Tap the arrow:** list the screens, to set the brightness of a monitor instead. It only appears if there is a choice.
+Monitors do not push brightness events, so `tap-shell` reads them each time the panel opens. A monitor is omitted if:
 
-Monitors do not tell about changes, so their brightness is read each time the panel opens. A monitor is not listed if:
-
-- DDC/CI is off in its own menu, or the monitor, dock or adapter does not support it.
-- Your user may not use `/dev/i2c-*`. The `60-tap-shell.rules` file for udev allows it, with logind or elogind. It
-  works after a restart. With only seatd, your user needs access in another way, such as an `i2c` group.
+- **No DDC/CI:** DDC/CI is disabled in the monitor menu, or the monitor, dock, or adapter lacks support.
+- **No `/dev/i2c-*` access:** `60-tap-shell.rules` grants this under `logind` or `elogind` after a restart. With `seatd` alone, grant access manually (e.g. an `i2c` group).
 
 ## Sound
 
-One slider is for the output in use and one for the microphone. Each has the name of its device on it, and follows the
-volume buttons and other programs.
+Shows one slider for the active output and one for the microphone, synced with volume keys and other apps.
 
-- **Tap the symbol:** mute or unmute. Sliding also unmutes.
-- **Tap the arrow:** list the devices, to use another one. It only appears if there is a choice. Devices that are
-  unplugged are not listed.
+- **Mute:** Tap the icon to mute or unmute; dragging the slider also unmutes.
+- **Switch devices:** Tap the arrow to pick another connected device (hidden if there is only one).
 
 ## Wi-Fi
 
-Tap to turn it on or off. NetworkManager keeps the choice after a restart, and connects to saved networks by itself. To
-join a new network, use another program, such as `nmtui`.
+Tap to toggle Wi-Fi. NetworkManager remembers the state across reboots and auto-connects to saved networks; use `nmtui` or another tool to join new networks.
 
-| Text | Meaning |
+| Label | Meaning |
 |---|---|
-| Name of a network | Connected |
-| Not connected | On, without a network |
+| Network name | Connected |
+| Not connected | On, not connected |
 | Wi-Fi | Off |
-| Wi-Fi blocked | Turned off by a switch on the device or its firmware |
-| Wi-Fi not allowed | Your user may not turn it on or off |
+| Wi-Fi blocked | Disabled by a hardware switch or firmware |
+| Wi-Fi not allowed | User lacks permission to toggle |
 
 ## Bluetooth
 
-Tap to turn it on or off. This disconnects everything, also keyboards and mice. BlueZ turns it on again after a restart,
-unless `AutoEnable=false` is in `/etc/bluetooth/main.conf`. To pair a new device, use another program, such as
-`bluetoothctl`.
+Tap to toggle Bluetooth. BlueZ re-enables it after a restart unless `AutoEnable=false` is set in `/etc/bluetooth/main.conf`; use `bluetoothctl` to pair new devices.
 
-| Text | Meaning |
+> **Warning:** Turning Bluetooth off disconnects every device immediately, including Bluetooth keyboards and mice.
+
+| Label | Meaning |
 |---|---|
-| Name of a device, or how many | Connected |
-| Bluetooth | On without a device, or off |
-| Bluetooth, faded | Something blocks it, such as airplane mode, or your user may not turn it on or off |
+| Device name or count | Connected |
+| Bluetooth | On with no devices, or off |
+| Bluetooth (faded) | Blocked (e.g. airplane mode) or user lacks permission |
 
 ## Power menu
 
 - **Tap:** Lock, Sleep.
-- **Hold for 0.9 seconds:** Log out, Reboot, Power off. Log out ends tapwm.
+- **Hold 0.9 s:** Log out (ends `tapwm`), Reboot, Power off.
 
-To open it with the [power button](power.md#power-button): `power-button = "power-menu"`.
+To open it with the [power button](power.md#power-button), set `power-button = "power-menu"`.

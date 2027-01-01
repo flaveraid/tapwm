@@ -1,44 +1,41 @@
 # Power
 
-Set these in `~/.config/tapwm/config.toml`.
-Sleep and power off require systemd-logind or elogind.
-
-## Power button
+`tapwm` controls the power button and idle timeouts for locking, turning off the screen, and sleeping. Sleep and power off require `systemd-logind` or `elogind`.
 
 ```toml
 power-button = "sleep"
-```
-
-| Value | Short press |
-|---|---|
-| `"sleep"` | Sleep. Locks first |
-| `"power-menu"` | [Power menu](control-panel.md#power-menu) of tap-shell; otherwise (or on the lock screen) sleep |
-| `"lock"` | Lock |
-| `"screen-off"` | Turn off the screen **without locking** |
-| `"power-off"` | Power off **immediately, without asking** |
-| `"nothing"` | Nothing |
-
-- While the screen is off or waking from sleep (within 2 seconds), a press only turns it on.
-- Presses of 2 seconds or more are ignored.
-- While tapwm runs, this overrides `HandlePowerKey` in `logind.conf`.
-- With seatd only, other programs such as acpid may also react to the button.
-- For a custom command or shortcut, override it with `[[key]]` and `keys = "Power"` (see [controls](controls.md#custom-keys)).
-
-## Idle
-
-In minutes (up to 1440). 0, the default, is never. `lock-on-sleep` defaults to `true`.
-
-```toml
-lock-after = 5
+lock-after = 5          # minutes (0 = never, max 1440)
 screen-off-after = 5    # does not lock
 sleep-after = 15        # locks first
 ```
 
-- Also applies while charging.
-- Video playback prevents all three if the app requests it, while unlocked and visible.
-- Do not combine with the idle settings of a shell or `swayidle`.
+## Power button
+
+| Value | Short press |
+|---|---|
+| `"sleep"` | Sleep (locks first if `lock-on-sleep = true`) |
+| `"power-menu"` | Open the [power menu](control-panel.md#power-menu) of `tap-shell`; sleeps if unavailable or locked |
+| `"lock"` | Lock the screen |
+| `"screen-off"` | Turn off the screen **without locking** |
+| `"power-off"` | Power off immediately |
+| `"nothing"` | Ignore |
+
+> **Warning:** `"power-off"` shuts down immediately without confirmation. `"screen-off"` does **not** lock the screen.
+
+- **Waking up:** When the screen is off or within 2 seconds of waking, a press only turns the screen back on.
+- **Long presses:** Presses of 2 seconds or longer are ignored.
+- **System override:** While `tapwm` runs, this overrides `HandlePowerKey` in `logind.conf`. With `seatd` alone, tools like `acpid` may also react.
+- **Custom command:** Override with `[[key]]` and `keys = "Power"` ([custom keys](controls.md#custom-keys)).
+
+## Idle
+
+Timeouts are in minutes (up to 1440). `0` disables a timeout (the default), and `lock-on-sleep` defaults to `true`.
+
+- **On power:** Timeouts still apply while charging.
+- **Video playback:** Apps that inhibit idle prevent all three timeouts while unlocked and visible.
+
+> **Warning:** Do not combine these timeouts with `swayidle` or another shell's idle settings.
 
 ## Power profiles
 
-Power saver, Balanced and Performance require power-profiles-daemon or TuneD. Change them in the
-[control panel](control-panel.md).
+Power saver, Balanced, and Performance require `power-profiles-daemon` or `TuneD`. Switch them from the [control panel](control-panel.md).
