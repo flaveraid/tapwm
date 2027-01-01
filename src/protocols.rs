@@ -5,6 +5,7 @@ use smithay::{
     input::SeatState,
     reexports::wayland_server::DisplayHandle,
     wayland::{
+        alpha_modifier::AlphaModifierState,
         compositor::CompositorState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
@@ -66,6 +67,7 @@ pub struct Protocols {
     _decoration: XdgDecorationState,
     _viewporter: ViewporterState,
     _single_pixel: SinglePixelBufferState,
+    _alpha_modifier: AlphaModifierState,
     _presentation: PresentationState,
     _dialog: XdgDialogState,
     _window_icon: XdgToplevelIconManager,
@@ -105,6 +107,7 @@ impl Protocols {
             _decoration: XdgDecorationState::new::<App>(dh),
             _viewporter: ViewporterState::new::<App>(dh),
             _single_pixel: SinglePixelBufferState::new::<App>(dh),
+            _alpha_modifier: AlphaModifierState::new::<App>(dh),
             _presentation: PresentationState::new::<App>(dh, clock),
             _input_method: InputMethodManagerState::new::<App, _>(dh, is_trusted),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, is_trusted),

@@ -13,12 +13,13 @@ use smithay::{
             ImportAll, ImportMem, Renderer,
         },
     },
+    desktop::utils::with_surfaces_surface_tree,
     input::pointer::{CursorImageAttributes, CursorImageStatus},
     utils::{IsAlive, Scale, Transform},
     wayland::compositor::with_states,
 };
 
-use super::{buffer_element, Drawable, PointerIn};
+use super::{buffer_element, opacity, Drawable, PointerIn};
 use crate::scene::Scene;
 
 /// The mouse pointer, hidden while the screen is being touched.
@@ -107,15 +108,15 @@ where
                     .and_then(|attributes| attributes.lock().ok().map(|a| a.hotspot))
                     .unwrap_or_default()
             });
+            let mut kind = ElementKind::Cursor;
+            with_surfaces_surface_tree(surface, |_, states| {
+                // Smithay may show a cursor plane with an old opacity, or without any.
+                if opacity(states) < 1.0 {
+                    kind = ElementKind::Unspecified;
+                }
+            });
             let origin = (position - hotspot.to_f64()).to_physical_precise_round(scale);
-            render_elements_from_surface_tree(
-                renderer,
-                surface,
-                origin,
-                scale,
-                1.0,
-                ElementKind::Cursor,
-            )
+            render_elements_from_surface_tree(renderer, surface, origin, scale, 1.0, kind)
         }
         CursorImageStatus::Named(_) if pointer_in == PointerIn::Picture => buffer_element(
             renderer,

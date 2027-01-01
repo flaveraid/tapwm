@@ -16,7 +16,10 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size},
-    wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
+    wayland::{
+        alpha_modifier::AlphaModifierSurfaceCachedState, compositor::SurfaceData,
+        seat::WaylandFocus, shell::wlr_layer::Layer,
+    },
 };
 
 use crate::{
@@ -277,6 +280,12 @@ fn strip_window<R>(
     } else {
         small_window(renderer, window, pose.apply(slot), pose, scale, elements);
     }
+}
+
+/// How much of a surface its app lets show, from 0 to 1.
+pub fn opacity(states: &SurfaceData) -> f32 {
+    let mut state = states.cached_state.get::<AlphaModifierSurfaceCachedState>();
+    state.current().multiplier_f32().unwrap_or(1.0)
 }
 
 type Surface<R> = WaylandSurfaceRenderElement<R>;

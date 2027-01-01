@@ -52,6 +52,9 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::wp::alpha_modifier::v1::client::{
+    wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
+};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
@@ -283,6 +286,9 @@ struct ClientState {
     presentation: Option<WpPresentation>,
     single_pixels: Option<WpSinglePixelBufferManagerV1>,
     viewporter: Option<WpViewporter>,
+    alpha_modifier: Option<WpAlphaModifierV1>,
+    /// What `fade` uses.
+    opacity: Option<WpAlphaModifierSurfaceV1>,
     dialogs: Option<XdgWmDialogV1>,
     icons: Option<XdgToplevelIconManagerV1>,
     constraints: Option<ZwpPointerConstraintsV1>,
@@ -415,6 +421,8 @@ fn run_client(
         presentation: None,
         single_pixels: None,
         viewporter: None,
+        alpha_modifier: None,
+        opacity: None,
         dialogs: None,
         icons: None,
         constraints: None,
@@ -546,6 +554,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 state.single_pixels = Some(registry.bind(name, 1, qh, ()));
             }
             "wp_viewporter" => state.viewporter = Some(registry.bind(name, 1, qh, ())),
+            "wp_alpha_modifier_v1" => {
+                state.alpha_modifier = Some(registry.bind(name, 1, qh, ()));
+            }
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xdg_toplevel_icon_manager_v1" => state.icons = Some(registry.bind(name, 1, qh, ())),
             "zwp_pointer_constraints_v1" => {
@@ -735,6 +746,20 @@ impl ClientState {
         viewport.get_viewport(surface, qh, ()).set_destination(w, h);
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, 1, 1);
+        surface.commit();
+    }
+
+    /// Change the opacity of the surface without drawing it again. `None` stops changing it.
+    fn fade(&mut self, factor: Option<u32>, qh: &QueueHandle<Self>) {
+        let surface = self.surface.as_ref().unwrap();
+        if let Some(factor) = factor {
+            let modifier = self.alpha_modifier.as_ref().unwrap();
+            self.opacity
+                .get_or_insert_with(|| modifier.get_surface(surface, qh, ()))
+                .set_multiplier(factor);
+        } else if let Some(opacity) = self.opacity.take() {
+            opacity.destroy();
+        }
         surface.commit();
     }
 
@@ -1493,6 +1518,8 @@ impl Dispatch<WpPresentationFeedback, ()> for ClientState {
 delegate_noop!(ClientState: ignore WpPresentation);
 delegate_noop!(ClientState: WpSinglePixelBufferManagerV1);
 delegate_noop!(ClientState: WpViewporter);
+delegate_noop!(ClientState: WpAlphaModifierV1);
+delegate_noop!(ClientState: WpAlphaModifierSurfaceV1);
 delegate_noop!(ClientState: WpViewport);
 delegate_noop!(ClientState: ignore ZxdgImportedV1);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);

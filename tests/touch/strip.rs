@@ -792,6 +792,28 @@ fn windows_open_and_close_gently() {
         !rig.is_moving() && rig.all(BLUE)
     });
     assert!(smaller);
+
+    // An app can fade its window without drawing it again, and it closes from there.
+    let mut red = rig.open(RED);
+    let is_half = |pixel: &u32| {
+        let [red, _, blue] = mix(*pixel);
+        (49..=51).contains(&red) && (49..=51).contains(&blue)
+    };
+    red.run(|state, qh| state.fade(Some(HALF), qh));
+    rig.until("the window to fade", |rig| rig.pixels().iter().all(is_half));
+    red.run(|state, qh| state.fade(None, qh));
+    rig.until("the window to come back", |rig| rig.all(RED));
+    red.run(|state, qh| state.fade(Some(HALF), qh));
+    rig.until("the window to fade", |rig| rig.pixels().iter().all(is_half));
+    red.kill();
+    let mut smaller = false;
+    rig.until("the faded window to go", |rig| {
+        let [edge, middle] = [10, 300].map(|x| mix(rig.color_at(x, 200))[0]);
+        assert!(middle <= 51, "{middle}");
+        smaller |= edge == 0 && middle > 10;
+        !rig.is_moving() && rig.all(BLUE)
+    });
+    assert!(smaller);
 }
 
 #[test]
