@@ -11,6 +11,7 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         input_method::InputMethodManagerState,
         output::OutputManagerState,
+        pointer_gestures::PointerGesturesState,
         security_context::SecurityContextState,
         selection::{
             data_device::DataDeviceState,
@@ -48,6 +49,7 @@ pub struct Protocols {
     _fractional_scale: FractionalScaleManagerState,
     _cursor_shape: CursorShapeManagerState,
     _tablet_manager: TabletManagerState,
+    _pointer_gestures: PointerGesturesState,
     _output_manager: OutputManagerState,
     _decoration: XdgDecorationState,
     _viewporter: ViewporterState,
@@ -75,6 +77,7 @@ impl Protocols {
             _fractional_scale: FractionalScaleManagerState::new::<App>(dh),
             _cursor_shape: CursorShapeManagerState::new::<App>(dh),
             _tablet_manager: TabletManagerState::new::<App>(dh),
+            _pointer_gestures: PointerGesturesState::new::<App>(dh),
             data_device: DataDeviceState::new::<App>(dh),
             primary_selection,
             _output_manager: OutputManagerState::new_with_xdg_output::<App>(dh),

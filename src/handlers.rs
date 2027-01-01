@@ -63,7 +63,8 @@ use tracing::debug;
 
 use smithay::{
     delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
-    delegate_fractional_scale, delegate_tablet_manager, delegate_xdg_dialog,
+    delegate_fractional_scale, delegate_pointer_gestures, delegate_tablet_manager,
+    delegate_xdg_dialog,
     wayland::{
         compositor::with_states,
         fractional_scale::FractionalScaleHandler,
@@ -543,6 +544,7 @@ delegate_ext_data_control!(App);
 delegate_fractional_scale!(App);
 delegate_cursor_shape!(App);
 delegate_tablet_manager!(App);
+delegate_pointer_gestures!(App);
 delegate_shm!(App);
 delegate_dmabuf!(App);
 delegate_xdg_shell!(App);

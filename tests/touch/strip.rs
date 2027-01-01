@@ -78,7 +78,7 @@ fn touchpad_swipe_changes_window() {
     let red = rig.open(RED);
     let green = rig.open(GREEN);
 
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     for _ in 0..20 {
         rig.time += Duration::from_millis(5);
         rig.app.touchpad_motion((15.0, 0.0).into(), rig.time);
@@ -103,6 +103,39 @@ fn touchpad_swipe_changes_window() {
         .and_then(|w| w.wl_surface());
     assert!(under.is_some());
     assert_eq!(under, shown.map(|surface| surface.into_owned()));
+
+    // That swipe was not for the apps, but one and two fingers are.
+    assert_eq!(red.events(), Vec::<String>::new());
+    rig.app.touchpad_begin(TouchpadGesture::Hold, 2, rig.time);
+    rig.app.touchpad_end(true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Pinch, 2, rig.time);
+    rig.app.touchpad_pinch(&zoomed(1.5), rig.time);
+    rig.app.touchpad_end(false, rig.time);
+    // The touchpad goes away during this one, so what follows is for nobody.
+    rig.app.touchpad_begin(TouchpadGesture::Pinch, 2, rig.time);
+    rig.app.touchpad_cancelled();
+    rig.app.touchpad_pinch(&zoomed(1.5), rig.time);
+    rig.app.touchpad_end(false, rig.time);
+    // tapwm has no gestures for five fingers.
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 5, rig.time);
+    rig.app.touchpad_motion((3.0, 4.0).into(), rig.time);
+    rig.app.touchpad_end(false, rig.time);
+    rig.settle();
+    let expected = [
+        "hold by 2",
+        "hold end 1",
+        "pinch by 2",
+        "pinch 1 2 1.5 10",
+        "pinch end 0",
+        "pinch by 2",
+        "pinch end 1",
+        "swipe by 5",
+        "swipe 3 4",
+        "swipe end 0",
+    ];
+    assert_eq!(red.events(), expected);
+    assert_eq!(green.events(), Vec::<String>::new());
+    assert_eq!(rig.colors(), [RED]);
 }
 
 #[test]

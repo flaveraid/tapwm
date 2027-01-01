@@ -305,7 +305,7 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
 
     // On a touchpad, a hold ends when the fingers move, and a swipe begins.
     rig.settle();
-    rig.app.touchpad_begin(3, false, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Hold, 3, rig.time);
     rig.until("the previews", |rig| {
         rig.app
             .monitors
@@ -315,7 +315,7 @@ fn holding_three_fingers_shows_previews_and_moves_along_them() {
             && !rig.is_moving()
     });
     rig.app.touchpad_end(true, rig.time);
-    rig.app.touchpad_begin(3, true, rig.time);
+    rig.app.touchpad_begin(TouchpadGesture::Swipe, 3, rig.time);
     for _ in 0..10 {
         rig.app.touchpad_motion((10.0, 0.0).into(), rig.time);
     }

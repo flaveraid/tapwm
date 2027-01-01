@@ -23,7 +23,7 @@ use smithay::{
             GrabStartData as KeyboardGrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode,
             ModifiersState,
         },
-        pointer::{AxisFrame, RelativeMotionEvent},
+        pointer::{AxisFrame, GesturePinchUpdateEvent, RelativeMotionEvent},
         SeatHandler,
     },
     reexports::calloop::EventLoop,
@@ -33,7 +33,7 @@ use smithay::{
 use tapwm::{
     backend::{self, Backend},
     config::{ActionKind, Command, Config},
-    input::Shortcut,
+    input::{Shortcut, TouchpadGesture},
     monitors::MonitorId,
     overview_buttons::{Button, Shown},
     shortcuts::{Outcome, Target},
@@ -42,8 +42,8 @@ use tapwm::{
 use wayland_client::{
     delegate_noop, event_created_child,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_region, wl_registry,
-        wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
+        wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, QueueHandle, WEnum,
 };
@@ -51,6 +51,12 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
 use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
@@ -506,6 +512,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 let manager: ZwpTabletManagerV2 = registry.bind(name, 1, qh, ());
                 manager.get_tablet_seat(state.seat.as_ref().unwrap(), qh, ());
             }
+            "zwp_pointer_gestures_v1" if matches!(state.kind, Kind::Window) => {
+                let manager: ZwpPointerGesturesV1 = registry.bind(name, 3, qh, ());
+                let pointer = state.seat.as_ref().unwrap().get_pointer(qh, ());
+                manager.get_swipe_gesture(&pointer, qh, ());
+                manager.get_pinch_gesture(&pointer, qh, ());
+                manager.get_hold_gesture(&pointer, qh, ());
+            }
             "zwlr_foreign_toplevel_manager_v1" if matches!(state.kind, Kind::Taskbar) => {
                 state.toplevels = Some(registry.bind(name, 3, qh, ()));
             }
@@ -754,6 +767,68 @@ impl Dispatch<wl_touch::WlTouch, ()> for ClientState {
     }
 }
 
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_swipe_v1::Event;
+        state.note(match event {
+            Event::Begin { fingers, .. } => format!("swipe by {fingers}"),
+            Event::End { cancelled, .. } => format!("swipe end {cancelled}"),
+            Event::Update { dx, dy, .. } => format!("swipe {dx} {dy}"),
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event;
+        state.note(match event {
+            Event::Begin { fingers, .. } => format!("pinch by {fingers}"),
+            Event::End { cancelled, .. } => format!("pinch end {cancelled}"),
+            Event::Update {
+                dx,
+                dy,
+                scale,
+                rotation,
+                ..
+            } => format!("pinch {dx} {dy} {scale} {rotation}"),
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        event: zwp_pointer_gesture_hold_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_hold_v1::Event;
+        state.note(match event {
+            Event::Begin { fingers, .. } => format!("hold by {fingers}"),
+            Event::End { cancelled, .. } => format!("hold end {cancelled}"),
+            _ => return,
+        });
+    }
+}
+
 impl Dispatch<ZwpTabletSeatV2, ()> for ClientState {
     fn event(
         _: &mut Self,
@@ -772,6 +847,8 @@ impl Dispatch<ZwpTabletSeatV2, ()> for ClientState {
     ]);
 }
 
+delegate_noop!(ClientState: ZwpPointerGesturesV1);
+delegate_noop!(ClientState: ignore wl_pointer::WlPointer);
 delegate_noop!(ClientState: ZwpTabletManagerV2);
 delegate_noop!(ClientState: ignore ZwpTabletV2);
 delegate_noop!(ClientState: ignore ZwpTabletPadV2);
@@ -1560,6 +1637,16 @@ fn mix(pixel: u32) -> [u32; 3] {
 }
 
 /// Open a dialog and wait until it is in the middle of the screen.
+/// A pinch on a touchpad that got this large, and moved and turned a little.
+fn zoomed(scale: f64) -> GesturePinchUpdateEvent {
+    GesturePinchUpdateEvent {
+        time: 0,
+        delta: (1.0, 2.0).into(),
+        scale,
+        rotation: 10.0,
+    }
+}
+
 fn open_dialog(rig: &mut Rig, color: u32, kind: Dialog) -> Client {
     let dialog = Client::start_as(&rig.app, color, Kind::Dialog(kind));
     rig.until("the dialog", |rig| {
