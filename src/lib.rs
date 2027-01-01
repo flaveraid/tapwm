@@ -9,6 +9,7 @@ mod client;
 pub mod closing;
 pub mod colors;
 pub mod config;
+mod explicit_sync;
 pub mod floating;
 mod foreign;
 mod frames;

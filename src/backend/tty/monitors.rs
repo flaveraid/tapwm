@@ -17,8 +17,8 @@ use tracing::warn;
 
 use super::{Screen, Tty};
 use crate::{
-    backend::Backend, closing::Pictures, monitors::MonitorId, render::Drawable,
-    screen::plain_ramps, state::App,
+    backend::Backend, closing::Pictures, explicit_sync::Held, monitors::MonitorId,
+    render::Drawable, screen::plain_ramps, state::App,
 };
 
 /// The value of a property of a connector.
@@ -223,6 +223,7 @@ fn add_monitor(app: &mut App, connector: &connector::Info) -> Result<bool, Box<d
                 modes: modes.to_vec(),
                 mode,
                 pictures: Pictures::default(),
+                held: Held::default(),
                 off: false,
                 gamma: None,
             });
@@ -315,6 +316,7 @@ impl Tty {
             .find(|screen| screen.id == id)
             .ok_or("the monitor is gone")?;
         if screen.drm.take().is_some() {
+            screen.held = Held::default();
             screen.off = false;
             if let Err(err) = self.manager.try_to_restore_modifiers(
                 &mut self.renderer,
