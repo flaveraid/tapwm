@@ -191,7 +191,7 @@ impl Home {
 
         let content_h = y;
         let max_scroll = (content_h - list.h).max(0.0);
-        let scroll = self.scroll.clamp(0.0, max_scroll);
+        let scroll = self.scroll.offset().clamp(0.0, max_scroll);
         let items = raw
             .into_iter()
             .filter_map(|(item, rect)| {

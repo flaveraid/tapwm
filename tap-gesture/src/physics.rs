@@ -37,20 +37,24 @@ pub fn duration_from_millis(ms: f64) -> Duration {
     }
 }
 
-/// Recent 1D position samples for release velocity in units per second.
+/// Recent position samples for release velocity in units per second. `P` is a coordinate, or a
+/// pair of them for [`VelocityTracker2D`].
 #[derive(Debug, Clone)]
-pub struct VelocityTracker {
-    samples: VecDeque<(Duration, f64)>,
+pub struct VelocityTracker<P = f64> {
+    samples: VecDeque<(Duration, P)>,
     window: Duration,
 }
 
-impl Default for VelocityTracker {
+/// Follows a finger on both axes.
+pub type VelocityTracker2D = VelocityTracker<(f64, f64)>;
+
+impl<P: Copy> Default for VelocityTracker<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl VelocityTracker {
+impl<P: Copy> VelocityTracker<P> {
     pub const fn new() -> Self {
         Self::with_window(VELOCITY_WINDOW)
     }
@@ -66,12 +70,12 @@ impl VelocityTracker {
         self.samples.clear();
     }
 
-    pub fn reset(&mut self, time: Duration, value: f64) {
+    pub fn reset(&mut self, time: Duration, value: P) {
         self.samples.clear();
         self.samples.push_back((time, value));
     }
 
-    pub fn push(&mut self, time: Duration, value: f64) {
+    pub fn push(&mut self, time: Duration, value: P) {
         self.samples.push_back((time, value));
         while self
             .samples
@@ -82,83 +86,39 @@ impl VelocityTracker {
         }
     }
 
-    /// Velocity in units per second at `now`, or `0.0` if no sample falls within the window
-    /// or `now` does not exceed the oldest recent sample.
+    /// The oldest recent sample, the newest one, and the time from the oldest to `now`. `None`
+    /// if no sample falls within the window or `now` does not exceed the oldest recent sample.
+    fn span(&self, now: Duration) -> Option<(P, P, Duration)> {
+        let (t0, first) = self
+            .samples
+            .iter()
+            .find(|(t, _)| now.saturating_sub(*t) <= self.window)?;
+        let (_, last) = self.samples.back()?;
+        (now > *t0).then(|| (*first, *last, now - *t0))
+    }
+}
+
+impl VelocityTracker<f64> {
+    /// Velocity in units per second at `now`, or `0.0` if the finger has rested.
     pub fn velocity(&self, now: Duration) -> f64 {
         self.velocity_with_min_dt(now, Duration::ZERO)
     }
 
     /// Like [`Self::velocity`], clamping the elapsed denominator to at least `min_dt`.
     pub fn velocity_with_min_dt(&self, now: Duration, min_dt: Duration) -> f64 {
-        let first = self
-            .samples
-            .iter()
-            .find(|(t, _)| now.saturating_sub(*t) <= self.window);
-        match (first, self.samples.back()) {
-            (Some((t0, x0)), Some((_, x1))) if now > *t0 => {
-                let dt = (now - *t0).max(min_dt).as_secs_f64();
-                (x1 - x0) / dt
-            }
-            _ => 0.0,
-        }
+        self.span(now).map_or(0.0, |(first, last, passed)| {
+            (last - first) / passed.max(min_dt).as_secs_f64()
+        })
     }
 }
 
-/// Recent 2D position samples for release velocity in units per second.
-#[derive(Debug, Clone)]
-pub struct VelocityTracker2D {
-    samples: VecDeque<(Duration, f64, f64)>,
-    window: Duration,
-}
-
-impl Default for VelocityTracker2D {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl VelocityTracker2D {
-    pub const fn new() -> Self {
-        Self::with_window(VELOCITY_WINDOW)
-    }
-
-    pub const fn with_window(window: Duration) -> Self {
-        Self {
-            samples: VecDeque::new(),
-            window,
-        }
-    }
-
-    pub fn reset(&mut self, time: Duration, pos: (f64, f64)) {
-        self.samples.clear();
-        self.samples.push_back((time, pos.0, pos.1));
-    }
-
-    pub fn push(&mut self, time: Duration, pos: (f64, f64)) {
-        self.samples.push_back((time, pos.0, pos.1));
-        while self
-            .samples
-            .front()
-            .is_some_and(|(t, _, _)| time.saturating_sub(*t) > self.window)
-        {
-            self.samples.pop_front();
-        }
-    }
-
-    /// Velocity in units per second at `now`, or `(0.0, 0.0)` if no sample falls within the
-    /// window or `now` does not exceed the oldest recent sample.
+impl VelocityTracker<(f64, f64)> {
+    /// Velocity in units per second at `now`, or `(0.0, 0.0)` if the finger has rested.
     pub fn velocity(&self, now: Duration) -> (f64, f64) {
-        let first = self
-            .samples
-            .iter()
-            .find(|(t, _, _)| now.saturating_sub(*t) <= self.window);
-        match (first, self.samples.back()) {
-            (Some((t0, x0, y0)), Some((_, x1, y1))) if now > *t0 => {
-                let dt = (now - *t0).as_secs_f64();
-                ((x1 - x0) / dt, (y1 - y0) / dt)
-            }
-            _ => (0.0, 0.0),
-        }
+        self.span(now).map_or((0.0, 0.0), |(first, last, passed)| {
+            let dt = passed.as_secs_f64();
+            ((last.0 - first.0) / dt, (last.1 - first.1) / dt)
+        })
     }
 }
 

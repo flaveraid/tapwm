@@ -5,7 +5,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use tap_gesture::{duration_from_millis, Axis, DragGate, Momentum, VelocityTracker2D};
+use tap_gesture::{Axis, Finger, Scroller};
 use tapdraw::App;
 
 mod pins;
@@ -51,19 +51,11 @@ impl Popup {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Grab {
-    Tap(Option<Thing>),
+    /// Since when, to know a hold.
+    Tap(Option<Thing>, Duration),
     Scroll(f64),
     Strip,
     Nothing,
-}
-
-#[derive(Debug, Clone)]
-struct Finger {
-    id: i32,
-    gate: DragGate,
-    since: Duration,
-    grab: Grab,
-    trail: VelocityTracker2D,
 }
 
 #[derive(Debug, Default)]
@@ -71,9 +63,8 @@ pub struct Home {
     pub apps: Rc<Vec<App>>,
     pub pins: Rc<Vec<String>>,
     room: (f64, f64),
-    pub scroll: f64,
-    speed: Momentum,
-    finger: Option<Finger>,
+    pub scroll: Scroller,
+    finger: Option<Finger<Grab>>,
     pointed: Option<Thing>,
     popup: Option<(Popup, Rect)>,
 }
@@ -106,8 +97,7 @@ impl Home {
     }
 
     pub fn start_over(&mut self) {
-        self.scroll = 0.0;
-        self.speed.stop();
+        self.scroll.reset();
         self.finger = None;
         self.pointed = None;
         self.popup = None;
@@ -132,7 +122,7 @@ impl Home {
 
     pub fn is_lit(&self, thing: Thing) -> bool {
         let touched = self.finger.as_ref().and_then(|finger| match finger.grab {
-            Grab::Tap(hit) => hit,
+            Grab::Tap(hit, _) => hit,
             _ => None,
         });
         self.pointed == Some(thing) || touched == Some(thing)
@@ -143,17 +133,17 @@ impl Home {
     }
 
     pub fn is_coasting(&self) -> bool {
-        self.speed.is_moving()
+        self.scroll.is_coasting()
     }
 
     pub fn coast(&mut self, passed: Duration) {
         let most = self.places().max_scroll;
-        self.scroll = self.speed.step(self.scroll, most, passed);
+        self.scroll.coast(most, passed);
     }
 
     fn clamp_scroll(&mut self) {
         let most = self.places().max_scroll;
-        self.scroll = self.scroll.clamp(0.0, most);
+        self.scroll.scroll_to(self.scroll.offset(), most);
     }
 
     fn hit_at(&self, places: &Places, pos: (f64, f64)) -> Option<Thing> {
@@ -241,7 +231,7 @@ impl Home {
         if self.finger.is_some() {
             return Vec::new();
         }
-        let was_still = self.speed.stop() == 0.0;
+        let was_still = !self.scroll.catch();
         let places = self.places();
         let hit = self.hit_at(&places, pos).filter(|_| was_still);
         let is_beside = places.popup.is_some_and(|rect| !rect.contains(pos));
@@ -249,35 +239,26 @@ impl Home {
             self.popup = None;
             Grab::Nothing
         } else {
-            Grab::Tap(hit)
+            Grab::Tap(hit, now)
         };
-        let mut trail = VelocityTracker2D::new();
-        trail.push(duration_from_millis(at), pos);
-        self.finger = Some(Finger {
-            id,
-            gate: DragGate::standard(pos),
-            since: now,
-            grab,
-            trail,
-        });
+        self.finger = Some(Finger::new(id, pos, at, grab));
         vec![Act::Redraw]
     }
 
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
-        let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
+        let Some(finger) = Finger::track(&mut self.finger, id, pos, at) else {
             return Vec::new();
         };
-        finger.trail.push(duration_from_millis(at), pos);
-        let (dx, _) = finger.gate.delta(pos);
-        let (start, mut grab) = (finger.gate.origin(), finger.grab);
+        let (dx, dy) = finger.gate.delta(pos);
+        let mut grab = finger.grab;
         let mut acts = Vec::new();
-        if let Grab::Tap(_) = grab {
+        if let Grab::Tap(..) = grab {
             if let Some(axis) = finger.gate.update(pos) {
                 let places = self.places();
                 grab = if self.popup.is_some() {
                     Grab::Nothing
                 } else if axis == Axis::Vertical && places.max_scroll > 0.0 {
-                    Grab::Scroll(self.scroll)
+                    Grab::Scroll(self.scroll.offset())
                 } else if axis == Axis::Horizontal {
                     acts.push(Act::Grab);
                     Grab::Strip
@@ -294,26 +275,25 @@ impl Home {
         }
         match grab {
             Grab::Scroll(from) => {
-                self.scroll = from + start.1 - pos.1;
-                self.clamp_scroll();
+                let most = self.places().max_scroll;
+                self.scroll.scroll_to(from - dy, most);
                 vec![Act::Redraw]
             }
             Grab::Strip => vec![Act::Drag(dx)],
-            Grab::Tap(_) | Grab::Nothing => Vec::new(),
+            Grab::Tap(..) | Grab::Nothing => Vec::new(),
         }
     }
 
     pub fn up(&mut self, id: i32, at: f64) -> Vec<Act> {
-        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
+        let Some((finger, speed)) = Finger::lift(&mut self.finger, id, at) else {
             return Vec::new();
         };
-        let speed = finger.trail.velocity(duration_from_millis(at));
         let mut acts = vec![Act::Redraw];
         match finger.grab {
-            Grab::Scroll(_) => self.speed.speed = -speed.1,
+            Grab::Scroll(_) => self.scroll.release(speed.1),
             Grab::Strip => acts.push(Act::Fling(speed.0)),
-            Grab::Tap(Some(thing)) => acts.extend(self.tap(thing)),
-            Grab::Tap(None) | Grab::Nothing => {}
+            Grab::Tap(Some(thing), _) => acts.extend(self.tap(thing)),
+            Grab::Tap(None, _) | Grab::Nothing => {}
         }
         acts
     }
@@ -349,8 +329,9 @@ impl Home {
 
     pub fn wheel(&mut self, way: f64) -> Vec<Act> {
         let most = self.places().max_scroll;
-        let to = (self.scroll + 4.0 * way).clamp(0.0, most);
-        let is_new = std::mem::replace(&mut self.scroll, to) != to;
+        let is_new = self
+            .scroll
+            .scroll_to(self.scroll.offset() + 4.0 * way, most);
         is_new.then_some(Act::Redraw).into_iter().collect()
     }
 
@@ -363,10 +344,10 @@ impl Home {
 
     pub fn deadline(&self) -> Option<Duration> {
         let finger = self.finger.as_ref()?;
-        let Grab::Tap(Some(thing)) = finger.grab else {
+        let Grab::Tap(Some(thing), since) = finger.grab else {
             return None;
         };
-        matches!(thing, Thing::App(_) | Thing::Pinned(_)).then_some(finger.since + HOLD)
+        matches!(thing, Thing::App(_) | Thing::Pinned(_)).then_some(since + HOLD)
     }
 
     pub fn wait(&mut self, now: Duration) -> bool {
@@ -376,7 +357,7 @@ impl Home {
         let Some(finger) = &mut self.finger else {
             return false;
         };
-        let Grab::Tap(Some(thing)) = finger.grab else {
+        let Grab::Tap(Some(thing), _) = finger.grab else {
             return false;
         };
         finger.grab = Grab::Nothing;

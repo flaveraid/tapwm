@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use tap_gesture::Finger;
+
 use crate::map::{self, Look, Piece, Strip};
 
 /// Movement before a finger does something other than tap.
@@ -129,10 +131,9 @@ enum Way {
     Other,
 }
 
+/// What the first finger does. Its gate is where it landed.
 #[derive(Debug, Clone)]
-struct Finger {
-    id: i32,
-    landed: (f64, f64),
+struct Press {
     landed_at: f64,
     /// When, by the clock here.
     down: Duration,
@@ -147,8 +148,6 @@ struct Finger {
     /// Where the strip was last sent.
     to: f64,
     last: f64,
-    /// Recent positions for release velocity, in pixels per second.
-    trail: tap_gesture::VelocityTracker,
     /// The previews were open when it landed.
     was_open: bool,
     /// It landed on a piece, or near one.
@@ -169,7 +168,7 @@ struct Hold {
 #[derive(Debug, Default)]
 pub struct Touch {
     hold: Option<Hold>,
-    finger: Option<Finger>,
+    finger: Option<Finger<Press>>,
     /// A second one is there, too.
     second: Option<i32>,
 }
@@ -181,7 +180,7 @@ impl Touch {
 
     /// Whether this finger has only touched the bar so far.
     pub fn is_tap(&self, id: i32) -> bool {
-        let is_it = |finger: &Finger| finger.id == id && finger.way == Way::None;
+        let is_it = |finger: &Finger<Press>| finger.id() == id && finger.grab.way == Way::None;
         self.finger.as_ref().is_some_and(is_it) && self.second.is_none()
     }
 
@@ -192,8 +191,9 @@ impl Touch {
         let finger = self
             .finger
             .as_ref()
-            .filter(|finger| finger.way == Way::Sideways);
-        hold.map(|hold| hold.to).or(finger.map(|finger| finger.to))
+            .filter(|finger| finger.grab.way == Way::Sideways);
+        hold.map(|hold| hold.to)
+            .or(finger.map(|finger| finger.grab.to))
     }
 
     /// Fingers hold still on the windows. This opens the previews.
@@ -250,7 +250,8 @@ impl Touch {
     /// further down now.
     pub fn moved_down(&mut self, by: f64) {
         if let Some(finger) = &mut self.finger {
-            finger.landed.1 += by;
+            let (x, y) = finger.gate.origin();
+            finger.gate.set_origin((x, y + by));
         }
     }
 
@@ -266,7 +267,7 @@ impl Touch {
             return Vec::new();
         }
         if let Some(finger) = &mut self.finger {
-            if finger.way == Way::None && !scene.open {
+            if finger.grab.way == Way::None && !scene.open {
                 self.second = Some(id);
             }
             return Vec::new();
@@ -283,11 +284,7 @@ impl Touch {
             }
         }
         let from = scene.strip.focus as f64;
-        let mut trail = tap_gesture::VelocityTracker::new();
-        trail.reset(tap_gesture::duration_from_millis(at), pos.0);
-        self.finger = Some(Finger {
-            id,
-            landed: pos,
+        let press = Press {
             landed_at: at,
             down: now,
             way: Way::None,
@@ -297,10 +294,10 @@ impl Touch {
             big: false,
             to: from,
             last: pos.0,
-            trail,
             was_open: scene.open,
             on_map,
-        });
+        };
+        self.finger = Some(Finger::new(id, pos, at, press));
         Vec::new()
     }
 
@@ -312,75 +309,73 @@ impl Touch {
         now: Duration,
         scene: &Scene,
     ) -> Vec<Act> {
-        let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
+        let Some(finger) = Finger::track(&mut self.finger, id, pos, at) else {
             return Vec::new();
         };
-        finger
-            .trail
-            .push(tap_gesture::duration_from_millis(at), pos.0);
-        finger.last = pos.0;
-        let (dx, dy) = (pos.0 - finger.landed.0, pos.1 - finger.landed.1);
+        let (dx, dy) = finger.gate.delta(pos);
+        let press = &mut finger.grab;
+        press.last = pos.0;
         if scene.open {
-            if finger.way == Way::None && dx.abs() > OPEN_SLOP {
-                finger.way = Way::Sideways;
-                finger.x0 = pos.0;
-                finger.from = scene.strip.focus as f64;
+            if press.way == Way::None && dx.abs() > OPEN_SLOP {
+                press.way = Way::Sideways;
+                press.x0 = pos.0;
+                press.from = scene.strip.focus as f64;
             }
-            if finger.way == Way::Sideways {
-                finger.to = scene.slide(pos.0, finger.x0, finger.from);
-                return vec![Act::Slide(finger.to)];
+            if press.way == Way::Sideways {
+                press.to = scene.slide(pos.0, press.x0, press.from);
+                return vec![Act::Slide(press.to)];
             }
             return Vec::new();
         }
-        if finger.way == Way::None && dx.hypot(dy) > SLOP {
-            finger.way = Way::Other;
+        if press.way == Way::None && dx.hypot(dy) > SLOP {
+            press.way = Way::Other;
             if dx.abs() > dy.abs() && self.second.is_none() {
                 let anywhere = scene.options.start_anywhere && !scene.look.desktop;
-                if finger.on_map || anywhere {
-                    finger.way = Way::Sideways;
-                    finger.x0 = pos.0;
-                    finger.slide = Some(now);
+                if press.on_map || anywhere {
+                    press.way = Way::Sideways;
+                    press.x0 = pos.0;
+                    press.slide = Some(now);
                 }
             }
         }
-        match finger.way {
+        match press.way {
             Way::Sideways => vec![Act::Slide(aim(finger, pos.0, scene))],
             _ => Vec::new(),
         }
     }
 
     pub fn up(&mut self, id: i32, at: f64, scene: &Scene) -> Vec<Act> {
-        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
+        let Some((finger, speed)) = Finger::lift(&mut self.finger, id, at) else {
             return Vec::new();
         };
+        let (landed, press) = (finger.gate.origin(), finger.grab);
         if scene.open {
-            return match finger.way {
-                Way::Sideways => vec![Act::Page(finger.to.round() as usize), Act::Close],
+            return match press.way {
+                Way::Sideways => vec![Act::Page(press.to.round() as usize), Act::Close],
                 // A finger that only opened them can let go.
-                Way::None if finger.was_open => {
-                    let mut acts = tapped(finger.landed, scene);
+                Way::None if press.was_open => {
+                    let mut acts = tapped(landed, scene);
                     acts.insert(acts.len().min(1), Act::Close);
                     acts
                 }
                 _ => Vec::new(),
             };
         }
-        match finger.way {
-            Way::None => tapped(finger.landed, scene),
+        match press.way {
+            Way::None => tapped(landed, scene),
             Way::Other => Vec::new(),
             Way::Sideways => {
-                let dx = finger.last - finger.landed.0;
-                let speed = finger.trail.velocity(tap_gesture::duration_from_millis(at));
-                let quick = !finger.big || at - finger.landed_at < FLICK_WHOLE;
+                let dx = press.last - landed.0;
+                let quick = !press.big || at - press.landed_at < FLICK_WHOLE;
                 let one = if dx.abs() > FLICK_DISTANCE {
                     dx.signum()
                 } else {
                     0.0
                 };
-                let mut page = finger.to.round();
+                let mut page = press.to.round();
                 if quick {
-                    page = finger.from + one;
-                } else if page == finger.from && speed * one > NUDGE {
+                    page = press.from + one;
+                } else if page == press.from && speed.0 * one > NUDGE {
                     page += one;
                 }
                 let page = page.clamp(0.0, scene.last()) as usize;
@@ -393,7 +388,7 @@ impl Touch {
     pub fn cancel(&mut self, scene: &Scene) -> Vec<Act> {
         self.second = None;
         match self.finger.take() {
-            Some(finger) if finger.way == Way::Sideways => {
+            Some(finger) if finger.grab.way == Way::Sideways => {
                 vec![Act::Page(scene.strip.focus), Act::Close, Act::Shrink]
             }
             Some(_) if scene.open => vec![Act::Close],
@@ -403,10 +398,10 @@ impl Touch {
 
     /// When to call `wait` if nothing else happens.
     pub fn deadline(&self, open: bool) -> Option<Duration> {
-        let finger = self.finger.as_ref().filter(|_| !open)?;
-        match finger.way {
-            Way::None if self.second.is_none() => Some(finger.down + HOLD_TIME),
-            Way::Sideways if !finger.big => Some(finger.slide? + FLICK_TIME),
+        let press = &self.finger.as_ref().filter(|_| !open)?.grab;
+        match press.way {
+            Way::None if self.second.is_none() => Some(press.down + HOLD_TIME),
+            Way::Sideways if !press.big => Some(press.slide? + FLICK_TIME),
             _ => None,
         }
     }
@@ -420,27 +415,29 @@ impl Touch {
             return Vec::new();
         };
         let come = scene.options.start_anywhere && !scene.look.desktop;
-        let come = come.then_some(finger.last);
-        if finger.way == Way::None {
+        let come = come.then_some(finger.grab.last);
+        if finger.grab.way == Way::None {
             return vec![Act::Open(come)];
         }
-        finger.big = true;
-        let to = aim(finger, finger.last, scene);
+        finger.grab.big = true;
+        let to = aim(finger, finger.grab.last, scene);
         vec![Act::Grow(come), Act::Slide(to)]
     }
 }
 
 /// Where the strip should go for a finger that slides.
-fn aim(finger: &mut Finger, x: f64, scene: &Scene) -> f64 {
-    let mut to = scene.slide(x, finger.x0, finger.from);
-    if !finger.big {
+fn aim(finger: &mut Finger<Press>, x: f64, scene: &Scene) -> f64 {
+    let landed = finger.gate.origin();
+    let press = &mut finger.grab;
+    let mut to = scene.slide(x, press.x0, press.from);
+    if !press.big {
         if !scene.is_relative() {
-            to = finger.from + (x - finger.landed.0) / PEEK_STEP;
+            to = press.from + (x - landed.0) / PEEK_STEP;
         }
-        to = to.clamp(finger.from - FLICK_PEEK, finger.from + FLICK_PEEK);
+        to = to.clamp(press.from - FLICK_PEEK, press.from + FLICK_PEEK);
     }
-    finger.to = to.clamp(0.0, scene.last());
-    finger.to
+    press.to = to.clamp(0.0, scene.last());
+    press.to
 }
 
 /// Go to what is under a finger. The empty screen is for opening something.
@@ -456,21 +453,9 @@ fn tapped(pos: (f64, f64), scene: &Scene) -> Vec<Act> {
 }
 
 /// Follows a finger on the windows above the previews, which move along with it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Drag {
-    finger: Option<i32>,
-    gate: tap_gesture::DragGate,
-    trail: tap_gesture::VelocityTracker,
-}
-
-impl Default for Drag {
-    fn default() -> Self {
-        Self {
-            finger: None,
-            gate: tap_gesture::DragGate::new((0.0, 0.0), OPEN_SLOP),
-            trail: tap_gesture::VelocityTracker::new(),
-        }
-    }
+    finger: Option<Finger<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -486,57 +471,43 @@ pub enum DragAct {
 
 impl Drag {
     pub fn down(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<DragAct> {
-        if self.finger.is_some() {
-            return Vec::new();
-        }
-        let mut trail = tap_gesture::VelocityTracker::new();
-        trail.push(tap_gesture::duration_from_millis(at), pos.0);
-        *self = Self {
-            finger: Some(id),
-            gate: tap_gesture::DragGate::new(pos, OPEN_SLOP),
-            trail,
-        };
+        self.finger
+            .get_or_insert_with(|| Finger::with_slop(id, pos, at, OPEN_SLOP, ()));
         Vec::new()
     }
 
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<DragAct> {
-        if self.finger != Some(id) {
+        let Some(finger) = Finger::track(&mut self.finger, id, pos, at) else {
+            return Vec::new();
+        };
+        let gate = &mut finger.gate;
+        let was_moving = gate.is_dragging();
+        // Only sideways counts.
+        if gate.update((pos.0, gate.origin().1)).is_none() {
             return Vec::new();
         }
-        self.trail
-            .push(tap_gesture::duration_from_millis(at), pos.0);
-        let mut acts = Vec::new();
-        let was_moving = self.gate.is_dragging();
-        if self.gate.update((pos.0, self.gate.origin().1)).is_some() {
-            if !was_moving {
-                self.gate.set_origin(pos);
-                acts.push(DragAct::Grab);
-            }
-            acts.push(DragAct::Move(self.gate.delta(pos).0));
+        if was_moving {
+            return vec![DragAct::Move(gate.delta(pos).0)];
         }
-        acts
+        gate.set_origin(pos);
+        vec![DragAct::Grab, DragAct::Move(0.0)]
     }
 
     pub fn up(&mut self, id: i32, at: f64) -> Vec<DragAct> {
-        if self.finger != Some(id) {
+        let Some((finger, speed)) = Finger::lift(&mut self.finger, id, at) else {
             return Vec::new();
+        };
+        if finger.gate.is_dragging() {
+            return vec![DragAct::Fling(speed.0)];
         }
-        self.finger = None;
-        if !self.gate.is_dragging() {
-            let start = self.gate.origin();
-            return vec![DragAct::Tap(start.0, start.1)];
-        }
-        let speed = self.trail.velocity(tap_gesture::duration_from_millis(at));
-        vec![DragAct::Fling(speed)]
+        let (x, y) = finger.gate.origin();
+        vec![DragAct::Tap(x, y)]
     }
 
     pub fn cancel(&mut self) -> Vec<DragAct> {
-        self.finger = None;
-        if self.gate.is_dragging() {
-            self.gate.reset(self.gate.origin());
-            vec![DragAct::Fling(0.0)]
-        } else {
-            Vec::new()
+        match self.finger.take() {
+            Some(finger) if finger.gate.is_dragging() => vec![DragAct::Fling(0.0)],
+            _ => Vec::new(),
         }
     }
 }
@@ -810,6 +781,11 @@ mod tests {
         assert_eq!(drag.up(3, 500.0), [DragAct::Fling(0.0)]);
         drag.down(3, (600.0, 300.0), 0.0);
         assert_eq!(drag.up(3, 50.0), [DragAct::Tap(600.0, 300.0)]);
+        // Windows that already go on by themselves are left alone.
+        drag.down(3, (600.0, 300.0), 0.0);
+        drag.motion(3, (500.0, 300.0), 20.0);
+        drag.up(3, 20.0);
+        assert_eq!(drag.cancel(), []);
     }
 
     #[test]

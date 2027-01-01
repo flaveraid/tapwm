@@ -62,7 +62,7 @@ fn home_and_finder_draw_and_clip_directly() {
     );
     let mut home = Home::new(apps.clone(), Rc::new(vec!["app0".into()]));
     home.set_room((800.0, 420.0));
-    home.scroll = 40.0;
+    home.scroll.scroll_to(40.0, 40.0);
     let first_tile = home
         .places()
         .items
