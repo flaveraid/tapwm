@@ -34,15 +34,6 @@ const LEAST_STEP: f64 = 12.0;
 const EDGE: f64 = 12.0;
 /// Letting go at this speed goes one window on, in pixels per second.
 const NUDGE: f64 = 100.0;
-/// How far up a finger has to go, or how fast (in pixels per second).
-const UP_DISTANCE: f64 = 40.0;
-const UP_SPEED: f64 = 400.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Command {
-    Overview,
-    Keyboard,
-}
 
 /// What the bar should do.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,22 +51,17 @@ pub enum Act {
     /// Show or hide the previews.
     Open(Option<f64>),
     Close,
-    Run(Command),
     /// Go to the empty page, to start something.
     New(usize),
     /// Look for an app or a window.
     Search,
 }
 
-/// From the settings and backend capabilities.
+/// From the settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     pub start_anywhere: bool,
     pub short_slides: bool,
-    pub strip_physics: bool,
-    pub live_previews: bool,
-    pub show_keys: bool,
-    pub compositor_edge_gestures: bool,
 }
 
 /// What is on the bar at the moment.
@@ -160,9 +146,9 @@ struct Finger {
     big: bool,
     /// Where the strip was last sent.
     to: f64,
-    last: (f64, f64),
+    last: f64,
     /// Recent positions for release velocity, in pixels per second.
-    trail: tap_gesture::VelocityTracker2D,
+    trail: tap_gesture::VelocityTracker,
     /// The previews were open when it landed.
     was_open: bool,
     /// It landed on a piece, or near one.
@@ -212,9 +198,6 @@ impl Touch {
 
     /// Fingers hold still on the windows. This opens the previews.
     pub fn hold(&mut self, x: f64, scene: &Scene) -> Vec<Act> {
-        if !scene.options.live_previews {
-            return Vec::new();
-        }
         self.finger = None;
         self.second = None;
         self.hold = Some(Hold {
@@ -268,8 +251,6 @@ impl Touch {
     pub fn moved_down(&mut self, by: f64) {
         if let Some(finger) = &mut self.finger {
             finger.landed.1 += by;
-            finger.last.1 += by;
-            finger.trail.shift((0.0, by));
         }
     }
 
@@ -302,8 +283,8 @@ impl Touch {
             }
         }
         let from = scene.strip.focus as f64;
-        let mut trail = tap_gesture::VelocityTracker2D::new();
-        trail.reset(tap_gesture::duration_from_millis(at), pos);
+        let mut trail = tap_gesture::VelocityTracker::new();
+        trail.reset(tap_gesture::duration_from_millis(at), pos.0);
         self.finger = Some(Finger {
             id,
             landed: pos,
@@ -315,7 +296,7 @@ impl Touch {
             slide: None,
             big: false,
             to: from,
-            last: pos,
+            last: pos.0,
             trail,
             was_open: scene.open,
             on_map,
@@ -336,8 +317,8 @@ impl Touch {
         };
         finger
             .trail
-            .push(tap_gesture::duration_from_millis(at), pos);
-        finger.last = pos;
+            .push(tap_gesture::duration_from_millis(at), pos.0);
+        finger.last = pos.0;
         let (dx, dy) = (pos.0 - finger.landed.0, pos.1 - finger.landed.1);
         if scene.open {
             if finger.way == Way::None && dx.abs() > OPEN_SLOP {
@@ -353,7 +334,7 @@ impl Touch {
         }
         if finger.way == Way::None && dx.hypot(dy) > SLOP {
             finger.way = Way::Other;
-            if scene.options.strip_physics && dx.abs() > dy.abs() && self.second.is_none() {
+            if dx.abs() > dy.abs() && self.second.is_none() {
                 let anywhere = scene.options.start_anywhere && !scene.look.desktop;
                 if finger.on_map || anywhere {
                     finger.way = Way::Sideways;
@@ -364,44 +345,12 @@ impl Touch {
         }
         match finger.way {
             Way::Sideways => vec![Act::Slide(aim(finger, pos.0, scene))],
-            Way::Other
-                if !scene.options.compositor_edge_gestures
-                    && dy < -UP_DISTANCE
-                    && dy.abs() > dx.abs() =>
-            {
-                self.swiped_up(scene.options)
-            }
             _ => Vec::new(),
         }
     }
 
-    fn swiped_up(&mut self, options: Options) -> Vec<Act> {
-        let (command, allowed) = if self.second.is_some() {
-            (Command::Keyboard, options.show_keys)
-        } else {
-            (Command::Overview, options.strip_physics)
-        };
-        self.finger = None;
-        allowed.then_some(Act::Run(command)).into_iter().collect()
-    }
-
     pub fn up(&mut self, id: i32, at: f64, scene: &Scene) -> Vec<Act> {
-        let Some(finger) = self.finger.as_ref().filter(|finger| finger.id == id) else {
-            return Vec::new();
-        };
-        let (dx, dy) = (
-            finger.last.0 - finger.landed.0,
-            finger.last.1 - finger.landed.1,
-        );
-        let speed = finger.trail.velocity(tap_gesture::duration_from_millis(at));
-        if !scene.options.compositor_edge_gestures
-            && finger.way == Way::Other
-            && dy < -SLOP
-            && speed.1 < -UP_SPEED
-        {
-            return self.swiped_up(scene.options);
-        }
-        let Some(finger) = self.finger.take() else {
+        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
             return Vec::new();
         };
         if scene.open {
@@ -420,6 +369,8 @@ impl Touch {
             Way::None => tapped(finger.landed, scene),
             Way::Other => Vec::new(),
             Way::Sideways => {
+                let dx = finger.last - finger.landed.0;
+                let speed = finger.trail.velocity(tap_gesture::duration_from_millis(at));
                 let quick = !finger.big || at - finger.landed_at < FLICK_WHOLE;
                 let one = if dx.abs() > FLICK_DISTANCE {
                     dx.signum()
@@ -429,7 +380,7 @@ impl Touch {
                 let mut page = finger.to.round();
                 if quick {
                     page = finger.from + one;
-                } else if page == finger.from && speed.0 * one > NUDGE {
+                } else if page == finger.from && speed * one > NUDGE {
                     page += one;
                 }
                 let page = page.clamp(0.0, scene.last()) as usize;
@@ -451,37 +402,30 @@ impl Touch {
     }
 
     /// When to call `wait` if nothing else happens.
-    pub fn deadline(&self, open: bool, options: Options) -> Option<Duration> {
+    pub fn deadline(&self, open: bool) -> Option<Duration> {
         let finger = self.finger.as_ref().filter(|_| !open)?;
         match finger.way {
-            Way::None if options.live_previews && self.second.is_none() => {
-                Some(finger.down + HOLD_TIME)
-            }
-            Way::Sideways if options.strip_physics && !finger.big => {
-                Some(finger.slide? + FLICK_TIME)
-            }
+            Way::None if self.second.is_none() => Some(finger.down + HOLD_TIME),
+            Way::Sideways if !finger.big => Some(finger.slide? + FLICK_TIME),
             _ => None,
         }
     }
 
     /// The time is up.
     pub fn wait(&mut self, now: Duration, scene: &Scene) -> Vec<Act> {
-        if self
-            .deadline(scene.open, scene.options)
-            .is_none_or(|time| now < time)
-        {
+        if self.deadline(scene.open).is_none_or(|time| now < time) {
             return Vec::new();
         }
         let Some(finger) = &mut self.finger else {
             return Vec::new();
         };
         let come = scene.options.start_anywhere && !scene.look.desktop;
-        let come = come.then_some(finger.last.0);
+        let come = come.then_some(finger.last);
         if finger.way == Way::None {
             return vec![Act::Open(come)];
         }
         finger.big = true;
-        let to = aim(finger, finger.last.0, scene);
+        let to = aim(finger, finger.last, scene);
         vec![Act::Grow(come), Act::Slide(to)]
     }
 }
@@ -626,10 +570,6 @@ mod tests {
                 options: Options {
                     start_anywhere,
                     short_slides,
-                    strip_physics: true,
-                    live_previews: true,
-                    show_keys: true,
-                    compositor_edge_gestures: false,
                 },
                 open: false,
                 time: 0.0,
@@ -825,37 +765,10 @@ mod tests {
     }
 
     #[test]
-    fn swiping_up_works_from_anywhere() {
-        for x in [100.0, 684.0] {
-            let mut bar = Bar::new(true, true);
-            bar.down(x, Y);
-            let acts = bar.go((x, Y), (x + 5.0, Y - 60.0), 200.0);
-            assert_eq!(acts, [Act::Run(Command::Overview)]);
-            assert_eq!(bar.up(), []);
-            // A quick one is enough if it is short.
-            bar.down(x, Y);
-            assert_eq!(bar.go((x, Y), (x, Y - 24.0), 40.0), []);
-            assert_eq!(bar.up(), [Act::Run(Command::Overview)]);
-            // One that goes slowly, or down, does nothing.
-            for y in [Y - 24.0, Y + 18.0] {
-                bar.down(x, Y);
-                bar.go((x, Y), (x, y), 400.0);
-                assert_eq!(bar.up(), []);
-            }
-        }
-        let mut bar = Bar::new(true, true);
-        bar.down(600.0, Y);
-        let (time, now) = (bar.time, bar.now());
-        bar.with(|touch, scene| touch.down(1, (700.0, Y), time, now, scene));
-        let acts = bar.go((600.0, Y), (600.0, Y - 60.0), 200.0);
-        assert_eq!(acts, [Act::Run(Command::Keyboard)]);
-    }
-
-    #[test]
     fn holding_opens_previews_to_choose_from() {
         let mut bar = Bar::new(true, true);
         bar.down(684.0, Y);
-        assert_eq!(bar.touch.deadline(false, bar.options), Some(HOLD_TIME));
+        assert_eq!(bar.touch.deadline(false), Some(HOLD_TIME));
         bar.time = 500.0;
         let now = bar.now();
         let acts = bar.with(|touch, scene| touch.wait(now, scene));
@@ -875,44 +788,6 @@ mod tests {
         let (x, y) = (search.x + 10.0, search.y + 10.0);
         assert_eq!(bar.down(x, y), [Act::Close, Act::Search]);
         assert_eq!(bar.down(20.0, 150.0), [Act::Close]);
-    }
-
-    #[test]
-    fn absent_capabilities_disable_corresponding_gestures() {
-        let mut bar = Bar::new(true, true);
-        bar.options.strip_physics = false;
-        bar.options.live_previews = false;
-        bar.options.show_keys = false;
-
-        bar.down(684.0, Y);
-        assert_eq!(bar.touch.deadline(false, bar.options), None);
-        assert_eq!(
-            bar.with(|touch, scene| touch.wait(HOLD_TIME, scene)),
-            Vec::new()
-        );
-        assert_eq!(bar.go((684.0, Y), (684.0 + 120.0, Y), 120.0), Vec::new());
-        assert_eq!(bar.up(), Vec::new());
-
-        assert_eq!(
-            bar.with(|touch, scene| touch.hold(600.0, scene)),
-            Vec::new()
-        );
-
-        // Swiping up (one or two fingers) does nothing without strip_physics / show_keys.
-        bar.down(600.0, Y);
-        assert_eq!(bar.go((600.0, Y), (600.0, Y - 60.0), 200.0), Vec::new());
-        assert_eq!(bar.up(), Vec::new());
-
-        bar.down(600.0, Y);
-        let (time, now) = (bar.time, bar.now());
-        bar.with(|touch, scene| touch.down(1, (700.0, Y), time, now, scene));
-        assert_eq!(bar.go((600.0, Y), (600.0, Y - 60.0), 200.0), Vec::new());
-        assert_eq!(bar.up(), Vec::new());
-
-        // Direct window taps still work.
-        let x = bar.middle_of(1);
-        assert_eq!(bar.down(x, Y), Vec::new());
-        assert_eq!(bar.up(), [Act::Window(2)]);
     }
 
     #[test]
@@ -938,10 +813,8 @@ mod tests {
     }
 
     #[test]
-    fn compositor_edge_gestures_suppress_bar_swipe_up_only() {
+    fn swiping_up_is_left_to_the_compositor() {
         let mut bar = Bar::new(true, true);
-        bar.options.compositor_edge_gestures = true;
-
         // 1-finger slow/distance swipe up does not trigger Overview.
         bar.down(600.0, Y);
         assert_eq!(bar.go((600.0, Y), (600.0, Y - 60.0), 200.0), []);

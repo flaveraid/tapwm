@@ -145,14 +145,6 @@ impl VelocityTracker2D {
         }
     }
 
-    /// Shift all stored samples by `delta` when the surface coordinate origin moves mid-touch.
-    pub fn shift(&mut self, delta: (f64, f64)) {
-        for (_, x, y) in &mut self.samples {
-            *x += delta.0;
-            *y += delta.1;
-        }
-    }
-
     /// Velocity in units per second at `now`, or `(0.0, 0.0)` if no sample falls within the
     /// window or `now` does not exceed the oldest recent sample.
     pub fn velocity(&self, now: Duration) -> (f64, f64) {
@@ -416,11 +408,6 @@ mod tests {
         tracker.push(ms(20), (30.0, 10.0));
         tracker.push(ms(40), (50.0, 0.0));
         let (vx, vy) = tracker.velocity(ms(40));
-        assert!((vx - 1000.0).abs() < 1e-6);
-        assert!((vy + 500.0).abs() < 1e-6);
-        tracker.shift((0.0, 200.0));
-        tracker.push(ms(60), (70.0, 190.0));
-        let (vx, vy) = tracker.velocity(ms(60));
         assert!((vx - 1000.0).abs() < 1e-6);
         assert!((vy + 500.0).abs() < 1e-6);
         assert_eq!(tracker.velocity(ms(200)), (0.0, 0.0));
