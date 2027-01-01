@@ -15,10 +15,10 @@
 |---|---|---|
 | Overview | Some apps show a generic or missing icon | Upstream |
 | Rotation | Without systemd, sensor may only work with `elogind` | Upstream |
-| Monitors | Picking resolution and refresh rate | Not supported |
-| Monitors | Setting position from a shell's display settings | Not supported |
+| Monitors | Picking resolution and refresh rate (via `wlr-output-management`) | Untested |
+| Monitors | Setting position from a shell's display settings (via `wlr-output-management`) | Untested |
 | Monitors | Monitors on a second GPU (some docks) | Not supported |
-| Monitors | Clamshell mode or turning off one screen | Not supported |
+| Monitors | Clamshell mode or turning off one screen (via `wlr-output-management`) | Untested |
 | Monitors | Touches on an external touchscreen monitor register on the tablet's screen instead | Open |
 | Monitors | If two identical monitors lack serial numbers and you swap their cables, their windows swap too | Open |
 | Monitors | Multi-monitor setups | Untested on hardware |

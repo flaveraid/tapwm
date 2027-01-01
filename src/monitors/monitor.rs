@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use smithay::{
     desktop::{space::SpaceElement, Window, WindowSurfaceType},
-    output::Output,
+    output::{Mode, Output},
     reexports::wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor::SurfaceData, fractional_scale::with_fractional_scale},
@@ -34,6 +34,13 @@ pub struct Monitor {
     pub output: Option<Output>,
     /// What programs find it by.
     pub global: Option<GlobalId>,
+    /// False when disabled via `wlr-output-management` (still connected).
+    pub enabled: bool,
+    /// Modes reported by the display hardware or backend.
+    pub modes: Vec<Mode>,
+    pub preferred_mode: Option<Mode>,
+    /// Explicit global position set via `wlr-output-management`.
+    pub custom_position: Option<Point<i32, Logical>>,
     pub needs_redraw: bool,
     pub frame_pending: bool,
     pub usable: Rectangle<i32, Logical>,
@@ -55,6 +62,10 @@ impl Monitor {
             id,
             output: None,
             global: None,
+            enabled: true,
+            modes: Vec::new(),
+            preferred_mode: None,
+            custom_position: None,
             needs_redraw: true,
             frame_pending: false,
             usable: Rectangle::from_size((1, 1).into()),

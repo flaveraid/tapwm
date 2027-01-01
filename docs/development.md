@@ -67,6 +67,7 @@ cargo test -q --workspace --locked
 | Lock screen | `ext-session-lock` |
 | Idle | `ext-idle-notify`, `idle-inhibit` |
 | Screen off | `wlr-output-power-management` |
+| Output configuration | `wlr-output-management` |
 | Night light | `wlr-gamma-control` |
 | Output info | `xdg-output` |
 | Screenshots and recording | `wlr-screencopy`, `ext-image-copy-capture` |

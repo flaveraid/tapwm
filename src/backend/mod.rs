@@ -2,10 +2,14 @@
 
 use std::error::Error;
 
-use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
+use smithay::{
+    backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
+    output::{Mode, Output},
+};
 
 use crate::{
     capture::{Shot, Taken},
+    monitors::MonitorId,
     scene::Scene,
 };
 
@@ -72,6 +76,48 @@ impl Backend {
             Backend::Winit(b) => b.graphics.renderer().import_dmabuf(dmabuf, None).is_ok(),
             Backend::Tty(b) => b.renderer.import_dmabuf(dmabuf, None).is_ok(),
             Backend::Headless(_) => false,
+        }
+    }
+
+    /// Whether modes, transforms, and enabled state can be changed by clients.
+    pub fn can_configure_outputs(&self) -> bool {
+        !matches!(self, Backend::Winit(_))
+    }
+
+    /// Switch an enabled screen to a supported hardware mode.
+    pub fn set_mode(
+        &mut self,
+        id: MonitorId,
+        mode: Mode,
+        output: &Output,
+    ) -> Result<(), Box<dyn Error>> {
+        match self {
+            Backend::Tty(b) => b.set_mode(id, mode),
+            Backend::Headless(b) => b.set_mode(id, mode, output),
+            Backend::Winit(_) => Err("nested window mode is fixed".into()),
+        }
+    }
+
+    /// Release backend scanout resources for a disabled screen.
+    pub fn disable_output(&mut self, id: MonitorId) -> Result<(), Box<dyn Error>> {
+        match self {
+            Backend::Tty(b) => b.disable_output(id),
+            Backend::Headless(b) => b.disable_output(id),
+            Backend::Winit(_) => Err("nested window cannot be disabled".into()),
+        }
+    }
+
+    /// Acquire backend scanout resources for a re-enabled screen at `mode`.
+    pub fn enable_output(
+        &mut self,
+        id: MonitorId,
+        mode: Mode,
+        output: &Output,
+    ) -> Result<(), Box<dyn Error>> {
+        match self {
+            Backend::Tty(b) => b.enable_output(id, mode, output),
+            Backend::Headless(b) => b.enable_output(id, mode, output),
+            Backend::Winit(_) => Err("nested window cannot be disabled".into()),
         }
     }
 }

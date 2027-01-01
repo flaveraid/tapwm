@@ -109,14 +109,23 @@ impl Monitors {
             let place = monitor.place();
             place.is_some_and(|place| place.to_f64().contains(point))
         };
-        self.iter().find(has_it).map(|monitor| monitor.id)
+        self.enabled_iter().find(has_it).map(|monitor| monitor.id)
     }
 
-    /// The screen after the one in use, if there is another.
+    /// The screen after the one in use, if there is another enabled one.
     pub fn next(&self) -> Option<MonitorId> {
-        let ids = self.ids();
+        let ids = self.enabled_ids();
         let next = ids.iter().find(|id| **id > self.in_use).or(ids.first());
         next.copied().filter(|id| *id != self.in_use)
+    }
+
+    /// First enabled monitor, preferring the tablet if enabled.
+    pub fn preferred_enabled(&self) -> Option<MonitorId> {
+        if self.tablet().enabled {
+            Some(self.tablet)
+        } else {
+            self.enabled_iter().next().map(|monitor| monitor.id)
+        }
     }
 
     // ---- All of them ----
@@ -130,6 +139,11 @@ impl Monitors {
         self.all.iter_mut()
     }
 
+    /// Enabled monitors, in connection order.
+    pub fn enabled_iter(&self) -> impl Iterator<Item = &Monitor> {
+        self.all.iter().filter(|monitor| monitor.enabled)
+    }
+
     /// The one in use, and then the others.
     pub fn from_in_use(&self) -> impl Iterator<Item = &Monitor> {
         let others = self.iter().filter(|monitor| monitor.id != self.in_use);
@@ -139,6 +153,10 @@ impl Monitors {
     /// For going through them while something else changes as well.
     pub fn ids(&self) -> Vec<MonitorId> {
         self.iter().map(|monitor| monitor.id).collect()
+    }
+
+    pub fn enabled_ids(&self) -> Vec<MonitorId> {
+        self.enabled_iter().map(|monitor| monitor.id).collect()
     }
 
     /// Every open window on all screens.
@@ -164,14 +182,18 @@ impl Monitors {
 
     pub fn redraw_all(&mut self) {
         for monitor in self.iter_mut() {
-            monitor.needs_redraw = true;
+            if monitor.enabled {
+                monitor.needs_redraw = true;
+            }
         }
     }
 
     /// Those that show the overview, which has windows of all screens.
     pub fn redraw_overviews(&mut self) {
         for monitor in self.iter_mut() {
-            monitor.needs_redraw |= monitor.overview.is_open();
+            if monitor.enabled {
+                monitor.needs_redraw |= monitor.overview.is_open();
+            }
         }
     }
 
@@ -186,7 +208,7 @@ impl Monitors {
 
     /// Give this screen the keyboard and new windows.
     pub fn use_one(&mut self, id: MonitorId) {
-        if id != self.in_use && self.get(id).is_some() {
+        if id != self.in_use && self.get(id).is_some_and(|m| m.enabled) {
             self.in_use = id;
             // What marks the window that has the keyboard changes on both.
             self.redraw_all();
@@ -195,10 +217,22 @@ impl Monitors {
 
     /// The mouse pointer is on this screen now.
     pub fn put_pointer_on(&mut self, id: MonitorId) {
-        if id != self.with_pointer && self.get(id).is_some() {
+        if id != self.with_pointer && self.get(id).is_some_and(|m| m.enabled) {
             self.with_pointer_mut().needs_redraw = true;
             self.with_pointer = id;
         }
+    }
+
+    /// Move `in_use` and `with_pointer` away from a disabled monitor to another enabled one.
+    /// Returns false if no other enabled monitor exists.
+    pub fn shift_roles_from(&mut self, id: MonitorId) -> Option<MonitorId> {
+        let fallback = self.enabled_iter().find(|m| m.id != id)?.id;
+        for role in [&mut self.in_use, &mut self.with_pointer] {
+            if *role == id {
+                *role = fallback;
+            }
+        }
+        Some(fallback)
     }
 
     /// Add a screen without windows.
@@ -213,14 +247,23 @@ impl Monitors {
     /// the tablet's takes over what else it was. Returns `None` if it is the only one, which
     /// stays.
     pub(super) fn remove(&mut self, id: MonitorId) -> Option<Monitor> {
-        let rest = self.iter().find(|monitor| monitor.id != id)?.id;
+        let rest = self
+            .enabled_iter()
+            .find(|monitor| monitor.id != id)
+            .or_else(|| self.iter().find(|monitor| monitor.id != id))?
+            .id;
         let index = self.all.iter().position(|monitor| monitor.id == id)?;
         if self.tablet == id {
             self.tablet = rest;
         }
+        let fallback = self
+            .enabled_iter()
+            .find(|monitor| monitor.id != id)
+            .map(|m| m.id)
+            .unwrap_or(self.tablet);
         for role in [&mut self.in_use, &mut self.with_pointer] {
             if *role == id {
-                *role = self.tablet;
+                *role = fallback;
             }
         }
         Some(self.all.remove(index))

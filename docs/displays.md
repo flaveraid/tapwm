@@ -43,6 +43,23 @@ Each monitor gets its own strip of windows. New windows open on whichever screen
 - **On-screen keyboard:** Stays on the tablet and types into whichever window has focus on any screen.
 - **Gesture actions:** `next-monitor` and `move-to-monitor`.
 
+### Mode, position, and clamshell mode
+
+`tapwm` implements `wlr-output-management` (v3) so trusted tools such as `wlr-randr` and `kanshi` can change resolution, refresh rate, position, scale, rotation, and enabled state:
+
+```sh
+wlr-randr --output HDMI-A-1 --mode 1920x1080@60 --pos 1368,0 --scale 1
+wlr-randr --output eDP-1 --off
+```
+
+- **Saved profiles:** Use `kanshi` (or another display daemon) to apply monitor layouts automatically on connect, disconnect, or lid switch.
+- **Safety:** Disabling the last enabled screen is rejected. If you unplug the last enabled monitor in clamshell mode, `tapwm` re-enables the remaining screen.
+- **Rotation sensor:** Setting a transform through `wlr-output-management` locks auto-rotation until you unlock it.
+- **Config reloads:** Changing `[monitors]` `position` in `config.toml` resets runtime positions to auto-placement.
+- **Sandboxed apps:** Blocked behind `security-context`.
+
+> **Warning:** Leave clamshell lid policy to `kanshi` and `logind` (for example, `HandleLidSwitchExternalPower=ignore`). `tapwm` blanks screens on lid close only when it receives the lid switch event.
+
 ## Show touches
 
 Draw a dot under each finger—useful for demos and screen recordings:

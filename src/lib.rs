@@ -22,6 +22,7 @@ pub mod labels;
 mod layers;
 mod lock;
 pub mod monitors;
+mod output_management;
 pub mod overview;
 pub mod overview_buttons;
 mod panels;

@@ -245,6 +245,9 @@ impl App {
 
     /// The pen came near the screen, or moved.
     pub fn pen_moved(&mut self, event: &PenEvent) {
+        if !self.monitors.tablet().enabled {
+            return;
+        }
         let tip = self.pen_near(event).tip.clone();
         let time = millis(event.time);
         match tip {
@@ -265,6 +268,9 @@ impl App {
 
     /// The tip touched the screen.
     pub fn pen_down(&mut self, event: &PenEvent) {
+        if !self.monitors.tablet().enabled {
+            return;
+        }
         self.settle_keyboard_doubt();
         self.pen_moved(event);
         if self.pen_near(event).tip.is_some() {
