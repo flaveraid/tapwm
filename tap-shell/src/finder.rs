@@ -6,7 +6,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use tap_gesture::{duration_from_millis, Axis, DragGate, Momentum, VelocityTracker2D};
+use tap_gesture::{Axis, Finger, Scroller};
 use tapdraw::App;
 
 pub use tapui::{keys::Key, text::plain};
@@ -118,15 +118,6 @@ enum Grab {
     Strip,
 }
 
-#[derive(Debug, Clone)]
-struct Finger {
-    id: i32,
-    gate: DragGate,
-    grab: Grab,
-    /// Recent places with their times.
-    trail: VelocityTracker2D,
-}
-
 #[derive(Debug, Default)]
 pub struct Finder {
     pub apps: Rc<Vec<App>>,
@@ -146,9 +137,8 @@ pub struct Finder {
     found: Vec<Found>,
     /// What Enter opens.
     pub chosen: Option<usize>,
-    scroll: f64,
-    speed: Momentum,
-    finger: Option<Finger>,
+    scroll: Scroller,
+    finger: Option<Finger<Grab>>,
     pub pointed: Option<Thing>,
     /// Keys go here.
     pub has_focus: bool,
@@ -269,8 +259,7 @@ impl Finder {
     fn find(&mut self) {
         let typed = plain(self.text.trim());
         let apps = self.apps.iter().enumerate();
-        self.scroll = 0.0;
-        self.speed.stop();
+        self.scroll.reset();
         if typed.is_empty() {
             // What was started last, and then everything.
             let known = |id: &String| self.apps.iter().position(|app| app.id == *id);
@@ -365,7 +354,7 @@ impl Finder {
             h: shown,
             ..field
         };
-        let scroll = self.scroll.min(whole - shown);
+        let scroll = self.scroll.offset().min(whole - shown);
         let place = |index: usize| {
             let cell = self.cell(index, list.w);
             Rect {
@@ -449,31 +438,23 @@ impl Finder {
             return Vec::new();
         }
         // A finger on a list that still moves only stops it.
-        let was_still = self.speed.stop() == 0.0;
+        let was_still = !self.scroll.catch();
         let thing = self.thing_at(pos).filter(|_| was_still);
-        let mut trail = VelocityTracker2D::new();
-        trail.push(duration_from_millis(at), pos);
-        self.finger = Some(Finger {
-            id,
-            gate: DragGate::standard(pos),
-            grab: Grab::Tap(thing),
-            trail,
-        });
+        self.finger = Some(Finger::new(id, pos, at, Grab::Tap(thing)));
         vec![Act::Redraw]
     }
 
     pub fn motion(&mut self, id: i32, pos: (f64, f64), at: f64) -> Vec<Act> {
         let most = self.most();
-        let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
+        let Some(finger) = Finger::track(&mut self.finger, id, pos, at) else {
             return Vec::new();
         };
-        finger.trail.push(duration_from_millis(at), pos);
         let mut acts = Vec::new();
         if matches!(finger.grab, Grab::Tap(_)) {
             if let Some(axis) = finger.gate.update(pos) {
                 finger.gate.set_origin(pos);
                 if axis == Axis::Vertical {
-                    finger.grab = Grab::Scroll(self.scroll);
+                    finger.grab = Grab::Scroll(self.scroll.offset());
                 } else if self.is_over {
                     finger.grab = Grab::Tap(None);
                 } else {
@@ -486,7 +467,7 @@ impl Finder {
         let (dx, dy) = finger.gate.delta(pos);
         match finger.grab {
             Grab::Scroll(from) => {
-                self.scroll = (from - dy).clamp(0.0, most);
+                self.scroll.scroll_to(from - dy, most);
                 acts.push(Act::Redraw);
             }
             Grab::Strip => acts.push(Act::Drag(dx)),
@@ -496,13 +477,12 @@ impl Finder {
     }
 
     pub fn up(&mut self, id: i32, at: f64) -> Vec<Act> {
-        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
+        let Some((finger, speed)) = Finger::lift(&mut self.finger, id, at) else {
             return Vec::new();
         };
-        let speed = finger.trail.velocity(duration_from_millis(at));
         let mut acts = vec![Act::Redraw];
         match finger.grab {
-            Grab::Scroll(_) => self.speed.speed = -speed.1,
+            Grab::Scroll(_) => self.scroll.release(speed.1),
             Grab::Strip => acts.push(Act::Fling(speed.0)),
             Grab::Tap(Some(Thing::Found(found))) => acts.push(self.open(found)),
             Grab::Tap(Some(Thing::Field)) => {
@@ -536,7 +516,8 @@ impl Finder {
     }
 
     pub fn wheel(&mut self, way: f64) -> Vec<Act> {
-        self.scroll = (self.scroll + 4.0 * way).clamp(0.0, self.most());
+        let to = self.scroll.offset() + 4.0 * way;
+        self.scroll.scroll_to(to, self.most());
         vec![Act::Redraw]
     }
 
@@ -548,11 +529,11 @@ impl Finder {
 
     /// Whether the list goes on by itself.
     pub fn is_coasting(&self) -> bool {
-        self.speed.is_moving()
+        self.scroll.is_coasting()
     }
 
     pub fn coast(&mut self, passed: Duration) {
-        self.scroll = self.speed.step(self.scroll, self.most(), passed);
+        self.scroll.coast(self.most(), passed);
     }
 
     fn open(&self, found: Found) -> Act {
@@ -608,7 +589,8 @@ impl Finder {
         let step = self.sizes().cell + GAP;
         let top = (to / places.columns) as f64 * step;
         let least = top + step - places.list.h;
-        self.scroll = self.scroll.min(top).max(least).clamp(0.0, self.most());
+        let to = self.scroll.offset().min(top).max(least);
+        self.scroll.scroll_to(to, self.most());
         vec![Act::Redraw]
     }
 }
@@ -737,7 +719,7 @@ mod tests {
         finder.down(0, at, 0.0);
         finder.motion(0, (at.0, at.1 - 11.0), 10.0);
         finder.motion(0, (at.0, at.1 - 51.0), 40.0);
-        assert_eq!(finder.scroll, 40.0);
+        assert_eq!(finder.scroll.offset(), 40.0);
         assert_eq!(finder.up(0, 40.0), [Act::Redraw]);
         let mut frames = 0;
         while finder.is_coasting() {
@@ -745,7 +727,7 @@ mod tests {
             frames += 1;
         }
         assert!((20..400).contains(&frames), "{frames}");
-        assert!(finder.scroll > 100.0 && finder.scroll <= finder.most());
+        assert!(finder.scroll.offset() > 100.0 && finder.scroll.offset() <= finder.most());
 
         // To the side for the windows.
         finder.down(0, at, 0.0);

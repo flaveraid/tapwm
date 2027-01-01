@@ -119,7 +119,7 @@ fn scrolls_vertically_and_swipes_strip_horizontally() {
     home.down(0, pos, 0.0, Duration::ZERO);
     home.motion(0, (pos.0, pos.1 - 20.0), 10.0);
     home.motion(0, (pos.0, pos.1 - 120.0), 40.0);
-    assert!(home.scroll > 50.0);
+    assert!(home.scroll.offset() > 50.0);
     home.up(0, 50.0);
     home.coast(Duration::from_millis(16));
 
