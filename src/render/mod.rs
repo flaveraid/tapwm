@@ -6,12 +6,11 @@ use smithay::{
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            texture::TextureRenderElement,
             utils::{CropRenderElement, RescaleRenderElement},
             AsRenderElements, Element, Id, Kind as ElementKind,
         },
         utils::CommitCounter,
-        Color32F, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
+        Color32F, ImportAll, ImportMem, Renderer, Texture,
     },
     desktop::{LayerSurface, PopupManager, Window},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -23,7 +22,7 @@ use smithay::{
 use crate::{
     animation::{Kind, Pose},
     bar::Shrunk,
-    closing::{KeepTexture, Pictures, Subject},
+    closing::{KeepTexture, Pictures, Remembered, Subject},
     layers::{is_empty_page, ABOVE, BELOW},
     monitors::Monitor,
     panels::Look,
@@ -49,9 +48,7 @@ render_elements! {
     Small = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
     Pointer = MemoryRenderBufferRenderElement<R>,
     Button = CropRenderElement<MemoryRenderBufferRenderElement<R>>,
-    Closed = CropRenderElement<
-        RescaleRenderElement<TextureRenderElement<<R as RendererSuper>::TextureId>>,
-    >,
+    Closed = CropRenderElement<RescaleRenderElement<Remembered<R>>>,
     Handle = SolidColorRenderElement,
 }
 
@@ -443,7 +440,7 @@ fn picture<R>(
 
 /// Zoom the pieces of a picture around `corner` and leave out what is not in `area`.
 fn cut<R>(
-    pieces: Vec<TextureRenderElement<R::TextureId>>,
+    pieces: Vec<Remembered<R>>,
     corner: Point<i32, Physical>,
     zoom: f64,
     scale: Scale<f64>,

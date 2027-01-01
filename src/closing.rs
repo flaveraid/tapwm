@@ -3,18 +3,20 @@
 
 use smithay::{
     backend::renderer::{
-        element::{texture::TextureRenderElement, Id, Kind},
+        element::{solid::SolidColorRenderElement, texture::TextureRenderElement, Id, Kind},
         gles::{GlesRenderer, GlesTexture},
         pixman::{PixmanRenderer, PixmanTexture},
-        utils::RendererSurfaceStateUserData,
-        ExportMem, ImportMem, Renderer, Texture,
+        utils::{CommitCounter, RendererSurfaceStateUserData},
+        Color32F, ExportMem, ImportAll, ImportMem, Renderer, RendererSuper, Texture,
     },
     desktop::{LayerSurface, Window},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
+    render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{with_surface_tree_downward, SurfaceData, TraversalAction},
         seat::WaylandFocus,
+        single_pixel_buffer::get_single_pixel_buffer,
     },
 };
 
@@ -46,11 +48,26 @@ impl KeepTexture for PixmanRenderer {
     }
 }
 
+render_elements! {
+    /// A surface as it was last seen.
+    pub Remembered<R> where R: ImportAll + ImportMem;
+    Texture = TextureRenderElement<<R as RendererSuper>::TextureId>,
+    Color = SolidColorRenderElement,
+}
+
+/// What a surface shows.
+#[derive(Debug)]
+enum Content<T> {
+    Texture(T),
+    /// From a single-pixel buffer, which has no texture.
+    Color(Color32F),
+}
+
 /// One of the surfaces that make up a window.
 #[derive(Debug)]
 struct Piece<T> {
     id: Id,
-    texture: T,
+    content: Content<T>,
     /// From the corner of the window.
     offset: Point<i32, Logical>,
     size: Size<i32, Logical>,
@@ -144,9 +161,9 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
         corner: Point<i32, Physical>,
         scale: Scale<f64>,
         alpha: f32,
-    ) -> Vec<TextureRenderElement<T>>
+    ) -> Vec<Remembered<R>>
     where
-        R: Renderer<TextureId = T>,
+        R: Renderer<TextureId = T> + ImportAll + ImportMem,
     {
         let pieces = self
             .pictures
@@ -155,19 +172,37 @@ impl<T: Texture + Clone + 'static> Pictures<T> {
             .flat_map(|(_, picture)| &picture.pieces);
         pieces
             .map(|piece| {
-                TextureRenderElement::from_static_texture(
-                    piece.id.clone(),
-                    renderer.context_id(),
-                    corner.to_f64() + piece.offset.to_f64().to_physical(scale),
-                    piece.texture.clone(),
-                    piece.buffer_scale,
-                    piece.transform,
-                    Some(alpha),
-                    Some(piece.source),
-                    Some(piece.size),
-                    None,
-                    Kind::Unspecified,
-                )
+                let start = corner.to_f64() + piece.offset.to_f64().to_physical(scale);
+                match &piece.content {
+                    Content::Texture(texture) => TextureRenderElement::from_static_texture(
+                        piece.id.clone(),
+                        renderer.context_id(),
+                        start,
+                        texture.clone(),
+                        piece.buffer_scale,
+                        piece.transform,
+                        Some(alpha),
+                        Some(piece.source),
+                        Some(piece.size),
+                        None,
+                        Kind::Unspecified,
+                    )
+                    .into(),
+                    Content::Color(color) => {
+                        let end = start + piece.size.to_f64().to_physical(scale).to_point();
+                        // Rounding the corners, not the size, leaves no gap to its neighbors.
+                        let place =
+                            Rectangle::from_extremities(start.to_i32_round(), end.to_i32_round());
+                        SolidColorRenderElement::new(
+                            piece.id.clone(),
+                            place,
+                            CommitCounter::default(),
+                            *color * alpha,
+                            Kind::Unspecified,
+                        )
+                        .into()
+                    }
+                }
             })
             .collect()
     }
@@ -218,13 +253,18 @@ where
             let Some(state) = state.and_then(|state| state.lock().ok()) else {
                 return;
             };
-            let texture = state
-                .texture(renderer.context_id())
-                .and_then(|texture| renderer.keep(texture));
-            if let (Some(view), Some(texture)) = (state.view(), texture) {
+            let color = state
+                .buffer()
+                .and_then(|buffer| get_single_pixel_buffer(buffer).ok())
+                .map(|pixel| Content::Color(pixel.rgba32f().into()));
+            let content = color.or_else(|| {
+                let texture = state.texture(renderer.context_id())?;
+                renderer.keep(texture).map(Content::Texture)
+            });
+            if let (Some(view), Some(content)) = (state.view(), content) {
                 pieces.push(Piece {
                     id: Id::new(),
-                    texture,
+                    content,
                     offset,
                     size: view.dst,
                     source: view.src,

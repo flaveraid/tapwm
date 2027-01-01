@@ -773,6 +773,25 @@ fn windows_open_and_close_gently() {
         !rig.is_moving() && rig.all(BLUE)
     });
     assert!(smaller);
+
+    // So does one that is a single stretched pixel, here of half-transparent green.
+    let mut green = rig.open(GREEN);
+    const HALF: u32 = u32::MAX / 2;
+    green.run(|state, qh| state.fill([0, HALF, 0, HALF], qh));
+    let is_half = |pixel: &u32| {
+        let [red, green, blue] = mix(*pixel);
+        red == 0 && (49..=51).contains(&green) && (49..=51).contains(&blue)
+    };
+    rig.until("the color", |rig| rig.pixels().iter().all(is_half));
+    green.kill();
+    let mut smaller = false;
+    rig.until("the color to go", |rig| {
+        let [edge, middle] = [10, 300].map(|x| mix(rig.color_at(x, 200))[1]);
+        assert!(middle <= 51, "{middle}");
+        smaller |= edge == 0 && middle > 10;
+        !rig.is_moving() && rig.all(BLUE)
+    });
+    assert!(smaller);
 }
 
 #[test]
