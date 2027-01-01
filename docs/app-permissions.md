@@ -15,7 +15,7 @@
 | List, switch, or close other windows | No | Yes |
 | Draw screen overlays or panels | No | Yes |
 | Lock or unlock the screen | No | Yes |
-| Turn off the screen or change display scale, rotation, or colors | No | Yes |
+| Turn screens off or change display mode, position, scale, rotation, or colors | No | Yes |
 | Create nested sandboxes (`security-context`) | No | Yes |
 
 A sandboxed app that requests a blocked protocol is disconnected.

@@ -140,7 +140,12 @@ impl WlrLayerShellHandler for App {
         // to the screen in use.
         let client = surface.wl_surface().client();
         let monitor = if client.is_some_and(|client| self.is_own_on_screen_keyboard(&client)) {
-            self.monitors.tablet()
+            let tablet = self.monitors.tablet();
+            if tablet.enabled {
+                tablet
+            } else {
+                self.monitors.in_use()
+            }
         } else {
             let wanted = output.and_then(|output| self.monitors.with_output(&output));
             wanted.unwrap_or_else(|| self.monitors.in_use())

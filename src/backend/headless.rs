@@ -13,7 +13,7 @@ use smithay::{
             Bind, Color32F, ExportMem, Offscreen,
         },
     },
-    output::Mode,
+    output::{Mode, Output},
     reexports::pixman::Image,
     utils::{Physical, Rectangle, Size},
 };
@@ -40,6 +40,7 @@ struct Screen {
     image: Image<'static, 'static>,
     damage: OutputDamageTracker,
     size: Size<i32, Physical>,
+    enabled: bool,
 }
 
 /// Start with one screen, which is the tablet's.
@@ -53,15 +54,25 @@ pub fn init(app: &mut App, size: (i32, i32)) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Plug in a screen.
+/// Plug in a screen with a single 60 Hz mode.
 pub fn connect(app: &mut App, name: &str, size: (i32, i32)) -> Result<MonitorId, Box<dyn Error>> {
     let mode = Mode {
         size: size.into(),
         refresh: 60_000,
     };
+    connect_with_modes(app, name, vec![mode], mode)
+}
+
+/// Plug in a screen with explicit supported modes and a preferred mode.
+pub fn connect_with_modes(
+    app: &mut App,
+    name: &str,
+    modes: Vec<Mode>,
+    preferred: Mode,
+) -> Result<MonitorId, Box<dyn Error>> {
     let mut physical = virtual_output();
     physical.model = name.into();
-    let id = app.add_output(name.into(), physical, mode);
+    let id = app.add_output_with_modes(name.into(), physical, modes, preferred, None);
     let damage = OutputDamageTracker::from_output(app.monitors.output_of(id).ok_or("no output")?);
     let Some(Backend::Headless(headless)) = &mut app.backend else {
         return Err("this has real screens".into());
@@ -69,11 +80,13 @@ pub fn connect(app: &mut App, name: &str, size: (i32, i32)) -> Result<MonitorId,
     headless.screens.push(Screen {
         id,
         pictures: Pictures::default(),
-        image: headless
-            .renderer
-            .create_buffer(Fourcc::Xrgb8888, size.into())?,
+        image: headless.renderer.create_buffer(
+            Fourcc::Xrgb8888,
+            (preferred.size.w, preferred.size.h).into(),
+        )?,
         damage,
-        size: size.into(),
+        size: preferred.size,
+        enabled: true,
     });
     Ok(id)
 }
@@ -85,6 +98,20 @@ pub fn disconnect(app: &mut App, id: MonitorId) {
     }
     if let Some(Backend::Headless(headless)) = &mut app.backend {
         headless.screens.retain(|screen| screen.id != id);
+    }
+    // If unplugging the last enabled monitor woke a disabled one, re-enable it here too.
+    for id in app.monitors.enabled_ids() {
+        let Some(output) = app.monitors.output_of(id).cloned() else {
+            continue;
+        };
+        let Some(mode) = output.current_mode() else {
+            continue;
+        };
+        if let Some(Backend::Headless(headless)) = &mut app.backend {
+            if headless.screens.iter().any(|s| s.id == id && !s.enabled) {
+                let _ = headless.enable_output(id, mode, &output);
+            }
+        }
     }
 }
 
@@ -102,11 +129,49 @@ impl Headless {
 
     pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         let screen = screen(&mut self.screens, scene.monitor.id)?;
+        if !screen.enabled {
+            return Ok(Drawn::Not);
+        }
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
         let elements = render::elements(scene, renderer, pictures, PointerIn::Picture, true);
         screen.show(renderer, &elements, scene.colors.background)?;
         Ok(Drawn::Unannounced)
+    }
+
+    pub fn set_mode(
+        &mut self,
+        id: MonitorId,
+        mode: Mode,
+        output: &Output,
+    ) -> Result<(), Box<dyn Error>> {
+        let screen = screen(&mut self.screens, id)?;
+        if screen.size != mode.size {
+            screen.image = self
+                .renderer
+                .create_buffer(Fourcc::Xrgb8888, (mode.size.w, mode.size.h).into())?;
+            screen.size = mode.size;
+        }
+        screen.damage = OutputDamageTracker::from_output(output);
+        Ok(())
+    }
+
+    pub fn disable_output(&mut self, id: MonitorId) -> Result<(), Box<dyn Error>> {
+        let screen = screen(&mut self.screens, id)?;
+        screen.enabled = false;
+        Ok(())
+    }
+
+    pub fn enable_output(
+        &mut self,
+        id: MonitorId,
+        mode: Mode,
+        output: &Output,
+    ) -> Result<(), Box<dyn Error>> {
+        self.set_mode(id, mode, output)?;
+        let screen = screen(&mut self.screens, id)?;
+        screen.enabled = true;
+        Ok(())
     }
 
     /// The last frame drawn, as rows of blue, green, red, unused bytes.

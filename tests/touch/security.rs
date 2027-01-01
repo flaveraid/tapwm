@@ -299,6 +299,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "zwlr_foreign_toplevel_manager_v1",
             "zwlr_gamma_control_manager_v1",
             "zwlr_layer_shell_v1",
+            "zwlr_output_manager_v1",
             "zwlr_output_power_manager_v1",
             "zwlr_screencopy_manager_v1",
             "zwp_input_method_manager_v2",

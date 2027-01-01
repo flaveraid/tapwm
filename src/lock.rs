@@ -310,7 +310,10 @@ impl App {
         for id in self.monitors.ids() {
             self.resize_lock_surface(id);
         }
-        let screens = self.monitors.iter().map(|monitor| &monitor.lock_screen);
+        let screens = self
+            .monitors
+            .enabled_iter()
+            .map(|monitor| &monitor.lock_screen);
         let ready: Vec<_> = screens.filter_map(LockScreen::is_ready).collect();
         if !ready.is_empty() && ready.iter().all(|ready| *ready) {
             self.cover();
@@ -329,7 +332,7 @@ impl App {
         let paused = self.screen.is_off() || self.backend.as_ref().is_some_and(|b| b.is_paused());
         let hidden = self
             .monitors
-            .iter()
+            .enabled_iter()
             .all(|monitor| monitor.lock_screen.drawn && !monitor.frame_pending);
         self.lock.covered && (hidden || paused)
     }

@@ -44,6 +44,7 @@ use crate::{
     layers::{is_empty_page, ABOVE, BELOW},
     lock::Lock,
     monitors::{Monitor, MonitorId, Monitors, Side},
+    output_management::OutputManagement,
     overview::{self, Group},
     power_button::Power,
     problems::Problems,
@@ -101,6 +102,7 @@ pub struct App {
     pub hidden_frames_planned: bool,
 
     pub screen: Screen,
+    pub output_management: OutputManagement,
     pub capture: Capture,
     pub wallpaper: Wallpaper,
     pub lock: Lock,
@@ -145,6 +147,7 @@ impl App {
         let input = Input::new(&dh, &mut seats, &settings.config.gestures)?;
 
         Screen::create_globals(&dh);
+        OutputManagement::create_global(&dh);
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
         text_input::create_global(&dh);
@@ -185,6 +188,7 @@ impl App {
             hidden_frames_planned: false,
 
             screen: Screen::default(),
+            output_management: OutputManagement::default(),
             capture: Capture::default(),
             wallpaper: Wallpaper::default(),
             sleep: Sleep::default(),
@@ -205,15 +209,18 @@ impl App {
 
     /// Update the size of a nested screen.
     pub fn resize_output(&mut self, size: Size<i32, Physical>) {
-        let tablet = self.monitors.tablet();
+        let tablet = self.monitors.tablet_mut();
         if let Some(output) = &tablet.output {
             let mode = Mode {
                 size,
                 refresh: 60_000,
             };
+            let id = tablet.id;
+            tablet.modes = vec![mode];
+            tablet.preferred_mode = Some(mode);
             output.change_current_state(Some(mode), None, None, None);
             output.set_preferred(mode);
-            self.output_resized(tablet.id);
+            self.output_resized(id);
         }
     }
 
@@ -460,7 +467,10 @@ impl App {
     /// What the overview on a screen shows: the windows that are `here`, and those of the other
     /// screens in a part at the side where that screen is.
     fn overview_groups(&self, here: &Monitor) -> Vec<Group<Window>> {
-        let others = self.monitors.iter().filter(|other| other.id != here.id);
+        let others = self
+            .monitors
+            .enabled_iter()
+            .filter(|other| other.id != here.id);
         let others: Vec<_> = others.collect();
         let from = here.area();
         let sides: Vec<_> = others
@@ -598,6 +608,7 @@ impl App {
         self.update_sleep();
         self.take_pictures();
         self.activation.end_batch();
+        self.sync_output_management();
         if let Err(err) = self.display.flush_clients() {
             warn!(%err, "could not flush clients");
         }

@@ -717,3 +717,384 @@ fn the_tablet_locks_and_turns_off_by_itself() {
     rig.until("a dark screen", |rig| rig.app.screen.is_off());
     assert!(!locked.exists());
 }
+
+mod output_management {
+    use super::*;
+    use smithay::{output::Mode, utils::Transform};
+    use std::collections::HashMap;
+    use wayland_client::protocol::wl_output;
+    use wayland_protocols_wlr::output_management::v1::client::{
+        zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1,
+        zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+        zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
+        zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+        zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
+    };
+
+    #[derive(Default, Debug, Clone)]
+    struct ModeInfo {
+        size: (i32, i32),
+        refresh: i32,
+        preferred: bool,
+    }
+
+    #[derive(Default, Debug)]
+    struct HeadInfo {
+        name: String,
+        enabled: bool,
+        position: (i32, i32),
+        scale: f64,
+        transform: Option<wl_output::Transform>,
+        current_mode: Option<ZwlrOutputModeV1>,
+        modes: Vec<(ZwlrOutputModeV1, ModeInfo)>,
+    }
+
+    #[derive(Default)]
+    struct OutputState {
+        manager: Option<ZwlrOutputManagerV1>,
+        serial: u32,
+        done_count: usize,
+        heads: Vec<(ZwlrOutputHeadV1, HeadInfo)>,
+        mode_to_head: HashMap<ZwlrOutputModeV1, usize>,
+        last_result: Option<String>,
+    }
+
+    impl OutputState {
+        fn head_index(&self, name: &str) -> Option<usize> {
+            self.heads.iter().position(|(_, info)| info.name == name)
+        }
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for OutputState {
+        fn event(
+            state: &mut Self,
+            registry: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                if interface == "zwlr_output_manager_v1" {
+                    assert_eq!(version, 3);
+                    state.manager = Some(registry.bind(name, version, qh, ()));
+                }
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrOutputManagerV1, ()> for OutputState {
+        fn event(
+            state: &mut Self,
+            _: &ZwlrOutputManagerV1,
+            event: zwlr_output_manager_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                zwlr_output_manager_v1::Event::Head { head } => {
+                    state.heads.push((head, HeadInfo::default()));
+                }
+                zwlr_output_manager_v1::Event::Done { serial } => {
+                    state.serial = serial;
+                    state.done_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        event_created_child!(OutputState, ZwlrOutputManagerV1, [
+            zwlr_output_manager_v1::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ()),
+        ]);
+    }
+
+    impl Dispatch<ZwlrOutputHeadV1, ()> for OutputState {
+        fn event(
+            state: &mut Self,
+            head: &ZwlrOutputHeadV1,
+            event: zwlr_output_head_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(idx) = state.heads.iter().position(|(h, _)| h == head) else {
+                return;
+            };
+            match event {
+                zwlr_output_head_v1::Event::Name { name } => state.heads[idx].1.name = name,
+                zwlr_output_head_v1::Event::Mode { mode } => {
+                    state.mode_to_head.insert(mode.clone(), idx);
+                    state.heads[idx].1.modes.push((mode, ModeInfo::default()));
+                }
+                zwlr_output_head_v1::Event::Enabled { enabled } => {
+                    state.heads[idx].1.enabled = enabled != 0;
+                }
+                zwlr_output_head_v1::Event::CurrentMode { mode } => {
+                    state.heads[idx].1.current_mode = Some(mode);
+                }
+                zwlr_output_head_v1::Event::Position { x, y } => {
+                    state.heads[idx].1.position = (x, y);
+                }
+                zwlr_output_head_v1::Event::Scale { scale } => {
+                    state.heads[idx].1.scale = scale;
+                }
+                zwlr_output_head_v1::Event::Transform { transform } => {
+                    state.heads[idx].1.transform = transform.into_result().ok();
+                }
+                _ => {}
+            }
+        }
+
+        event_created_child!(OutputState, ZwlrOutputHeadV1, [
+            zwlr_output_head_v1::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
+        ]);
+    }
+
+    impl Dispatch<ZwlrOutputModeV1, ()> for OutputState {
+        fn event(
+            state: &mut Self,
+            mode: &ZwlrOutputModeV1,
+            event: zwlr_output_mode_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(&idx) = state.mode_to_head.get(mode) else {
+                return;
+            };
+            let Some((_, info)) = state.heads[idx].1.modes.iter_mut().find(|(m, _)| m == mode)
+            else {
+                return;
+            };
+            match event {
+                zwlr_output_mode_v1::Event::Size { width, height } => {
+                    info.size = (width, height);
+                }
+                zwlr_output_mode_v1::Event::Refresh { refresh } => {
+                    info.refresh = refresh;
+                }
+                zwlr_output_mode_v1::Event::Preferred => {
+                    info.preferred = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrOutputConfigurationV1, ()> for OutputState {
+        fn event(
+            state: &mut Self,
+            _: &ZwlrOutputConfigurationV1,
+            event: zwlr_output_configuration_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            state.last_result = Some(match event {
+                zwlr_output_configuration_v1::Event::Succeeded => "succeeded".into(),
+                zwlr_output_configuration_v1::Event::Failed => "failed".into(),
+                zwlr_output_configuration_v1::Event::Cancelled => "cancelled".into(),
+                _ => "other".into(),
+            });
+        }
+    }
+
+    delegate_noop!(OutputState: ZwlrOutputConfigurationHeadV1);
+
+    fn drive<T: Send + 'static>(
+        rig: &mut Rig,
+        conn: Connection,
+        mut queue: wayland_client::EventQueue<OutputState>,
+        mut state: OutputState,
+        f: impl FnOnce(&mut OutputState, &QueueHandle<OutputState>) -> T + Send + 'static,
+    ) -> (
+        Connection,
+        wayland_client::EventQueue<OutputState>,
+        OutputState,
+        T,
+    ) {
+        let task = std::thread::spawn(move || {
+            let qh = queue.handle();
+            let result = f(&mut state, &qh);
+            queue.roundtrip(&mut state).unwrap();
+            (conn, queue, state, result)
+        });
+        rig.until("output manager client", |_| task.is_finished());
+        task.join().unwrap()
+    }
+
+    #[test]
+    fn output_management_configures_monitors_and_clamshell_mode() {
+        let mut rig = Rig::new(1);
+        let _red = rig.open(RED);
+        let preferred = Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        };
+        let alt = Mode {
+            size: (640, 480).into(),
+            refresh: 120_000,
+        };
+        let ext = backend::headless::connect_with_modes(
+            &mut rig.app,
+            "EXT-1",
+            vec![preferred, alt],
+            preferred,
+        )
+        .unwrap();
+
+        let socket = runtime_dir().join(&rig.app.socket_name);
+        let conn = Connection::from_socket(UnixStream::connect(&socket).unwrap()).unwrap();
+        let queue = conn.new_event_queue::<OutputState>();
+        let state = OutputState::default();
+
+        // Bind manager and read initial heads + done.
+        let (conn, queue, state, ()) = {
+            let task = std::thread::spawn(move || {
+                let mut queue = queue;
+                let mut state = state;
+                let _registry = conn.display().get_registry(&queue.handle(), ());
+                queue.roundtrip(&mut state).unwrap();
+                queue.roundtrip(&mut state).unwrap();
+                (conn, queue, state)
+            });
+            rig.until("initial output heads", |_| task.is_finished());
+            let (conn, queue, state) = task.join().unwrap();
+            (conn, queue, state, ())
+        };
+        assert_eq!(state.heads.len(), 2);
+        let ext_idx = state.head_index("EXT-1").unwrap();
+        assert_eq!(state.heads[ext_idx].1.modes.len(), 2);
+        let first_serial = state.serial;
+        assert!(state.done_count >= 1);
+
+        // Apply mode, position, scale, and transform on EXT-1.
+        let (conn, queue, state, ()) = drive(&mut rig, conn, queue, state, |s, qh| {
+            let mgr = s.manager.as_ref().unwrap();
+            let cfg = mgr.create_configuration(s.serial, qh, ());
+            let (tablet_head, _) = &s.heads[s.head_index("headless").unwrap()];
+            let (ext_head, ext_info) = &s.heads[s.head_index("EXT-1").unwrap()];
+            let alt_mode = ext_info
+                .modes
+                .iter()
+                .find(|(_, m)| m.size == (640, 480) && m.refresh == 120_000)
+                .map(|(m, _)| m)
+                .unwrap();
+            cfg.enable_head(tablet_head, qh, ());
+            let ext_cfg = cfg.enable_head(ext_head, qh, ());
+            ext_cfg.set_mode(alt_mode);
+            ext_cfg.set_position(100, 50);
+            ext_cfg.set_scale(1.5);
+            ext_cfg.set_transform(wl_output::Transform::_90);
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("succeeded"));
+        assert!(state.serial > first_serial);
+        let ext_mon = rig.app.monitors.get(ext).unwrap();
+        assert_eq!(ext_mon.output.as_ref().unwrap().current_mode(), Some(alt));
+        assert_eq!(ext_mon.custom_position, Some((100, 50).into()));
+        assert_eq!(ext_mon.rotation.current(), Transform::_90);
+        assert!(ext_mon.rotation.is_held());
+        assert_eq!(
+            ext_mon
+                .output
+                .as_ref()
+                .unwrap()
+                .current_scale()
+                .fractional_scale(),
+            1.5
+        );
+
+        // Stale serial returns cancelled.
+        let (conn, queue, state, ()) = drive(&mut rig, conn, queue, state, move |s, qh| {
+            s.last_result = None;
+            let cfg = s
+                .manager
+                .as_ref()
+                .unwrap()
+                .create_configuration(first_serial, qh, ());
+            for (head, _) in &s.heads {
+                cfg.enable_head(head, qh, ());
+            }
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("cancelled"));
+
+        // Disabling all heads returns failed.
+        let (conn, queue, state, ()) = drive(&mut rig, conn, queue, state, |s, qh| {
+            s.last_result = None;
+            let cfg = s
+                .manager
+                .as_ref()
+                .unwrap()
+                .create_configuration(s.serial, qh, ());
+            for (head, _) in &s.heads {
+                cfg.disable_head(head);
+            }
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("failed"));
+        assert!(rig.app.monitors.tablet().enabled);
+
+        // Clamshell mode: disable tablet screen; windows move to EXT-1.
+        let (conn, queue, state, ()) = drive(&mut rig, conn, queue, state, |s, qh| {
+            s.last_result = None;
+            let cfg = s
+                .manager
+                .as_ref()
+                .unwrap()
+                .create_configuration(s.serial, qh, ());
+            let (tablet_head, _) = &s.heads[s.head_index("headless").unwrap()];
+            let (ext_head, _) = &s.heads[s.head_index("EXT-1").unwrap()];
+            cfg.disable_head(tablet_head);
+            cfg.enable_head(ext_head, qh, ());
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("succeeded"));
+        assert!(!rig.app.monitors.tablet().enabled);
+        assert_eq!(rig.app.monitors.in_use().id, ext);
+        assert_eq!(rig.app.monitors.get(ext).unwrap().windows_here().count(), 1);
+
+        // Re-enable tablet screen and confirm its window returns.
+        let (conn, queue, state, ()) = drive(&mut rig, conn, queue, state, |s, qh| {
+            s.last_result = None;
+            let cfg = s
+                .manager
+                .as_ref()
+                .unwrap()
+                .create_configuration(s.serial, qh, ());
+            for (head, _) in &s.heads {
+                cfg.enable_head(head, qh, ());
+            }
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("succeeded"));
+        assert!(rig.app.monitors.tablet().enabled);
+        assert_eq!(rig.app.monitors.tablet().windows_here().count(), 1);
+
+        // Disable tablet again, then unplug EXT-1 -> tablet auto-re-enables.
+        let (_conn, _queue, state, ()) = drive(&mut rig, conn, queue, state, |s, qh| {
+            s.last_result = None;
+            let cfg = s
+                .manager
+                .as_ref()
+                .unwrap()
+                .create_configuration(s.serial, qh, ());
+            let (tablet_head, _) = &s.heads[s.head_index("headless").unwrap()];
+            let (ext_head, _) = &s.heads[s.head_index("EXT-1").unwrap()];
+            cfg.disable_head(tablet_head);
+            cfg.enable_head(ext_head, qh, ());
+            cfg.apply();
+        });
+        assert_eq!(state.last_result.as_deref(), Some("succeeded"));
+        assert!(!rig.app.monitors.tablet().enabled);
+        backend::headless::disconnect(&mut rig.app, ext);
+        assert!(rig.app.monitors.tablet().enabled);
+    }
+}

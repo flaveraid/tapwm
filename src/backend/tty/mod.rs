@@ -31,7 +31,7 @@ use smithay::{
         udev::{self, UdevBackend, UdevEvent},
     },
     reexports::{
-        drm::control::connector,
+        drm::control::{connector, Mode as DrmMode},
         input::{Device as InputDevice, Libinput},
         rustix::fs::OFlags,
     },
@@ -81,7 +81,12 @@ struct Screen {
     model: Option<String>,
     /// Serial number from EDID, when provided.
     serial: Option<String>,
-    drm: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    /// `None` when disabled via `wlr-output-management` so its CRTC can be reused.
+    drm: Option<DrmOutput<Allocator, Exporter, (), DrmDeviceFd>>,
+    /// All modes reported by this connector.
+    modes: Vec<DrmMode>,
+    /// Current or last-selected DRM mode.
+    mode: DrmMode,
     pictures: Pictures<GlesTexture>,
     /// It was told to turn off.
     off: bool,
@@ -234,12 +239,16 @@ impl App {
         match event {
             DrmEvent::VBlank(crtc) => {
                 let mut screens = tty.screens.iter_mut();
-                let Some(screen) = screens.find(|screen| screen.drm.crtc() == crtc) else {
-                    // It was unplugged in the meantime.
+                let Some(screen) = screens
+                    .find(|screen| screen.drm.as_ref().is_some_and(|drm| drm.crtc() == crtc))
+                else {
+                    // It was unplugged or disabled in the meantime.
                     return;
                 };
-                if let Err(err) = screen.drm.frame_submitted() {
-                    warn!(%err, "could not finish a frame");
+                if let Some(drm) = &screen.drm {
+                    if let Err(err) = drm.frame_submitted() {
+                        warn!(%err, "could not finish a frame");
+                    }
                 }
                 let id = screen.id;
                 self.monitors.set_frame_pending(id, false);
@@ -272,7 +281,11 @@ impl App {
                     warn!(%err, "could not take the screen back");
                 }
                 tty.active = true;
-                for screen in tty.screens.iter().filter(|screen| screen.gamma.is_some()) {
+                for screen in tty
+                    .screens
+                    .iter()
+                    .filter(|screen| screen.drm.is_some() && screen.gamma.is_some())
+                {
                     if let Err(err) = tty.apply_gamma(screen) {
                         warn!(%err, "could not set the colours of the screen again");
                     }
@@ -314,7 +327,7 @@ impl Tty {
 
     pub fn draw(&mut self, scene: &Scene) -> Result<Drawn, Box<dyn Error>> {
         let screen = find(&mut self.screens, scene.monitor.id)?;
-        if !self.active {
+        if !self.active || screen.drm.is_none() {
             return Ok(Drawn::Not);
         }
         if scene.is_off {
@@ -336,11 +349,13 @@ fn find(screens: &mut [Screen], id: MonitorId) -> Result<&mut Screen, &'static s
 impl Screen {
     fn turn_off(&mut self) -> Result<(), Box<dyn Error>> {
         if !self.off {
-            self.drm.with_compositor(|compositor| {
-                // The next frame has to be drawn in full, which turns it on again.
-                compositor.reset_buffers();
-                compositor.clear()
-            })?;
+            if let Some(drm) = &self.drm {
+                drm.with_compositor(|compositor| {
+                    // The next frame has to be drawn in full, which turns it on again.
+                    compositor.reset_buffers();
+                    compositor.clear()
+                })?;
+            }
             self.off = true;
         }
         Ok(())
@@ -353,7 +368,9 @@ impl Screen {
         background: Color32F,
     ) -> Result<Drawn, Box<dyn Error>> {
         self.off = false;
-        let drm = &mut self.drm;
+        let Some(drm) = &mut self.drm else {
+            return Ok(Drawn::Not);
+        };
         let frame = drm
             .render_frame(renderer, elements, background, FrameFlags::DEFAULT)
             .map_err(|err| format!("{err}"))?;
@@ -372,7 +389,7 @@ impl Screen {
             // Nothing visible changed, so the display will not report back.
             return Ok(Drawn::Unannounced);
         }
-        self.drm.queue_frame(()).map_err(|err| format!("{err}"))?;
+        drm.queue_frame(()).map_err(|err| format!("{err}"))?;
         Ok(Drawn::Queued)
     }
 }

@@ -114,7 +114,7 @@ impl App {
         place: Point<f64, Logical>,
     ) {
         let tablet = self.monitors.tablet();
-        let Some(output) = &tablet.output else {
+        let Some(output) = tablet.output.as_ref().filter(|_| tablet.enabled) else {
             return;
         };
         let title = match &outcome {

@@ -128,6 +128,9 @@ impl Input {
 impl App {
     /// A finger landed on the tablet's screen.
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: Duration) {
+        if !self.monitors.tablet().enabled {
+            return;
+        }
         self.settle_keyboard_doubt();
         if self.wake_screen() {
             return;

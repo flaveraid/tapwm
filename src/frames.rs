@@ -33,7 +33,10 @@ impl App {
         let Some(monitor) = self.monitors.get(id) else {
             return;
         };
-        if monitor.frame_pending || !(monitor.needs_redraw || self.is_moving(monitor)) {
+        if !monitor.enabled
+            || monitor.frame_pending
+            || !(monitor.needs_redraw || self.is_moving(monitor))
+        {
             return;
         }
         let now = self.now();

@@ -50,6 +50,20 @@ impl Rotation {
         self.current
     }
 
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn set_held_transform(&mut self, transform: Transform) {
+        self.current = transform;
+        self.held = true;
+    }
+
+    pub fn restore(&mut self, transform: Transform, held: bool) {
+        self.current = transform;
+        self.held = held;
+    }
+
     /// How the sensor wants the picture turned. With a keyboard attached, the tablet stands on
     /// its long side, whatever a sensor makes of the bumps on the way. `None` if there is no
     /// sensor, or if it was turned by hand or locked.
@@ -214,6 +228,9 @@ impl App {
         }
         let has_keyboard = self.keyboards.is_attached();
         let tablet = self.monitors.tablet();
+        if !tablet.enabled {
+            return;
+        }
         if let Some(turn) = tablet.rotation.wanted(has_keyboard) {
             self.set_rotation(tablet.id, turn);
         }
@@ -256,7 +273,7 @@ impl App {
             return;
         }
         let monitor = self.monitors.get_mut(id);
-        if !monitor.is_some_and(|monitor| monitor.turn(transform)) {
+        if !monitor.is_some_and(|monitor| monitor.enabled && monitor.turn(transform)) {
             return;
         }
         // What the fingers or a pen were doing makes no sense any more.

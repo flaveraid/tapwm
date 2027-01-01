@@ -97,6 +97,14 @@ pub struct Screenful {
 
 struct MonitorSerial(String);
 
+/// The EDID serial number stored on an output, if any.
+pub fn serial_of(output: &Output) -> Option<String> {
+    output
+        .user_data()
+        .get::<MonitorSerial>()
+        .map(|serial| serial.0.clone())
+}
+
 /// What tells a monitor from others when it is plugged in again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Identity {
@@ -165,23 +173,27 @@ impl App {
 
     // ---- Where the screens are ----
 
-    /// Put the monitors next to the tablet, one after the other.
+    /// Put the monitors next to the anchor screen, keeping any explicit positions.
     pub fn place_monitors(&mut self) {
         let has_pointer = self.monitors.with_pointer();
         let pointer = has_pointer
             .place()
             .map(|place| self.input.pointer.current_location() - place.loc.to_f64());
-        let tablet = self.monitors.tablet();
-        let Some(place) = tablet.place() else {
+        let Some(anchor_id) = self.monitors.preferred_enabled() else {
             return;
         };
-        let mut before = Rectangle::from_size(place.size);
+        let Some(anchor_place) = self.monitors.get(anchor_id).and_then(Monitor::place) else {
+            return;
+        };
+        let mut before = Rectangle::from_size(anchor_place.size);
         let side = self.settings.config.monitors.position;
-        for monitor in self.monitors.iter() {
+        for monitor in self.monitors.enabled_iter() {
             let (Some(output), Some(place)) = (&monitor.output, monitor.place()) else {
                 continue;
             };
-            let loc = if monitor.id == tablet.id {
+            let loc = if let Some(custom) = monitor.custom_position {
+                custom
+            } else if monitor.id == anchor_id {
                 Point::default()
             } else {
                 before = beside(before, place.size, side);
@@ -192,6 +204,7 @@ impl App {
             }
         }
         // It stays where it is on its screen.
+        let has_pointer = self.monitors.with_pointer();
         if let (Some(at), Some(place)) = (pointer, has_pointer.place()) {
             self.input
                 .pointer
@@ -231,24 +244,39 @@ impl App {
         mode: Mode,
         serial: Option<String>,
     ) -> MonitorId {
+        self.add_output_with_modes(name, physical, vec![mode], mode, serial)
+    }
+
+    /// Announce a screen with all supported modes, a preferred mode, and an optional EDID serial.
+    pub fn add_output_with_modes(
+        &mut self,
+        name: String,
+        physical: PhysicalProperties,
+        mut modes: Vec<Mode>,
+        preferred: Mode,
+        serial: Option<String>,
+    ) -> MonitorId {
+        if !modes.contains(&preferred) {
+            modes.insert(0, preferred);
+        }
         let is_first = self.monitors.tablet().output.is_none();
         let scale = if is_first {
             let scale = self.settings.scale();
-            Scale::Integer(scale.unwrap_or_else(|| default_scale(physical.size, mode.size)))
+            Scale::Integer(scale.unwrap_or_else(|| default_scale(physical.size, preferred.size)))
         } else {
             let scale = self.settings.config.monitors.scale;
-            exact(scale.unwrap_or_else(|| monitor_scale(physical.size, mode.size)))
+            exact(scale.unwrap_or_else(|| monitor_scale(physical.size, preferred.size)))
         };
-        info!(%name, model = physical.model, size = ?mode.size, ?scale, "using output");
+        info!(%name, model = physical.model, size = ?preferred.size, ?scale, "using output");
         let output = Output::new(name, physical);
         if let Some(serial) = serial.filter(|s| !s.is_empty()) {
             output
                 .user_data()
                 .insert_if_missing_threadsafe(|| MonitorSerial(serial));
         }
-        output.set_preferred(mode);
+        output.set_preferred(preferred);
         let corner = Some((0, 0).into());
-        output.change_current_state(Some(mode), None, Some(scale), corner);
+        output.change_current_state(Some(preferred), None, Some(scale), corner);
         let global = output.create_global::<App>(&self.display);
         let monitor = if is_first {
             self.monitors.tablet_mut()
@@ -259,6 +287,10 @@ impl App {
         monitor.set_timings(&self.settings.config.animations);
         monitor.global = Some(global);
         monitor.output = Some(output.clone());
+        monitor.enabled = true;
+        monitor.modes = modes;
+        monitor.preferred_mode = Some(preferred);
+        monitor.custom_position = None;
         let id = monitor.id;
         self.output_resized(id);
         if !is_first {
@@ -274,7 +306,11 @@ impl App {
         };
         let now = self.now();
         for window in &away.windows {
-            let screenful = self.monitors.tablet_mut().take_screenful(window, now);
+            let screenful = self
+                .monitors
+                .holding_mut(window)
+                .filter(|monitor| monitor.id != id)
+                .and_then(|monitor| monitor.take_screenful(window, now));
             // Without one, it is closed by now, or came along with the one before.
             if let (Some(screenful), Some(monitor)) = (screenful, self.monitors.get_mut(id)) {
                 let end = monitor.strip.pages().len();
@@ -287,6 +323,115 @@ impl App {
         }
     }
 
+    /// Take a monitor's windows to `fallback`, close its layer surfaces, and retire its global.
+    fn evacuate_monitor(&mut self, id: MonitorId, fallback: MonitorId, was_in_use: bool) {
+        let now = self.now();
+        let Some(monitor) = self.monitors.get_mut(id) else {
+            return;
+        };
+        let focused = monitor.focused_window().cloned();
+        let mut screenfuls = Vec::new();
+        loop {
+            let Some(window) = monitor.windows_here().next().cloned() else {
+                break;
+            };
+            let Some(screenful) = monitor.take_screenful(&window, now) else {
+                break;
+            };
+            screenfuls.push(screenful);
+        }
+        let global = monitor.global.take();
+        monitor.lock_screen = crate::lock::LockScreen::default();
+        monitor.separator_drag = None;
+        monitor.overview.end();
+        let output = monitor.output.clone();
+
+        let mut windows = Vec::new();
+        if let Some(target) = self.monitors.get_mut(fallback) {
+            for screenful in screenfuls {
+                windows.extend(screenful.page.iter().flat_map(|p| p.windows()).cloned());
+                target.append_screenful(screenful);
+            }
+            if let Some(window) = focused.filter(|_| was_in_use) {
+                target.go_to(&window, now);
+            }
+        }
+        if let Some(global) = global {
+            self.retire_global(global);
+        }
+        self.input.pressed_on.take_if(|on| *on == id);
+        self.end_gamma(id);
+        if let Some(output) = output {
+            let mut map = layer_map_for_output(&output);
+            let layers: Vec<_> = map.layers().cloned().collect();
+            for layer in layers {
+                layer.layer_surface().send_close();
+                map.unmap_layer(&layer);
+            }
+            drop(map);
+            let identity = Identity::of(&output);
+            self.monitors.remember(Away { identity, windows });
+        }
+    }
+
+    fn center_pointer_on(&mut self, id: MonitorId) {
+        if let Some(place) = self.monitors.get(id).and_then(Monitor::place) {
+            let middle = place.loc + place.size.downscale(2).to_point();
+            self.input.pointer.set_location(middle.to_f64());
+        }
+    }
+
+    /// Disable a connected monitor while keeping it known to `wlr-output-management`.
+    /// Returns `false` if already disabled or if it is the last enabled screen.
+    pub fn disable_monitor(&mut self, id: MonitorId) -> bool {
+        if !self.monitors.get(id).is_some_and(|m| m.enabled) {
+            return false;
+        }
+        let was_in_use = self.monitors.in_use().id == id;
+        let had_pointer = self.monitors.with_pointer().id == id;
+        let Some(fallback) = self.monitors.shift_roles_from(id) else {
+            return false;
+        };
+        if let Some(monitor) = self.monitors.get_mut(id) {
+            monitor.enabled = false;
+            monitor.frame_pending = false;
+            monitor.needs_redraw = false;
+        }
+        if id == self.monitors.tablet().id {
+            self.touch_cancelled();
+            self.pen_left(self.now());
+        }
+        self.evacuate_monitor(id, fallback, was_in_use);
+        self.place_monitors();
+        if had_pointer {
+            self.center_pointer_on(fallback);
+        }
+        self.monitors.redraw_all();
+        true
+    }
+
+    /// Re-enable a previously disabled monitor, announcing its `wl_output` global again.
+    pub fn enable_monitor(&mut self, id: MonitorId) {
+        let Some(output) = self
+            .monitors
+            .get(id)
+            .filter(|m| !m.enabled)
+            .and_then(|m| m.output.clone())
+        else {
+            return;
+        };
+        let global = output.create_global::<App>(&self.display);
+        if let Some(monitor) = self.monitors.get_mut(id) {
+            monitor.enabled = true;
+            monitor.global = Some(global);
+            monitor.needs_redraw = true;
+        }
+        self.output_resized(id);
+        self.scale_changed(id);
+        self.return_windows(id, &Identity::of(&output));
+        self.monitors.redraw_all();
+    }
+
     /// A screen was unplugged. Returns false if it is the only one, which is kept.
     pub fn remove_output(&mut self, id: MonitorId) -> bool {
         let Some(output) = self.remove_monitor(id) else {
@@ -296,51 +441,29 @@ impl App {
         true
     }
 
-    /// Take a monitor away from programs, and its windows to the tablet.
+    /// Take a monitor away from programs, and its windows to an enabled screen.
     fn remove_monitor(&mut self, id: MonitorId) -> Option<Output> {
         let was_in_use = self.monitors.in_use().id == id;
         let had_pointer = self.monitors.with_pointer().id == id;
-        let mut monitor = self.monitors.remove(id)?;
-        let now = self.now();
-        let focused = monitor.focused_window().cloned();
-        let mut windows = Vec::new();
-        let tablet = self.monitors.tablet_mut();
-        loop {
-            let Some(window) = monitor.windows_here().next().cloned() else {
-                break;
-            };
-            let Some(screenful) = monitor.take_screenful(&window, now) else {
-                break;
-            };
-            windows.extend(screenful.page.iter().flat_map(|p| p.windows()).cloned());
-            tablet.append_screenful(screenful);
+        let fallback = self
+            .monitors
+            .enabled_iter()
+            .find(|m| m.id != id)
+            .or_else(|| self.monitors.iter().find(|m| m.id != id))?
+            .id;
+        // If unplugging the last enabled monitor in clamshell mode, wake the remaining one.
+        let need_wake = !self.monitors.get(fallback)?.enabled;
+        if need_wake {
+            self.enable_monitor(fallback);
         }
-        if let Some(window) = focused.filter(|_| was_in_use) {
-            tablet.go_to(&window, now);
-        }
-        if let Some(global) = monitor.global {
-            self.retire_global(global);
-        }
-        self.input.pressed_on.take_if(|on| *on == id);
-        self.end_gamma(id);
+        self.evacuate_monitor(id, fallback, was_in_use);
+        let monitor = self.monitors.remove(id)?;
         self.place_monitors();
         if had_pointer {
-            let place = self.monitors.tablet().place().unwrap_or_default();
-            let middle = place.loc + place.size.downscale(2).to_point();
-            self.input.pointer.set_location(middle.to_f64());
+            self.center_pointer_on(self.monitors.with_pointer().id);
         }
         self.monitors.redraw_all();
-        let output = monitor.output?;
-        let mut map = layer_map_for_output(&output);
-        let layers: Vec<_> = map.layers().cloned().collect();
-        for layer in layers {
-            layer.layer_surface().send_close();
-            map.unmap_layer(&layer);
-        }
-        drop(map);
-        let identity = Identity::of(&output);
-        self.monitors.remember(Away { identity, windows });
-        Some(output)
+        monitor.output
     }
 
     /// Stop offering a screen to programs. Some may be about to ask for it, so it goes in two
@@ -360,6 +483,11 @@ impl App {
     /// The settings may put the monitors elsewhere.
     pub fn use_monitor_settings(&mut self, before: &config::Config) {
         let (old, new) = (&before.monitors, self.settings.config.monitors.clone());
+        if old.position != new.position {
+            for monitor in self.monitors.iter_mut() {
+                monitor.custom_position = None;
+            }
+        }
         if old.scale != new.scale {
             let tablet = self.monitors.tablet().id;
             for id in self.monitors.ids() {
