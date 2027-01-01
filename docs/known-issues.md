@@ -23,6 +23,7 @@
 | Monitors | If two identical monitors lack serial numbers and you swap their cables, their windows swap too | Open |
 | Monitors | Multi-monitor setups | Untested on hardware |
 | Video | Explicit GPU sync when running nested in a window | Not supported |
+| Games | Mouse look when running nested in a window, as the host only reports where the pointer is | Not supported |
 | Pen | Pressure curves and button remapping | Not supported |
 | Recording | CPU usage | Measured in a VM only |
 | Night light | Unavailable when running nested in a window | Not supported |

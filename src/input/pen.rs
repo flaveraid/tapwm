@@ -495,8 +495,7 @@ impl App {
     }
 
     fn move_pointer_to_pen(&mut self, pos: Point<f64, Logical>, time: u32) {
-        let pos = self.lead_pointer(pos + self.monitors.tablet().origin());
-        self.pointer_moved(pos, time);
+        self.move_pointer_to(pos + self.monitors.tablet().origin(), time);
     }
 
     /// Nothing is below the mouse pointer any more, as the pen that moved it is gone.

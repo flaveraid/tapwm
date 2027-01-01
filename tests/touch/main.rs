@@ -52,6 +52,11 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+};
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
     zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
     zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
@@ -61,6 +66,10 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::{
 use wayland_protocols::wp::presentation_time::client::{
     wp_presentation::WpPresentation,
     wp_presentation_feedback::{self, WpPresentationFeedback},
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
 use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
@@ -266,6 +275,11 @@ struct ClientState {
     presentation: Option<WpPresentation>,
     dialogs: Option<XdgWmDialogV1>,
     icons: Option<XdgToplevelIconManagerV1>,
+    constraints: Option<ZwpPointerConstraintsV1>,
+    relative: Option<ZwpRelativePointerManagerV1>,
+    /// What `hold_pointer` uses.
+    mouse: Option<wl_pointer::WlPointer>,
+    locked: Option<ZwpLockedPointerV1>,
     activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
@@ -389,6 +403,10 @@ fn run_client(
         presentation: None,
         dialogs: None,
         icons: None,
+        constraints: None,
+        relative: None,
+        mouse: None,
+        locked: None,
         activation: None,
         exporter: None,
         toplevel: None,
@@ -510,6 +528,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wp_presentation" => state.presentation = Some(registry.bind(name, 2, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xdg_toplevel_icon_manager_v1" => state.icons = Some(registry.bind(name, 1, qh, ())),
+            "zwp_pointer_constraints_v1" => {
+                state.constraints = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_relative_pointer_manager_v1" => {
+                state.relative = Some(registry.bind(name, 1, qh, ()));
+            }
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
@@ -676,6 +700,29 @@ impl ClientState {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
+    }
+
+    /// Lock the mouse pointer, or keep it within a part of the window, and watch how it moves.
+    fn hold_pointer(&mut self, area: Option<[i32; 4]>, life: Lifetime, qh: &QueueHandle<Self>) {
+        let mouse = self.mouse.get_or_insert_with(|| {
+            let mouse = self.seat.as_ref().unwrap().get_pointer(qh, Watched);
+            let relative = self.relative.as_ref().unwrap();
+            relative.get_relative_pointer(&mouse, qh, ());
+            mouse
+        });
+        let constraints = self.constraints.as_ref().unwrap();
+        let surface = self.surface.as_ref().unwrap();
+        if let Some([x, y, width, height]) = area {
+            let region = self.compositor.as_ref().unwrap().create_region(qh, ());
+            region.add(x, y, width, height);
+            constraints.confine_pointer(surface, mouse, Some(&region), life, qh, ());
+        } else {
+            let lock = constraints.lock_pointer(surface, mouse, None, life, qh, ());
+            // Replacing one that has ended must not take the new one away.
+            if let Some(old) = self.locked.replace(lock) {
+                old.destroy();
+            }
+        }
     }
 
     /// Give the window an icon of one color, or none, and let go of it at once.
@@ -890,6 +937,80 @@ impl Dispatch<ZwpTabletSeatV2, ()> for ClientState {
 
 delegate_noop!(ClientState: ZwpPointerGesturesV1);
 delegate_noop!(ClientState: ignore wl_pointer::WlPointer);
+delegate_noop!(ClientState: ZwpPointerConstraintsV1);
+delegate_noop!(ClientState: ZwpRelativePointerManagerV1);
+
+/// A mouse pointer whose motion is noted.
+struct Watched;
+
+impl Dispatch<wl_pointer::WlPointer, Watched> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &Watched,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Motion { .. } = event {
+            state.note("motion".into());
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion {
+            dx,
+            dy,
+            dx_unaccel,
+            dy_unaccel,
+            ..
+        } = event
+        {
+            state.note(format!("by {dx} {dy}, raw {dx_unaccel} {dy_unaccel}"));
+        }
+    }
+}
+
+impl Dispatch<ZwpLockedPointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.note(match event {
+            zwp_locked_pointer_v1::Event::Locked => "locked".into(),
+            _ => "unlocked".into(),
+        });
+    }
+}
+
+impl Dispatch<ZwpConfinedPointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.note(match event {
+            zwp_confined_pointer_v1::Event::Confined => "confined".into(),
+            _ => "unconfined".into(),
+        });
+    }
+}
 delegate_noop!(ClientState: ZwpTabletManagerV2);
 delegate_noop!(ClientState: ignore ZwpTabletV2);
 delegate_noop!(ClientState: ignore ZwpTabletPadV2);

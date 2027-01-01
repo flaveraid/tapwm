@@ -31,6 +31,8 @@ wayland-info | grep interface
 | Middle-click paste | `primary-selection` | 1 | Yes |
 | Pen | `tablet-unstable-v2` | 1 | Yes |
 | Touchpad gestures in apps | `pointer-gestures` | 3 | Yes |
+| Mouse look in games and 3D apps | `relative-pointer-unstable-v1` | 1 | Yes |
+| Locking the pointer, or keeping it inside a window | `pointer-constraints-unstable-v1` | 1 | Yes |
 | Cursor shapes | `cursor-shape` | 2 | Yes |
 | Text fields | `text-input-unstable-v3` | 2 | Yes |
 | Keeping the screen on | `idle-inhibit` | 1 | Yes |
@@ -68,6 +70,8 @@ wayland-info | grep interface
 
 > **Warning:** `tapwm-bar` is private and may change between `tapwm` versions. Do not build other programs on it.
 
+An app can only hold the pointer while its window has the keyboard. Switching windows, opening the overview, or locking the screen always frees it.
+
 `linux-drm-syncobj` is missing when `tapwm` runs nested in a window, or when the graphics driver does not support it. See [Known issues](known-issues.md#compositor).
 
 ## Roadmap
@@ -78,8 +82,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 
 | Protocol | What it is for | Smithay |
 |---|---|---|
-| `relative-pointer` | Mouse look in games and 3D apps | Yes |
-| `pointer-constraints` | Keeping the pointer inside a game or 3D app | Yes |
 | `keyboard-shortcuts-inhibit` | Passing shortcuts to remote desktops and virtual machines | Yes |
 | `single-pixel-buffer` | Solid colors without a full-size buffer | Yes |
 | `wlr-virtual-pointer` | Remote control and automation tools that move the pointer | `master` only |

@@ -12,7 +12,7 @@ use crate::{monitors::MonitorId, state::App};
 
 impl App {
     /// The surface under the mouse pointer, and where that starts, as the pointer has it.
-    fn surface_under_pointer(
+    pub(super) fn surface_under_pointer(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
@@ -78,14 +78,31 @@ impl App {
 
     /// Move the mouse pointer from where it is.
     pub fn move_pointer(&mut self, event: &RelativeMotionEvent) {
-        let pos = self.lead_pointer(self.input.pointer.current_location() + event.delta);
-        let under = self.surface_under_pointer(pos);
         let pointer = self.input.pointer.clone();
+        let from = pointer.current_location();
+        let under = self.surface_under_pointer(from);
         pointer.relative_motion(self, under, event);
-        self.pointer_moved(pos, (event.utime / 1000) as u32);
+        if !self.move_pointer_to(from + event.delta, (event.utime / 1000) as u32) {
+            pointer.frame(self);
+        }
     }
 
-    pub(super) fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
+    /// Move the mouse pointer to a point, or as close as it can get. Returns false if an app
+    /// has locked it.
+    pub(super) fn move_pointer_to(&mut self, pos: Point<f64, Logical>, time: u32) -> bool {
+        let Some(pos) = self.constrain_pointer(pos) else {
+            // Nothing changes on the screen, unless a touch has hidden the pointer.
+            if !self.cursor.visible {
+                self.show_cursor(true);
+            }
+            return false;
+        };
+        let pos = self.lead_pointer(pos);
+        self.pointer_moved(pos, time);
+        true
+    }
+
+    fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
         // What is held stays on its screen.
         let held_on = self.input.pressed_on;
         let held_on = held_on.unwrap_or_else(|| self.monitors.with_pointer().id);

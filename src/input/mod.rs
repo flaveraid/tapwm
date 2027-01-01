@@ -1,5 +1,6 @@
 //! Routes input from any backend to gestures, shortcuts or the focused app.
 
+mod constraints;
 mod dispatch;
 mod grabs;
 mod pen;
@@ -181,8 +182,7 @@ impl App {
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let pos = self.place_on_tablet(&event);
-                let pos = self.lead_pointer(pos);
-                self.pointer_moved(pos, event.time_msec());
+                self.move_pointer_to(pos, event.time_msec());
             }
             InputEvent::PointerButton { event } => {
                 self.pointer_button(event.button_code(), event.state(), event.time_msec());

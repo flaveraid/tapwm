@@ -13,6 +13,7 @@ tapwm --check-config
 | An app closed unexpectedly | Search the log for `Disconnected a program` |
 | Window floats or won't float | [Floating windows](windows.md#floating-windows) |
 | Colors don't follow wallpaper | [Colors not updating](themes.md#colors-not-updating) |
+| Touchpad stops while you hold keys in a game | Set `disable-while-typing = false` under `[touchpad]` in `~/.config/tapwm/config.toml` |
 | On-screen keyboard won't show | [When it shows](on-screen-keyboard.md#when-it-shows) |
 
 ## Logs
