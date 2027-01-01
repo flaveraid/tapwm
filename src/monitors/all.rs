@@ -8,6 +8,7 @@ use smithay::{
 };
 
 use super::{Away, Identity, Monitor, MonitorId};
+use crate::presentation::Waiting;
 
 /// The screens. There is always at least one.
 #[derive(Debug)]
@@ -206,6 +207,13 @@ impl Monitors {
     pub fn set_frame_pending(&mut self, id: MonitorId, pending: bool) {
         if let Some(monitor) = self.get_mut(id) {
             monitor.frame_pending = pending;
+        }
+    }
+
+    /// No frame that is on its way will show.
+    pub fn forget_waiting(&mut self) {
+        for monitor in self.iter_mut() {
+            monitor.waiting = Waiting::default();
         }
     }
 

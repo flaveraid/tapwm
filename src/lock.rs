@@ -10,9 +10,9 @@ use std::{
 };
 
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state,
+    backend::renderer::{element::RenderElementStates, utils::with_renderer_surface_state},
     desktop::{
-        utils::{send_frames_surface_tree, under_from_surface_tree},
+        utils::{send_frames_surface_tree, under_from_surface_tree, with_surfaces_surface_tree},
         LayerSurface, WindowSurfaceType,
     },
     input::pointer::CursorImageStatus,
@@ -51,6 +51,7 @@ use crate::{
     config::Config,
     layers::{drop_to_edge, ABOVE},
     monitors::{Monitor, MonitorId},
+    presentation::Waiting,
     sandbox::is_trusted,
     start::Purpose,
     state::App,
@@ -451,13 +452,23 @@ impl App {
     }
 
     /// Tell what is on a locked screen that it is time to draw the next frame.
-    pub fn send_lock_frames(&self, monitor: &Monitor, output: &Output, now: Duration) {
+    pub fn send_lock_frames(
+        &self,
+        monitor: &Monitor,
+        output: &Output,
+        now: Duration,
+        drawn: &RenderElementStates,
+    ) -> Waiting {
+        let mut waiting = Waiting::default();
         for (layer, _) in self.layers_over_lock(monitor) {
+            layer.with_surfaces(|surface, data| waiting.take(surface, data, drawn));
             layer.send_frame(output, now, None, |_, _| Some(output.clone()));
         }
         if let Some(surface) = monitor.lock_screen.surface() {
+            with_surfaces_surface_tree(surface, |s, data| waiting.take(s, data, drawn));
             send_frames_surface_tree(surface, output, now, None, |_, _| Some(output.clone()));
         }
+        waiting
     }
 
     /// Whether this surface may show and get touches while the screen is locked,

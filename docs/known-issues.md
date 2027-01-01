@@ -22,6 +22,7 @@
 | Monitors | Touches on an external touchscreen monitor register on the tablet's screen instead | Open |
 | Monitors | If two identical monitors lack serial numbers and you swap their cables, their windows swap too | Open |
 | Monitors | Multi-monitor setups | Untested on hardware |
+| Video | Frame timing and zero-copy reports to apps (via `presentation-time`) | Untested on hardware |
 | Pen | Pressure curves and button remapping | Not supported |
 | Recording | CPU usage | Measured in a VM only |
 | Night light | Unavailable when running nested in a window | Not supported |

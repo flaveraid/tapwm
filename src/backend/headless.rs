@@ -8,7 +8,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             damage::OutputDamageTracker,
-            element::RenderElement,
+            element::{RenderElement, RenderElementStates},
             pixman::{PixmanRenderer, PixmanTexture},
             Bind, Color32F, ExportMem, Offscreen,
         },
@@ -135,8 +135,8 @@ impl Headless {
         let renderer = &mut self.renderer;
         let pictures = &mut screen.pictures;
         let elements = render::elements(scene, renderer, pictures, PointerIn::Picture, true);
-        screen.show(renderer, &elements, scene.colors.background)?;
-        Ok(Drawn::Unannounced)
+        let states = screen.show(renderer, &elements, scene.colors.background)?;
+        Ok(Drawn::Unannounced(states))
     }
 
     pub fn set_mode(
@@ -192,10 +192,11 @@ impl Screen {
         renderer: &mut PixmanRenderer,
         elements: &[impl RenderElement<PixmanRenderer>],
         background: Color32F,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<RenderElementStates, Box<dyn Error>> {
         let mut target = renderer.bind(&mut self.image)?;
-        self.damage
+        let drawn = self
+            .damage
             .render_output(renderer, &mut target, 1, elements, background)?;
-        Ok(())
+        Ok(drawn.states)
     }
 }

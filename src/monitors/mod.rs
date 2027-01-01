@@ -24,7 +24,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{config, floating::Float, state::App, strip::Page};
+use crate::{config, floating::Float, presentation::Waiting, state::App, strip::Page};
 
 mod all;
 mod monitor;
@@ -393,6 +393,7 @@ impl App {
         if let Some(monitor) = self.monitors.get_mut(id) {
             monitor.enabled = false;
             monitor.frame_pending = false;
+            monitor.waiting = Waiting::default();
             monitor.needs_redraw = false;
         }
         if id == self.monitors.tablet().id {

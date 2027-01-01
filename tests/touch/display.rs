@@ -1101,3 +1101,51 @@ mod output_management {
         assert!(rig.app.monitors.tablet().enabled);
     }
 }
+
+/// Draw once more and wait for what became of that.
+fn fate_of_a_frame(rig: &mut Rig, client: &Client) -> String {
+    let fates = |client: &Client| {
+        let events = client.events().into_iter();
+        let fates = events.filter(|e| e.starts_with("presented") || e == "discarded");
+        fates.collect::<Vec<_>>()
+    };
+    let before = fates(client).len();
+    client.run(|state, qh| {
+        let surface = state.surface.as_ref().unwrap();
+        // Nothing below shows through.
+        let region = state.compositor.as_ref().unwrap().create_region(qh, ());
+        region.add(0, 0, WIDTH, HEIGHT);
+        surface.set_opaque_region(Some(&region));
+        state
+            .presentation
+            .as_ref()
+            .unwrap()
+            .feedback(surface, qh, ());
+        state.draw(qh);
+    });
+    rig.until("the fate of a frame", |_| fates(client).len() > before);
+    fates(client).pop().unwrap()
+}
+
+#[test]
+fn programs_are_told_which_frames_were_seen() {
+    // 60 Hz in nanoseconds. Nothing is known about the timing without a real display.
+    const SEEN: &str = "presented 16666667 0";
+    let mut rig = Rig::new(1);
+    let wallpaper = Client::start_as(&rig.app, GREEN, Kind::Wallpaper);
+    rig.until("the wallpaper", |rig| rig.all(GREEN));
+    assert_eq!(fate_of_a_frame(&mut rig, &wallpaper), SEEN);
+
+    let red = rig.open(RED);
+    assert_eq!(fate_of_a_frame(&mut rig, &red), SEEN);
+    assert_eq!(fate_of_a_frame(&mut rig, &wallpaper), "discarded");
+
+    // It fills the screen, so the other one is beside it, out of sight.
+    let blue = rig.open(BLUE);
+    assert_eq!(fate_of_a_frame(&mut rig, &blue), SEEN);
+    assert_eq!(fate_of_a_frame(&mut rig, &red), "discarded");
+
+    let locker = lock(&mut rig);
+    assert_eq!(fate_of_a_frame(&mut rig, &blue), "discarded");
+    unlock(&locker);
+}

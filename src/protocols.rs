@@ -12,6 +12,7 @@ use smithay::{
         input_method::InputMethodManagerState,
         output::OutputManagerState,
         pointer_gestures::PointerGesturesState,
+        presentation::PresentationState,
         security_context::SecurityContextState,
         selection::{
             data_device::DataDeviceState,
@@ -53,6 +54,7 @@ pub struct Protocols {
     _output_manager: OutputManagerState,
     _decoration: XdgDecorationState,
     _viewporter: ViewporterState,
+    _presentation: PresentationState,
     _dialog: XdgDialogState,
     _input_method: InputMethodManagerState,
     _virtual_keyboard: VirtualKeyboardManagerState,
@@ -61,7 +63,8 @@ pub struct Protocols {
 
 impl Protocols {
     /// Offer them to programs. `seats` already has the one that tapwm uses.
-    pub fn new(dh: &DisplayHandle, seats: SeatState<App>) -> Self {
+    /// `clock` is the one that times of frames are from.
+    pub fn new(dh: &DisplayHandle, seats: SeatState<App>, clock: u32) -> Self {
         let primary_selection = PrimarySelectionState::new::<App>(dh);
         let primary = Some(&primary_selection);
         Self {
@@ -83,6 +86,7 @@ impl Protocols {
             _output_manager: OutputManagerState::new_with_xdg_output::<App>(dh),
             _decoration: XdgDecorationState::new::<App>(dh),
             _viewporter: ViewporterState::new::<App>(dh),
+            _presentation: PresentationState::new::<App>(dh, clock),
             _input_method: InputMethodManagerState::new::<App, _>(dh, is_trusted),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<App, _>(dh, is_trusted),
             _security_context: SecurityContextState::new::<App, _>(dh, is_trusted),

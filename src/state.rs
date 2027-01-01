@@ -153,10 +153,12 @@ impl App {
         text_input::create_global(&dh);
         bar::create_global(&dh);
 
+        let clock = Clock::new();
+        let clock_id = clock.id() as u32;
         let mut app = Self {
             loop_signal: event_loop.get_signal(),
             socket_name,
-            clock: Clock::new(),
+            clock,
             backend: None,
             monitors: Monitors::new(settings.config.separator_width),
             settings,
@@ -168,7 +170,7 @@ impl App {
             toplevels: Toplevels::new(&dh),
             lock: Lock::new(&dh),
             idle: Idle::new(&dh, loop_handle.clone()),
-            protocols: Protocols::new(&dh, seats),
+            protocols: Protocols::new(&dh, seats, clock_id),
             activation: Activation::new(&dh),
             foreign: Foreign::default(),
 

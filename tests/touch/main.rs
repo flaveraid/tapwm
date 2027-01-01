@@ -58,6 +58,10 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::{
     zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
     zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation,
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
 use wayland_protocols::wp::security_context::v1::client::{
     wp_security_context_manager_v1::WpSecurityContextManagerV1,
     wp_security_context_v1::WpSecurityContextV1,
@@ -256,6 +260,7 @@ struct ClientState {
     lock: Option<ExtSessionLockV1>,
     lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
+    presentation: Option<WpPresentation>,
     dialogs: Option<XdgWmDialogV1>,
     activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
@@ -377,6 +382,7 @@ fn run_client(
         lock: None,
         lock_surfaces: Vec::new(),
         kind,
+        presentation: None,
         dialogs: None,
         activation: None,
         exporter: None,
@@ -496,6 +502,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
+            "wp_presentation" => state.presentation = Some(registry.bind(name, 2, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
@@ -1247,6 +1254,26 @@ delegate_noop!(ClientState: XdgWmDialogV1);
 delegate_noop!(ClientState: XdgDialogV1);
 delegate_noop!(ClientState: ZxdgExporterV2);
 delegate_noop!(ClientState: ZxdgImporterV1);
+impl Dispatch<WpPresentationFeedback, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_presentation_feedback::Event::Presented { refresh, flags, .. } => {
+                let flags = flags.into_result().unwrap();
+                state.note(format!("presented {refresh} {}", flags.bits()));
+            }
+            wp_presentation_feedback::Event::Discarded => state.note("discarded".into()),
+            _ => {}
+        }
+    }
+}
+delegate_noop!(ClientState: ignore WpPresentation);
 delegate_noop!(ClientState: ignore ZxdgImportedV1);
 delegate_noop!(ClientState: wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);

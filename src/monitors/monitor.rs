@@ -21,6 +21,7 @@ use crate::{
     lock::LockScreen,
     overview::Overview,
     panels::Panels,
+    presentation::Waiting,
     render::Separator,
     rotation::Rotation,
     state::{has_caught_up, set_size},
@@ -43,6 +44,8 @@ pub struct Monitor {
     pub custom_position: Option<Point<i32, Logical>>,
     pub needs_redraw: bool,
     pub frame_pending: bool,
+    /// Who wants to know when that frame shows.
+    pub waiting: Waiting,
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
@@ -68,6 +71,7 @@ impl Monitor {
             custom_position: None,
             needs_redraw: true,
             frame_pending: false,
+            waiting: Waiting::default(),
             usable: Rectangle::from_size((1, 1).into()),
             strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),
@@ -264,6 +268,13 @@ impl Monitor {
             || self.bar.has_room()
             || self.bar.shows(window)
             || on_screen.any(|placed| placed.item == window)
+    }
+
+    /// Windows that can be seen while the screen is not locked.
+    pub fn visible_windows(&self) -> impl Iterator<Item = &Window> {
+        let placed = self.strip.placed().map(|placed| placed.item);
+        let on_strip = placed.filter(|window| self.shows_on_strip(window));
+        on_strip.chain(self.visible_floats().map(|float| float.window))
     }
 
     pub fn send_hidden_frames(&self, now: Duration) {
