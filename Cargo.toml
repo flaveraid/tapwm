@@ -3,7 +3,7 @@ members = ["tap-gesture", "tapboard", "tapdraw", "tapui", "tap-shell"]
 default-members = [".", "tap-gesture", "tapboard", "tapdraw", "tapui", "tap-shell"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.87"
 repository = "https://github.com/flaveraid/tapwm"
