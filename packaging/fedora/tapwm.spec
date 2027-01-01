@@ -120,8 +120,10 @@ install -Dpm644 assets/wallpaper.jpg -t %{buildroot}%{_datadir}/tapwm
 install -Dpm644 assets/matugen/* tapui/assets/matugen/* tapboard/assets/matugen/* -t %{buildroot}%{_datadir}/tapwm/matugen
 
 %check
-# Optimizing the test programs as a whole would take long and test nothing more
-export CARGO_PROFILE_RPM_LTO=off
+# Optimizing the tests takes longer than building the packages. Set but empty, the first of
+# these turns off the flags of Fedora, which optimize.
+export CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RPM_OPT_LEVEL=0 CARGO_PROFILE_RPM_DEBUG=false
+export CARGO_PROFILE_RPM_CODEGEN_UNITS=16 CARGO_PROFILE_RPM_LTO=off
 %cargo_test -- --workspace
 
 %files

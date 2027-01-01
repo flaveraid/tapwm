@@ -1,5 +1,7 @@
 name: Fedora package
 
+# PRs get a quick run: no optimizing, no debug info, and no tests, which test.yml runs.
+# Release tags and the nightly run build the packages in full, as Copr does.
 on:
   push:
     tags: ["v*"]
@@ -7,23 +9,46 @@ on:
     paths:
       - ".copr/**"
       - ".github/workflows/fedora.yml"
-      - "assets/**"
       - "packaging/fedora/**"
-      - "Cargo.lock"
-      - "**/Cargo.toml"
+  schedule:
+    - cron: "17 9 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: fedora-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Skips the nightly run if this commit already passed a full one
+  passed:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      runs: ${{ steps.count.outputs.runs }}
+    steps:
+      - id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fedora.yml/runs?head_sha=$GITHUB_SHA&status=success" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")] | length')
+          echo "runs=$runs" >>"$GITHUB_OUTPUT"
   build:
+    needs: passed
+    # Without the count, build
+    if: ${{ !cancelled() && (needs.passed.outputs.runs || '0') == '0' }}
     runs-on: ubuntu-24.04
     container:
       image: fedora:45
       # Fedora's sway does not start without this, and the last step uses it
       options: --cap-add SYS_NICE
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 10 || 40 }}
     steps:
       # As little as possible, so that the build fails if the package does not name something
       # that it needs. Copr starts from a system with next to nothing too.
@@ -40,7 +65,13 @@ jobs:
       - name: Build
         run: |
           dnf -y builddep out/*.src.rpm
-          rpmbuild --rebuild --define "_rpmdir $PWD/out" out/*.src.rpm
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Set but empty, this turns off the flags of Fedora, which optimize
+            export CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RPM_OPT_LEVEL=0 CARGO_PROFILE_RPM_DEBUG=false
+            export CARGO_PROFILE_RPM_CODEGEN_UNITS=16 CARGO_PROFILE_RPM_LTO=off
+            set -- --nocheck --define 'debug_package %{nil}'
+          fi
+          rpmbuild --rebuild "$@" --define "_rpmdir $PWD/out" out/*.src.rpm
       - name: Check the packages
         run: |
           rm -f out/*/*-debug*.rpm
