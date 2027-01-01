@@ -2272,14 +2272,14 @@ dependencies = [
 
 [[package]]
 name = "tap-gesture"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tap-shell"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "tapboard"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "tapdraw"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "resvg",
  "rustix 1.1.7",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "tapui"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "jiff",
  "rustix 1.1.7",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "tapwm"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
