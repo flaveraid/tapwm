@@ -23,6 +23,8 @@ sudo dnf install xwayland-satellite xdg-desktop-portal xdg-desktop-portal-gtk xd
 
 Install `xwayland-satellite` 0.7 or newer; `tapwm` launches it on demand. Set `x11-command = ""` in `~/.config/tapwm/config.toml` to disable X11 support.
 
+Version 0.8.1 or newer also lets X11 apps use explicit GPU sync, which prevents flicker with some graphics drivers.
+
 ## File pickers, dark mode, and screen sharing
 
 Install `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `xdg-desktop-portal-wlr`, and a chooser like `bemenu` (same package names on Alpine and Void).

@@ -67,6 +67,7 @@ use tracing::warn;
 
 use crate::{
     closing::{KeepTexture, Pictures},
+    explicit_sync::Held,
     monitors::{Monitor, MonitorId, Monitors},
     render::{self, Drawable, PointerIn},
     sandbox::is_trusted,
@@ -364,6 +365,8 @@ pub struct Taken {
     turn: Transform,
     /// When the graphics card is done.
     sync: SyncPoint,
+    /// What it draws the picture from.
+    held: Held,
 }
 
 /// Bring a program's buffer up to date. Returns nothing if it should wait for a change.
@@ -454,6 +457,7 @@ where
         damage: if damage.is_empty() { vec![all] } else { damage },
         turn: layout.turn,
         sync,
+        held: Held::by(renderer, &elements),
     }))
 }
 
@@ -767,12 +771,19 @@ impl App {
     /// Tell a program that its picture is ready, once the graphics card has drawn it.
     fn hand_over(&self, frame: Frame, taken: Taken) {
         let now = self.now();
-        let Taken { damage, turn, sync } = taken;
+        let Taken {
+            damage,
+            turn,
+            sync,
+            held,
+        } = taken;
         if !sync.is_reached() {
             if let Some(fence) = sync.export() {
                 let (frame, damage) = (frame.clone(), damage.clone());
                 let source = Generic::new(fence, Interest::READ, Mode::Level);
                 let waiting = self.loop_handle.insert_source(source, move |_, _, _| {
+                    // Released along with this, now that the picture is drawn.
+                    let _ = &held;
                     frame.ready(&damage, turn, now);
                     Ok(PostAction::Remove)
                 });

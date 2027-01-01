@@ -8,6 +8,7 @@ use smithay::{
         compositor::CompositorState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        drm_syncobj::DrmSyncobjState,
         fractional_scale::FractionalScaleManagerState,
         input_method::InputMethodManagerState,
         output::OutputManagerState,
@@ -40,6 +41,8 @@ pub struct Protocols {
     pub shm: ShmState,
     /// Offered by the backend, which knows the formats.
     pub dmabuf: DmabufState,
+    /// Offered on real screens, if the graphics card can do it.
+    pub explicit_sync: Option<DrmSyncobjState>,
     pub seats: SeatState<App>,
     pub data_device: DataDeviceState,
     pub primary_selection: PrimarySelectionState,
@@ -73,6 +76,7 @@ impl Protocols {
             xdg_shell: XdgShellState::new::<App>(dh),
             shm: ShmState::new::<App>(dh, Vec::new()),
             dmabuf: DmabufState::new(),
+            explicit_sync: None,
             seats,
             wlr_data_control: WlrDataControlState::new::<App, _>(dh, primary, is_trusted),
             ext_data_control: ExtDataControlState::new::<App, _>(dh, primary, is_trusted),

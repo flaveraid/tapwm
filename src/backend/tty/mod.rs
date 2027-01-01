@@ -45,6 +45,7 @@ use super::{Backend, Drawn};
 use crate::{
     capture::{self, Canvases, Shot, Taken},
     closing::Pictures,
+    explicit_sync::Held,
     monitors::MonitorId,
     presentation::Shown,
     render::{self, PointerIn},
@@ -90,6 +91,8 @@ struct Screen {
     /// Current or last-selected DRM mode.
     mode: DrmMode,
     pictures: Pictures<GlesTexture>,
+    /// What the frame on its way to the screen is drawn from.
+    held: Held,
     /// It was told to turn off.
     off: bool,
     /// Colours that a night light has set.
@@ -125,6 +128,8 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn Error>> {
     app.protocols
         .dmabuf
         .create_global_with_default_feedback::<App>(&app.display, &feedback);
+
+    app.offer_explicit_sync(card.fd.clone());
 
     let manager = DrmOutputManager::new(
         card.device,
@@ -248,6 +253,8 @@ impl App {
                     // It was unplugged or disabled in the meantime.
                     return;
                 };
+                // The display waited for the graphics card, so that is done as well.
+                screen.held = Held::default();
                 if let Some(drm) = &screen.drm {
                     if let Err(err) = drm.frame_submitted() {
                         warn!(%err, "could not finish a frame");
@@ -272,6 +279,10 @@ impl App {
                 tty.active = false;
                 tty.libinput.suspend();
                 tty.manager.pause();
+                for screen in &mut tty.screens {
+                    // The display may not report on the last frame any more.
+                    screen.held = Held::default();
+                }
                 self.monitors.forget_waiting();
                 self.touch_cancelled();
                 self.touchpad_cancelled();
@@ -366,6 +377,7 @@ impl Screen {
                     compositor.clear()
                 })?;
             }
+            self.held = Held::default();
             self.off = true;
         }
         Ok(())
@@ -400,6 +412,7 @@ impl Screen {
             // Nothing visible changed, so the display will not report back.
             return Ok(Drawn::Unannounced(states));
         }
+        self.held = Held::by(renderer, elements);
         drm.queue_frame(()).map_err(|err| format!("{err}"))?;
         Ok(Drawn::Queued(states))
     }

@@ -74,6 +74,7 @@ cargo test -q --workspace --locked
 | Screenshots and recording | `wlr-screencopy`, `ext-image-copy-capture` |
 | Clipboard and primary selection | `wlr-data-control`, `ext-data-control`, `primary-selection` |
 | Exact frame times for video players | `presentation-time` v2 |
+| Explicit GPU sync (real screens only) | `linux-drm-syncobj` |
 | Rendering, scaling, cursor, decorations | `linux-dmabuf`, `viewporter`, `fractional-scale`, `cursor-shape`, `xdg-decoration` |
 | Sandboxed apps | `security-context` |
 | `tap-shell` | `tapwm-bar` v1 (private; may change between versions) |
