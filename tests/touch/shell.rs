@@ -118,6 +118,12 @@ fn the_bar_goes_from_window_to_window() {
     assert!(rig.pixels()[((HEIGHT - 44) * WIDTH) as usize..]
         .iter()
         .any(|color| *color != BACKGROUND));
+    // It has the icons that apps send.
+    let sent = 0x00ff_00ff;
+    red.run(move |client, qh| client.set_icon(Some(sent), qh));
+    rig.until("the icon", |rig| rig.pixels().contains(&sent));
+    red.run(|client, qh| client.set_icon(None, qh));
+    rig.until("no icon", |rig| !rig.pixels().contains(&sent));
 
     // A flick goes one window on, however far it is.
     rig.down(0, 300.0, ON_BAR);

@@ -6,19 +6,28 @@
 //! of windows for the bar and the small pictures of them on it.
 
 use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Seek, Write},
+    os::fd::AsFd,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
 use smithay::{
     desktop::Window,
-    reexports::wayland_server::{
-        backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-        DisplayHandle, Resource,
+    reexports::{
+        rustix::fs::{memfd_create, MemfdFlags},
+        wayland_server::{
+            backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
+            DisplayHandle, Resource,
+        },
     },
     utils::{Logical, Point, Rectangle},
     wayland::seat::WaylandFocus,
 };
+use tapdraw::WindowIcon;
+use tracing::warn;
 
 use crate::{
     animation::{Animations, Kind},
@@ -28,6 +37,7 @@ use crate::{
     monitors::{Monitor, MonitorId},
     sandbox::is_trusted,
     state::{app_id, window_title, App},
+    window_icon::window_icon,
 };
 pub use protocol::tapwm_bar_v1::GestureKind;
 use protocol::{
@@ -77,6 +87,28 @@ struct Link {
     surface: WlSurface,
 }
 
+impl Link {
+    /// `None` is for a window that no longer has one.
+    fn send_icon(&self, window: u32, icon: Option<&WindowIcon>) {
+        let name = icon.map_or("", WindowIcon::name);
+        self.bar.icon_name(window, name.into());
+        let Some(picture) = icon.and_then(WindowIcon::picture) else {
+            return;
+        };
+        match picture_file(picture.data()) {
+            Ok(file) => self.bar.icon_picture(window, file.as_fd(), picture.width()),
+            Err(err) => warn!(%err, "could not give an icon to the bar"),
+        }
+    }
+}
+
+fn picture_file(pixels: &[u8]) -> io::Result<File> {
+    let mut file = File::from(memfd_create("icon", MemfdFlags::CLOEXEC)?);
+    file.write_all(pixels)?;
+    file.rewind()?;
+    Ok(file)
+}
+
 /// The room that a bar takes from the windows, in logical pixels.
 #[derive(Debug)]
 struct Room {
@@ -121,6 +153,7 @@ struct Listed {
     process: u32,
     app_id: String,
     title: String,
+    icon: Option<WindowIcon>,
 }
 
 /// What a bar is told about the strip.
@@ -151,6 +184,8 @@ pub struct Bar {
     ready: Option<Vec<Preview>>,
     previews: Vec<Preview>,
     told: Option<Told>,
+    /// The icons that it has, by the number of the window.
+    icons: HashMap<u32, WindowIcon>,
     shortcuts: Option<Vec<Known>>,
     /// Whether it knows that the overview is open.
     knows_overview: bool,
@@ -422,6 +457,7 @@ impl App {
                 process: process_of(placed.item),
                 app_id: app_id(placed.item),
                 title: window_title(placed.item),
+                icon: window_icon(placed.item),
             })
         });
         let usable = monitor.usable;
@@ -451,7 +487,13 @@ impl App {
                 app_id,
                 title,
             );
+            if monitor.bar.icons.get(&window.number) != window.icon.as_ref() {
+                link.send_icon(window.number, window.icon.as_ref());
+            }
         }
+        let icons = told.windows.iter();
+        let icons = icons.filter_map(|window| Some((window.number, window.icon.clone()?)));
+        monitor.bar.icons = icons.collect();
         link.bar.strip(
             told.pages,
             told.focus,

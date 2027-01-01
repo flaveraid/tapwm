@@ -22,7 +22,7 @@ use smithay::{
 use tapdraw::{
     tidy,
     tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform},
-    Font, Library, Painter,
+    Font, Library, Painter, WindowIcon,
 };
 use tracing::warn;
 
@@ -31,6 +31,7 @@ use crate::{
     monitors::{monitor_name, MonitorId},
     overview_buttons::{self, Button},
     state::{app_id, window_title, App},
+    window_icon::window_icon,
 };
 
 /// Space inside the dark shape, at its ends and between the icon and the name.
@@ -171,6 +172,8 @@ impl Shape {
 #[derive(Debug, Clone, PartialEq)]
 struct Wanted {
     app_id: String,
+    /// What the app sent for this window.
+    icon: Option<WindowIcon>,
     title: String,
     /// The most room there is, in logical pixels.
     width: i32,
@@ -310,6 +313,7 @@ impl App {
         let windows = items.filter_map(|window| {
             let wanted = Wanted {
                 app_id: app_id(window),
+                icon: window_icon(window),
                 title: window_title(window),
                 width: monitor.overview.final_width(window)? as i32,
                 scale,
@@ -322,6 +326,7 @@ impl App {
         let monitors = monitor.overview.zones().filter_map(|(other, area, _)| {
             let wanted = Wanted {
                 app_id: String::new(),
+                icon: None,
                 title: monitor_name(self.monitors.output_of(other)?),
                 width: area.size.w as i32,
                 scale,
@@ -334,6 +339,7 @@ impl App {
         let buttons = buttons.map(|button| {
             let wanted = Wanted {
                 app_id: String::new(),
+                icon: None,
                 title: button.text().into(),
                 width: monitor.output_size().w,
                 scale,
@@ -429,7 +435,7 @@ fn paint(painter: &mut Painter, wanted: &Wanted) -> Option<Picture> {
     let theme = &style.icon_theme;
     let icon = style
         .icons
-        .then(|| painter.icon(&wanted.app_id, theme, icon_size));
+        .then(|| painter.window_icon(&wanted.app_id, wanted.icon.as_ref(), theme, icon_size));
     let icon = icon.flatten();
     let height = shape.height;
     let icon_room = if icon.is_some() {
@@ -527,6 +533,7 @@ mod tests {
         };
         Wanted {
             app_id: "org.example.no-such-app".into(),
+            icon: None,
             title: title.into(),
             width,
             scale: 2,

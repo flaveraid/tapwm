@@ -70,6 +70,8 @@ Set these in `~/.config/tap-shell/config.toml`. Run `tap-shell --print-config` t
 | `hours` | `"auto"` | `"12"`, `"24"`, or `"auto"` (follows system locale) |
 | `keyboard-button` | `true` | Show the on-screen keyboard button (only when `on-screen-keyboard` is set in `tapwm`) |
 
+> **Note:** Windows of apps without an installed icon show the icon that the app sends, as in the [overview](overview.md).
+
 ## Requirements
 
 `tap-shell` requires `tapwm` with `tapwm-bar-v1`, `wlr-layer-shell` v4, `wp-viewporter`, `wl-seat` v5, and `wl-compositor` v4 (`text-input` v3 is optional).

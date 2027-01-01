@@ -96,7 +96,7 @@ impl Labels {
         own.or_else(|| {
             let owner = &note.owner;
             let app = owner.sandbox.as_deref().unwrap_or(&owner.id);
-            self.icon(app, size, scale, false)
+            self.icon((app, None), size, scale, false)
         })
     }
 }

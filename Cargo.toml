@@ -100,7 +100,8 @@ codegen-units = 1
 debug = "line-tables-only"
 
 # Backport Smithay/smithay#2048 onto v0.7.1 so FB_DAMAGE_CLIPS uses
-# framebuffer coordinates when the screen is rotated, and Smithay/smithay@52a47d1
-# so imported sync timelines are freed. Drop once a Smithay release includes both.
+# framebuffer coordinates when the screen is rotated, Smithay/smithay@52a47d1 so
+# imported sync timelines are freed, and a fix from master so apps can destroy the
+# buffer of a window icon. Drop once a Smithay release includes all three.
 [patch.crates-io]
-smithay = { git = "https://github.com/flaveraid/smithay", rev = "63b8a685cdf7785437539bd2b88f5f7cc066b226" }
+smithay = { git = "https://github.com/flaveraid/smithay", rev = "ece0afb33509d24e3ee6d42f952c1f96068e3c49" }

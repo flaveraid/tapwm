@@ -228,7 +228,7 @@ impl Canvas {
             glow: piece.glow,
             icon,
         };
-        self.icon_and_name(labels, &window.app_id, place, &content);
+        self.icon_and_name(labels, window, place, &content);
         if window.attention {
             let radius = 4.0;
             let inset = corner * 0.3 + radius;
@@ -243,7 +243,7 @@ impl Canvas {
         }
     }
 
-    fn icon_and_name(&mut self, labels: &mut Labels, app_id: &str, place: Rect, what: &Content) {
+    fn icon_and_name(&mut self, labels: &mut Labels, window: &Window, place: Rect, what: &Content) {
         let colors = labels.colors;
         let scale = self.scale;
         let text = |labels: &mut Labels, color| {
@@ -265,7 +265,9 @@ impl Canvas {
             if alpha <= 0.0 || (!active && what.glow >= 1.0) || is_tiny {
                 continue;
             }
-            if let Some(icon) = labels.icon(app_id, size, scale, active) {
+            if let Some(icon) =
+                labels.icon((&window.app_id, window.icon.as_ref()), size, scale, active)
+            {
                 self.put(&icon, at, Some(what.icon), alpha);
             }
         }
@@ -435,7 +437,12 @@ impl Canvas {
         self.fill_shape(shape, Some(hole), colors.piece, 1.0);
         let middle = at.close.y + at.close.h / 2.0;
         let x = at.card.x + RIM + ENDS / 2.0;
-        if let Some(icon) = labels.icon(&window.app_id, ICON_FOOT, self.scale, false) {
+        if let Some(icon) = labels.icon(
+            (&window.app_id, window.icon.as_ref()),
+            ICON_FOOT,
+            self.scale,
+            false,
+        ) {
             self.put(&icon, (x + ICON_FOOT / 2.0, middle), Some(ICON_FOOT), 1.0);
         }
         let left = x + ICON_FOOT + BETWEEN;

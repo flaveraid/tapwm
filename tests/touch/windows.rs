@@ -362,7 +362,7 @@ fn windows_can_be_rearranged_in_the_overview() {
 #[test]
 fn names_show_below_windows_in_the_overview() {
     let mut rig = Rig::new(1);
-    let _red = rig.open(RED);
+    let red = rig.open(RED);
     open_overview(&mut rig);
     // Some of the letters below the window are white.
     let has_name = |rig: &mut Rig| {
@@ -372,6 +372,23 @@ fn names_show_below_windows_in_the_overview() {
     };
     rig.until("the name", has_name);
     let place = place_of(&mut rig, RED);
+
+    // The app is not installed, so the icon is the one that it sends.
+    red.run(|client, qh| client.set_icon(Some(BLUE), qh));
+    rig.until("the icon", |rig| rig.pixels().contains(&BLUE));
+    red.run(|client, qh| client.set_icon(None, qh));
+    rig.until("no icon", |rig| !rig.pixels().contains(&BLUE));
+    // It has to keep the buffer until then.
+    let green = rig.open(GREEN);
+    green.run(|client, qh| {
+        let icon = client.icons.as_ref().unwrap().create_icon(qh, ());
+        let buffer = client.buffer(BLUE, (32, 32), qh);
+        icon.add_buffer(&buffer, 1);
+        buffer.destroy();
+    });
+    rig.until("an error", |_| {
+        green.events().contains(&"disconnected".into())
+    });
 
     rig.app.settings.config.overview.names = tapwm::labels::Names::None;
     rig.app.settings.config.overview.icons = false;

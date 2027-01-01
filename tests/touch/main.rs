@@ -92,6 +92,9 @@ use wayland_protocols::xdg::foreign::zv2::client::{
     zxdg_exporter_v2::ZxdgExporterV2,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
+};
 
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
@@ -262,6 +265,7 @@ struct ClientState {
     kind: Kind,
     presentation: Option<WpPresentation>,
     dialogs: Option<XdgWmDialogV1>,
+    icons: Option<XdgToplevelIconManagerV1>,
     activation: Option<XdgActivationV1>,
     exporter: Option<ZxdgExporterV2>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
@@ -384,6 +388,7 @@ fn run_client(
         kind,
         presentation: None,
         dialogs: None,
+        icons: None,
         activation: None,
         exporter: None,
         toplevel: None,
@@ -504,6 +509,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "wp_presentation" => state.presentation = Some(registry.bind(name, 2, qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
+            "xdg_toplevel_icon_manager_v1" => state.icons = Some(registry.bind(name, 1, qh, ())),
             "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v1" => state.importer = Some(registry.bind(name, 1, qh, ())),
@@ -665,9 +671,41 @@ impl ClientState {
     fn draw(&self, qh: &QueueHandle<Self>) {
         let state = self;
         let (w, h) = state.log.lock().unwrap().size;
+        let buffer = state.buffer(state.color, (w, h), qh);
+        let surface = state.surface.as_ref().unwrap();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+    }
+
+    /// Give the window an icon of one color, or none, and let go of it at once.
+    fn set_icon(&self, color: Option<u32>, qh: &QueueHandle<Self>) {
+        let icons = self.icons.as_ref().unwrap();
+        let sent = color.map(|color| {
+            let icon = icons.create_icon(qh, ());
+            let buffer = self.buffer(color, (32, 32), qh);
+            icon.add_buffer(&buffer, 1);
+            (icon, buffer)
+        });
+        let icon = sent.as_ref().map(|(icon, _)| icon);
+        icons.set_icon(self.toplevel.as_ref().unwrap(), icon);
+        if let Some((icon, buffer)) = sent {
+            icon.destroy();
+            buffer.destroy();
+        }
+        self.surface.as_ref().unwrap().commit();
+    }
+
+    fn buffer(
+        &self,
+        color: u32,
+        (w, h): (i32, i32),
+        qh: &QueueHandle<Self>,
+    ) -> wl_buffer::WlBuffer {
+        let state = self;
         let file = tempfile::tempfile().unwrap();
         // The renderer for tests can only fade what has an alpha channel.
-        let color = state.color | 0xff00_0000;
+        let color = color | 0xff00_0000;
         let pixels: Vec<u8> = (0..w * h).flat_map(|_| color.to_le_bytes()).collect();
         std::io::Write::write_all(&mut &file, &pixels).unwrap();
         let pool = state
@@ -675,11 +713,7 @@ impl ClientState {
             .as_ref()
             .unwrap()
             .create_pool(file.as_fd(), w * h * 4, qh, ());
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
-        let surface = state.surface.as_ref().unwrap();
-        surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, w, h);
-        surface.commit();
+        pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ())
     }
 }
 
@@ -1252,6 +1286,8 @@ impl Dispatch<ZxdgExportedV2, ()> for ClientState {
 
 delegate_noop!(ClientState: XdgWmDialogV1);
 delegate_noop!(ClientState: XdgDialogV1);
+delegate_noop!(ClientState: ignore XdgToplevelIconManagerV1);
+delegate_noop!(ClientState: XdgToplevelIconV1);
 delegate_noop!(ClientState: ZxdgExporterV2);
 delegate_noop!(ClientState: ZxdgImporterV1);
 impl Dispatch<WpPresentationFeedback, ()> for ClientState {

@@ -13,7 +13,7 @@
 
 | Area | Issue | Status |
 |---|---|---|
-| Overview | Some apps show a generic or missing icon | Upstream |
+| Overview, bar | Apps that neither install an icon nor send one (`xdg-toplevel-icon`) show a generic icon or none. X11 apps cannot send one | Upstream |
 | Rotation | Without systemd, sensor may only work with `elogind` | Upstream |
 | Monitors | Picking resolution and refresh rate (via `wlr-output-management`) | Untested |
 | Monitors | Setting position from a shell's display settings (via `wlr-output-management`) | Untested |

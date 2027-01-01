@@ -52,6 +52,7 @@ mod touches;
 pub mod virtual_keyboard;
 pub mod wallpaper;
 pub mod watcher;
+mod window_icon;
 pub mod x11;
 
 pub use settings::Options;

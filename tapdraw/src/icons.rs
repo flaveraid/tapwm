@@ -13,7 +13,7 @@ const LARGEST: u64 = 4 << 20;
 /// Themes to look in after the one that was asked for. All apps put their icons in the first.
 const FALLBACK_THEMES: [&str; 3] = ["hicolor", "Adwaita", "breeze"];
 /// For apps without an icon of their own.
-const FALLBACK_ICON: &str = "application-x-executable";
+pub(crate) const FALLBACK_ICON: &str = "application-x-executable";
 /// Where icons are if a theme does not say.
 const USUAL_SIZES: [u32; 9] = [16, 22, 24, 32, 48, 64, 128, 256, 512];
 
@@ -199,7 +199,7 @@ fn is_inside(name: &str) -> bool {
 }
 
 /// Whether a name is that of a file, without any directory.
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     is_inside(name) && !name.contains('/')
 }
 
@@ -324,7 +324,7 @@ impl Library {
         themes: &Themes,
         size: u32,
     ) -> Option<(Vec<u8>, bool)> {
-        let names = [entry.icon.as_deref(), Some(app_id), Some(FALLBACK_ICON)];
+        let names = [entry.icon.as_deref(), Some(app_id)];
         names.into_iter().flatten().find_map(|name| {
             let path = if name.starts_with('/') && entry.icon.as_deref() == Some(name) {
                 PathBuf::from(name)
@@ -520,13 +520,8 @@ mod tests {
         write(dir.path(), "settings/gtk-3.0/settings.ini", gtk);
         assert_eq!(icon("", 48), is("24", false));
 
-        // Something else has none, but there is a general one.
         let other = library.icon("other", &Entry::default(), &library.themes(""), 48);
         assert_eq!(other, None);
-        let general = "shared/icons/base/any/application-x-executable.svg";
-        write(dir.path(), general, "general");
-        let other = library.icon("other", &Entry::default(), &library.themes(""), 48);
-        assert_eq!(other, Some((b"general".to_vec(), true)));
     }
 
     #[test]
