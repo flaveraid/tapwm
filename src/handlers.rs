@@ -62,7 +62,7 @@ use smithay::{
 use tracing::debug;
 
 use smithay::{
-    delegate_alpha_modifier, delegate_cursor_shape, delegate_data_control,
+    delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_data_control,
     delegate_ext_data_control, delegate_fractional_scale, delegate_pointer_gestures,
     delegate_single_pixel_buffer, delegate_tablet_manager, delegate_xdg_dialog,
     wayland::{
@@ -551,6 +551,7 @@ delegate_pointer_gestures!(App);
 delegate_shm!(App);
 delegate_single_pixel_buffer!(App);
 delegate_alpha_modifier!(App);
+delegate_content_type!(App);
 delegate_dmabuf!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_decoration!(App);

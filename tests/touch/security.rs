@@ -320,6 +320,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "wl_subcompositor",
             "wp_alpha_modifier_v1",
             "wp_commit_timing_manager_v1",
+            "wp_content_type_manager_v1",
             "wp_cursor_shape_manager_v1",
             "wp_fifo_manager_v1",
             "wp_fractional_scale_manager_v1",

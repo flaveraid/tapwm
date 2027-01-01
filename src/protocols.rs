@@ -8,6 +8,7 @@ use smithay::{
         alpha_modifier::AlphaModifierState,
         commit_timing::CommitTimingManagerState,
         compositor::CompositorState,
+        content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         drm_syncobj::DrmSyncobjState,
@@ -70,6 +71,7 @@ pub struct Protocols {
     _viewporter: ViewporterState,
     _single_pixel: SinglePixelBufferState,
     _alpha_modifier: AlphaModifierState,
+    _content_type: ContentTypeState,
     _presentation: PresentationState,
     _fifo: FifoManagerState,
     _commit_timing: CommitTimingManagerState,
@@ -112,6 +114,7 @@ impl Protocols {
             _viewporter: ViewporterState::new::<App>(dh),
             _single_pixel: SinglePixelBufferState::new::<App>(dh),
             _alpha_modifier: AlphaModifierState::new::<App>(dh),
+            _content_type: ContentTypeState::new::<App>(dh),
             _presentation: PresentationState::new::<App>(dh, clock),
             _fifo: FifoManagerState::new::<App>(dh),
             // `pacing.rs` holds frames back itself, as it knows when the screen refreshes.

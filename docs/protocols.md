@@ -51,6 +51,7 @@ wayland-info | grep interface
 | Exact frame times for video players | `presentation-time` | 2 | Yes |
 | Showing each queued frame for at least one refresh | `fifo` | 1 | Yes |
 | Showing a frame no earlier than a set time | `commit-timing` | 1 | Yes |
+| Saying that a surface shows photos, video, or a game | `content-type` | 1 | Yes |
 
 ### Shells and tools
 
@@ -79,6 +80,8 @@ An app can only hold the pointer while its window has the keyboard. Switching wi
 
 With `fifo` and `commit-timing`, games and video players can hand over frames ahead of time. SDL3 apps need `fifo` to run without XWayland. Queued frames of a window that is off screen move on about once per second.
 
+`tapwm` accepts `content-type` hints but does not act on them yet. They change nothing on screen.
+
 `linux-drm-syncobj` is missing when `tapwm` runs nested in a window, or when the graphics driver does not support it. See [Known issues](known-issues.md#compositor).
 
 ## Roadmap
@@ -99,7 +102,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 
 | Protocol | What it is for | Smithay |
 |---|---|---|
-| `content-type` | Telling `tapwm` that a window shows video or a game | Yes |
 | `xdg-system-bell` | Alert sounds from apps | Yes |
 | `xdg-toplevel-tag` | Telling apart windows of the same app | Yes |
 
