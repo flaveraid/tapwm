@@ -70,9 +70,20 @@ These shortcuts also work from the on-screen keyboard: tap `Super`, then tap the
 | `Super+M` | Focus next [monitor](displays.md#external-monitors) |
 | `Super+Shift+M` | Move window to next monitor |
 | `Super+L` | Lock screen |
+| `Super+Escape` | Take shortcuts back from [an app that has them](#apps-that-take-shortcuts), or return them |
 | `Super+Shift+E` | Quit `tapwm` |
 | `Volume up`, `Volume down`, `Mute` | Change or mute volume (`wpctl`) |
 | `Ctrl+Alt+F1` to `F12` | Switch virtual terminal |
+
+### Apps that take shortcuts
+
+Remote desktops, virtual machines, and games can ask for the keyboard shortcuts, so `Super+Tab` reaches the remote computer instead of opening the overview. `tapwm` gives them to the app without asking you, but only while its window has the keyboard.
+
+- **Take them back:** Press `Super+Escape`. Press it again to return them to the app. To use other keys or a gesture, bind `toggle-app-shortcuts`.
+- **Always handled by `tapwm`:** The `toggle-app-shortcuts` keys, `Ctrl+Alt+F1` to `F12`, and hardware buttons such as power and volume.
+- **Gestures:** They keep working on the touchscreen and touchpad, so you can always leave a fullscreen app. Keys that a gesture or the bar sends go to the app.
+
+> **Warning:** `Super+L` goes to the app too, so it may lock the remote computer and not your tablet. Press `Super+Escape` first, or swipe down from the top edge with four fingers.
 
 ## Custom keys
 

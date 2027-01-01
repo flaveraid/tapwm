@@ -321,6 +321,8 @@ terminal = "Ctrl+Shift+W"
 #              "terminal"
 #              "launcher"
 #              "on-screen-keyboard"   show or hide it
+#              "toggle-app-shortcuts" take the keyboard shortcuts back from an app that asked
+#                              for them, such as a remote desktop, or let it have them again
 #              "lock"          lock the screen
 #              "sleep"         put the tablet to sleep (needs systemd-logind or elogind)
 #              "power-menu"    open the power page of tap-shell, or sleep without it
@@ -517,6 +519,12 @@ action = "rotation-lock"
 [[key]]
 keys = "Super+K"
 action = "on-screen-keyboard"
+
+# Apps such as remote desktops can ask for the shortcuts here. This one always works, as do hardware
+# buttons, and it takes the others back.
+[[key]]
+keys = "Super+Escape"
+action = "toggle-app-shortcuts"
 
 [[key]]
 keys = "Super+L"

@@ -7,6 +7,7 @@
 | Capability | Flatpak (sandboxed) | Unsandboxed programs |
 |---|---|---|
 | Show its own windows and receive input for them | Yes | Yes |
+| Receive `tapwm` [shortcuts](controls.md#apps-that-take-shortcuts) while focused | Yes | Yes |
 | Copy, and paste into the focused window | Yes | Yes |
 | Read or change clipboard in the background | No | Yes |
 | Screenshots or screen recording | Via [portal](programs.md#file-pickers-dark-mode-and-screen-sharing) | Yes |

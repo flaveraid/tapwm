@@ -159,6 +159,7 @@ pub enum ActionKind {
     Rotate,
     RotationLock,
     OnScreenKeyboard,
+    ToggleAppShortcuts,
     Lock,
     Sleep,
     PowerMenu,
@@ -169,7 +170,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// Ordered list matching the settings UI display order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Scroll,
         Self::FocusLeft,
         Self::FocusRight,
@@ -182,6 +183,7 @@ impl ActionKind {
         Self::Launcher,
         Self::Terminal,
         Self::OnScreenKeyboard,
+        Self::ToggleAppShortcuts,
         Self::Lock,
         Self::Rotate,
         Self::RotationLock,
@@ -212,6 +214,7 @@ impl ActionKind {
             Self::Rotate => "rotate",
             Self::RotationLock => "rotation-lock",
             Self::OnScreenKeyboard => "on-screen-keyboard",
+            Self::ToggleAppShortcuts => "toggle-app-shortcuts",
             Self::Lock => "lock",
             Self::Sleep => "sleep",
             Self::PowerMenu => "power-menu",
@@ -241,6 +244,7 @@ impl ActionKind {
             Self::Launcher => "Open launcher",
             Self::Terminal => "Open terminal",
             Self::OnScreenKeyboard => "Toggle on-screen keyboard",
+            Self::ToggleAppShortcuts => "Toggle shortcuts for the app",
             Self::Lock => "Lock screen",
             Self::Rotate => "Rotate screen by 90°",
             Self::RotationLock => "Toggle rotation lock",

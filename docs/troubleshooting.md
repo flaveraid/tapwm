@@ -14,6 +14,7 @@ tapwm --check-config
 | Window floats or won't float | [Floating windows](windows.md#floating-windows) |
 | Colors don't follow wallpaper | [Colors not updating](themes.md#colors-not-updating) |
 | Touchpad stops while you hold keys in a game | Set `disable-while-typing = false` under `[touchpad]` in `~/.config/tapwm/config.toml` |
+| Shortcuts stop working in one app | The app [has them](controls.md#apps-that-take-shortcuts). Press `Super+Escape` to take them back |
 | On-screen keyboard won't show | [When it shows](on-screen-keyboard.md#when-it-shows) |
 
 ## Logs

@@ -36,6 +36,7 @@ wayland-info | grep interface
 | Cursor shapes | `cursor-shape` | 2 | Yes |
 | Text fields | `text-input-unstable-v3` | 2 | Yes |
 | Keeping the screen on | `idle-inhibit` | 1 | Yes |
+| Passing shortcuts to remote desktops and virtual machines | `keyboard-shortcuts-inhibit-unstable-v1` | 1 | Yes |
 
 ### Graphics
 
@@ -70,7 +71,7 @@ wayland-info | grep interface
 
 > **Warning:** `tapwm-bar` is private and may change between `tapwm` versions. Do not build other programs on it.
 
-An app can only hold the pointer while its window has the keyboard. Switching windows, opening the overview, or locking the screen always frees it.
+An app can only hold the pointer while its window has the keyboard. Switching windows, opening the overview, or locking the screen always frees it. The same goes for [shortcuts](controls.md#apps-that-take-shortcuts).
 
 `linux-drm-syncobj` is missing when `tapwm` runs nested in a window, or when the graphics driver does not support it. See [Known issues](known-issues.md#compositor).
 
@@ -82,7 +83,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 
 | Protocol | What it is for | Smithay |
 |---|---|---|
-| `keyboard-shortcuts-inhibit` | Passing shortcuts to remote desktops and virtual machines | Yes |
 | `single-pixel-buffer` | Solid colors without a full-size buffer | Yes |
 | `wlr-virtual-pointer` | Remote control and automation tools that move the pointer | `master` only |
 | `xdg-toplevel-drag` | Dragging a browser tab out into its own window | No |

@@ -113,6 +113,7 @@ impl VirtualKeys {
         pressed: bool,
         nested: bool,
         locked: bool,
+        for_app: bool,
     ) -> Option<Shortcut> {
         if !pressed {
             let index = self.suppressed.iter().position(|k| *k == key)?;
@@ -127,8 +128,15 @@ impl VirtualKeys {
         let keymap = self.state.get_keymap();
         let plain = keymap.key_get_syms_by_level(code, layout, 0).first();
         let modified = self.state.key_get_one_sym(code);
-        let shortcut = shortcut(bindings, &modifiers, modified, plain.copied(), nested)
-            .filter(|shortcut| !locked || shortcut.works_when_locked())?;
+        let shortcut = shortcut(
+            bindings,
+            &modifiers,
+            modified,
+            plain.copied(),
+            nested,
+            for_app,
+        )
+        .filter(|shortcut| !locked || shortcut.works_when_locked())?;
         self.suppressed.push(key);
         Some(shortcut)
     }
@@ -199,10 +207,11 @@ impl Dispatch<ZwpVirtualKeyboardV1, UserData> for App {
             Request::Key { time, key, state } => {
                 let locked = app.lock.is_locked();
                 let nested = matches!(app.backend, Some(Backend::Winit(_)));
+                let for_app = app.app_has_shortcuts();
                 let bindings = &app.settings.config.keys;
                 let keys = app.virtual_keyboards.keys_of(&client.id());
-                let shortcut =
-                    keys.and_then(|keys| keys.key(bindings, key, state == 1, nested, locked));
+                let shortcut = keys
+                    .and_then(|keys| keys.key(bindings, key, state == 1, nested, locked, for_app));
                 if let Some(shortcut) = shortcut {
                     app.run_shortcut(shortcut);
                     return;

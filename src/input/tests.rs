@@ -29,7 +29,14 @@ fn super_drives_shortcuts_on_the_tablet_and_alt_when_nested() {
     let logo = ModifiersState { logo: true, ..NONE };
     let alt = ModifiersState { alt: true, ..NONE };
     let left = |m: &ModifiersState, nested| {
-        shortcut(&bindings, m, Keysym::Left, Some(Keysym::Left), nested)
+        shortcut(
+            &bindings,
+            m,
+            Keysym::Left,
+            Some(Keysym::Left),
+            nested,
+            false,
+        )
     };
     assert_eq!(
         left(&logo, false),
@@ -54,11 +61,11 @@ fn vt_switch_keys_are_recognised() {
     let bindings = Config::default().keys;
     let key = Keysym::new(keysyms::KEY_XF86Switch_VT_3);
     assert_eq!(
-        shortcut(&bindings, &NONE, key, None, false),
+        shortcut(&bindings, &NONE, key, None, false, false),
         Some(Shortcut::SwitchVt(3))
     );
     assert_eq!(
-        shortcut(&bindings, &NONE, Keysym::a, Some(Keysym::a), false),
+        shortcut(&bindings, &NONE, Keysym::a, Some(Keysym::a), false, false),
         None
     );
 }
@@ -72,8 +79,26 @@ fn volume_keys_match_and_work_while_locked() {
         Keysym::XF86_AudioRaiseVolume,
         Some(Keysym::XF86_AudioRaiseVolume),
         false,
+        false,
     );
     assert!(matches!(up, Some(Shortcut::Bound(Command::Run(_), true))));
+}
+
+#[test]
+fn an_app_gets_all_shortcuts_but_the_kept_ones() {
+    let bindings = Config::default().keys;
+    let logo = ModifiersState { logo: true, ..NONE };
+    let get = |m: &ModifiersState, key| shortcut(&bindings, m, key, Some(key), false, true);
+    assert_eq!(get(&logo, Keysym::Left), None);
+    assert_eq!(get(&logo, Keysym::l), None);
+    let toggle = Command::Action(ActionKind::ToggleAppShortcuts);
+    assert_eq!(
+        get(&logo, Keysym::Escape),
+        Some(Shortcut::Bound(toggle, false))
+    );
+    assert!(get(&NONE, Keysym::XF86_AudioMute).is_some());
+    let vt = Keysym::new(keysyms::KEY_XF86Switch_VT_3);
+    assert_eq!(get(&NONE, vt), Some(Shortcut::SwitchVt(3)));
 }
 
 #[test]
@@ -91,7 +116,14 @@ fn custom_bindings_override_defaults() {
         ..NONE
     };
     assert_eq!(
-        shortcut(&config.keys, &logo, Keysym::Left, Some(Keysym::Left), false),
+        shortcut(
+            &config.keys,
+            &logo,
+            Keysym::Left,
+            Some(Keysym::Left),
+            false,
+            false
+        ),
         None
     );
     assert_eq!(
@@ -100,6 +132,7 @@ fn custom_bindings_override_defaults() {
             &logo_shift,
             Keysym::Left,
             Some(Keysym::Left),
+            false,
             false
         ),
         Some(Shortcut::Bound(
@@ -113,6 +146,7 @@ fn custom_bindings_override_defaults() {
             &NONE,
             Keysym::XF86_AudioRaiseVolume,
             None,
+            false,
             false
         ),
         Some(Shortcut::Bound(Command::Run("echo up".into()), false))

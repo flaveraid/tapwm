@@ -327,6 +327,7 @@ fn sandboxed_apps_are_not_offered_what_could_get_them_out() {
             "xdg_wm_base",
             "xdg_wm_dialog_v1",
             "zwp_idle_inhibit_manager_v1",
+            "zwp_keyboard_shortcuts_inhibit_manager_v1",
             "zwp_pointer_constraints_v1",
             "zwp_pointer_gestures_v1",
             "zwp_primary_selection_device_manager_v1",

@@ -51,6 +51,7 @@
 | On-screen keyboard | Autocorrect | Not supported |
 | On-screen keyboard | Right-to-left languages | Not supported |
 | On-screen keyboard | Non-English layouts | Untested by native speakers |
+| Shortcuts | X11 apps cannot [take shortcuts](controls.md#apps-that-take-shortcuts), as `xwayland-satellite` does not pass that on | Upstream |
 | Input methods | Input methods other than `fcitx5` pinyin | Untested |
 
 ## Security
