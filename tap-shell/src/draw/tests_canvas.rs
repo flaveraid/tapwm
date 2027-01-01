@@ -50,6 +50,23 @@ fn a_picture_stays_known_without_its_memory() {
 }
 
 #[test]
+fn another_height_paints_as_a_new_canvas() {
+    let draw = |canvas: &mut Canvas| dot(canvas, 30.0, Ink::WHITE);
+    let mut canvas = Canvas::new(40.0, 40.0, 2);
+    for height in [200.0, 60.0, 100.0] {
+        canvas.describe(draw);
+        canvas.paint();
+        canvas.set_height(height);
+        canvas.trim();
+        assert!(canvas.describe(draw));
+        let mut new = Canvas::new(40.0, height, 2);
+        new.describe(draw);
+        assert_eq!(canvas.paint(), new.paint());
+        assert!(canvas.size() == new.size() && canvas.pixels() == new.pixels());
+    }
+}
+
+#[test]
 fn home_and_finder_draw_and_clip_directly() {
     let apps: Rc<Vec<App>> = Rc::new(
         (0..24)

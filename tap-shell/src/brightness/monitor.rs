@@ -128,7 +128,7 @@ impl Light for Monitor {
         let light = wanted.clamp(0.0, 1.0).max(DARKEST);
         let light = (light * f64::from(self.most)).round().max(1.0) as u16;
         let [high, low] = light.to_be_bytes();
-        let message = message(&[0x03, BRIGHTNESS, high, low]);
+        let message = message([0x51, 0x84, 0x03, BRIGHTNESS, high, low, 0]);
         let mut result = Ok(());
         for _ in 0..TRIES {
             result = self.device.write(&message);
@@ -150,7 +150,7 @@ fn level(now: u16, most: u16) -> f64 {
 
 /// The brightness and the most that it can be.
 fn read(device: &mut impl I2CDevice) -> Option<(u16, u16)> {
-    let question = message(&[0x01, BRIGHTNESS]);
+    let question = message([0x51, 0x82, 0x01, BRIGHTNESS, 0]);
     (0..TRIES).find_map(|_| {
         let is_asked = device.write(&question).is_ok();
         sleep(PAUSE);
@@ -160,10 +160,11 @@ fn read(device: &mut impl I2CDevice) -> Option<(u16, u16)> {
     })
 }
 
-fn message(content: &[u8]) -> Vec<u8> {
-    let mut message = vec![0x51, 0x80 | content.len() as u8];
-    message.extend(content);
-    message.push(checksum(TO_MONITOR, &message));
+/// Put the checksum in the last byte. The second one is 0x80 and the number of bytes between them.
+fn message<const LENGTH: usize>(mut message: [u8; LENGTH]) -> [u8; LENGTH] {
+    if let [content @ .., last] = &mut message[..] {
+        *last = checksum(TO_MONITOR, content);
+    }
     message
 }
 
@@ -190,8 +191,9 @@ mod tests {
 
     #[test]
     fn messages_are_as_in_the_standard() {
-        assert_eq!(message(&[0x01, 0x10]), [0x51, 0x82, 0x01, 0x10, 0xac]);
-        let half = message(&[0x03, 0x10, 0, 50]);
+        let question = message([0x51, 0x82, 0x01, 0x10, 0]);
+        assert_eq!(question, [0x51, 0x82, 0x01, 0x10, 0xac]);
+        let half = message([0x51, 0x84, 0x03, 0x10, 0, 50, 0]);
         assert_eq!(half, [0x51, 0x84, 0x03, 0x10, 0, 50, 0x9a]);
     }
 

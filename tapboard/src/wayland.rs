@@ -276,7 +276,7 @@ fn dispatch(
         return Ok(());
     }
     let timeout = until.map(|until| until.saturating_duration_since(Instant::now()));
-    if poll_queue(queue, &[], timeout, || {})? {
+    if poll_queue(queue, [], timeout, || {})? {
         queue.dispatch_pending(state)?;
     }
     Ok(())

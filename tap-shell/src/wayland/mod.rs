@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     error::Error,
-    os::fd::AsFd,
+    os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant, SystemTime},
@@ -237,21 +237,9 @@ pub fn run(
             view.draw(now, &state.config, &mut state.labels, &state.globals, &qh)?;
         }
         let timeout = state.rest(now);
-        let mut waiting = Vec::new();
-        if let Some(changes) = files.as_ref().and_then(|files| files.changes.as_ref()) {
-            waiting.push(changes.as_fd());
-        }
-        if let Some(clock) = &state.clock {
-            waiting.extend(clock.fds());
-        }
-        if let Some(notices) = &state.notices {
-            waiting.push(notices.as_fd());
-        }
-        waiting.extend(state.services.fds());
-        if let Some(inbox) = &state.theme_inbox {
-            waiting.push(inbox.as_fd());
-        }
-        tapdraw::wayland::poll_queue(&mut queue, &waiting, timeout, || {})?;
+        let changes = files.as_ref().and_then(|files| files.changes.as_ref());
+        let waiting = changes.map(AsFd::as_fd).into_iter().chain(state.fds());
+        tapdraw::wayland::poll_queue(&mut queue, waiting, timeout, || {})?;
     }
 }
 
@@ -282,6 +270,15 @@ fn is_panel(part: Part) -> bool {
 impl State {
     fn now(&self) -> Duration {
         self.started.elapsed()
+    }
+
+    /// Readable when there is something to do, except for what tapwm says.
+    fn fds(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        let clock = self.clock.iter().flat_map(Clock::fds);
+        clock
+            .chain(self.notices.as_ref().map(AsFd::as_fd))
+            .chain(self.services.fds())
+            .chain(self.theme_inbox.as_ref().map(AsFd::as_fd))
     }
 
     fn add_output(&mut self, registry: &WlRegistry, id: u32, version: u32, qh: &QueueHandle<Self>) {
@@ -374,17 +371,17 @@ impl State {
         }
         for view in &mut self.views {
             let now = self.clock.as_ref().filter(|_| is_shown(view));
-            view.set_now(now.map(|clock| clock.now.clone()));
+            view.set_now(now.map(|clock| &clock.now));
         }
     }
 
     /// Do what the bars want.
     fn answer_bars(&mut self, now: Duration, qh: &QueueHandle<Self>) {
-        let mut asks = Vec::new();
-        for view in &mut self.views {
-            asks.extend(view.asks.drain(..).map(|ask| (view.id, ask)));
-        }
-        for (id, ask) in asks {
+        let next = |view: &mut View| {
+            let ask = (!view.asks.is_empty()).then(|| view.asks.remove(0))?;
+            Some((view.id, ask))
+        };
+        while let Some((id, ask)) = self.views.iter_mut().find_map(next) {
             match ask {
                 Ask::Menu(window, anchor) => {
                     for view in &mut self.views {
@@ -409,15 +406,14 @@ impl State {
 
     /// How long nothing will happen by itself, or `None` for as long as it takes.
     fn rest(&mut self, now: Duration) -> Option<Duration> {
-        let mut deadlines: Vec<_> = self
-            .views
-            .iter()
+        let views = self.views.iter();
+        let mut next = views
             .filter_map(|view| view.deadline(&self.config))
-            .collect();
-        deadlines.extend(self.panel.as_ref().and_then(Panel::deadline));
-        deadlines.extend(self.bubble.as_ref().and_then(Bubble::deadline));
-        deadlines.extend(self.keys.deadline());
-        deadlines.extend(self.pages.iter().filter_map(Page::deadline));
+            .chain(self.panel.as_ref().and_then(Panel::deadline))
+            .chain(self.bubble.as_ref().and_then(Bubble::deadline))
+            .chain(self.keys.deadline())
+            .chain(self.pages.iter().filter_map(Page::deadline))
+            .min();
         let is_page_new = |page: &Page| page.card.needs_draw || page.is_moving();
         let is_over =
             self.panel.is_some() || self.bubble.is_some() || self.pages.iter().any(is_page_new);
@@ -431,13 +427,13 @@ impl State {
                 self.is_untidy = false;
                 self.labels.rest();
                 self.pages.iter_mut().for_each(Page::rest);
+                self.views.iter_mut().for_each(View::rest);
             } else {
-                deadlines.push(rest);
+                next = Some(next.map_or(rest, |next| next.min(rest)));
             }
         }
-        let next = deadlines.into_iter().min()?;
         // Rounded up, so that the time has really come then.
-        Some(next.saturating_sub(now) + Duration::from_millis(1))
+        Some(next?.saturating_sub(now) + Duration::from_millis(1))
     }
 
     /// The bar and its part that a surface belongs to.

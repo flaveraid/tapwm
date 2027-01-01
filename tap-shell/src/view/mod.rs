@@ -488,9 +488,9 @@ impl View {
     }
 
     /// What the clock shows. `None` hides it.
-    pub fn set_now(&mut self, now: Option<Now>) {
-        if self.now != now {
-            self.now = now;
+    pub fn set_now(&mut self, now: Option<&Now>) {
+        if self.now.as_ref() != now {
+            self.now = now.cloned();
             self.restyle();
         }
     }
@@ -670,6 +670,13 @@ impl View {
     pub fn is_quiet(&self) -> bool {
         let has_card = self.preview.window().is_some() || self.popup.is_some();
         !self.is_moving() && !self.open && !self.needs_draw && !has_card
+    }
+
+    /// Free the memory that only a taller bar needs.
+    pub fn rest(&mut self) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.trim();
+        }
     }
 
     fn tick(&mut self, now: Duration) {

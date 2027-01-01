@@ -104,7 +104,10 @@ impl View {
             }
             self.touch.moved_down(by);
             self.height = height;
-            self.canvas = Some(Canvas::new(width, height, self.scale));
+            match &mut self.canvas {
+                Some(canvas) => canvas.set_height(height),
+                None => self.canvas = Some(Canvas::new(width, height, self.scale)),
+            }
         }
     }
 

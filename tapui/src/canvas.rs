@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use tapdraw::tiny_skia::{
-    BlendMode, Color as Ink, FillRule, FilterQuality, LineCap, Paint, Path, PathBuilder, Pixmap,
-    PixmapMut, PixmapPaint, Stroke, Transform,
+    BlendMode, Color as Ink, FillRule, FilterQuality, IntSize, LineCap, Paint, Path, PathBuilder,
+    Pixmap, PixmapMut, PixmapPaint, Stroke, Transform,
 };
 
 #[cfg(feature = "clock")]
@@ -181,6 +181,10 @@ fn changed(old: &[Step], new: &[Step]) -> Vec<Rows> {
     Rows::joined(changed)
 }
 
+fn to_pixels(length: f64, scale: u32) -> u32 {
+    (length * f64::from(scale)).round().max(1.0) as u32
+}
+
 /// The picture of one surface.
 pub struct Canvas {
     /// In pixels.
@@ -197,9 +201,8 @@ pub struct Canvas {
 impl Canvas {
     /// The size is in logical pixels.
     pub fn new(width: f64, height: f64, scale: u32) -> Self {
-        let pixels = |length: f64| (length * f64::from(scale)).round().max(1.0) as u32;
         Self {
-            size: (pixels(width), pixels(height)),
+            size: (to_pixels(width, scale), to_pixels(height, scale)),
             scale,
             steps: Vec::new(),
             painted: None,
@@ -229,6 +232,32 @@ impl Canvas {
     pub fn rest(&mut self) {
         self.pixels = None;
         self.steps = Vec::new();
+    }
+
+    /// Have another height in logical pixels, and paint all of the next picture. This keeps the
+    /// memory of a taller one until `trim`.
+    pub fn set_height(&mut self, height: f64) {
+        let (width, height) = (self.size.0, to_pixels(height, self.scale));
+        if self.size.1 == height {
+            return;
+        }
+        self.size.1 = height;
+        self.forget();
+        self.pixels = self.pixels.take().and_then(|pixels| {
+            let mut bytes = pixels.take();
+            bytes.resize(width as usize * height as usize * 4, 0);
+            Pixmap::from_vec(bytes, IntSize::from_wh(width, height)?)
+        });
+    }
+
+    /// Free the memory that is left from a taller picture.
+    pub fn trim(&mut self) {
+        self.pixels = self.pixels.take().and_then(|pixels| {
+            let size = IntSize::from_wh(pixels.width(), pixels.height())?;
+            let mut bytes = pixels.take();
+            bytes.shrink_to_fit();
+            Pixmap::from_vec(bytes, size)
+        });
     }
 
     /// Describe a new picture. Returns whether it differs from the last one that was painted.

@@ -40,9 +40,9 @@ pub fn is_done(result: Result<(), WaylandError>) -> Result<bool, WaylandError> {
 
 /// Flush outgoing requests, wait on the Wayland socket and `fds` up to `timeout`, and read
 /// incoming Wayland events if readable. Returns `true` if the Wayland socket was read.
-pub fn poll_queue<D>(
+pub fn poll_queue<'a, D>(
     queue: &mut EventQueue<D>,
-    fds: &[BorrowedFd<'_>],
+    fds: impl IntoIterator<Item = BorrowedFd<'a>>,
     timeout: Option<Duration>,
     before_poll: impl FnOnce(),
 ) -> Result<bool, Box<dyn Error>> {
@@ -53,11 +53,12 @@ pub fn poll_queue<D>(
     let connection = reading.connection_fd();
     let mut flags = PollFlags::IN;
     flags.set(PollFlags::OUT, !is_sent);
-    let mut waiting = Vec::with_capacity(1 + fds.len());
+    // Enough for all that tap-shell waits for, so that this does not grow.
+    let mut waiting = Vec::with_capacity(16);
     waiting.push(PollFd::new(&connection, flags));
     waiting.extend(
-        fds.iter()
-            .map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN)),
+        fds.into_iter()
+            .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)),
     );
     let timeout = timeout.map(|time| Timespec {
         tv_sec: time.as_secs() as i64,
