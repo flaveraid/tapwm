@@ -277,8 +277,13 @@ impl App {
                 if tty.libinput.resume().is_err() {
                     warn!("could not reopen input devices");
                 }
-                if let Err(err) = tty.manager.activate(false) {
+                if let Err(err) = tty.manager.activate(true) {
                     warn!(%err, "could not take the screen back");
+                }
+                for screen in &tty.screens {
+                    if let Some(drm) = &screen.drm {
+                        drm.reset_buffers();
+                    }
                 }
                 tty.active = true;
                 for screen in tty

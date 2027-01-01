@@ -128,6 +128,11 @@ impl Monitors {
         }
     }
 
+    /// Whether an enabled screen other than the tablet's is active.
+    pub fn has_external_enabled(&self) -> bool {
+        self.enabled_iter().any(|monitor| monitor.id != self.tablet)
+    }
+
     // ---- All of them ----
 
     /// In the order in which they were connected.

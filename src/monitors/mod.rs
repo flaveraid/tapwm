@@ -182,25 +182,23 @@ impl App {
         let Some(anchor_id) = self.monitors.preferred_enabled() else {
             return;
         };
-        let Some(anchor_place) = self.monitors.get(anchor_id).and_then(Monitor::place) else {
-            return;
-        };
-        let mut before = Rectangle::from_size(anchor_place.size);
+        let specs: Vec<_> = self
+            .monitors
+            .enabled_iter()
+            .filter_map(|monitor| {
+                Some(PlacementSpec {
+                    id: monitor.id,
+                    size: monitor.place()?.size,
+                    custom: monitor.custom_position,
+                })
+            })
+            .collect();
         let side = self.settings.config.monitors.position;
-        for monitor in self.monitors.enabled_iter() {
-            let (Some(output), Some(place)) = (&monitor.output, monitor.place()) else {
-                continue;
-            };
-            let loc = if let Some(custom) = monitor.custom_position {
-                custom
-            } else if monitor.id == anchor_id {
-                Point::default()
-            } else {
-                before = beside(before, place.size, side);
-                before.loc
-            };
-            if loc != output.current_location() {
-                output.change_current_state(None, None, None, Some(loc));
+        for (id, loc) in layout_rects(&specs, anchor_id, side) {
+            if let Some(output) = self.monitors.output_of(id) {
+                if loc != output.current_location() {
+                    output.change_current_state(None, None, None, Some(loc));
+                }
             }
         }
         // It stays where it is on its screen.
@@ -605,6 +603,48 @@ pub fn monitor_name(output: &Output) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PlacementSpec {
+    id: MonitorId,
+    size: Size<i32, Logical>,
+    custom: Option<Point<i32, Logical>>,
+}
+
+/// Lay out enabled monitors, honoring explicit positions and moving auto-placed screens beside
+/// any colliding rectangle so they do not overlap.
+fn layout_rects(
+    specs: &[PlacementSpec],
+    anchor_id: MonitorId,
+    side: Side,
+) -> Vec<(MonitorId, Point<i32, Logical>)> {
+    let mut occupied: Vec<Rectangle<i32, Logical>> = specs
+        .iter()
+        .filter_map(|spec| Some(Rectangle::new(spec.custom?, spec.size)))
+        .collect();
+    let mut before: Option<Rectangle<i32, Logical>> = specs
+        .iter()
+        .find(|spec| spec.id == anchor_id)
+        .and_then(|spec| Some(Rectangle::new(spec.custom?, spec.size)));
+    let mut placed = Vec::with_capacity(specs.len());
+    for spec in specs {
+        if let Some(loc) = spec.custom {
+            placed.push((spec.id, loc));
+            continue;
+        }
+        let mut rect = match before {
+            Some(prev) if spec.id != anchor_id => beside(prev, spec.size, side),
+            _ => Rectangle::new(Point::default(), spec.size),
+        };
+        while let Some(hit) = occupied.iter().find(|other| other.overlaps(rect)).copied() {
+            rect = beside(hit, spec.size, side);
+        }
+        occupied.push(rect);
+        before = Some(rect);
+        placed.push((spec.id, rect.loc));
+    }
+    placed
+}
+
 /// A place of this size on one side of another, with the middles in line.
 fn beside(
     other: Rectangle<i32, Logical>,
@@ -695,6 +735,36 @@ mod tests {
             };
             assert!(monitor.contains(Point::from(step)), "{side:?}");
         }
+    }
+
+    #[test]
+    fn auto_placed_anchor_moves_beside_custom_origin() {
+        let spec = |id, size: (i32, i32), custom: Option<(i32, i32)>| PlacementSpec {
+            id,
+            size: size.into(),
+            custom: custom.map(Into::into),
+        };
+        let edp = spec(0, (1368, 912), None);
+        let dp = spec(1, (1080, 1920), Some((0, 0)));
+        let placed = layout_rects(
+            &[
+                spec(0, (1368, 912), None),
+                spec(1, (1080, 1920), Some((0, 0))),
+            ],
+            0,
+            Side::Right,
+        );
+        assert_eq!(placed, vec![(0, (1080, 504).into()), (1, (0, 0).into())]);
+
+        // Non-overlapping custom position leaves anchor at (0, 0).
+        let dp_right = spec(1, (1080, 1920), Some((1368, 0)));
+        let placed = layout_rects(&[edp, dp_right], 0, Side::Right);
+        assert_eq!(placed, vec![(0, (0, 0).into()), (1, (1368, 0).into())]);
+
+        // Two explicit positions are respected verbatim.
+        let edp_custom = spec(0, (1368, 912), Some((0, 0)));
+        let placed = layout_rects(&[edp_custom, dp], 0, Side::Right);
+        assert_eq!(placed, vec![(0, (0, 0).into()), (1, (0, 0).into())]);
     }
 
     #[test]

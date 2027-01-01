@@ -225,6 +225,10 @@ impl App {
 
     pub fn lid_moved(&mut self, closed: bool) {
         self.report(if closed { "Lid closed" } else { "Lid opened" });
+        if closed && self.monitors.has_external_enabled() {
+            // Stay awake and lit while an external monitor is enabled (clamshell mode).
+            return;
+        }
         self.sleep.set_asleep(closed);
         if closed {
             self.lock_before_sleep();
