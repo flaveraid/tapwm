@@ -181,7 +181,6 @@ fn to_surface_role(role: SurfaceRole) -> tapwm_bar_v1::SurfaceRole {
 
 fn to_command(command: Command) -> tapwm_bar_v1::Command {
     match command {
-        Command::Overview => tapwm_bar_v1::Command::Overview,
         Command::Launcher => tapwm_bar_v1::Command::Launcher,
         Command::OnScreenKeyboard => tapwm_bar_v1::Command::OnScreenKeyboard,
         Command::RotationLock => tapwm_bar_v1::Command::RotationLock,
@@ -395,10 +394,6 @@ mod tests {
         assert_eq!(
             to_surface_role(SurfaceRole::SelfAnimated),
             tapwm_bar_v1::SurfaceRole::SelfAnimated
-        );
-        assert_eq!(
-            to_command(Command::Overview),
-            tapwm_bar_v1::Command::Overview
         );
         assert_eq!(
             to_command(Command::Launcher),

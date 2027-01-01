@@ -25,7 +25,7 @@ use crate::{
     popup::{Anchor, Popup},
     preview::{self, Click, Preview},
     sheet,
-    touch::{Act, Command, Drag, DragAct, Options, Scene, Touch},
+    touch::{Act, Drag, DragAct, Options, Scene, Touch},
     wayland::{Globals, State, TapwmBar},
 };
 
@@ -497,17 +497,6 @@ impl View {
         }
     }
 
-    fn touch_options(&self, config: &Config) -> Options {
-        Options {
-            start_anywhere: config.start_anywhere,
-            short_slides: config.short_slides,
-            strip_physics: true,
-            live_previews: true,
-            show_keys: true,
-            compositor_edge_gestures: true,
-        }
-    }
-
     fn look(&self, config: &Config) -> Look {
         let is_desktop = self.is_desktop(config);
         Look {
@@ -548,7 +537,10 @@ impl View {
     fn touched(&mut self, config: &Config, what: impl FnOnce(&mut Touch, &Scene) -> Vec<Act>) {
         let look = self.look(config);
         let pieces = self.pieces(&look);
-        let options = self.touch_options(config);
+        let options = Options {
+            start_anywhere: config.start_anywhere,
+            short_slides: config.short_slides,
+        };
         let mut touch = std::mem::take(&mut self.touch);
         let acts = what(
             &mut touch,
@@ -592,10 +584,6 @@ impl View {
                 self.set_room(map::ROOM_OPEN);
             }
             Act::Close => self.close(),
-            Act::Run(command) => self.bar.run(match command {
-                Command::Overview => Request::Overview,
-                Command::Keyboard => Request::OnScreenKeyboard,
-            }),
             Act::New(page) => {
                 self.bar.go_to_page(page as u32);
                 if !config.search {
@@ -911,7 +899,7 @@ impl View {
     pub fn deadline(&self, config: &Config) -> Option<Duration> {
         let look = self.look(config);
         [
-            self.touch.deadline(self.open, self.touch_options(config)),
+            self.touch.deadline(self.open),
             self.recenter,
             self.preview.deadline(&self.preview_scene(&look)),
         ]

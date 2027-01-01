@@ -3,7 +3,6 @@
 /// Commands that the shell asks tapwm to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    Overview,
     Launcher,
     OnScreenKeyboard,
     RotationLock,
