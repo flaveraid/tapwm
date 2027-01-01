@@ -58,7 +58,10 @@ wlr-randr --output eDP-1 --off
 - **Config reloads:** Changing `[monitors]` `position` in `config.toml` resets runtime positions to auto-placement.
 - **Sandboxed apps:** Blocked behind `security-context`.
 
-> **Warning:** Leave clamshell lid policy to `kanshi` and `logind` (for example, `HandleLidSwitchExternalPower=ignore`). `tapwm` blanks screens on lid close only when it receives the lid switch event.
+- **Lid close:** While an external monitor is enabled, `tapwm` leaves it on and unlocked when the lid closes. Configure `systemd-logind` (`HandleLidSwitchDocked=ignore` or `HandleLidSwitchExternalPower=ignore`) to prevent suspend.
+- **Auto-placement:** Moving one screen to `0,0` with `wlr-randr` shifts any auto-placed screen beside it so they do not overlap.
+
+> **Warning:** Switching to another text VT lets the kernel framebuffer console (`fbcon`) temporarily light up connected screens, including disabled ones. Switching back to `tapwm` resets connectors and restores your disabled screens.
 
 ## Show touches
 

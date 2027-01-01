@@ -1094,6 +1094,9 @@ mod output_management {
         });
         assert_eq!(state.last_result.as_deref(), Some("succeeded"));
         assert!(!rig.app.monitors.tablet().enabled);
+        rig.app.lid_moved(true);
+        assert!(!rig.app.screen.is_off());
+        assert!(!rig.app.lock.is_locked());
         backend::headless::disconnect(&mut rig.app, ext);
         assert!(rig.app.monitors.tablet().enabled);
     }
