@@ -284,6 +284,7 @@ impl App {
                     screen.held = Held::default();
                 }
                 self.monitors.forget_waiting();
+                self.monitors.forget_refreshes();
                 self.touch_cancelled();
                 self.touchpad_cancelled();
                 self.pen_left(self.now());
@@ -409,8 +410,7 @@ impl Screen {
         let states = mem::take(&mut frame.states);
         drop(frame);
         if is_empty {
-            // Nothing visible changed, so the display will not report back.
-            return Ok(Drawn::Unannounced(states));
+            return Ok(Drawn::Unchanged(states));
         }
         self.held = Held::by(renderer, elements);
         drm.queue_frame(()).map_err(|err| format!("{err}"))?;

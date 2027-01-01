@@ -38,6 +38,8 @@ pub enum Drawn {
     Queued(RenderElementStates),
     /// The display will not tell when it is time for the next one.
     Unannounced(RenderElementStates),
+    /// It looks the same as the last one, which stays.
+    Unchanged(RenderElementStates),
 }
 
 impl Backend {

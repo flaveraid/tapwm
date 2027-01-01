@@ -49,6 +49,8 @@ wayland-info | grep interface
 | Fading a surface without redrawing it | `alpha-modifier` | 1 | Yes |
 | Fractional scaling | `fractional-scale` | 1 | Yes |
 | Exact frame times for video players | `presentation-time` | 2 | Yes |
+| Showing each queued frame for at least one refresh | `fifo` | 1 | Yes |
+| Showing a frame no earlier than a set time | `commit-timing` | 1 | Yes |
 
 ### Shells and tools
 
@@ -75,6 +77,8 @@ wayland-info | grep interface
 
 An app can only hold the pointer while its window has the keyboard. Switching windows, opening the overview, or locking the screen always frees it. The same goes for [shortcuts](controls.md#apps-that-take-shortcuts).
 
+With `fifo` and `commit-timing`, games and video players can hand over frames ahead of time. SDL3 apps need `fifo` to run without XWayland. Queued frames of a window that is off screen move on about once per second.
+
 `linux-drm-syncobj` is missing when `tapwm` runs nested in a window, or when the graphics driver does not support it. See [Known issues](known-issues.md#compositor).
 
 ## Roadmap
@@ -95,7 +99,6 @@ No dates. **Smithay** says where the server code would come from: the version `t
 
 | Protocol | What it is for | Smithay |
 |---|---|---|
-| `fifo`, `commit-timing` | Smoother frame pacing in games and video | Yes |
 | `content-type` | Telling `tapwm` that a window shows video or a game | Yes |
 | `xdg-system-bell` | Alert sounds from apps | Yes |
 | `xdg-toplevel-tag` | Telling apart windows of the same app | Yes |

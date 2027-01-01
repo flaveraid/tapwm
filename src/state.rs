@@ -46,6 +46,7 @@ use crate::{
     monitors::{Monitor, MonitorId, Monitors, Side},
     output_management::OutputManagement,
     overview::{self, Group},
+    pacing::Pacing,
     power_button::Power,
     problems::Problems,
     protocols::Protocols,
@@ -100,6 +101,7 @@ pub struct App {
     pub active_line: Id,
     /// Windows that are off screen are told to draw in a moment.
     pub hidden_frames_planned: bool,
+    pub pacing: Pacing,
 
     pub screen: Screen,
     pub output_management: OutputManagement,
@@ -188,6 +190,7 @@ impl App {
             shortcut_label: ShortcutLabel::default(),
             active_line: Id::new(),
             hidden_frames_planned: false,
+            pacing: Pacing::default(),
 
             screen: Screen::default(),
             output_management: OutputManagement::default(),

@@ -217,6 +217,13 @@ impl Monitors {
         }
     }
 
+    /// The screens go off or come back on, and will not refresh when they would have.
+    pub fn forget_refreshes(&mut self) {
+        for monitor in self.iter_mut() {
+            monitor.refreshed = None;
+        }
+    }
+
     // ---- What changes ----
 
     /// Give this screen the keyboard and new windows.

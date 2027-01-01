@@ -68,6 +68,7 @@ impl App {
             return;
         }
         self.screen.off = !on;
+        self.monitors.forget_refreshes();
         self.monitors.redraw_all();
         for switch in &self.screen.switches {
             switch.mode(self.screen.mode());

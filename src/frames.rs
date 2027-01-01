@@ -17,7 +17,7 @@ use crate::{
     backend::Drawn,
     layers::{ABOVE, BELOW},
     monitors::{Monitor, MonitorId},
-    presentation::{Shown, Waiting},
+    presentation::{refresh_interval, Shown, Waiting},
     scene::pointer_on,
     state::{has_caught_up, App},
 };
@@ -25,6 +25,9 @@ use crate::{
 /// Windows that are off screen are told to draw this long after they last did, so that apps
 /// which wait for a frame before doing anything else do not hang.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Some displays give a refresh rate that is far too low.
+const LONGEST_FRAME: Duration = Duration::from_secs(1);
 
 impl App {
     /// Whether the next frame of a screen will differ even if nothing else happens.
@@ -67,10 +70,11 @@ impl App {
         let Some((backend, scene)) = self.scene(id, now) else {
             return;
         };
-        let (drawn, is_queued) = match backend.draw(&scene) {
+        let (drawn, is_queued, has_changed) = match backend.draw(&scene) {
             Ok(Drawn::Not) => return,
-            Ok(Drawn::Queued(drawn)) => (drawn, true),
-            Ok(Drawn::Unannounced(drawn)) => (drawn, false),
+            Ok(Drawn::Queued(drawn)) => (drawn, true, true),
+            Ok(Drawn::Unannounced(drawn)) => (drawn, false, true),
+            Ok(Drawn::Unchanged(drawn)) => (drawn, false, false),
             Err(err) => {
                 warn!(%err, "could not draw a frame");
                 self.monitors.redraw(id);
@@ -78,12 +82,8 @@ impl App {
                 return;
             }
         };
-        if is_queued {
-            self.monitors.set_frame_pending(id, true);
-        } else {
-            self.wait_one_frame(id);
-        }
         let waiting = self.send_visible_frames(id, &drawn);
+        let is_awaited = waiting.is_awaited;
         if let Some(monitor) = self.monitors.get_mut(id) {
             monitor.lock_screen.drawn = self.lock.is_covered();
             monitor.waiting = waiting;
@@ -92,16 +92,28 @@ impl App {
         if !is_queued {
             self.frame_shown(id, Shown::unannounced(self.now()));
         }
+        let is_awaited = self.release_drawn(id) || is_awaited;
+        if is_queued {
+            self.monitors.set_frame_pending(id, true);
+        } else if has_changed || is_awaited || self.will_change(id) {
+            self.wait_one_frame(id);
+        }
+        // Otherwise the next frame need not wait. Vulkan apps send an empty one after each of
+        // theirs, and waiting for that would make the next real one late.
+    }
+
+    fn will_change(&self, id: MonitorId) -> bool {
+        let monitor = self.monitors.get(id);
+        monitor.is_some_and(|monitor| monitor.needs_redraw || self.is_moving(monitor))
     }
 
     /// Hold off drawing for one refresh, for when the display will not tell us.
     fn wait_one_frame(&mut self, id: MonitorId) {
-        let refresh = self
+        let frame = self
             .monitors
             .output_of(id)
-            .and_then(|o| o.current_mode())
-            .map_or(60_000, |mode| mode.refresh.max(1_000));
-        let frame = Duration::from_secs_f64(1_000.0 / f64::from(refresh));
+            .and_then(refresh_interval)
+            .map_or(Duration::from_secs(1) / 60, |it| it.min(LONGEST_FRAME));
         let timer =
             self.loop_handle
                 .insert_source(Timer::from_duration(frame), move |_, _, app| {
@@ -161,6 +173,11 @@ impl App {
             for monitor in app.monitors.iter() {
                 app.discard_unseen(monitor);
                 monitor.send_hidden_frames(now);
+            }
+            app.release_unseen();
+            if !app.pacing.is_empty() {
+                // What is left shows, but may be hidden before it is drawn.
+                app.plan_hidden_frames();
             }
             TimeoutAction::Drop
         });

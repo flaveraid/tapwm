@@ -55,6 +55,12 @@ use wayland_protocols::ext::session_lock::v1::client::{
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
+use wayland_protocols::wp::commit_timing::v1::client::{
+    wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+};
+use wayland_protocols::wp::fifo::v1::client::{
+    wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1,
+};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
@@ -284,6 +290,12 @@ struct ClientState {
     lock_surfaces: Vec<(ExtSessionLockSurfaceV1, wl_surface::WlSurface)>,
     kind: Kind,
     presentation: Option<WpPresentation>,
+    fifos: Option<WpFifoManagerV1>,
+    /// What `queue` uses.
+    fifo: Option<WpFifoV1>,
+    timers: Option<WpCommitTimingManagerV1>,
+    /// What `draw_at` uses.
+    timer: Option<WpCommitTimerV1>,
     single_pixels: Option<WpSinglePixelBufferManagerV1>,
     viewporter: Option<WpViewporter>,
     alpha_modifier: Option<WpAlphaModifierV1>,
@@ -419,6 +431,10 @@ fn run_client(
         lock_surfaces: Vec::new(),
         kind,
         presentation: None,
+        fifos: None,
+        fifo: None,
+        timers: None,
+        timer: None,
         single_pixels: None,
         viewporter: None,
         alpha_modifier: None,
@@ -550,6 +566,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 1, qh, ())),
             "wp_presentation" => state.presentation = Some(registry.bind(name, 2, qh, ())),
+            "wp_fifo_manager_v1" => state.fifos = Some(registry.bind(name, 1, qh, ())),
+            "wp_commit_timing_manager_v1" => {
+                state.timers = Some(registry.bind(name, 1, qh, ()));
+            }
             "wp_single_pixel_buffer_manager_v1" => {
                 state.single_pixels = Some(registry.bind(name, 1, qh, ()));
             }
@@ -734,6 +754,31 @@ impl ClientState {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
+    }
+
+    /// Draw this color once the last one that was queued has been on the screen.
+    fn queue(&mut self, color: u32, qh: &QueueHandle<Self>) {
+        let (fifos, surface) = (self.fifos.as_ref().unwrap(), self.surface.as_ref().unwrap());
+        let fifo = self
+            .fifo
+            .get_or_insert_with(|| fifos.get_fifo(surface, qh, ()));
+        fifo.wait_barrier();
+        fifo.set_barrier();
+        self.color = color;
+        self.draw(qh);
+    }
+
+    /// Draw this color, but not before a time in seconds and nanoseconds.
+    fn draw_at(&mut self, color: u32, (seconds, nanos): (u64, u32), qh: &QueueHandle<Self>) {
+        let (timers, surface) = (
+            self.timers.as_ref().unwrap(),
+            self.surface.as_ref().unwrap(),
+        );
+        self.timer
+            .get_or_insert_with(|| timers.get_timer(surface, qh, ()))
+            .set_timestamp((seconds >> 32) as u32, seconds as u32, nanos);
+        self.color = color;
+        self.draw(qh);
     }
 
     /// Fill the surface with one stretched pixel, in parts of red, green, blue and alpha.
@@ -1516,6 +1561,10 @@ impl Dispatch<WpPresentationFeedback, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: ignore WpPresentation);
+delegate_noop!(ClientState: WpFifoManagerV1);
+delegate_noop!(ClientState: WpFifoV1);
+delegate_noop!(ClientState: WpCommitTimingManagerV1);
+delegate_noop!(ClientState: WpCommitTimerV1);
 delegate_noop!(ClientState: WpSinglePixelBufferManagerV1);
 delegate_noop!(ClientState: WpViewporter);
 delegate_noop!(ClientState: WpAlphaModifierV1);
