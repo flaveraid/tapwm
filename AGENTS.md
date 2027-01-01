@@ -20,7 +20,7 @@ cargo fmt --all --check && cargo clippy -q --workspace --all-targets --locked --
 | `tapui` | `tapui/` | Settings, painting, keys, and clock for `tap-shell` |
 | `tap-gesture` | `tap-gesture/` | Gesture schema, validation, and touch physics |
 
-See [docs/development.md](docs/development.md) for layout, architecture invariants, `unsafe` exceptions, and protocols.
+See [docs/development.md](docs/development.md) for layout, architecture invariants, and `unsafe` exceptions. See [docs/protocols.md](docs/protocols.md) for Wayland protocols.
 
 ## Engineering rules
 

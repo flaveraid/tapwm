@@ -70,7 +70,7 @@
 
 ## Roadmap
 
-No dates.
+No dates. Wayland protocols have [their own roadmap](protocols.md#roadmap).
 
 **Planned:**
 

@@ -1,6 +1,6 @@
 # Other programs
 
-`tapwm` handles screens, input, gestures, and windows. Pair it with [`tap-shell`](bar.md) or standalone Wayland tools that use the same [protocols](development.md#protocols).
+`tapwm` handles screens, input, gestures, and windows. Pair it with [`tap-shell`](bar.md) or standalone Wayland tools that use the same [protocols](protocols.md).
 
 ```sh
 sudo dnf install xwayland-satellite xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr bemenu
