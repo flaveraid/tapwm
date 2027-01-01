@@ -34,7 +34,7 @@ sudo dnf install /tmp/tapwm/*/tapwm-[0-9]*.rpm /tmp/tapwm/*/tapboard-[0-9]*.rpm 
 
 ## Copr
 
-Configured with source type SCM and build method `make srpm` via `.copr/Makefile`. `srpm.sh` fetches tags and vendors crates so the RPM build runs offline:
+Configured with source type SCM and build method `make srpm` via `.copr/Makefile`. `srpm.sh` fetches tags and vendors crates, including any patched from git, so the RPM build runs offline:
 
 ```sh
 copr-cli build-package tapwm --name tapwm

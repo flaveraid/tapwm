@@ -27,7 +27,9 @@ git archive --prefix="tapwm-$version/" -o "$work/tapwm-$version.tar.gz" HEAD
 
 mkdir "$work/source"
 git archive HEAD | tar -x -C "$work/source"
-(cd "$work/source" && cargo vendor --locked --versioned-dirs vendor >/dev/null)
+(cd "$work/source" && cargo vendor --locked --versioned-dirs vendor >"$work/vendor.toml")
+# Fedora's macros only point crates.io at the vendor folder. Libraries from git need it too.
+sed -n '/^\[source\."git+/,/^$/p' "$work/vendor.toml" >"$work/source/vendor/git-sources.toml"
 tar -C "$work/source" --zstd -cf "$work/tapwm-$version-vendor.tar.zst" vendor
 
 sed "s/^Version: .*/Version:        $version/" packaging/fedora/tapwm.spec >"$work/tapwm.spec"
