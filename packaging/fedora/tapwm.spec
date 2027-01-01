@@ -102,6 +102,7 @@ windows, to slide along, and shows previews of them.
 %prep
 %autosetup -a1
 %cargo_prep -v vendor
+cat vendor/git-sources.toml >>.cargo/config.toml
 sed -i 's|/usr/bin/|%{_bindir}/|' assets/tapwm.desktop
 
 %build
