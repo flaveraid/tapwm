@@ -16,15 +16,15 @@ use smithay::{
         backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
         DisplayHandle, Resource,
     },
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle},
     wayland::seat::WaylandFocus,
 };
 
 use crate::{
     animation::{Animations, Kind},
     client::ClientState,
-    config::{ActionKind, Command, ShowKeys},
-    layers::{set_layer_role, LayerRole, ABOVE},
+    config::ShowKeys,
+    layers::ABOVE,
     monitors::{Monitor, MonitorId},
     sandbox::is_trusted,
     state::{app_id, window_title, App},
@@ -32,8 +32,10 @@ use crate::{
 pub use protocol::tapwm_bar_v1::GestureKind;
 use protocol::{
     tapwm_bar_manager_v1::{self, TapwmBarManagerV1},
-    tapwm_bar_v1::{self, SurfaceRole, TapwmBarV1},
+    tapwm_bar_v1::{self, TapwmBarV1},
 };
+
+mod requests;
 
 /// Generated from the description of the protocol.
 pub mod protocol {
@@ -65,8 +67,6 @@ const GAP: f64 = 16.0;
 const ALL_GAP: f64 = 60.0;
 /// The most of the height that a bar can take from windows.
 const MOST_ROOM: f64 = 0.6;
-/// More previews than this are not from a bar that means well.
-const MOST_PREVIEWS: usize = 512;
 /// Faster than any finger, and it fits into a message.
 const FASTEST: f64 = 100_000.0;
 
@@ -507,137 +507,6 @@ impl App {
         self.change_setting("on-screen-keyboard-auto", value);
     }
 
-    /// The bar of a screen asks for something.
-    fn bar_request(&mut self, id: MonitorId, client: &Client, request: tapwm_bar_v1::Request) {
-        use tapwm_bar_v1::Request;
-        let now = self.now();
-        if self.lock.is_locked()
-            && !matches!(
-                request,
-                Request::ShowPreviews | Request::SetRoom { .. } | Request::SetSurfaceRole { .. }
-            )
-        {
-            return;
-        }
-        let separator_width = self.settings.config.separator_width;
-        let Some(monitor) = self.monitors.get_mut(id) else {
-            return;
-        };
-        match request {
-            Request::SetSurfaceRole { surface, role } => {
-                if surface.client().as_ref() != Some(client) {
-                    return;
-                }
-                let role = match role.into_result() {
-                    Ok(SurfaceRole::EmptyPage) => LayerRole::EmptyPage,
-                    Ok(SurfaceRole::SelfAnimated) => LayerRole::SelfAnimated,
-                    _ => return,
-                };
-                set_layer_role(&surface, role);
-            }
-            Request::GoToWindow { window } => {
-                let page = monitor.numbered(window).and_then(|window| {
-                    monitor.strip.focus_on_page(&window);
-                    monitor.strip.page_of(&window)
-                });
-                if let Some(page) = page {
-                    self.bar_goes_to(id, page);
-                }
-            }
-            Request::Pair { first, second } => {
-                let windows = (monitor.numbered(first), monitor.numbered(second));
-                if let (Some(first), Some(second)) = windows {
-                    if let Some(page) = monitor.strip.pair(&first, &second, now) {
-                        self.bar_goes_to(id, page);
-                    }
-                }
-            }
-            Request::CloseWindow { window } => {
-                if let Some(window) = monitor.numbered(window) {
-                    self.close_window(&window);
-                }
-            }
-            Request::GoToPage { page } => self.bar_goes_to(id, page as usize),
-            Request::Slide { position } if position.is_finite() => {
-                if let Some(monitor) = self.bar_moves_strip(id) {
-                    monitor.strip.slide_to(position, now);
-                }
-            }
-            Request::Grab => {
-                if let Some(monitor) = self.bar_moves_strip(id) {
-                    monitor.strip.drag_begin();
-                }
-            }
-            Request::Drag { distance } => {
-                let scale = monitor.bar_scale(separator_width);
-                let Some(distance) = finite_scaled(distance, scale) else {
-                    return;
-                };
-                monitor.strip.drag_to(distance);
-            }
-            Request::Fling { speed } => {
-                let scale = monitor.bar_scale(separator_width);
-                let Some(speed) = finite_scaled(speed, scale) else {
-                    return;
-                };
-                monitor.strip.fling(speed, now);
-            }
-            Request::SetRoom { height } => {
-                monitor.bar.room.spring.target = f64::from(height.max(0));
-                // Time that passed while nothing moved does not count.
-                monitor.bar.now = now;
-                self.dismiss_popups();
-            }
-            Request::AddPreview {
-                window,
-                x,
-                y,
-                width,
-                height,
-            } => {
-                if monitor.bar.added.len() < MOST_PREVIEWS && width > 0.0 && height > 0.0 {
-                    let place = Rectangle::new((x, y).into(), Size::from((width, height)));
-                    let window = monitor.numbered(window);
-                    let preview = window.map(|window| Preview { window, place });
-                    monitor.bar.added.extend(preview);
-                }
-            }
-            Request::ShowPreviews => {
-                monitor.bar.ready = Some(std::mem::take(&mut monitor.bar.added))
-            }
-            Request::SetShowKeys { when } => {
-                if let Ok(when) = when.into_result() {
-                    self.set_show_keys(when);
-                }
-            }
-            Request::SendShortcut { shortcut } => {
-                self.send_shortcut(&shortcut);
-            }
-            Request::Run { command } => {
-                let command = match command.into_result() {
-                    Ok(tapwm_bar_v1::Command::Overview) => Command::Action(ActionKind::Overview),
-                    Ok(tapwm_bar_v1::Command::Launcher) => Command::Action(ActionKind::Launcher),
-                    Ok(tapwm_bar_v1::Command::OnScreenKeyboard) => {
-                        Command::Action(ActionKind::OnScreenKeyboard)
-                    }
-                    Ok(tapwm_bar_v1::Command::RotationLock) => {
-                        Command::Action(ActionKind::RotationLock)
-                    }
-                    Ok(tapwm_bar_v1::Command::Lock) => Command::Action(ActionKind::Lock),
-                    Ok(tapwm_bar_v1::Command::LogOut) => Command::Action(ActionKind::Quit),
-                    Ok(tapwm_bar_v1::Command::Type) => return self.show_keys_by_request(),
-                    Ok(tapwm_bar_v1::Command::StopTyping) => {
-                        return self.hide_on_screen_keyboard();
-                    }
-                    _ => return,
-                };
-                self.run_command(&command);
-            }
-            _ => {}
-        }
-        self.monitors.redraw(id);
-    }
-
     /// The program of the bar also has the control panel.
     pub fn toggle_control_panel(&self) {
         if let Some(link) = &self.monitors.in_use().bar.link {
@@ -696,11 +565,6 @@ fn process_of(window: &Window) -> u32 {
     process.map_or(0, |process| process.max(0) as u32)
 }
 
-fn finite_scaled(value: f64, scale: f64) -> Option<f64> {
-    let scaled = value.is_finite().then_some(value * scale)?;
-    scaled.is_finite().then_some(scaled)
-}
-
 crate::state::plain_global!(
     TapwmBarManagerV1 => |client| is_trusted(&client)
 );
@@ -753,21 +617,5 @@ impl Dispatch<TapwmBarV1, Option<MonitorId>> for App {
         if let Some(monitor) = monitor.filter(|monitor| monitor.bar.is_linked_to(bar)) {
             monitor.let_go_of_bar(now);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drag_and_fling_values_must_be_finite() {
-        assert_eq!(finite_scaled(12.5, 2.0), Some(25.0));
-        assert_eq!(finite_scaled(-3.0, 1.5), Some(-4.5));
-        assert_eq!(finite_scaled(f64::NAN, 1.0), None);
-        assert_eq!(finite_scaled(f64::INFINITY, 1.0), None);
-        assert_eq!(finite_scaled(f64::NEG_INFINITY, 1.0), None);
-        assert_eq!(finite_scaled(f64::MAX, 2.0), None);
-        assert_eq!(finite_scaled(f64::NAN, 0.0), None);
     }
 }
