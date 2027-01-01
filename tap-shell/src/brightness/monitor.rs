@@ -8,7 +8,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use i2cdev::{core::I2CDevice, linux::LinuxI2CDevice};
@@ -96,8 +96,49 @@ fn lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) struct Monitor {
-    device: LinuxI2CDevice,
+/// Talks to a monitor no faster than it can listen. Only who has more to say waits for it.
+struct Line<D> {
+    device: D,
+    ready_at: Instant,
+}
+
+impl<D: I2CDevice> Line<D> {
+    fn new(device: D) -> Self {
+        Self {
+            device,
+            ready_at: Instant::now(),
+        }
+    }
+
+    fn write(&mut self, message: &[u8]) -> Result<(), D::Error> {
+        self.rest();
+        let result = self.device.write(message);
+        self.ready_at = Instant::now() + PAUSE;
+        result
+    }
+
+    fn read(&mut self, answer: &mut [u8]) -> Result<(), D::Error> {
+        self.rest();
+        self.device.read(answer)
+    }
+}
+
+impl<D> Line<D> {
+    fn rest(&self) {
+        sleep(self.ready_at.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Whoever gets the bus next does not know about the last message.
+impl<D> Drop for Line<D> {
+    fn drop(&mut self) {
+        self.rest();
+    }
+}
+
+pub(super) struct Monitor<D = LinuxI2CDevice> {
+    /// This comes before the lock, which has to stay until the monitor is ready again.
+    line: Line<D>,
     _lock: File,
     most: u16,
     /// As it was read or set last.
@@ -109,9 +150,9 @@ impl Monitor {
     pub(super) fn open(devices: &Path, bus: u32) -> io::Result<Option<Self>> {
         let path = devices.join(format!("i2c-{bus}"));
         let lock = lock(&path)?;
-        let mut device = LinuxI2CDevice::new(&path, ADDRESS)?;
-        Ok(read(&mut device).map(|(now, most)| Self {
-            device,
+        let mut line = Line::new(LinuxI2CDevice::new(&path, ADDRESS)?);
+        Ok(read(&mut line).map(|(now, most)| Self {
+            line,
             _lock: lock,
             most,
             level: Some(level(now, most)),
@@ -119,7 +160,10 @@ impl Monitor {
     }
 }
 
-impl Light for Monitor {
+impl<D: I2CDevice> Light for Monitor<D>
+where
+    D::Error: 'static,
+{
     fn level(&mut self) -> Option<f64> {
         self.level
     }
@@ -131,16 +175,19 @@ impl Light for Monitor {
         let message = message([0x51, 0x84, 0x03, BRIGHTNESS, high, low, 0]);
         let mut result = Ok(());
         for _ in 0..TRIES {
-            result = self.device.write(&message);
-            sleep(PAUSE);
+            result = self.line.write(&message);
             if result.is_ok() {
                 self.level = Some(level(light, self.most));
                 return Ok(());
             }
         }
-        // It may be gone.
-        self.level = read(&mut self.device).map(|(now, most)| level(now, most));
+        // It is gone. Asking it for its level would fail in the same way.
+        self.level = None;
         Ok(result?)
+    }
+
+    fn rest(&self) {
+        self.line.rest();
     }
 }
 
@@ -149,13 +196,12 @@ fn level(now: u16, most: u16) -> f64 {
 }
 
 /// The brightness and the most that it can be.
-fn read(device: &mut impl I2CDevice) -> Option<(u16, u16)> {
+fn read(line: &mut Line<impl I2CDevice>) -> Option<(u16, u16)> {
     let question = message([0x51, 0x82, 0x01, BRIGHTNESS, 0]);
     (0..TRIES).find_map(|_| {
-        let is_asked = device.write(&question).is_ok();
-        sleep(PAUSE);
+        let is_asked = line.write(&question).is_ok();
         let mut answer = [0; 11];
-        let is_read = is_asked && device.read(&mut answer).is_ok();
+        let is_read = is_asked && line.read(&mut answer).is_ok();
         is_read.then(|| parse(&answer)).flatten()
     })
 }
@@ -210,6 +256,82 @@ mod tests {
             }
             assert_eq!(parse(&bad), None, "{at}");
         }
+    }
+
+    /// Counts messages, and misses the first few.
+    struct Fake {
+        misses: usize,
+        writes: usize,
+    }
+
+    impl I2CDevice for Fake {
+        type Error = io::Error;
+
+        fn write(&mut self, _: &[u8]) -> io::Result<()> {
+            self.writes += 1;
+            if self.writes > self.misses {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::NotConnected.into())
+            }
+        }
+
+        fn read(&mut self, _: &mut [u8]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn smbus_write_quick(&mut self, _: bool) -> io::Result<()> {
+            unreachable!()
+        }
+        fn smbus_read_block_data(&mut self, _: u8) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn smbus_read_i2c_block_data(&mut self, _: u8, _: u8) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn smbus_write_block_data(&mut self, _: u8, _: &[u8]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn smbus_write_i2c_block_data(&mut self, _: u8, _: &[u8]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn smbus_process_block(&mut self, _: u8, _: &[u8]) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    fn monitor(misses: usize) -> Monitor<Fake> {
+        Monitor {
+            line: Line::new(Fake { misses, writes: 0 }),
+            _lock: tempfile::tempfile().unwrap(),
+            most: 100,
+            level: Some(1.0),
+        }
+    }
+
+    #[test]
+    fn only_the_next_message_waits() {
+        let mut monitor = monitor(0);
+        monitor.set(0.5).unwrap();
+        assert!(Instant::now() < monitor.line.ready_at);
+        let ready_at = monitor.line.ready_at;
+        monitor.set(0.6).unwrap();
+        assert!(Instant::now() >= ready_at);
+        assert_eq!(monitor.level(), Some(0.6));
+        // The bus is not free before the monitor is.
+        let ready_at = monitor.line.ready_at;
+        drop(monitor);
+        assert!(Instant::now() >= ready_at);
+    }
+
+    #[test]
+    fn a_monitor_that_misses_every_message_is_gone() {
+        let mut slow = monitor(TRIES - 1);
+        slow.set(0.5).unwrap();
+        assert_eq!(slow.level(), Some(0.5));
+        let mut gone = monitor(usize::MAX);
+        assert!(gone.set(0.5).is_err());
+        assert_eq!(gone.level(), None);
+        assert_eq!(gone.line.device.writes, TRIES);
     }
 
     #[test]

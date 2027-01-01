@@ -212,6 +212,12 @@ impl Monitor {
         })
     }
 
+    /// Whether the windows on screen have drawn themselves at their latest size.
+    pub fn is_filled(&self) -> bool {
+        let mut visible = self.strip.visible();
+        visible.all(|placed| has_caught_up(placed.item))
+    }
+
     /// The surface a bar placed on the empty page. Keys go there, because there is
     /// nothing else to type into.
     pub fn list_of_apps(&self) -> Option<LayerSurface> {
@@ -439,12 +445,7 @@ impl App {
             .config
             .animations
             .timing(Kind::OnScreenKeyboard);
-        self.keyboards.is_hiding()
-            && !timing.is_instant()
-            && monitor
-                .strip
-                .visible()
-                .all(|placed| has_caught_up(placed.item))
+        self.keyboards.is_hiding() && !timing.is_instant() && monitor.is_filled()
     }
 
     /// Close an open launcher if something else was touched. Returns whether
