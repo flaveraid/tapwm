@@ -59,7 +59,6 @@ use crate::{
     toplevels::Toplevels,
     virtual_keyboard::VirtualKeyboards,
     wallpaper::Wallpaper,
-    window_icon::WindowIcons,
     x11::X11,
 };
 
@@ -84,7 +83,6 @@ pub struct App {
     pub toplevels: Toplevels,
     pub activation: Activation,
     pub foreign: Foreign,
-    pub window_icons: WindowIcons,
 
     pub input: Input,
     pub keyboards: Keyboards,
@@ -152,7 +150,6 @@ impl App {
         OutputManagement::create_global(&dh);
         Capture::create_globals(&dh);
         Foreign::create_globals(&dh);
-        WindowIcons::create_global(&dh);
         text_input::create_global(&dh);
         bar::create_global(&dh);
 
@@ -176,7 +173,6 @@ impl App {
             protocols: Protocols::new(&dh, seats, clock_id),
             activation: Activation::new(&dh),
             foreign: Foreign::default(),
-            window_icons: WindowIcons::default(),
 
             input,
             keyboards: Keyboards::default(),

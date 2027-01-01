@@ -199,9 +199,7 @@ impl CompositorHandler for App {
 }
 
 impl BufferHandler for App {
-    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
-        self.window_icons.buffer_destroyed(buffer);
-    }
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
 }
 
 impl ShmHandler for App {

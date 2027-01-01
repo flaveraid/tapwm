@@ -29,10 +29,11 @@ use smithay::{
         tablet_manager::TabletManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
+        xdg_toplevel_icon::XdgToplevelIconManager,
     },
 };
 
-use crate::{sandbox::is_trusted, state::App};
+use crate::{sandbox::is_trusted, state::App, window_icon};
 
 pub struct Protocols {
     pub compositor: CompositorState,
@@ -59,6 +60,7 @@ pub struct Protocols {
     _viewporter: ViewporterState,
     _presentation: PresentationState,
     _dialog: XdgDialogState,
+    _window_icon: XdgToplevelIconManager,
     _input_method: InputMethodManagerState,
     _virtual_keyboard: VirtualKeyboardManagerState,
     _security_context: SecurityContextState,
@@ -81,6 +83,7 @@ impl Protocols {
             wlr_data_control: WlrDataControlState::new::<App, _>(dh, primary, is_trusted),
             ext_data_control: ExtDataControlState::new::<App, _>(dh, primary, is_trusted),
             _dialog: XdgDialogState::new::<App>(dh),
+            _window_icon: window_icon::create_global(dh),
             _fractional_scale: FractionalScaleManagerState::new::<App>(dh),
             _cursor_shape: CursorShapeManagerState::new::<App>(dh),
             _tablet_manager: TabletManagerState::new::<App>(dh),

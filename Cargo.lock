@@ -2135,7 +2135,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.1"
-source = "git+https://github.com/flaveraid/smithay?rev=63b8a685cdf7785437539bd2b88f5f7cc066b226#63b8a685cdf7785437539bd2b88f5f7cc066b226"
+source = "git+https://github.com/flaveraid/smithay?rev=ece0afb33509d24e3ee6d42f952c1f96068e3c49#ece0afb33509d24e3ee6d42f952c1f96068e3c49"
 dependencies = [
  "appendlist",
  "atomic_float",
