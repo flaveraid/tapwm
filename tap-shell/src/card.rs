@@ -6,7 +6,10 @@ use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
     QueueHandle,
 };
-use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::wp::{
+    alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
+    viewporter::client::wp_viewport::WpViewport,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
     zwlr_layer_surface_v1::{Anchor as Edge, ZwlrLayerSurfaceV1},
@@ -14,7 +17,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::{
     buffers::Buffers,
-    draw::{Canvas, Rows},
+    draw::{Canvas, Damage},
     view::Part,
     wayland::{Globals, State},
 };
@@ -24,11 +27,18 @@ pub type Screen<'a> = (&'a WlOutput, u32);
 /// What a surface is, and what tapwm knows it by.
 pub type About<'a> = (Layer, &'a str, Part);
 
+struct FastCover {
+    buffer: WlBuffer,
+    alpha: WpAlphaModifierSurfaceV1,
+    attached: bool,
+}
+
 /// Fills all that it can with one color, which is black and can be see-through.
 pub struct Cover {
     pub surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: WpViewport,
+    fast: Option<FastCover>,
     pub buffers: Buffers,
     id: u32,
     /// How dark it is.
@@ -54,10 +64,19 @@ impl Cover {
         layer.set_exclusive_zone(zone);
         layer.set_margin(0, 0, below, 0);
         surface.commit();
+        let fast = match (&globals.single_pixel, &globals.alpha_modifier) {
+            (Some(single_pixel), Some(alpha_modifier)) => Some(FastCover {
+                buffer: single_pixel.create_u32_rgba_buffer(0, 0, 0, u32::MAX, qh, id),
+                alpha: alpha_modifier.get_surface(&surface, qh, ()),
+                attached: false,
+            }),
+            _ => None,
+        };
         Self {
             viewport: globals.viewporter.get_viewport(&surface, qh, ()),
             surface,
             layer,
+            fast,
             buffers: Buffers::default(),
             id,
             shade: 0.0,
@@ -90,6 +109,18 @@ impl Cover {
         if self.is_shown || !self.configured {
             return Ok(());
         }
+        if let Some(fast) = &mut self.fast {
+            if !fast.attached {
+                self.surface.attach(Some(&fast.buffer), 0, 0);
+                self.surface.damage_buffer(0, 0, 1, 1);
+                fast.attached = true;
+            }
+            let factor = (self.shade.clamp(0.0, 1.0) * f64::from(u32::MAX)).round() as u32;
+            fast.alpha.set_multiplier(factor);
+            self.surface.commit();
+            self.is_shown = true;
+            return Ok(());
+        }
         let free = self.buffers.free((1, 1), self.id, &globals.shm, qh)?;
         let Some(index) = free else {
             return Ok(());
@@ -105,18 +136,23 @@ impl Cover {
     }
 
     pub fn destroy(&self) {
+        if let Some(fast) = &self.fast {
+            fast.alpha.destroy();
+        }
         self.viewport.destroy();
         self.layer.destroy();
         self.surface.destroy();
+        if let Some(fast) = &self.fast {
+            fast.buffer.destroy();
+        }
         self.buffers.destroy();
     }
 }
 
-/// Tell the compositor which rows of a picture are new.
-pub fn damage(surface: &WlSurface, width: u32, changed: &[Rows]) {
-    for rows in changed {
-        let height = rows.end - rows.start;
-        surface.damage_buffer(0, rows.start as i32, width as i32, height as i32);
+/// Tell the compositor which 2D regions of a picture are new.
+pub fn damage_rects(surface: &WlSurface, changed: &[Damage]) {
+    for rect in changed {
+        surface.damage_buffer(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32);
     }
 }
 
@@ -130,6 +166,7 @@ pub struct Card {
     id: u32,
     part: Part,
     size: Option<(u32, u32)>,
+    sent_scale: Option<u32>,
     margins: Margins,
     /// It has a new place or size that the compositor does not know yet.
     moved: bool,
@@ -162,6 +199,7 @@ impl Card {
             id,
             part,
             size: None,
+            sent_scale: None,
             margins: [0; 4],
             moved: false,
             configured: false,
@@ -278,11 +316,15 @@ impl Card {
             let Some(index) = free else {
                 return Ok(());
             };
-            let changed = canvas.paint();
-            let buffer = self.buffers.write(index, canvas, &changed)?;
-            self.surface.set_buffer_scale(canvas.scale() as i32);
+            let changed = canvas.paint_damaged();
+            let buffer = self.buffers.write_rects(index, canvas, &changed)?;
+            let scale = canvas.scale();
+            if self.sent_scale != Some(scale) {
+                self.surface.set_buffer_scale(scale as i32);
+                self.sent_scale = Some(scale);
+            }
             self.surface.attach(Some(&buffer), 0, 0);
-            damage(&self.surface, size.0, &changed);
+            damage_rects(&self.surface, &changed);
             self.is_new = false;
             self.moved = true;
         }

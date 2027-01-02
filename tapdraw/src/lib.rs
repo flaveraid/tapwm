@@ -41,6 +41,21 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+/// Keep at most `max` entries in `map` and shrink excessive heap capacity.
+pub fn trim_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, max: usize) {
+    if map.len() > max {
+        let mut left = max;
+        map.retain(|_, _| {
+            let keep = left > 0;
+            left = left.saturating_sub(1);
+            keep
+        });
+    }
+    if map.capacity() > max.saturating_mul(2) {
+        map.shrink_to(max);
+    }
+}
+
 /// Longer names are cut before looking at how wide they are.
 const LONGEST: usize = 200;
 /// Largest side of a PNG file, in pixels.
@@ -118,14 +133,17 @@ impl Painter {
             .clone()
     }
 
-    /// Forget the icons, their themes and the files of fonts. The list of fonts stays, because it takes long to
-    /// make and is small.
+    /// Trim cached icons, themes, and desktop entries while keeping recent ones warm so reopening
+    /// after idle avoids hitches.
     pub fn rest(&mut self) {
-        self.entries = HashMap::new();
-        self.themes = HashMap::new();
-        self.icons = HashMap::new();
-        self.named = HashMap::new();
-        self.options.fontdb = self.fonts.clone().unwrap_or_default();
+        const REST_ENTRIES: usize = 128;
+        const REST_THEMES: usize = 4;
+        const REST_ICONS: usize = 64;
+        const REST_NAMED: usize = 64;
+        trim_map(&mut self.entries, REST_ENTRIES);
+        trim_map(&mut self.themes, REST_THEMES);
+        trim_map(&mut self.icons, REST_ICONS);
+        trim_map(&mut self.named, REST_NAMED);
     }
 
     fn load_fonts(&mut self) {

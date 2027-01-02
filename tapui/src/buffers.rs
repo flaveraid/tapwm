@@ -12,7 +12,7 @@ use wayland_client::{
     Dispatch, QueueHandle,
 };
 
-use crate::canvas::{Canvas, Rows};
+use crate::canvas::{Canvas, Damage, Rows};
 
 /// Those of one surface.
 #[derive(Default)]
@@ -36,6 +36,29 @@ impl Buffers {
     {
         self.0
             .free(shm, "tap-shell", wl_shm::Format::Argb8888, size, qh, id)
+    }
+
+    /// Copy what is on the canvas, where these 2D rects changed just now. The buffer has to go to
+    /// the compositor then.
+    pub fn write_rects(
+        &mut self,
+        index: usize,
+        canvas: &Canvas,
+        changed: &[Damage],
+    ) -> Result<WlBuffer, Box<dyn Error>> {
+        let rects: Vec<_> = changed.iter().copied().map(Damage::to_tuple).collect();
+        self.0.write_rects(index, canvas.pixels(), &rects)
+    }
+
+    /// The same for one that goes to the compositor later, with `last`.
+    pub fn prepare_rects(
+        &mut self,
+        index: usize,
+        canvas: &Canvas,
+        changed: &[Damage],
+    ) -> Result<(), Box<dyn Error>> {
+        let rects: Vec<_> = changed.iter().copied().map(Damage::to_tuple).collect();
+        self.0.prepare_rects(index, canvas.pixels(), &rects)
     }
 
     /// Copy what is on the canvas, where these rows changed just now. The buffer has to go to

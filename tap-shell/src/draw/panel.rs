@@ -1,7 +1,5 @@
 //! Draws the control panel and power page.
 
-use std::rc::Rc;
-
 use tapdraw::tiny_skia::IntRect;
 
 use super::{
@@ -392,11 +390,9 @@ impl Canvas {
             } else {
                 (split, width)
             };
-            let part = IntRect::from_xywh(from as i32, 0, to - from, height)
-                .and_then(|part| label.picture.clone_rect(part));
-            if let Some(part) = part {
+            if let Some(part) = IntRect::from_xywh(from as i32, 0, to - from, height) {
                 let middle = (start + f64::from(from + to) / 2.0) / scale;
-                self.put(&Rc::new(part), (middle, y), None, 1.0);
+                self.put_part(&label.picture, part, (middle, y), 1.0);
             }
         }
     }

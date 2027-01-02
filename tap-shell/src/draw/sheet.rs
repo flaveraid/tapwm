@@ -22,11 +22,10 @@ impl Canvas {
             h: sheet::HEIGHT,
             ..Rect::default()
         };
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, whole, [CORNERS.2; 4]);
         // It can be over a card, so it needs a color and an edge of its own.
-        self.fill(
-            path.finish(),
+        self.rounded(
+            whole,
+            [CORNERS.2; 4],
             ink(mix(colors.piece, colors.text, 0.07), 1.0),
         );
         let inner = Rect {
@@ -45,9 +44,7 @@ impl Canvas {
                 w: width - 2.0 * sheet::PADDING,
                 h: sheet::ROW,
             };
-            let mut path = PathBuilder::new();
-            add_rounded(&mut path, light, [CORNERS.0; 4]);
-            self.fill(path.finish(), ink(colors.text, HIGHLIGHT));
+            self.rounded(light, [CORNERS.0; 4], ink(colors.text, HIGHLIGHT));
         }
         if let Some(label) = labels.name(sheet::LABEL, colors.text, self.scale) {
             let at = (SHEET_ENDS + label.width / 2.0, sheet::HEIGHT / 2.0);

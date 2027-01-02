@@ -7,7 +7,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{Part, View};
 use crate::{
-    card::{damage, Cover},
+    card::{damage_rects, Cover},
     config::Config,
     draw::{self, Canvas, Hover, Labels},
     map::{self, Look, Piece, Rect, RESERVED},
@@ -145,10 +145,9 @@ impl View {
         let Some(canvas) = &mut self.canvas else {
             return Ok(());
         };
-        let (width, _) = canvas.size();
         canvas.describe(|canvas| canvas.bar(labels, &scene));
-        let changed = canvas.paint();
-        let buffer = self.buffers.write(index, canvas, &changed)?;
+        let changed = canvas.paint_damaged();
+        let buffer = self.buffers.write_rects(index, canvas, &changed)?;
 
         self.send_previews(
             &pieces,
@@ -156,10 +155,17 @@ impl View {
             hover.map(|hover| (hover.window, places.picture)),
         );
         self.send_region(&look, hover.map(|_| places.card), globals, qh);
-        self.layer.set_size(0, self.height as u32);
-        self.surface.set_buffer_scale(self.scale as i32);
+        let height = self.height as u32;
+        if self.sent_size != Some(height) {
+            self.layer.set_size(0, height);
+            self.sent_size = Some(height);
+        }
+        if self.sent_scale != Some(self.scale) {
+            self.surface.set_buffer_scale(self.scale as i32);
+            self.sent_scale = Some(self.scale);
+        }
         self.surface.attach(Some(&buffer), 0, 0);
-        damage(&self.surface, width, &changed);
+        damage_rects(&self.surface, &changed);
         self.surface.frame(qh, (self.id, Part::Bar));
         self.surface.commit();
         Ok(())

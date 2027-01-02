@@ -121,6 +121,7 @@ impl Canvas {
         } else {
             Vec::new()
         };
+        let mut active_pages: Vec<(usize, Vec<Piece>)> = Vec::new();
         for (index, piece) in scene.pieces.iter().enumerate() {
             let lit = scene.pointed == Some(index);
             match piece.window {
@@ -128,7 +129,15 @@ impl Canvas {
                     let width = if look.open <= 0.0 {
                         0.0
                     } else if piece.glow > 0.5 {
-                        last(piece.page as f64)[index].place.w
+                        let page = piece.page;
+                        let pos = match active_pages.iter().position(|(p, _)| *p == page) {
+                            Some(pos) => pos,
+                            None => {
+                                active_pages.push((page, last(page as f64)));
+                                active_pages.len() - 1
+                            }
+                        };
+                        active_pages[pos].1[index].place.w
                     } else {
                         others[index].place.w
                     };
@@ -290,10 +299,12 @@ impl Canvas {
         let colors = labels.colors;
         let place = piece.place;
         let corner = corner(look).min(place.h / 2.0);
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [corner; 4]);
         let light = if lit { HIGHLIGHT } else { 0.0 };
-        self.fill(path.finish(), ink(colors.active, piece.glow.max(light)));
+        self.rounded(
+            place,
+            [corner; 4],
+            ink(colors.active, piece.glow.max(light)),
+        );
         let line = 1.5;
         let inside = Rect {
             x: place.x + line / 2.0,

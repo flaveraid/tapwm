@@ -119,9 +119,7 @@ impl Canvas {
             h,
         };
         let color = mix(colors.piece, colors.text, 0.07);
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [CORNERS.2; 4]);
-        self.fill(path.finish(), ink(color, out * 2.0));
+        self.rounded(place, [CORNERS.2; 4], ink(color, out * 2.0));
         let inner = Rect {
             x: place.x + 0.5,
             y: place.y + 0.5,
@@ -153,9 +151,7 @@ impl Canvas {
                 0.0
             };
             let color = mix(mix(color, colors.active, 0.22), colors.text, light);
-            let mut path = PathBuilder::new();
-            add_rounded(&mut path, *place, [place.h / 2.0; 4]);
-            self.fill(path.finish(), ink(color, shown));
+            self.rounded(*place, [place.h / 2.0; 4], ink(color, shown));
             let label = &look.note.actions[index].label;
             let room = (place.w - 20.0, self.scale);
             if let Some((_, label)) = labels.text_within(label, (14, 600), colors.text, room) {
@@ -176,9 +172,7 @@ impl Canvas {
             return self.put(&icon, middle, Some(place.w), shown);
         }
         let colors = labels.colors;
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [place.w * 0.32; 4]);
-        self.fill(path.finish(), ink(colors.active, 0.25 * shown));
+        self.rounded(place, [place.w * 0.32; 4], ink(colors.active, 0.25 * shown));
         let letter = note.app.chars().next().unwrap_or('?');
         let letter = letter.to_uppercase().to_string();
         let style = ((place.w * 0.5) as u32, 600);
@@ -196,9 +190,7 @@ impl Canvas {
         (color, shown): (Color, f64),
     ) {
         let colors = labels.colors;
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [16.0; 4]);
-        self.fill(path.finish(), ink(color, shown));
+        self.rounded(place, [16.0; 4], ink(color, shown));
         let size = place.h - 28.0;
         let icon = Rect {
             x: place.x + 12.0,

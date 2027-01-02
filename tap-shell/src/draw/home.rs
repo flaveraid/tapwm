@@ -23,42 +23,48 @@ impl Canvas {
         let mut patience = Some(PATIENCE);
         let colors = labels.colors;
 
-        for (item, place) in &places.items {
-            match *item {
-                Item::Heading(text) => {
-                    let at = (place.x + 6.0, place.y + place.h / 2.0);
-                    self.write(labels, (text, HEADING), at, DIM);
+        let list = places.list;
+        self.with_vertical_clip(list, |canvas| {
+            for (item, place) in &places.items {
+                if place.y + place.h <= list.y || place.y >= list.y + list.h {
+                    continue;
                 }
-                Item::Thing(thing) => {
-                    let app_index = match thing {
-                        Thing::Pinned(index) => home.pins.get(index).and_then(|id| home.app(id)),
-                        Thing::App(index) => Some(index),
-                        Thing::Search | Thing::MenuAction => None,
-                    };
-                    let Some(app) = app_index.and_then(|index| home.apps.get(index)) else {
-                        continue;
-                    };
-                    let bg = if home.is_lit(thing) {
-                        mix(colors.piece, colors.text, HIGHLIGHT)
-                    } else {
-                        colors.piece
-                    };
-                    self.block(*place, [TILE_CORNER; 4], bg);
-                    let icon_y = place.y + (place.h - 22.0) / 2.0;
-                    let at = (place.x + place.w / 2.0, icon_y);
-                    self.listed(labels, (&app.id, icon_size), (at, icon_size), &mut patience);
-                    let name = tapdraw::tidy(&app.name);
-                    let room = ((place.w - 12.0).max(1.0), self.scale);
-                    if let Some((_, label)) = labels.text_within(&name, NAME, colors.text, room) {
-                        let text_at = (place.x + place.w / 2.0, place.y + place.h - 15.0);
-                        self.put(&label.picture, text_at, None, 1.0);
+                match *item {
+                    Item::Heading(text) => {
+                        let at = (place.x + 6.0, place.y + place.h / 2.0);
+                        canvas.write(labels, (text, HEADING), at, DIM);
+                    }
+                    Item::Thing(thing) => {
+                        let app_index = match thing {
+                            Thing::Pinned(index) => {
+                                home.pins.get(index).and_then(|id| home.app(id))
+                            }
+                            Thing::App(index) => Some(index),
+                            Thing::Search | Thing::MenuAction => None,
+                        };
+                        let Some(app) = app_index.and_then(|index| home.apps.get(index)) else {
+                            continue;
+                        };
+                        let bg = if home.is_lit(thing) {
+                            mix(colors.piece, colors.text, HIGHLIGHT)
+                        } else {
+                            colors.piece
+                        };
+                        canvas.block(*place, [TILE_CORNER; 4], bg);
+                        let icon_y = place.y + (place.h - 22.0) / 2.0;
+                        let at = (place.x + place.w / 2.0, icon_y);
+                        canvas.listed(labels, (&app.id, icon_size), (at, icon_size), &mut patience);
+                        let name = tapdraw::tidy(&app.name);
+                        let room = ((place.w - 12.0).max(1.0), canvas.scale);
+                        if let Some((_, label)) = labels.text_within(&name, NAME, colors.text, room)
+                        {
+                            let text_at = (place.x + place.w / 2.0, place.y + place.h - 15.0);
+                            canvas.put(&label.picture, text_at, None, 1.0);
+                        }
                     }
                 }
             }
-        }
-
-        // Clip scrolled tiles/headings cleanly at the top and bottom edges of `places.list`.
-        self.clip_vertical(places.list);
+        });
         self.search_bar(labels, home, places.search);
 
         if let (Some(popup), Some(rect), Some(button)) =

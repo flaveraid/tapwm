@@ -31,18 +31,22 @@ impl Canvas {
         if let Some(color) = card {
             self.block(places.list, [0.0; 4], color);
         }
+        let list = places.list;
         let mut patience = Some(PATIENCE);
-        for (found, place) in &places.found {
-            let color = if finder.is_lit(*found) {
-                mix(colors.piece, colors.active, CHOSEN)
-            } else {
-                colors.piece
-            };
-            self.block(*place, [place.h * 0.28; 4], color);
-            self.found(labels, finder, *found, *place, &mut patience);
-        }
-        // Clip scrolled rows that extend past the top or bottom of `places.list`.
-        self.clip_vertical(places.list);
+        self.with_vertical_clip(list, |canvas| {
+            for (found, place) in &places.found {
+                if place.y + place.h <= list.y || place.y >= list.y + list.h {
+                    continue;
+                }
+                let color = if finder.is_lit(*found) {
+                    mix(colors.piece, colors.active, CHOSEN)
+                } else {
+                    colors.piece
+                };
+                canvas.block(*place, [place.h * 0.28; 4], color);
+                canvas.found(labels, finder, *found, *place, &mut patience);
+            }
+        });
         if let Some(color) = card {
             let mut path = PathBuilder::new();
             add_rounded(&mut path, places.card, [CARD_CORNER; 4]);
@@ -135,6 +139,10 @@ impl Canvas {
             if let Some(icon) = icon {
                 self.put(&icon, at, None, 1.0);
             }
+            return;
+        }
+        if labels.has_worker() {
+            labels.request_listed_icon(app_id, painted, self.scale);
             return;
         }
         let Some(left) = patience.filter(|patience| !patience.is_zero()) else {

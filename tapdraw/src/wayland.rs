@@ -121,13 +121,55 @@ pub fn join_rows(mut all: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     joined
 }
 
+/// Merge overlapping or nearby `(x, y, w, h)` pixel rectangles.
+pub fn join_rects(all: Vec<(u32, u32, u32, u32)>) -> Vec<(u32, u32, u32, u32)> {
+    const CLOSE: u32 = 8;
+    let mut joined: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (x, y, w, h) in all {
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let mut rect = (x, y, x.saturating_add(w), y.saturating_add(h));
+        let mut i = 0;
+        while i < joined.len() {
+            let other = joined[i];
+            let near_x =
+                rect.0 <= other.2.saturating_add(CLOSE) && other.0 <= rect.2.saturating_add(CLOSE);
+            let near_y =
+                rect.1 <= other.3.saturating_add(CLOSE) && other.1 <= rect.3.saturating_add(CLOSE);
+            if near_x && near_y {
+                let merged = (
+                    rect.0.min(other.0),
+                    rect.1.min(other.1),
+                    rect.2.max(other.2),
+                    rect.3.max(other.3),
+                );
+                let area = |r: (u32, u32, u32, u32)| u64::from(r.2 - r.0) * u64::from(r.3 - r.1);
+                // Merge only if it doesn't blow up total pixels much (keeps disjoint small edits tight).
+                if area(merged) <= (area(rect) + area(other)).saturating_add(4096) {
+                    rect = merged;
+                    joined.swap_remove(i);
+                    i = 0;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        joined.push(rect);
+    }
+    joined
+        .into_iter()
+        .map(|(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0))
+        .collect()
+}
+
 struct Buffer {
     file: File,
     buffer: WlBuffer,
     size: (u32, u32),
     busy: usize,
     is_last: bool,
-    stale: Vec<(u32, u32)>,
+    stale: Vec<(u32, u32, u32, u32)>,
 }
 
 /// Pool of up to [`MOST_BUFFERS`] SHM buffers for a single Wayland surface.
@@ -178,9 +220,74 @@ impl ShmBuffers {
             size,
             busy: 0,
             is_last: false,
-            stale: vec![(0, size.1)],
+            stale: vec![(0, 0, size.0, size.1)],
         });
         Ok(Some(self.0.len() - 1))
+    }
+
+    /// Copy the changed `(x, y, w, h)` pixel rects into buffer `index` without marking it busy yet.
+    pub fn prepare_rects(
+        &mut self,
+        index: usize,
+        pixels: &[u8],
+        changed: &[(u32, u32, u32, u32)],
+    ) -> Result<(), Box<dyn Error>> {
+        let size = self.0[index].size;
+        for buffer in &mut self.0 {
+            buffer.is_last = false;
+            buffer.stale = if buffer.size == size {
+                let mut combined = Vec::with_capacity(buffer.stale.len() + changed.len());
+                combined.extend_from_slice(&buffer.stale);
+                combined.extend_from_slice(changed);
+                join_rects(combined)
+            } else {
+                vec![(0, 0, buffer.size.0, buffer.size.1)]
+            };
+        }
+        let buffer = &mut self.0[index];
+        let (width, height) = buffer.size;
+        let stride = width as usize * 4;
+        for (x, y, w, h) in std::mem::take(&mut buffer.stale) {
+            let x0 = x.min(width);
+            let y0 = y.min(height);
+            let x1 = x.saturating_add(w).min(width);
+            let y1 = y.saturating_add(h).min(height);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            if x0 == 0 && x1 == width {
+                let start = y0 as usize * stride;
+                let end = y1 as usize * stride;
+                buffer
+                    .file
+                    .write_all_at(&pixels[start..end], start as u64)?;
+            } else {
+                let left = x0 as usize * 4;
+                let right = x1 as usize * 4;
+                for row in y0..y1 {
+                    let row_start = row as usize * stride;
+                    let start = row_start + left;
+                    let end = row_start + right;
+                    buffer
+                        .file
+                        .write_all_at(&pixels[start..end], start as u64)?;
+                }
+            }
+        }
+        buffer.is_last = true;
+        Ok(())
+    }
+
+    /// Copy changed `(x, y, w, h)` pixel rects into buffer `index`, mark it busy, and return it to attach.
+    pub fn write_rects(
+        &mut self,
+        index: usize,
+        pixels: &[u8],
+        changed: &[(u32, u32, u32, u32)],
+    ) -> Result<WlBuffer, Box<dyn Error>> {
+        self.prepare_rects(index, pixels, changed)?;
+        self.0[index].busy += 1;
+        Ok(self.0[index].buffer.clone())
     }
 
     /// Copy the changed row spans into buffer `index` without marking it busy yet.
@@ -190,31 +297,13 @@ impl ShmBuffers {
         pixels: &[u8],
         changed: &[(u32, u32)],
     ) -> Result<(), Box<dyn Error>> {
-        let size = self.0[index].size;
-        for buffer in &mut self.0 {
-            buffer.is_last = false;
-            buffer.stale = if buffer.size == size {
-                let mut combined = Vec::with_capacity(buffer.stale.len() + changed.len());
-                combined.extend_from_slice(&buffer.stale);
-                combined.extend_from_slice(changed);
-                join_rows(combined)
-            } else {
-                vec![(0, buffer.size.1)]
-            };
-        }
-        let buffer = &mut self.0[index];
-        let row = buffer.size.0 as usize * 4;
-        for (start, end) in std::mem::take(&mut buffer.stale) {
-            let start = start.min(buffer.size.1) as usize * row;
-            let end = end.min(buffer.size.1) as usize * row;
-            if start < end {
-                buffer
-                    .file
-                    .write_all_at(&pixels[start..end], start as u64)?;
-            }
-        }
-        buffer.is_last = true;
-        Ok(())
+        let width = self.0[index].size.0;
+        let rects: Vec<_> = changed
+            .iter()
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| (0, *start, width, end - start))
+            .collect();
+        self.prepare_rects(index, pixels, &rects)
     }
 
     /// Copy changed row spans into buffer `index`, mark it busy, and return it to attach.
@@ -233,7 +322,7 @@ impl ShmBuffers {
     pub fn write_all(&mut self, index: usize, pixels: &[u8]) -> Result<WlBuffer, Box<dyn Error>> {
         for buffer in &mut self.0 {
             buffer.is_last = false;
-            buffer.stale = vec![(0, buffer.size.1)];
+            buffer.stale = vec![(0, 0, buffer.size.0, buffer.size.1)];
         }
         let buffer = &mut self.0[index];
         buffer.file.write_all_at(pixels, 0)?;

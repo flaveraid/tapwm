@@ -86,6 +86,8 @@ pub struct View {
     /// Not known until the compositor says so.
     width: Option<f64>,
     height: f64,
+    sent_size: Option<u32>,
+    sent_scale: Option<u32>,
     pub strip: Strip,
     /// Windows that belong to the next list.
     incoming: Vec<Window>,
@@ -166,6 +168,8 @@ impl View {
             cover: None,
             width: None,
             height: RESERVED,
+            sent_size: Some(RESERVED as u32),
+            sent_scale: None,
             strip: Strip::default(),
             incoming: Vec::new(),
             icons: HashMap::new(),
@@ -237,6 +241,10 @@ impl View {
     /// Names or icons may be different now.
     pub fn restyle(&mut self) {
         self.needs = None;
+        self.needs_draw = true;
+    }
+
+    pub fn redraw(&mut self) {
         self.needs_draw = true;
     }
 

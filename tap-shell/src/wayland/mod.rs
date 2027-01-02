@@ -31,6 +31,11 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::wp::{
+    alpha_modifier::v1::client::{
+        wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
+        wp_alpha_modifier_v1::WpAlphaModifierV1,
+    },
+    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
     text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
@@ -44,7 +49,7 @@ use crate::{
     bus,
     clock::Clock,
     config::{Colors, Config, Theme},
-    draw::Labels,
+    draw::{IconsReady, Labels},
     home::Pins,
     keys::Keys,
     launch::Recent,
@@ -64,6 +69,8 @@ pub struct Globals {
     pub shm: WlShm,
     pub layer_shell: ZwlrLayerShellV1,
     pub viewporter: WpViewporter,
+    pub single_pixel: Option<WpSinglePixelBufferManagerV1>,
+    pub alpha_modifier: Option<WpAlphaModifierV1>,
 }
 
 pub struct State {
@@ -169,6 +176,8 @@ pub fn run(
         viewporter: list
             .bind(&qh, 1..=1, ())
             .map_err(missing("the viewporter protocol"))?,
+        single_pixel: list.bind(&qh, 1..=1, ()).ok(),
+        alpha_modifier: list.bind(&qh, 1..=1, ()).ok(),
     };
     let seat: WlSeat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
     let bar_backend = TapwmBackend::bind(&list, &qh).map_err(missing("the tapwm bar protocol"))?;
@@ -197,7 +206,7 @@ pub fn run(
         keys: Keys::default(),
         typing: Typing::default(),
         services: Services::start(&sources),
-        labels: Labels::new(&config, &sources.apps),
+        labels: Labels::with_worker(&config, config.colors, &sources.apps),
         sources,
         config,
         desktop_is_light: false,
@@ -225,6 +234,10 @@ pub fn run(
             state.reload(files.as_ref().map(|files| files.path.as_path()));
         }
         state.update_theme();
+        let ready = state.labels.take_icons();
+        if ready.any() {
+            state.icons_ready(ready);
+        }
         let now = state.now();
         state.update_clock();
         state.answer_bars(now, &qh);
@@ -279,6 +292,28 @@ impl State {
             .chain(self.notices.as_ref().map(AsFd::as_fd))
             .chain(self.services.fds())
             .chain(self.theme_inbox.as_ref().map(AsFd::as_fd))
+            .chain(self.labels.icon_fd())
+    }
+
+    fn icons_ready(&mut self, ready: IconsReady) {
+        if ready.listed {
+            for page in &mut self.pages {
+                page.card.needs_draw = true;
+            }
+        }
+        if ready.window {
+            for view in &mut self.views {
+                view.redraw();
+            }
+        }
+        if ready.window || ready.loose {
+            if let Some(panel) = &mut self.panel {
+                panel.redraw();
+            }
+            if let Some(bubble) = &mut self.bubble {
+                bubble.card.needs_draw = true;
+            }
+        }
     }
 
     fn add_output(&mut self, registry: &WlRegistry, id: u32, version: u32, qh: &QueueHandle<Self>) {
@@ -343,7 +378,7 @@ impl State {
 
     /// Paint everything anew.
     fn restyle(&mut self) {
-        self.labels = Labels::with_colors(&self.config, self.active_colors(), &self.sources.apps);
+        self.labels = Labels::with_worker(&self.config, self.active_colors(), &self.sources.apps);
         for view in &mut self.views {
             view.restyle();
         }
@@ -891,3 +926,6 @@ delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
+delegate_noop!(State: WpSinglePixelBufferManagerV1);
+delegate_noop!(State: WpAlphaModifierV1);
+delegate_noop!(State: WpAlphaModifierSurfaceV1);
