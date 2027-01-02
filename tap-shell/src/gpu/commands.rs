@@ -164,10 +164,11 @@ pub struct RoundedQuad {
     pub half: [f32; 2],
     pub radii: [f32; 4],
     pub color: [f32; 4],
+    pub border: f32,
     pub blend: GpuBlend,
 }
 
-/// Convert a `Color` or `Rounded` step into snapped physical-pixel SDF parameters.
+/// Convert a `Color` or `Rounded` step into physical-pixel SDF parameters.
 pub fn step_to_rounded(step: &DrawStep<'_>, scale: u32) -> Option<RoundedQuad> {
     if step.area.w == 0 || step.area.h == 0 {
         return None;
@@ -182,6 +183,7 @@ pub fn step_to_rounded(step: &DrawStep<'_>, scale: u32) -> Option<RoundedQuad> {
                 half: [w * 0.5, h * 0.5],
                 radii: [0.0; 4],
                 color: ink_to_premul_rgba(color),
+                border: 0.0,
                 blend: GpuBlend::Replace,
             })
         }
@@ -189,12 +191,31 @@ pub fn step_to_rounded(step: &DrawStep<'_>, scale: u32) -> Option<RoundedQuad> {
             place,
             corners,
             color,
+            mode,
+            stroke,
         } => {
-            // Snap edges to whole physical pixels to match `fill_rounded_fast_at`.
-            let x0 = (place.x * factor).round();
-            let y0 = (place.y * factor).round();
-            let x1 = (place.right() * factor).round();
-            let y1 = ((place.y + place.h) * factor).round();
+            let border = if stroke > 0.0 {
+                stroke * scale as f32
+            } else {
+                0.0
+            };
+            // Keep exact sub-pixel centers for stroked borders so 1px hairlines stay crisp;
+            // snap filled edges to whole physical pixels to match `fill_rounded_fast_at`.
+            let (x0, y0, x1, y1) = if border > 0.0 {
+                (
+                    place.x * factor,
+                    place.y * factor,
+                    place.right() * factor,
+                    (place.y + place.h) * factor,
+                )
+            } else {
+                (
+                    (place.x * factor).round(),
+                    (place.y * factor).round(),
+                    (place.right() * factor).round(),
+                    ((place.y + place.h) * factor).round(),
+                )
+            };
             let w = (x1 - x0) as f32;
             let h = (y1 - y0) as f32;
             if w <= 0.0 || h <= 0.0 {
@@ -202,12 +223,27 @@ pub fn step_to_rounded(step: &DrawStep<'_>, scale: u32) -> Option<RoundedQuad> {
             }
             let max_r = w.min(h) * 0.5;
             let radii = corners.map(|r| ((r * factor) as f32).clamp(0.0, max_r));
+            let pad = if border > 0.0 {
+                border * 0.5 + 1.0
+            } else {
+                0.0
+            };
+            let blend = match mode {
+                BlendMode::DestinationOut => GpuBlend::DestinationOut,
+                _ => GpuBlend::SourceOver,
+            };
             Some(RoundedQuad {
-                quad: [x0 as f32, y0 as f32, w, h],
+                quad: [
+                    x0 as f32 - pad,
+                    y0 as f32 - pad,
+                    w + 2.0 * pad,
+                    h + 2.0 * pad,
+                ],
                 half: [w * 0.5, h * 0.5],
                 radii,
                 color: ink_to_premul_rgba(color),
-                blend: GpuBlend::SourceOver,
+                border,
+                blend,
             })
         }
         _ => None,
@@ -330,7 +366,52 @@ mod tests {
         // Max radius clamped to min(80, 40) / 2 = 20.
         assert_eq!(r.radii, [20.0, 8.0, 0.0, 4.0]);
         assert_eq!(r.color, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(r.border, 0.0);
         assert_eq!(r.blend, GpuBlend::SourceOver);
+    }
+
+    #[test]
+    fn rounded_cutout_and_stroke_preserve_blend_and_expand_quad() {
+        let mut canvas = Canvas::new(100.0, 100.0, 2);
+        canvas.describe(|c| {
+            c.cut_out_rounded(
+                Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    w: 30.0,
+                    h: 15.0,
+                },
+                [4.0; 4],
+            );
+            c.stroke_rounded(
+                Rect {
+                    x: 5.5,
+                    y: 10.5,
+                    w: 20.0,
+                    h: 10.0,
+                },
+                [3.0; 4],
+                1.5,
+                ink([255, 255, 255], 1.0),
+            );
+        });
+        let _ = canvas.commit_described();
+        let steps: Vec<_> = canvas.painted_steps().collect();
+        assert_eq!(steps.len(), 2);
+
+        let hole = step_to_rounded(&steps[0], 2).expect("expected RoundedQuad cutout");
+        assert_eq!(hole.blend, GpuBlend::DestinationOut);
+        assert_eq!(hole.border, 0.0);
+        assert_eq!(hole.quad, [20.0, 40.0, 60.0, 30.0]);
+        assert_eq!(hole.color, [0.0, 0.0, 0.0, 1.0]);
+
+        let ring = step_to_rounded(&steps[1], 2).expect("expected RoundedQuad stroke");
+        assert_eq!(ring.blend, GpuBlend::SourceOver);
+        // border = 1.5 * 2 = 3.0 px; pad = 3.0 * 0.5 + 1.0 = 2.5 px.
+        // Place at scale 2 is (11.0, 21.0, 40.0, 20.0), expanded to (8.5, 18.5, 45.0, 25.0).
+        assert_eq!(ring.border, 3.0);
+        assert_eq!(ring.half, [20.0, 10.0]);
+        assert_eq!(ring.quad, [8.5, 18.5, 45.0, 25.0]);
     }
 
     #[test]

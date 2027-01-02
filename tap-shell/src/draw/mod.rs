@@ -30,13 +30,6 @@ pub use tapui::canvas::{Damage, DrawStep, DrawWhat, Rows};
 
 const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
 
-/// A rounded rectangle described by its bounds and corner radii (TL, TR, BR, BL).
-#[derive(Debug, Clone, Copy)]
-struct Shape {
-    place: Rect,
-    corners: [f64; 4],
-}
-
 /// What the bar draws on.
 pub struct Canvas(Base);
 
@@ -51,19 +44,6 @@ impl Canvas {
         self.0.begin();
         draw(self);
         self.0.is_new()
-    }
-
-    /// Fill a rounded shape with an optional even-odd cutout hole.
-    fn fill_shape(&mut self, shape: Shape, hole: Option<Shape>, color: Color, shown: f64) {
-        if hole.is_none() {
-            self.rounded(shape.place, shape.corners, ink(color, shown));
-            return;
-        }
-        let mut path = PathBuilder::new();
-        for shape in [Some(shape), hole].into_iter().flatten() {
-            add_rounded(&mut path, shape.place, shape.corners);
-        }
-        self.fill(path.finish(), ink(color, shown));
     }
 
     /// Restrict steps emitted inside `draw` to the vertical span of `rect`.

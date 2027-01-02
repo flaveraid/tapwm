@@ -170,11 +170,14 @@ impl PartialEq for Picture {
 enum What {
     /// One color everywhere, instead of what was there.
     Color(Ink),
-    /// A solid rounded rectangle drawn with fast interior flat fills.
+    /// A solid or stroked rounded rectangle, or a rounded cutout (`DestinationOut`).
     Rounded {
         place: Rect,
         corners: [f64; 4],
         color: Ink,
+        mode: BlendMode,
+        /// Logical stroke width (`0.0` = filled, `> 0.0` = centered outline).
+        stroke: f32,
     },
     Shape {
         path: Path,
@@ -211,6 +214,8 @@ pub enum DrawWhat<'a> {
         place: Rect,
         corners: [f64; 4],
         color: Ink,
+        mode: BlendMode,
+        stroke: f32,
     },
     Shape {
         path: &'a Path,
@@ -245,10 +250,14 @@ impl Step {
                 place,
                 corners,
                 color,
+                mode,
+                stroke,
             } => DrawWhat::Rounded {
                 place: *place,
                 corners: *corners,
                 color: *color,
+                mode: *mode,
+                stroke: *stroke,
             },
             What::Shape { path, color, mode } => DrawWhat::Shape {
                 path,
@@ -301,6 +310,8 @@ impl Step {
                 place,
                 corners,
                 color,
+                mode,
+                stroke,
             } => {
                 1_u8.hash(&mut h);
                 for v in [place.x, place.y, place.w, place.h] {
@@ -310,6 +321,8 @@ impl Step {
                     v.to_bits().hash(&mut h);
                 }
                 hash_ink(color, &mut h);
+                (*mode as u8).hash(&mut h);
+                stroke.to_bits().hash(&mut h);
             }
             What::Shape { path, color, mode } => {
                 2_u8.hash(&mut h);
@@ -388,15 +401,28 @@ impl Step {
                 place,
                 corners,
                 color,
+                mode,
+                stroke,
             } => {
-                fill_rounded_fast_at(
-                    &mut canvas,
-                    scale as u32,
-                    (x_shift, y_shift),
-                    *place,
-                    *corners,
-                    *color,
-                );
+                if *stroke > 0.0 {
+                    if let Some(path) = rounded_path(*place, *corners) {
+                        let stroke = Stroke {
+                            width: *stroke,
+                            ..Stroke::default()
+                        };
+                        canvas.stroke_path(&path, &paint(color, *mode), &stroke, to, None);
+                    }
+                } else {
+                    fill_rounded_fast_at(
+                        &mut canvas,
+                        scale as u32,
+                        (x_shift, y_shift),
+                        *place,
+                        *corners,
+                        *color,
+                        *mode,
+                    );
+                }
             }
             What::Shape { path, color, mode } => {
                 canvas.fill_path(path, &paint(color, *mode), FillRule::EvenOdd, to, None);
@@ -952,9 +978,56 @@ impl Canvas {
                 place,
                 corners,
                 color,
+                mode: BlendMode::SourceOver,
+                stroke: 0.0,
             },
             (place.x as f32 * scale, place.right() as f32 * scale),
             (place.y as f32 * scale, (place.y + place.h) as f32 * scale),
+        );
+    }
+
+    /// Punch a transparent rounded-rectangle hole out of what is already painted.
+    pub fn cut_out_rounded(&mut self, place: Rect, corners: [f64; 4]) {
+        if place.w <= 0.0 || place.h <= 0.0 {
+            return;
+        }
+        let scale = self.scale as f32;
+        self.add_rect(
+            What::Rounded {
+                place,
+                corners,
+                color: Ink::BLACK,
+                mode: BlendMode::DestinationOut,
+                stroke: 0.0,
+            },
+            (place.x as f32 * scale, place.right() as f32 * scale),
+            (place.y as f32 * scale, (place.y + place.h) as f32 * scale),
+        );
+    }
+
+    /// Stroke a rounded-rectangle outline centered on `place` with logical width `width`.
+    pub fn stroke_rounded(&mut self, place: Rect, corners: [f64; 4], width: f64, color: Ink) {
+        if place.w <= 0.0 || place.h <= 0.0 || width <= 0.0 || color.alpha() <= 0.0 {
+            return;
+        }
+        let scale = self.scale as f32;
+        let half = width as f32 * 0.5;
+        self.add_rect(
+            What::Rounded {
+                place,
+                corners,
+                color,
+                mode: BlendMode::SourceOver,
+                stroke: width as f32,
+            },
+            (
+                (place.x as f32 - half) * scale,
+                (place.right() as f32 + half) * scale,
+            ),
+            (
+                (place.y as f32 - half) * scale,
+                ((place.y + place.h) as f32 + half) * scale,
+            ),
         );
     }
 
@@ -1027,9 +1100,7 @@ impl Canvas {
             w: w - 1.5,
             h: h - 1.5,
         };
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, outline, [3.5; 4]);
-        self.stroke(path.finish(), 1.5, ink(colors.text, 0.6 * shown));
+        self.stroke_rounded(outline, [3.5; 4], 1.5, ink(colors.text, 0.6 * shown));
         let level = Rect {
             x: x + 2.5,
             y: y - h / 2.0 + 2.5,
@@ -1069,7 +1140,14 @@ pub fn rounded_path(place: Rect, corners: [f64; 4]) -> Option<Path> {
 
 /// Fill an axis-aligned rectangle snapped to whole pixels without anti-aliasing.
 pub fn fill_flat_rect(pixmap: &mut Pixmap, scale: u32, place: Rect, color: Ink) {
-    fill_flat_rect_at(&mut pixmap.as_mut(), scale, (0.0, 0.0), place, color);
+    fill_flat_rect_at(
+        &mut pixmap.as_mut(),
+        scale,
+        (0.0, 0.0),
+        place,
+        color,
+        BlendMode::SourceOver,
+    );
 }
 
 fn fill_flat_rect_at(
@@ -1078,6 +1156,7 @@ fn fill_flat_rect_at(
     (x_shift, y_shift): (f32, f32),
     place: Rect,
     color: Ink,
+    mode: BlendMode,
 ) {
     let factor = f64::from(scale);
     let [left, top, right, bottom] =
@@ -1090,6 +1169,7 @@ fn fill_flat_rect_at(
     );
     let mut paint = Paint {
         anti_alias: false,
+        blend_mode: mode,
         ..Paint::default()
     };
     paint.set_color(color);
@@ -1113,6 +1193,7 @@ pub fn fill_rounded_fast(
         place,
         corners,
         color,
+        BlendMode::SourceOver,
     );
 }
 
@@ -1123,6 +1204,7 @@ fn fill_rounded_fast_at(
     place: Rect,
     corners: [f64; 4],
     color: Ink,
+    mode: BlendMode,
 ) {
     if place.w <= 0.0 || place.h <= 0.0 {
         return;
@@ -1142,13 +1224,16 @@ fn fill_rounded_fast_at(
     let largest = corners.into_iter().fold(0.0, f64::max);
     let edge = largest.ceil();
     if edge <= 0.0 {
-        fill_flat_rect_at(pixmap, scale, shift, place, color);
+        fill_flat_rect_at(pixmap, scale, shift, place, color, mode);
         return;
     }
     let to = Transform::from_scale(scale as f32, scale as f32).post_translate(shift.0, shift.1);
     let fill_path = |pixmap: &mut PixmapMut, path: Option<Path>| {
         let Some(path) = path else { return };
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            blend_mode: mode,
+            ..Paint::default()
+        };
         paint.set_color(color);
         pixmap.fill_path(&path, &paint, FillRule::Winding, to, None);
     };
@@ -1162,7 +1247,7 @@ fn fill_rounded_fast_at(
         h: place.h - 2.0 * edge,
         ..place
     };
-    fill_flat_rect_at(pixmap, scale, shift, middle, color);
+    fill_flat_rect_at(pixmap, scale, shift, middle, color, mode);
     let bottom = place.y + place.h - edge;
     for (y, left, right) in [
         (place.y, [a, 0.0, 0.0, 0.0], [0.0, b, 0.0, 0.0]),
@@ -1174,7 +1259,7 @@ fn fill_rounded_fast_at(
             w: place.w - 4.0 * edge,
             h: edge,
         };
-        fill_flat_rect_at(pixmap, scale, shift, between, color);
+        fill_flat_rect_at(pixmap, scale, shift, between, color, mode);
         for (x, corners) in [(place.x, left), (place.right() - 2.0 * edge, right)] {
             let end = Rect {
                 x,
@@ -1354,5 +1439,66 @@ mod tests {
         assert_eq!(rects.len(), 1);
         assert!(rects[0].x >= 340);
         assert!(rects[0].w <= 50);
+    }
+
+    #[test]
+    fn cut_out_rounded_punches_transparent_hole_inside_filled_rect() {
+        let mut canvas = Canvas::new(60.0, 60.0, 1);
+        canvas.paint_anew(|c| {
+            c.rounded(
+                Rect {
+                    x: 4.0,
+                    y: 4.0,
+                    w: 52.0,
+                    h: 52.0,
+                },
+                [8.0; 4],
+                Ink::WHITE,
+            );
+            c.cut_out_rounded(
+                Rect {
+                    x: 14.0,
+                    y: 14.0,
+                    w: 32.0,
+                    h: 32.0,
+                },
+                [6.0; 4],
+            );
+        });
+        let data = canvas.pixels();
+        let alpha = |x: usize, y: usize| data[(y * 60 + x) * 4 + 3];
+        // Center of hole is transparent; surrounding rim is opaque; outside is transparent.
+        assert_eq!(alpha(30, 30), 0);
+        assert_eq!(alpha(8, 30), 255);
+        assert_eq!(alpha(52, 30), 255);
+        assert_eq!(alpha(0, 0), 0);
+    }
+
+    #[test]
+    fn stroke_rounded_draws_outline_with_transparent_interior_and_padded_bounds() {
+        let mut canvas = Canvas::new(60.0, 60.0, 1);
+        let place = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 40.0,
+            h: 40.0,
+        };
+        canvas.describe(|c| {
+            c.stroke_rounded(place, [8.0; 4], 4.0, Ink::WHITE);
+        });
+        // Stroke half-width is 2.0 + 1.0 AA fringe => left bound at 10 - 3 = 7, right at 50 + 3 = 53.
+        assert_eq!(canvas.steps.len(), 1);
+        assert_eq!(canvas.steps[0].area.x, 7);
+        assert_eq!(canvas.steps[0].area.y, 7);
+        assert_eq!(canvas.steps[0].area.w, 46);
+        assert_eq!(canvas.steps[0].area.h, 46);
+
+        canvas.paint();
+        let data = canvas.pixels();
+        let alpha = |x: usize, y: usize| data[(y * 60 + x) * 4 + 3];
+        assert_eq!(alpha(30, 10), 255);
+        assert_eq!(alpha(10, 30), 255);
+        assert_eq!(alpha(30, 30), 0);
+        assert_eq!(alpha(0, 0), 0);
     }
 }

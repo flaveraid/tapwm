@@ -1,8 +1,6 @@
 //! Draws the simplified Home screen: search bar, pinned apps, flat all-apps grid, and pin menu.
 
-use tapdraw::tiny_skia::PathBuilder;
-
-use super::{add_rounded, finder::PATIENCE, ink, mix, Canvas, Labels, Style, HIGHLIGHT};
+use super::{finder::PATIENCE, ink, mix, Canvas, Labels, Style, HIGHLIGHT};
 use crate::{
     home::{Home, Item, Places, Popup, Thing},
     map::Rect,
@@ -128,9 +126,7 @@ impl Canvas {
             w: rect.w - 1.0,
             h: rect.h - 1.0,
         };
-        let mut edge = PathBuilder::new();
-        add_rounded(&mut edge, inner, [POPUP_CORNER - 0.5; 4]);
-        self.stroke(edge.finish(), 1.0, ink(colors.text, 0.2));
+        self.stroke_rounded(inner, [POPUP_CORNER - 0.5; 4], 1.0, ink(colors.text, 0.2));
         if home.is_lit(Thing::MenuAction) {
             let bg = mix(card, colors.text, HIGHLIGHT);
             self.block(button, [POPUP_CORNER - 4.0; 4], bg);

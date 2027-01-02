@@ -688,6 +688,7 @@ impl EglRenderer {
                 (2, "a_half"),
                 (3, "a_radii"),
                 (4, "a_color"),
+                (5, "a_border"),
             ],
         )?;
         let rounded = RoundedProgram {
@@ -1235,7 +1236,7 @@ impl EglRenderer {
                 let stride = (ROUNDED_FLOATS * std::mem::size_of::<f32>()) as GLsizei;
                 let bytes = std::mem::size_of_val(self.rounded_verts.as_slice()) as GLsizeiptr;
                 let count = (self.rounded_verts.len() / ROUNDED_FLOATS) as GLsizei;
-                self.set_enabled_attribs(5);
+                self.set_enabled_attribs(6);
                 // SAFETY: Dynamic VBO is bound and holds `count` vertices of `ROUNDED_FLOATS` floats.
                 unsafe {
                     (self.gl.buffer_data)(
@@ -1277,6 +1278,14 @@ impl EglRenderer {
                         GL_FALSE,
                         stride,
                         (10 * fsz) as *const c_void,
+                    );
+                    (self.gl.vertex_attrib_pointer)(
+                        5,
+                        1,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (14 * fsz) as *const c_void,
                     );
                     (self.gl.draw_arrays)(GL_TRIANGLES, 0, count);
                 }
@@ -1354,6 +1363,7 @@ impl EglRenderer {
             geom.half,
             geom.radii,
             geom.color,
+            geom.border,
             scissor,
         );
     }

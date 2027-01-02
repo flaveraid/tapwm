@@ -9,30 +9,33 @@
 
 use super::commands::Scissor;
 
-/// Floats per vertex in the batched rounded-rect vertex buffer (`a_pos`, `a_local`, `a_half`, `a_radii`, `a_color`).
-pub const ROUNDED_FLOATS: usize = 14;
+/// Floats per vertex in the batched rounded-rect vertex buffer (`a_pos`, `a_local`, `a_half`, `a_radii`, `a_color`, `a_border`).
+pub const ROUNDED_FLOATS: usize = 15;
 
 /// Floats per vertex in the batched textured-quad vertex buffer (`a_pos`, `a_uv`, `a_alpha`).
 pub const TEX_FLOATS: usize = 5;
 
-/// Batched vertex shader for SDF rounded rectangles (5 attributes, GLES2-compatible).
+/// Batched vertex shader for SDF rounded rectangles (6 attributes, GLES2-compatible).
 pub const ROUNDED_VERT: &str = r#"
 attribute vec2 a_pos;
 attribute vec2 a_local;
 attribute vec2 a_half;
 attribute vec4 a_radii;
 attribute vec4 a_color;
+attribute float a_border;
 uniform vec2 u_viewport;
 varying vec2 v_local;
 varying vec2 v_half;
 varying vec4 v_radii;
 varying vec4 v_color;
+varying float v_border;
 
 void main() {
     v_local = a_local;
     v_half = a_half;
     v_radii = a_radii;
     v_color = a_color;
+    v_border = a_border;
     vec2 ndc = (a_pos / u_viewport) * 2.0 - vec2(1.0);
     gl_Position = vec4(ndc, 0.0, 1.0);
 }
@@ -41,12 +44,14 @@ void main() {
 /// Signed-distance-field shader for rounded rectangles with independent `[tl, tr, br, bl]` radii.
 ///
 /// Expects `v_color` as premultiplied true RGBA (already swizzled from tapui's BGRA `Ink`).
+/// When `v_border > 0.0`, draws a centered outline of that physical-pixel width.
 pub const ROUNDED_FRAG: &str = r#"
 precision mediump float;
 varying vec2 v_local;
 varying vec2 v_half;
 varying vec4 v_radii;
 varying vec4 v_color;
+varying float v_border;
 
 void main() {
     float r = v_local.y < 0.0
@@ -54,7 +59,8 @@ void main() {
         : (v_local.x < 0.0 ? v_radii.w : v_radii.z);
     vec2 q = abs(v_local) - v_half + vec2(r);
     float d = min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
-    float cov = clamp(0.5 - d, 0.0, 1.0);
+    float edge = v_border > 0.0 ? abs(d) - v_border * 0.5 : d;
+    float cov = clamp(0.5 - edge, 0.0, 1.0);
     gl_FragColor = v_color * cov;
 }
 "#;
@@ -93,12 +99,14 @@ void main() {
 
 /// Clip `quad` against `scissor` and append 6 vertices (`GL_TRIANGLES`) for a rounded rect.
 /// Returns `false` if clipped away or degenerate.
+#[allow(clippy::too_many_arguments)]
 pub fn push_rounded_quad(
     out: &mut Vec<f32>,
     quad: [f32; 4],
     half: [f32; 2],
     radii: [f32; 4],
     color: [f32; 4],
+    border: f32,
     scissor: Scissor,
 ) -> bool {
     let (qx0, qy0, qw, qh) = (quad[0], quad[1], quad[2], quad[3]);
@@ -112,8 +120,9 @@ pub fn push_rounded_quad(
     if x0 >= x1 || y0 >= y1 {
         return false;
     }
-    let cx = qx0 + half[0];
-    let cy = qy0 + half[1];
+    // Use the quad center so padded stroked quads stay centered on `half`.
+    let cx = qx0 + qw * 0.5;
+    let cy = qy0 + qh * 0.5;
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x0, y1), (x1, y0), (x1, y1)];
     out.reserve(6 * ROUNDED_FLOATS);
     for (x, y) in corners {
@@ -132,6 +141,7 @@ pub fn push_rounded_quad(
             color[1],
             color[2],
             color[3],
+            border,
         ]);
     }
     true
@@ -194,6 +204,7 @@ mod tests {
             [30.0, 20.0],
             [8.0, 6.0, 4.0, 2.0],
             [0.5, 0.25, 0.1, 0.5],
+            0.0,
             scissor,
         ));
         assert_eq!(verts.len(), 6 * ROUNDED_FLOATS);
@@ -202,10 +213,31 @@ mod tests {
         assert_eq!(&verts[0..4], &[20.0, 30.0, -20.0, -10.0]);
         assert_eq!(&verts[4..6], &[30.0, 20.0]);
         assert_eq!(&verts[6..10], &[8.0, 6.0, 4.0, 2.0]);
-        assert_eq!(&verts[10..14], &[0.5, 0.25, 0.1, 0.5]);
+        assert_eq!(&verts[10..15], &[0.5, 0.25, 0.1, 0.5, 0.0]);
         // Last vertex is (50, 50) -> local (10, 10).
         let last = 5 * ROUNDED_FLOATS;
         assert_eq!(&verts[last..last + 4], &[50.0, 50.0, 10.0, 10.0]);
+
+        // Padded stroked quad keeps center on `half`, not `quad` origin + `half`.
+        verts.clear();
+        let full = Scissor {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        assert!(push_rounded_quad(
+            &mut verts,
+            [7.0, 17.0, 46.0, 26.0],
+            [20.0, 10.0],
+            [4.0; 4],
+            [1.0; 4],
+            4.0,
+            full,
+        ));
+        assert_eq!(verts.len(), 6 * ROUNDED_FLOATS);
+        assert_eq!(&verts[0..4], &[7.0, 17.0, -23.0, -13.0]);
+        assert_eq!(verts[14], 4.0);
 
         // Completely clipped-out quad emits nothing.
         verts.clear();
@@ -215,6 +247,7 @@ mod tests {
             [5.0, 5.0],
             [0.0; 4],
             [1.0; 4],
+            0.0,
             scissor,
         ));
         assert!(verts.is_empty());

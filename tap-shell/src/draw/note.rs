@@ -2,12 +2,9 @@
 
 use std::rc::Rc;
 
-use tapdraw::{
-    tiny_skia::{PathBuilder, Pixmap},
-    Font,
-};
+use tapdraw::{tiny_skia::Pixmap, Font};
 
-use super::{add_rounded, ink, mix, Canvas, Label, Labels, Style, CORNERS, HIGHLIGHT};
+use super::{ink, mix, Canvas, Label, Labels, Style, CORNERS, HIGHLIGHT};
 use crate::{
     bubble::{Look, LINE, TITLE},
     config::{Color, Icons},
@@ -126,9 +123,12 @@ impl Canvas {
             w: place.w - 1.0,
             h: place.h - 1.0,
         };
-        let mut edge = PathBuilder::new();
-        add_rounded(&mut edge, inner, [CORNERS.2 - 0.5; 4]);
-        self.stroke(edge.finish(), 1.0, ink(colors.text, 0.18 * out));
+        self.stroke_rounded(
+            inner,
+            [CORNERS.2 - 0.5; 4],
+            1.0,
+            ink(colors.text, 0.18 * out),
+        );
 
         // The rest comes when there is space for it.
         let shown = (out * 2.0 - 1.0).max(0.0);

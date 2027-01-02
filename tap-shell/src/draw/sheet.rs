@@ -1,8 +1,6 @@
 //! Draws the menu of a window.
 
-use tapdraw::tiny_skia::PathBuilder;
-
-use super::{add_rounded, ink, mix, Canvas, Labels, CORNERS, HIGHLIGHT};
+use super::{ink, mix, Canvas, Labels, CORNERS, HIGHLIGHT};
 use crate::{
     map::Rect,
     sheet::{self, Sheet},
@@ -34,9 +32,7 @@ impl Canvas {
             w: whole.w - 1.0,
             h: whole.h - 1.0,
         };
-        let mut edge = PathBuilder::new();
-        add_rounded(&mut edge, inner, [CORNERS.2 - 0.5; 4]);
-        self.stroke(edge.finish(), 1.0, ink(colors.text, 0.18));
+        self.stroke_rounded(inner, [CORNERS.2 - 0.5; 4], 1.0, ink(colors.text, 0.18));
         if sheet.is_lit {
             let light = Rect {
                 x: sheet::PADDING,
