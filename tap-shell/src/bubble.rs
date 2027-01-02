@@ -7,6 +7,7 @@ use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_surface::WlSurface},
     QueueHandle,
 };
+use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor as Edge,
 };
@@ -31,11 +32,43 @@ const BUTTON: f64 = 40.0;
 const GAP: f64 = 8.0;
 /// Space above the bar.
 const ABOVE: f64 = 6.0;
+/// How far below its resting position the bubble slides in from when compositor-animated.
+const SLIDE: f64 = 16.0;
+/// Minimum visibility before a bubble accepts pointer or touch input.
+const HIT_OUT: f64 = 0.2;
 /// How long it stays, in milliseconds, unless the app has a wish within these bounds.
 const STAY: u64 = 8000;
 const STAY_BOUNDS: (i32, i32) = (3000, 20000);
 /// It goes when it is pushed this far.
 const FAR: f64 = 80.0;
+
+fn alpha_factor(out: f64) -> u32 {
+    (out.clamp(0.0, 1.0) * f64::from(u32::MAX)).round() as u32
+}
+
+/// Computes `(margins, look_out, needs_redraw)` for the current animation frame.
+/// When `compositor_alpha` is true, the card is painted once at full size (`look_out = 1.0`)
+/// and `out` only drives compositor alpha and bottom margin slide.
+fn frame_state(
+    compositor_alpha: bool,
+    out: f64,
+    out_moving: bool,
+    left: f64,
+    aside: f64,
+) -> ([i32; 4], f64, bool) {
+    let clamped = out.clamp(0.0, 1.0);
+    let bottom = if compositor_alpha {
+        (ABOVE - SLIDE * (1.0 - clamped)).round() as i32
+    } else {
+        ABOVE as i32
+    };
+    let margins = [0, 0, bottom, (left + aside).round() as i32];
+    if compositor_alpha {
+        (margins, 1.0, false)
+    } else {
+        (margins, out, out_moving)
+    }
+}
 
 /// Where everything goes on it.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +129,8 @@ pub struct Bubble {
     from: (f64, f64),
     screen: f64,
     pub card: Card,
+    alpha: Option<WpAlphaModifierSurfaceV1>,
+    sent_alpha: Option<u32>,
     text: Option<BubbleText>,
     places: Places,
     out: Spring,
@@ -122,6 +157,10 @@ impl Bubble {
             globals,
             qh,
         );
+        let alpha = globals
+            .alpha_modifier
+            .as_ref()
+            .map(|modifier| modifier.get_surface(&card.surface, qh, ()));
         let mut bubble = Self {
             view,
             scale,
@@ -129,6 +168,8 @@ impl Bubble {
             from,
             screen,
             card,
+            alpha,
+            sent_alpha: None,
             text: None,
             places: places(WIDTH, 0, 0),
             out: Spring::default(),
@@ -194,7 +235,7 @@ impl Bubble {
     }
 
     pub fn down(&mut self, id: i32, pos: (f64, f64)) {
-        if self.finger.is_none() && !self.is_closing() {
+        if self.finger.is_none() && !self.is_closing() && self.out.now >= HIT_OUT {
             self.finger = Some((id, DragGate::standard(pos)));
             self.card.needs_draw = true;
         }
@@ -244,6 +285,19 @@ impl Bubble {
         self.out.is_moving() || self.aside.is_moving()
     }
 
+    fn set_alpha(&mut self, out: f64) -> bool {
+        let Some(modifier) = &self.alpha else {
+            return false;
+        };
+        let factor = alpha_factor(out);
+        if self.sent_alpha == Some(factor) {
+            return false;
+        }
+        modifier.set_multiplier(factor);
+        self.sent_alpha = Some(factor);
+        true
+    }
+
     pub fn draw(
         &mut self,
         now: Duration,
@@ -280,19 +334,35 @@ impl Bubble {
         if !self.card.is_ready() {
             if !self.card.is_configured() {
                 self.ticked = now;
-                self.card.place(size, [0, 0, ABOVE as i32, left as i32]);
+                let (margins, _, _) = frame_state(
+                    self.alpha.is_some(),
+                    self.out.now,
+                    false,
+                    left,
+                    self.aside.now,
+                );
+                self.card.place(size, margins);
                 self.card.prepare();
             }
             return Ok(());
         }
         let passed = now.saturating_sub(self.ticked);
         self.ticked = now;
-        self.card.needs_draw |= self.out.is_moving();
+        let out_moving = self.out.is_moving();
         self.out.tick(passed, 1.0, 0.004);
         self.aside.tick(passed, 1.0, 0.5);
-        let margins = [0, 0, ABOVE as i32, (left + self.aside.now).round() as i32];
+        let (margins, look_out, out_needs_draw) = frame_state(
+            self.alpha.is_some(),
+            self.out.now,
+            out_moving,
+            left,
+            self.aside.now,
+        );
+        self.card.needs_draw |= out_needs_draw;
         self.card.place(size, margins);
-        if self.is_moving() {
+        let alpha_changed = self.set_alpha(self.out.now);
+        // Also commit once on the final tick when the spring settles on the target alpha.
+        if self.is_moving() || alpha_changed {
             self.card.go_on();
         }
         let Some(text) = &self.text else {
@@ -303,7 +373,7 @@ impl Bubble {
             text,
             places: &self.places,
             from: (self.from.0 - left, self.from.1),
-            out: self.out.now,
+            out: look_out,
             lit: self.lit(),
         };
         let paint = |canvas: &mut Canvas| canvas.bubble(labels, &look);
@@ -311,6 +381,9 @@ impl Bubble {
     }
 
     pub fn destroy(&self) {
+        if let Some(alpha) = &self.alpha {
+            alpha.destroy();
+        }
         self.card.destroy();
     }
 }
@@ -341,5 +414,52 @@ mod tests {
         assert_eq!(last.y + last.h, large.height - PAD);
         assert!(large.buttons[0].right() < large.buttons[1].x);
         assert!(large.text.1 + TITLE + 3.0 * LINE < last.y);
+    }
+
+    #[test]
+    fn alpha_factor_clamps_to_unit_range() {
+        assert_eq!(alpha_factor(-0.5), 0);
+        assert_eq!(alpha_factor(0.0), 0);
+        assert_eq!(alpha_factor(1.0), u32::MAX);
+        assert_eq!(alpha_factor(1.5), u32::MAX);
+        let half = alpha_factor(0.5);
+        assert!(half.abs_diff(u32::MAX / 2) <= 1);
+    }
+
+    #[test]
+    fn compositor_alpha_skips_redraw_and_slides_margin() {
+        let (margins, look_out, redraw) = frame_state(true, 0.0, true, 120.0, 0.0);
+        assert_eq!(margins, [0, 0, (ABOVE - SLIDE).round() as i32, 120]);
+        assert_eq!(look_out, 1.0);
+        assert!(!redraw);
+
+        let (margins, look_out, redraw) = frame_state(true, 0.5, true, 120.0, 10.4);
+        assert_eq!(margins, [0, 0, (ABOVE - SLIDE * 0.5).round() as i32, 130]);
+        assert_eq!(look_out, 1.0);
+        assert!(!redraw);
+
+        let (margins, look_out, redraw) = frame_state(true, 1.0, false, 120.0, 0.0);
+        assert_eq!(margins, [0, 0, ABOVE as i32, 120]);
+        assert_eq!(look_out, 1.0);
+        assert!(!redraw);
+
+        // Overshoot clamps cleanly to resting margin.
+        let (margins, _, _) = frame_state(true, 1.2, true, 120.0, 0.0);
+        assert_eq!(margins[2], ABOVE as i32);
+        let (margins, _, _) = frame_state(true, -0.2, true, 120.0, 0.0);
+        assert_eq!(margins[2], (ABOVE - SLIDE).round() as i32);
+    }
+
+    #[test]
+    fn fallback_keeps_cpu_animation_and_fixed_bottom_margin() {
+        let (margins, look_out, redraw) = frame_state(false, 0.4, true, 80.0, -5.0);
+        assert_eq!(margins, [0, 0, ABOVE as i32, 75]);
+        assert_eq!(look_out, 0.4);
+        assert!(redraw);
+
+        let (margins, look_out, redraw) = frame_state(false, 1.0, false, 80.0, 0.0);
+        assert_eq!(margins, [0, 0, ABOVE as i32, 80]);
+        assert_eq!(look_out, 1.0);
+        assert!(!redraw);
     }
 }

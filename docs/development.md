@@ -36,6 +36,7 @@ Keep consumers lean by leaving optional modules behind Cargo features:
 - **`tapui`:** `buffers`, `clock`, `keys`
 - **`tapdraw`:** `portal`, `wayland`
 - **`tap-gesture`:** `serde` (off by default so `tap-shell` pulls zero required deps)
+- **`tap-shell`:** `gpu` (on by default; set `TAP_SHELL_BACKEND=shm` to force `wl_shm`)
 
 ## Tests
 
@@ -54,6 +55,8 @@ cargo test -q --workspace --locked
 - `src/state.rs`, `src/backend/tty/mod.rs`: calls required by Smithay and calloop
 - `src/capture/mod.rs`: copies screenshots into shared memory
 - `src/window_icon.rs`: copies window icons out of shared memory
+- `tap-shell/src/gpu/dmabuf.rs`: maps the read-only `zwp_linux_dmabuf_feedback_v1` format table with `mmap(PROT_READ, MAP_PRIVATE)`
+- `tap-shell/src/gpu/egl.rs`: loads EGL/GLES2 symbols via `libloading` and invokes EGL/GLES2 C functions for DMA-BUF FBO rendering
 
 ## Protocols
 

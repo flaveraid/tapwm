@@ -31,6 +31,12 @@ pub const UNDO: &str = "M9 14L4 9l5-5M4 9h10a5.5 5.5 0 0 1 0 11h-3";
 
 /// Upper bound on cached text bitmaps and truncated strings before clearing.
 const MOST_TEXTS: usize = 700;
+/// Entries retained across `rest` so reopening UI after idle stays warm while capping memory.
+const REST_TEXTS: usize = 160;
+const REST_FITTING: usize = 160;
+const REST_WIDTHS: usize = 512;
+
+pub use tapdraw::trim_map;
 
 /// Size in logical pixels, and weight.
 pub type Style = (u32, u32);
@@ -87,13 +93,14 @@ impl Labels {
         }
     }
 
-    /// Give memory back until there is something new to paint. Symbols stay: there are only so
-    /// many, and each is small.
+    /// Trim cached text and painter caches to bounded limits so memory stays capped while
+    /// reopening the panel or finder after idle avoids hitches.
     pub fn rest(&mut self) {
         self.painter.iter_mut().for_each(Painter::rest);
         self.is_awake = false;
-        self.texts.clear();
-        self.fitting.clear();
+        trim_map(&mut self.texts, REST_TEXTS);
+        trim_map(&mut self.fitting, REST_FITTING);
+        trim_map(&mut self.widths, REST_WIDTHS);
     }
 
     /// Something else painted with the fonts.
@@ -118,10 +125,7 @@ impl Labels {
             weight: style.1,
             color: [0; 3],
         };
-        let width = self
-            .painter()
-            .fit(text, font, f64::INFINITY)
-            .map_or(0.0, |text| text.width);
+        let width = self.painter().measure(text, font);
         if self.widths.len() > 4 * MOST_TEXTS {
             self.widths.clear();
         }
@@ -190,10 +194,13 @@ impl Labels {
                 weight,
                 color,
             };
-            let whole = self.painter().fit(text, font, f64::INFINITY);
-            let fits = match whole {
-                Some(whole) if whole.width > room => self.shorten(text, font, (room, whole.width)),
-                whole => whole.map(|_| text.to_string()),
+            let whole = self.painter().measure(text, font);
+            let fits = if whole <= 0.0 {
+                None
+            } else if whole > room {
+                self.shorten(text, font, (room, whole))
+            } else {
+                Some(text.to_string())
             };
             if self.fitting.len() > MOST_TEXTS {
                 self.fitting.clear();
@@ -289,8 +296,9 @@ impl Labels {
             color: [0; 3],
         };
         let widths = ('0'..='9').map(|digit| {
-            let text = self.painter().fit(&digit.to_string(), font, f64::INFINITY);
-            text.map_or(0.0, |text| text.width)
+            let mut buf = [0u8; 1];
+            let s = digit.encode_utf8(&mut buf);
+            self.painter().measure(s, font)
         });
         let width = widths.fold(0.0, f64::max);
         self.digits.insert(style, width);
@@ -358,8 +366,8 @@ impl Labels {
         while too_many - fits > 1 {
             let count = next.clamp(fits + 1, too_many - 1);
             let start = cut(&letters, count);
-            let text = self.painter().fit(&start, font, f64::INFINITY);
-            if text.is_some_and(|text| text.width <= room) {
+            let width = self.painter().measure(&start, font);
+            if width > 0.0 && width <= room {
                 (fits, next) = (count, count + step);
             } else {
                 (too_many, next) = (count, count.saturating_sub(step));
@@ -432,5 +440,25 @@ mod tests {
         labels.symbol("M0 0h9", 16.0, [0; 3], 2);
         labels.rest();
         assert_eq!(labels.symbols.len(), 1);
+    }
+
+    #[test]
+    fn rest_keeps_recent_texts_up_to_bound() {
+        let mut labels = Labels::new(&Config::default(), &Library::of(Vec::new()));
+        for i in 0..10 {
+            labels
+                .texts
+                .insert(((format!("item {i}"), [0; 3], 1), NORMAL), None);
+        }
+        labels.rest();
+        assert_eq!(labels.texts.len(), 10);
+
+        for i in 0..(REST_TEXTS + 25) {
+            labels
+                .texts
+                .insert(((format!("many {i}"), [0; 3], 1), NORMAL), None);
+        }
+        labels.rest();
+        assert_eq!(labels.texts.len(), REST_TEXTS);
     }
 }

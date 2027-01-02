@@ -15,8 +15,10 @@ portal = ["dep:zbus"]
 wayland = ["dep:wayland-client"]
 
 [dependencies]
+harfrust.workspace = true
 resvg.workspace = true
 rustix = { workspace = true, features = ["event", "fs"] }
+skrifa.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
 wayland-client = { workspace = true, optional = true }

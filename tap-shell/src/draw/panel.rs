@@ -1,12 +1,8 @@
 //! Draws the control panel and power page.
 
-use std::rc::Rc;
-
 use tapdraw::tiny_skia::IntRect;
 
-use super::{
-    behind, mix, Canvas, Labels, Shape, Style, BETWEEN, FAINT, HIGHLIGHT, KEYBOARD, NORMAL,
-};
+use super::{behind, ink, mix, Canvas, Labels, Style, BETWEEN, FAINT, HIGHLIGHT, KEYBOARD, NORMAL};
 use crate::{
     backend::ShowKeys,
     config::Color,
@@ -70,29 +66,20 @@ impl Canvas {
     pub fn panel(&mut self, labels: &mut Labels, plan: &Plan, places: &Places) {
         let colors = labels.colors;
         let sizes = plan.sizes();
-        let whole = Shape {
-            place: Rect {
-                w: plan.width(),
-                h: places.height,
-                ..Rect::default()
-            },
-            corners: [sizes.corner; 4],
+        let whole = Rect {
+            w: plan.width(),
+            h: places.height,
+            ..Rect::default()
         };
         let behind = behind(labels);
-        let list = Shape {
-            place: places.list,
-            corners: [0.0; 4],
-        };
+        self.rounded(whole, [sizes.corner; 4], ink(behind, 1.0));
         let is_home = places.title.w == 0.0;
-        let mut hole = None;
         let notes = plan.status.notes.as_ref().filter(|_| is_home);
         if let Some(lines) = notes.filter(|lines| !lines.is_empty()) {
-            self.fill_shape(list, None, behind, 1.0);
-            self.list(labels, plan, places, lines, behind);
-            hole = Some(list);
+            self.with_vertical_clip(places.list, |canvas| {
+                canvas.list(labels, plan, places, lines, behind);
+            });
         }
-        // Covers anything that scrolled past the edges of the list.
-        self.fill_shape(whole, hole, behind, 1.0);
 
         if !is_home {
             self.power_page(labels, plan, places, behind);
@@ -392,11 +379,9 @@ impl Canvas {
             } else {
                 (split, width)
             };
-            let part = IntRect::from_xywh(from as i32, 0, to - from, height)
-                .and_then(|part| label.picture.clone_rect(part));
-            if let Some(part) = part {
+            if let Some(part) = IntRect::from_xywh(from as i32, 0, to - from, height) {
                 let middle = (start + f64::from(from + to) / 2.0) / scale;
-                self.put(&Rc::new(part), (middle, y), None, 1.0);
+                self.put_part(&label.picture, part, (middle, y), 1.0);
             }
         }
     }

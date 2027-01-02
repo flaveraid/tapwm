@@ -1,8 +1,6 @@
 //! Draws the simplified Home screen: search bar, pinned apps, flat all-apps grid, and pin menu.
 
-use tapdraw::tiny_skia::PathBuilder;
-
-use super::{add_rounded, finder::PATIENCE, ink, mix, Canvas, Labels, Style, HIGHLIGHT};
+use super::{finder::PATIENCE, ink, mix, Canvas, Labels, Style, HIGHLIGHT};
 use crate::{
     home::{Home, Item, Places, Popup, Thing},
     map::Rect,
@@ -23,42 +21,66 @@ impl Canvas {
         let mut patience = Some(PATIENCE);
         let colors = labels.colors;
 
-        for (item, place) in &places.items {
-            match *item {
-                Item::Heading(text) => {
-                    let at = (place.x + 6.0, place.y + place.h / 2.0);
-                    self.write(labels, (text, HEADING), at, DIM);
+        let list = places.list;
+        self.with_vertical_clip(list, |canvas| {
+            // Tiles are separated by BETWEEN (8px) gaps and never overlap headings or each other,
+            // so emitting all tile backgrounds first lets the GPU batch them into one draw call.
+            for (item, place) in &places.items {
+                if place.y + place.h <= list.y || place.y >= list.y + list.h {
+                    continue;
                 }
-                Item::Thing(thing) => {
-                    let app_index = match thing {
-                        Thing::Pinned(index) => home.pins.get(index).and_then(|id| home.app(id)),
-                        Thing::App(index) => Some(index),
-                        Thing::Search | Thing::MenuAction => None,
-                    };
-                    let Some(app) = app_index.and_then(|index| home.apps.get(index)) else {
-                        continue;
-                    };
-                    let bg = if home.is_lit(thing) {
-                        mix(colors.piece, colors.text, HIGHLIGHT)
-                    } else {
-                        colors.piece
-                    };
-                    self.block(*place, [TILE_CORNER; 4], bg);
-                    let icon_y = place.y + (place.h - 22.0) / 2.0;
-                    let at = (place.x + place.w / 2.0, icon_y);
-                    self.listed(labels, (&app.id, icon_size), (at, icon_size), &mut patience);
-                    let name = tapdraw::tidy(&app.name);
-                    let room = ((place.w - 12.0).max(1.0), self.scale);
-                    if let Some((_, label)) = labels.text_within(&name, NAME, colors.text, room) {
-                        let text_at = (place.x + place.w / 2.0, place.y + place.h - 15.0);
-                        self.put(&label.picture, text_at, None, 1.0);
+                let Item::Thing(thing) = *item else {
+                    continue;
+                };
+                let app_index = match thing {
+                    Thing::Pinned(index) => home.pins.get(index).and_then(|id| home.app(id)),
+                    Thing::App(index) => Some(index),
+                    Thing::Search | Thing::MenuAction => None,
+                };
+                if app_index.and_then(|index| home.apps.get(index)).is_none() {
+                    continue;
+                }
+                let bg = if home.is_lit(thing) {
+                    mix(colors.piece, colors.text, HIGHLIGHT)
+                } else {
+                    colors.piece
+                };
+                canvas.block(*place, [TILE_CORNER; 4], bg);
+            }
+            for (item, place) in &places.items {
+                if place.y + place.h <= list.y || place.y >= list.y + list.h {
+                    continue;
+                }
+                match *item {
+                    Item::Heading(text) => {
+                        let at = (place.x + 6.0, place.y + place.h / 2.0);
+                        canvas.write(labels, (text, HEADING), at, DIM);
+                    }
+                    Item::Thing(thing) => {
+                        let app_index = match thing {
+                            Thing::Pinned(index) => {
+                                home.pins.get(index).and_then(|id| home.app(id))
+                            }
+                            Thing::App(index) => Some(index),
+                            Thing::Search | Thing::MenuAction => None,
+                        };
+                        let Some(app) = app_index.and_then(|index| home.apps.get(index)) else {
+                            continue;
+                        };
+                        let icon_y = place.y + (place.h - 22.0) / 2.0;
+                        let at = (place.x + place.w / 2.0, icon_y);
+                        canvas.listed(labels, (&app.id, icon_size), (at, icon_size), &mut patience);
+                        let name = tapdraw::tidy(&app.name);
+                        let room = ((place.w - 12.0).max(1.0), canvas.scale);
+                        if let Some((_, label)) = labels.text_within(&name, NAME, colors.text, room)
+                        {
+                            let text_at = (place.x + place.w / 2.0, place.y + place.h - 15.0);
+                            canvas.put(&label.picture, text_at, None, 1.0);
+                        }
                     }
                 }
             }
-        }
-
-        // Clip scrolled tiles/headings cleanly at the top and bottom edges of `places.list`.
-        self.clip_vertical(places.list);
+        });
         self.search_bar(labels, home, places.search);
 
         if let (Some(popup), Some(rect), Some(button)) =
@@ -104,9 +126,7 @@ impl Canvas {
             w: rect.w - 1.0,
             h: rect.h - 1.0,
         };
-        let mut edge = PathBuilder::new();
-        add_rounded(&mut edge, inner, [POPUP_CORNER - 0.5; 4]);
-        self.stroke(edge.finish(), 1.0, ink(colors.text, 0.2));
+        self.stroke_rounded(inner, [POPUP_CORNER - 0.5; 4], 1.0, ink(colors.text, 0.2));
         if home.is_lit(Thing::MenuAction) {
             let bg = mix(card, colors.text, HIGHLIGHT);
             self.block(button, [POPUP_CORNER - 4.0; 4], bg);

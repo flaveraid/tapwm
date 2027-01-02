@@ -2283,9 +2283,13 @@ version = "0.10.0"
 dependencies = [
  "async-channel",
  "async-io",
+ "drm-fourcc",
  "enumflags2",
  "futures-util",
+ "gbm",
  "i2cdev",
+ "libc",
+ "libloading",
  "libpulse-binding",
  "rustix 1.1.7",
  "serde",
@@ -2322,8 +2326,10 @@ dependencies = [
 name = "tapdraw"
 version = "0.10.0"
 dependencies = [
+ "harfrust",
  "resvg",
  "rustix 1.1.7",
+ "skrifa",
  "tempfile",
  "toml_edit",
  "tracing",

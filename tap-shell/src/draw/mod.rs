@@ -13,6 +13,7 @@ use crate::{config::Color, map::Rect};
 mod bar;
 mod finder;
 mod home;
+mod icons;
 mod labels;
 mod note;
 mod panel;
@@ -22,18 +23,12 @@ mod tests_canvas;
 
 pub use bar::{hover_places, picture, Hover, HoverPlaces, Scene};
 pub use finder::PATIENCE;
+pub use icons::IconsReady;
 pub use labels::Labels;
 pub use note::BubbleText;
-pub use tapui::canvas::Rows;
+pub use tapui::canvas::{Damage, DrawStep, DrawWhat, Rows};
 
 const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
-
-/// A rounded rectangle described by its bounds and corner radii (TL, TR, BR, BL).
-#[derive(Debug, Clone, Copy)]
-struct Shape {
-    place: Rect,
-    corners: [f64; 4],
-}
 
 /// What the bar draws on.
 pub struct Canvas(Base);
@@ -51,45 +46,11 @@ impl Canvas {
         self.0.is_new()
     }
 
-    /// Fill a rounded shape with an optional even-odd cutout hole.
-    fn fill_shape(&mut self, shape: Shape, hole: Option<Shape>, color: Color, shown: f64) {
-        let mut path = PathBuilder::new();
-        for shape in [Some(shape), hole].into_iter().flatten() {
-            add_rounded(&mut path, shape.place, shape.corners);
-        }
-        self.fill(path.finish(), ink(color, shown));
-    }
-
-    /// Erase anything drawn above or below `list`.
-    fn clip_vertical(&mut self, list: Rect) {
-        let scale = f64::from(self.scale);
-        let (w, h) = (
-            f64::from(self.size().0) / scale,
-            f64::from(self.size().1) / scale,
-        );
-        if list.y > 0.0 {
-            let mut above = PathBuilder::new();
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                w,
-                h: list.y,
-            };
-            add_rounded(&mut above, rect, [0.0; 4]);
-            self.cut_out(above.finish());
-        }
-        let below_y = list.y + list.h;
-        if below_y < h {
-            let mut below = PathBuilder::new();
-            let rect = Rect {
-                x: 0.0,
-                y: below_y,
-                w,
-                h: h - below_y,
-            };
-            add_rounded(&mut below, rect, [0.0; 4]);
-            self.cut_out(below.finish());
-        }
+    /// Restrict steps emitted inside `draw` to the vertical span of `rect`.
+    fn with_vertical_clip(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        let prev = self.0.push_vertical_clip(rect);
+        draw(self);
+        self.0.pop_vertical_clip(prev);
     }
 
     /// One pixel for a cover.

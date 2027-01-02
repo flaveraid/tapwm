@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
+    os::fd::BorrowedFd,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -12,9 +13,10 @@ use tapdraw::{
     tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
     App, Font, Library, WindowIcon,
 };
-use tapui::labels::{swap, Label, LabelKey, Labels as Base, ENDS, TEXT, WEIGHT};
+use tapui::labels::{swap, trim_map, Label, LabelKey, Labels as Base, ENDS, TEXT, WEIGHT};
 
 use super::{
+    icons::{IconDone, IconJob, IconWorker, IconsReady},
     mix,
     sheet::{SHEET, SHEET_ENDS},
     BETWEEN, ICON_FOOT, NORMAL,
@@ -28,12 +30,15 @@ use crate::{
 
 /// A title that is cut has to leave this much to read.
 const LEAST_TITLE: f64 = 90.0;
+/// Bounded cache sizes kept across `rest` so reopening panel/finder stays smooth.
+const REST_OTHERS: usize = 32;
+const REST_SCALED: usize = 96;
 
 pub(super) const HOME: &str = "Home";
 pub(super) const SEARCH: &str = "Search apps";
 
 /// An app, what it sent, size in pixels, and whether it is for the active window.
-type PictureKey = (String, Option<WindowIcon>, u32, bool);
+pub(super) type PictureKey = (String, Option<WindowIcon>, u32, bool);
 
 /// Icons and names, besides the text that `tapui` keeps. Shared by all screens.
 pub struct Labels {
@@ -53,6 +58,12 @@ pub struct Labels {
     scaled: HashMap<(String, u32, u32), Option<Rc<Pixmap>>>,
     /// The icons on the bar.
     pictures: HashMap<PictureKey, Option<Rc<Pixmap>>>,
+    /// Optional background worker for non-blocking icon file lookup and decoding.
+    worker: Option<IconWorker>,
+    listed_gen: u64,
+    pending_listed: HashSet<(u64, String, u32)>,
+    pending_pictures: HashSet<PictureKey>,
+    pending_others: HashSet<(Icon, u32)>,
 }
 
 impl Deref for Labels {
@@ -71,13 +82,13 @@ impl DerefMut for Labels {
 
 /// Whether an icon is a plain shape, by the name that such icons have in all themes. Programs are
 /// expected to paint these in the color of their own text.
-fn is_symbol(name: &str) -> bool {
+pub(super) fn is_symbol(name: &str) -> bool {
     let name = name.strip_suffix(".svg").unwrap_or(name);
     name.ends_with("-symbolic")
 }
 
 /// Paint an icon with two colors, `dark` where it is darkest and `light` where it is lightest.
-fn tint(icon: &mut Pixmap, dark: Color, light: Color) {
+pub(super) fn tint(icon: &mut Pixmap, dark: Color, light: Color) {
     let lightness = |pixel: &[u8]| {
         let [r, g, b, a] = [0, 1, 2, 3].map(|i| f64::from(pixel[i]));
         (0.3 * r + 0.59 * g + 0.11 * b) / a.max(1.0)
@@ -110,6 +121,21 @@ impl Labels {
 
     /// Like [`Self::new`], using an explicit resolved palette.
     pub fn with_colors(config: &Config, colors: Colors, library: &Library) -> Self {
+        Self::build(config, colors, library, None)
+    }
+
+    /// Like [`Self::with_colors`], offloading icon lookup and decoding to a background thread.
+    pub fn with_worker(config: &Config, colors: Colors, library: &Library) -> Self {
+        let worker = IconWorker::start(library.clone());
+        Self::build(config, colors, library, worker)
+    }
+
+    fn build(
+        config: &Config,
+        colors: Colors,
+        library: &Library,
+        worker: Option<IconWorker>,
+    ) -> Self {
         Self {
             base: Base::with_colors(colors, library),
             icons: config.icons,
@@ -121,15 +147,66 @@ impl Labels {
             listed: HashMap::new(),
             scaled: HashMap::new(),
             pictures: HashMap::new(),
+            worker,
+            listed_gen: 0,
+            pending_listed: HashSet::new(),
+            pending_pictures: HashSet::new(),
+            pending_others: HashSet::new(),
         }
     }
 
-    /// Give memory back until there is something new to paint. What the bar shows stays, so that
-    /// a new minute does not read any files.
+    pub fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// Wakeup fd signaled when the background icon thread finishes decoding icons.
+    pub fn icon_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.worker.as_ref().map(IconWorker::fd)
+    }
+
+    /// Drain newly decoded icons from the background thread into the caches.
+    pub fn take_icons(&mut self) -> IconsReady {
+        let Some(worker) = &self.worker else {
+            return IconsReady::default();
+        };
+        let mut ready = IconsReady::default();
+        for done in worker.updates() {
+            match done {
+                IconDone::Listed {
+                    generation,
+                    key,
+                    icon,
+                } => {
+                    self.pending_listed
+                        .remove(&(generation, key.0.clone(), key.1));
+                    if generation == self.listed_gen {
+                        self.listed.insert(key, icon.map(Rc::new));
+                        ready.listed = true;
+                    }
+                }
+                IconDone::Window { key, icon } => {
+                    self.pending_pictures.remove(&key);
+                    self.pictures.insert(key, icon.map(Rc::new));
+                    ready.window = true;
+                }
+                IconDone::Loose { key, icon } => {
+                    self.pending_others.remove(&key);
+                    self.others.insert(key, icon.map(Rc::new));
+                    ready.loose = true;
+                }
+            }
+        }
+        ready
+    }
+
+    /// Trim caches to bounded limits so memory stays capped while reopening UI after idle stays warm.
     pub fn rest(&mut self) {
         self.base.rest();
-        self.others.clear();
-        self.scaled.clear();
+        if let Some(worker) = &self.worker {
+            worker.send(IconJob::Rest);
+        }
+        trim_map(&mut self.others, REST_OTHERS);
+        trim_map(&mut self.scaled, REST_SCALED);
     }
 
     /// The width of a pill with this text.
@@ -143,6 +220,19 @@ impl Labels {
         let key = (icon.clone(), size);
         if let Some(known) = self.others.get(&key) {
             return known.clone();
+        }
+        if let Some(worker) = &self.worker {
+            if self.pending_others.insert(key.clone()) {
+                self.base.wake();
+                worker.send(IconJob::Loose {
+                    icon: key.0,
+                    size,
+                    theme: self.icon_theme.clone(),
+                    icons: self.icons,
+                    colors: self.colors,
+                });
+            }
+            return None;
         }
         let theme = self.icon_theme.clone();
         let named = (!icon.name.is_empty())
@@ -220,8 +310,12 @@ impl Labels {
         };
         let title = tidy(&window.title);
         let width = |labels: &mut Self, name: &str| {
-            let text = labels.painter().fit(name, font, f64::INFINITY);
-            text.map_or(f64::INFINITY, |text| text.width)
+            let w = labels.painter().measure(name, font);
+            if w > 0.0 {
+                w
+            } else {
+                f64::INFINITY
+            }
         };
         let whole = width(self, &title);
         let fitting = if whole <= room {
@@ -262,6 +356,27 @@ impl Labels {
         self.listed.contains_key(&(app_id.to_string(), size))
     }
 
+    /// Queue a listed icon decode on the background worker (no-op if already cached or in flight).
+    pub(super) fn request_listed_icon(&mut self, app_id: &str, size: f64, scale: u32) {
+        let Some(worker) = &self.worker else { return };
+        let size = (size * f64::from(scale)).round() as u32;
+        if self.listed.contains_key(&(app_id.to_string(), size)) {
+            return;
+        }
+        let pending = (self.listed_gen, app_id.to_string(), size);
+        if self.pending_listed.insert(pending) {
+            self.base.wake();
+            worker.send(IconJob::Listed {
+                generation: self.listed_gen,
+                app_id: app_id.to_string(),
+                size,
+                theme: self.icon_theme.clone(),
+                icons: self.icons,
+                colors: self.colors,
+            });
+        }
+    }
+
     /// An icon for the list of apps.
     pub(super) fn listed_icon(
         &mut self,
@@ -272,6 +387,10 @@ impl Labels {
         let key = (app_id.to_string(), (size * f64::from(scale)).round() as u32);
         if let Some(icon) = self.listed.get(&key) {
             return icon.clone();
+        }
+        if self.worker.is_some() {
+            self.request_listed_icon(app_id, size, scale);
+            return None;
         }
         let icon = self.paint_icon(app_id, None, key.1, false).map(Rc::new);
         self.listed.insert(key, icon.clone());
@@ -297,7 +416,8 @@ impl Labels {
         if let Some(icon) = self.scaled.get(&key) {
             return Some(icon.clone());
         }
-        if !may_paint {
+        let is_known = self.has_listed_icon(app_id, own, scale);
+        if !is_known && (!may_paint || self.worker.is_some()) {
             return None;
         }
         self.wake();
@@ -317,7 +437,8 @@ impl Labels {
     }
 
     /// Have the icons of these apps ready, for as long as `patience` lasts. Returns whether all
-    /// are there.
+    /// are there. With a background worker, queues all missing icons and returns `true` so the
+    /// main loop does not spin waiting for disk I/O.
     pub fn prepare_listed(
         &mut self,
         apps: &[App],
@@ -325,6 +446,12 @@ impl Labels {
         scale: u32,
         patience: Duration,
     ) -> bool {
+        if self.worker.is_some() {
+            for app in apps {
+                self.request_listed_icon(&app.id, size, scale);
+            }
+            return true;
+        }
         let started = Instant::now();
         for app in apps {
             if !self.has_listed_icon(&app.id, size, scale) {
@@ -340,6 +467,8 @@ impl Labels {
     pub fn forget_listed(&mut self) {
         self.listed.clear();
         self.scaled.clear();
+        self.listed_gen = self.listed_gen.wrapping_add(1);
+        self.pending_listed.clear();
     }
 
     /// Only keep the icons for a list of these apps, in these sizes.
@@ -363,6 +492,21 @@ impl Labels {
         let key = (app_id.to_string(), sent.cloned(), size, active);
         if let Some(icon) = self.pictures.get(&key) {
             return icon.clone();
+        }
+        if let Some(worker) = &self.worker {
+            if self.pending_pictures.insert(key.clone()) {
+                self.base.wake();
+                worker.send(IconJob::Window {
+                    app_id: key.0,
+                    sent: key.1,
+                    size,
+                    active,
+                    theme: self.icon_theme.clone(),
+                    icons: self.icons,
+                    colors: self.colors,
+                });
+            }
+            return None;
         }
         let icon = self.paint_icon(app_id, sent, size, active).map(Rc::new);
         self.pictures.insert(key, icon.clone());
@@ -510,5 +654,70 @@ mod tests {
                 assert_eq!(color(icon), text, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn rest_keeps_bounded_others_and_scaled_caches() {
+        let mut labels = labels();
+        for i in 0..8 {
+            let icon = Icon {
+                name: format!("n{i}"),
+                ..Icon::default()
+            };
+            labels.others.insert((icon, 16), None);
+            labels.scaled.insert((format!("a{i}"), 32, 24), None);
+        }
+        labels.rest();
+        assert_eq!(labels.others.len(), 8);
+        assert_eq!(labels.scaled.len(), 8);
+
+        for i in 0..(REST_OTHERS + 10) {
+            let icon = Icon {
+                name: format!("many{i}"),
+                ..Icon::default()
+            };
+            labels.others.insert((icon, 16), None);
+        }
+        for i in 0..(REST_SCALED + 10) {
+            labels.scaled.insert((format!("many{i}"), 32, 24), None);
+        }
+        labels.rest();
+        assert_eq!(labels.others.len(), REST_OTHERS);
+        assert_eq!(labels.scaled.len(), REST_SCALED);
+    }
+
+    #[test]
+    fn worker_decodes_listed_icon_and_signals_eventfd() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = dir.path().join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&icons).unwrap();
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+            <rect width='16' height='16' fill='#0f0'/></svg>";
+        std::fs::write(icons.join("sample.svg"), svg).unwrap();
+        let library = Library::of(vec![dir.path().into()]);
+        let config = Config::default();
+        let mut labels = Labels::with_worker(&config, config.colors, &library);
+        assert!(labels.listed_icon("sample", 16.0, 1).is_none());
+        let fd = labels.icon_fd().unwrap();
+        let mut pfd = [rustix::event::PollFd::from_borrowed_fd(
+            fd,
+            rustix::event::PollFlags::IN,
+        )];
+        let timeout = rustix::event::Timespec {
+            tv_sec: 2,
+            tv_nsec: 0,
+        };
+        let ready = rustix::event::poll(&mut pfd, Some(&timeout)).unwrap();
+        assert!(ready > 0);
+        assert!(labels.take_icons().listed);
+        assert!(labels.has_listed_icon("sample", 16.0, 1));
+        assert!(labels.listed_icon("sample", 16.0, 1).is_some());
+
+        // Stale listed icons from before forget_listed are dropped.
+        labels.listed_gen = 5;
+        labels.pending_listed.insert((4, "stale".into(), 16));
+        labels.forget_listed();
+        assert!(labels.pending_listed.is_empty());
+        assert_eq!(labels.listed_gen, 6);
     }
 }

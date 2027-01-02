@@ -8,6 +8,8 @@ mod bus;
 mod card;
 pub mod draw;
 pub mod finder;
+#[cfg(feature = "gpu")]
+mod gpu;
 pub mod home;
 mod launch;
 pub mod map;
@@ -24,6 +26,7 @@ mod show_keys;
 pub mod sound;
 pub mod system;
 mod touch;
+mod trace;
 mod view;
 mod wayland;
 pub mod wifi;

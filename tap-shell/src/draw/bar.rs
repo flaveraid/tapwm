@@ -4,10 +4,9 @@ use tapdraw::tiny_skia::PathBuilder;
 use tapui::labels::{BATTERY, CLOCK_ENDS, ENDS};
 
 use super::{
-    add_rounded, ink,
+    ink,
     labels::{HOME, SEARCH},
-    mix, Canvas, Labels, Shape, BETWEEN, CORNERS, FAINT, HIGHLIGHT, ICON_FOOT, KEYBOARD, KEYS,
-    NORMAL,
+    mix, Canvas, Labels, BETWEEN, CORNERS, FAINT, HIGHLIGHT, ICON_FOOT, KEYBOARD, KEYS, NORMAL,
 };
 use crate::{
     clock::Now,
@@ -121,6 +120,7 @@ impl Canvas {
         } else {
             Vec::new()
         };
+        let mut active_pages: Vec<(usize, Vec<Piece>)> = Vec::new();
         for (index, piece) in scene.pieces.iter().enumerate() {
             let lit = scene.pointed == Some(index);
             match piece.window {
@@ -128,7 +128,15 @@ impl Canvas {
                     let width = if look.open <= 0.0 {
                         0.0
                     } else if piece.glow > 0.5 {
-                        last(piece.page as f64)[index].place.w
+                        let page = piece.page;
+                        let pos = match active_pages.iter().position(|(p, _)| *p == page) {
+                            Some(pos) => pos,
+                            None => {
+                                active_pages.push((page, last(page as f64)));
+                                active_pages.len() - 1
+                            }
+                        };
+                        active_pages[pos].1[index].place.w
                     } else {
                         others[index].place.w
                     };
@@ -188,18 +196,14 @@ impl Canvas {
             if piece.joined.1 { inner } else { corner },
         );
         let picture = picture(piece, look);
-        let hole = picture.map(|picture| {
+        self.rounded(place, [left, right, right, left], ink(color, 1.0));
+        if let Some(picture) = picture {
             let top = |joined| if joined { INNER_CORNER } else { PICTURE_CORNER };
-            Shape {
-                place: picture,
-                corners: [top(piece.joined.0), top(piece.joined.1), 4.0, 4.0],
-            }
-        });
-        let shape = Shape {
-            place,
-            corners: [left, right, right, left],
-        };
-        self.fill_shape(shape, hole, color, 1.0);
+            self.cut_out_rounded(
+                picture,
+                [top(piece.joined.0), top(piece.joined.1), 4.0, 4.0],
+            );
+        }
 
         let middle = match picture {
             Some(picture) => (picture.y + picture.h + place.y + place.h) / 2.0,
@@ -233,13 +237,16 @@ impl Canvas {
             let radius = 4.0;
             let inset = corner * 0.3 + radius;
             let (x, y) = (place.right() - inset, place.y + inset);
-            let mut dot = PathBuilder::new();
-            dot.push_circle(x as f32, y as f32, (radius + 1.5) as f32);
-            self.fill(dot.finish(), ink(color, 1.0));
-            let mut dot = PathBuilder::new();
-            dot.push_circle(x as f32, y as f32, radius as f32);
+            let circle = |r: f64| Rect {
+                x: x - r,
+                y: y - r,
+                w: 2.0 * r,
+                h: 2.0 * r,
+            };
+            let outer = radius + 1.5;
+            self.rounded(circle(outer), [outer; 4], ink(color, 1.0));
             let color = mix(colors.active, colors.active_text, piece.glow);
-            self.fill(dot.finish(), ink(color, 1.0));
+            self.rounded(circle(radius), [radius; 4], ink(color, 1.0));
         }
     }
 
@@ -290,10 +297,12 @@ impl Canvas {
         let colors = labels.colors;
         let place = piece.place;
         let corner = corner(look).min(place.h / 2.0);
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, place, [corner; 4]);
         let light = if lit { HIGHLIGHT } else { 0.0 };
-        self.fill(path.finish(), ink(colors.active, piece.glow.max(light)));
+        self.rounded(
+            place,
+            [corner; 4],
+            ink(colors.active, piece.glow.max(light)),
+        );
         let line = 1.5;
         let inside = Rect {
             x: place.x + line / 2.0,
@@ -301,10 +310,8 @@ impl Canvas {
             w: place.w - line,
             h: place.h - line,
         };
-        let mut path = PathBuilder::new();
-        add_rounded(&mut path, inside, [corner - line / 2.0; 4]);
         let color = mix(colors.outline, colors.active, piece.glow);
-        self.stroke(path.finish(), line, ink(color, 1.0));
+        self.stroke_rounded(inside, [corner - line / 2.0; 4], line, ink(color, 1.0));
 
         let color = mix(colors.outline, colors.active_text, piece.glow);
         let label = labels.name(HOME, colors.outline, self.scale);
@@ -347,9 +354,7 @@ impl Canvas {
 
     /// What is behind each of the things in the corner.
     fn corner_piece(&mut self, place: Rect, color: Color, shown: f64) {
-        let corners = [CORNERS.0; 4];
-        let shape = Shape { place, corners };
-        self.fill_shape(shape, None, color, shown);
+        self.rounded(place, [CORNERS.0; 4], ink(color, shown));
     }
 
     /// The same with a light while a finger is on it.
@@ -410,9 +415,7 @@ impl Canvas {
 
     fn search(&mut self, labels: &mut Labels, place: Rect, shown: f64) {
         let colors = labels.colors;
-        let corners = [place.h / 2.0; 4];
-        let shape = Shape { place, corners };
-        self.fill_shape(shape, None, colors.piece, shown);
+        self.rounded(place, [place.h / 2.0; 4], ink(colors.piece, shown));
         self.magnifier(
             (place.x + 26.0, place.y + place.h / 2.0),
             shown,
@@ -426,15 +429,8 @@ impl Canvas {
 
     fn hover(&mut self, labels: &mut Labels, window: &Window, at: &HoverPlaces, on_close: bool) {
         let colors = labels.colors;
-        let shape = Shape {
-            place: at.card,
-            corners: [CORNERS.2; 4],
-        };
-        let hole = Shape {
-            place: at.picture,
-            corners: [PICTURE_CORNER, PICTURE_CORNER, 4.0, 4.0],
-        };
-        self.fill_shape(shape, Some(hole), colors.piece, 1.0);
+        self.rounded(at.card, [CORNERS.2; 4], ink(colors.piece, 1.0));
+        self.cut_out_rounded(at.picture, [PICTURE_CORNER, PICTURE_CORNER, 4.0, 4.0]);
         let middle = at.close.y + at.close.h / 2.0;
         let x = at.card.x + RIM + ENDS / 2.0;
         if let Some(icon) = labels.icon(
