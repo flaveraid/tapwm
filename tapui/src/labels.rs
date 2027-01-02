@@ -125,10 +125,7 @@ impl Labels {
             weight: style.1,
             color: [0; 3],
         };
-        let width = self
-            .painter()
-            .fit(text, font, f64::INFINITY)
-            .map_or(0.0, |text| text.width);
+        let width = self.painter().measure(text, font);
         if self.widths.len() > 4 * MOST_TEXTS {
             self.widths.clear();
         }
@@ -197,10 +194,13 @@ impl Labels {
                 weight,
                 color,
             };
-            let whole = self.painter().fit(text, font, f64::INFINITY);
-            let fits = match whole {
-                Some(whole) if whole.width > room => self.shorten(text, font, (room, whole.width)),
-                whole => whole.map(|_| text.to_string()),
+            let whole = self.painter().measure(text, font);
+            let fits = if whole <= 0.0 {
+                None
+            } else if whole > room {
+                self.shorten(text, font, (room, whole))
+            } else {
+                Some(text.to_string())
             };
             if self.fitting.len() > MOST_TEXTS {
                 self.fitting.clear();
@@ -296,8 +296,9 @@ impl Labels {
             color: [0; 3],
         };
         let widths = ('0'..='9').map(|digit| {
-            let text = self.painter().fit(&digit.to_string(), font, f64::INFINITY);
-            text.map_or(0.0, |text| text.width)
+            let mut buf = [0u8; 1];
+            let s = digit.encode_utf8(&mut buf);
+            self.painter().measure(s, font)
         });
         let width = widths.fold(0.0, f64::max);
         self.digits.insert(style, width);
@@ -365,8 +366,8 @@ impl Labels {
         while too_many - fits > 1 {
             let count = next.clamp(fits + 1, too_many - 1);
             let start = cut(&letters, count);
-            let text = self.painter().fit(&start, font, f64::INFINITY);
-            if text.is_some_and(|text| text.width <= room) {
+            let width = self.painter().measure(&start, font);
+            if width > 0.0 && width <= room {
                 (fits, next) = (count, count + step);
             } else {
                 (too_many, next) = (count, count.saturating_sub(step));

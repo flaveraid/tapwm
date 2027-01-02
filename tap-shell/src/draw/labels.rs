@@ -310,8 +310,12 @@ impl Labels {
         };
         let title = tidy(&window.title);
         let width = |labels: &mut Self, name: &str| {
-            let text = labels.painter().fit(name, font, f64::INFINITY);
-            text.map_or(f64::INFINITY, |text| text.width)
+            let w = labels.painter().measure(name, font);
+            if w > 0.0 {
+                w
+            } else {
+                f64::INFINITY
+            }
         };
         let whole = width(self, &title);
         let fitting = if whole <= room {

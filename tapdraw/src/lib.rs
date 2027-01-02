@@ -5,7 +5,9 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 pub use resvg::tiny_skia;
 use resvg::{
-    tiny_skia::{ColorU8, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform},
+    tiny_skia::{
+        ColorU8, FillRule, FilterQuality, Paint, Path, Pixmap, PixmapMut, PixmapPaint, Transform,
+    },
     usvg::{
         fontdb::{self, Database},
         ImageHrefResolver, Options, Tree,
@@ -22,6 +24,7 @@ mod keys;
 #[cfg(feature = "portal")]
 pub mod portal;
 pub mod settings;
+mod text;
 mod watch;
 #[cfg(feature = "wayland")]
 pub mod wayland;
@@ -85,6 +88,8 @@ pub struct Painter {
     named: HashMap<(String, String, u32), Option<Pixmap>>,
     /// The fonts there are, without their files.
     fonts: Option<Arc<Database>>,
+    /// Direct text shaper, fallback cache, and glyph outline cache.
+    text: Option<text::Fonts>,
     spare_font: Option<&'static [u8]>,
 }
 
@@ -108,6 +113,7 @@ impl Painter {
             icons: HashMap::new(),
             named: HashMap::new(),
             fonts: None,
+            text: None,
             spare_font: None,
         }
     }
@@ -144,6 +150,9 @@ impl Painter {
         trim_map(&mut self.themes, REST_THEMES);
         trim_map(&mut self.icons, REST_ICONS);
         trim_map(&mut self.named, REST_NAMED);
+        if let Some(text) = &mut self.text {
+            text.rest();
+        }
     }
 
     fn load_fonts(&mut self) {
@@ -176,6 +185,7 @@ impl Painter {
         debug!(faces = fonts.len(), took = ?start.elapsed(), "loaded fonts");
         let fonts = Arc::new(fonts);
         self.options.fontdb = fonts.clone();
+        self.text = Some(text::Fonts::new(fonts.clone()));
         self.fonts = Some(fonts);
     }
 
@@ -252,33 +262,73 @@ impl Painter {
         }
     }
 
+    /// Measure the advance width of `name` in logical pixels without building glyph paths.
+    pub fn measure(&mut self, name: &str, font: Font) -> f64 {
+        self.load_fonts();
+        self.text
+            .as_mut()
+            .map_or(0.0, |text| text.measure(name, font.size, font.weight))
+    }
+
     /// Lay out a name, with its end cut off if it is wider than `room`.
     pub fn fit(&mut self, name: &str, font: Font, room: f64) -> Option<Text> {
         self.load_fonts();
-        let whole = self.lay_out(name, font)?;
-        if whole.width <= room {
-            return Some(whole);
+        let whole = self.measure(name, font);
+        if whole <= 0.0 {
+            return None;
+        }
+        if whole <= room {
+            return self.lay_out(name, font);
         }
         let letters: Vec<char> = name.chars().collect();
         let (mut fits, mut too_many) = (0, letters.len());
-        let mut best = None;
+        let mut candidate = String::with_capacity(name.len() + '…'.len_utf8());
         while too_many - fits > 1 {
             let middle = (fits + too_many) / 2;
-            let start: String = letters[..middle].iter().collect();
-            let text = self.lay_out(&format!("{}…", start.trim_end()), font);
-            match text.filter(|text| text.width <= room) {
-                Some(text) => {
-                    fits = middle;
-                    best = Some(text);
-                }
-                None => too_many = middle,
+            candidate.clear();
+            candidate.extend(letters[..middle].iter());
+            let trimmed = candidate.trim_end().len();
+            candidate.truncate(trimmed);
+            candidate.push('…');
+            let width = self.measure(&candidate, font);
+            if width > 0.0 && width <= room {
+                fits = middle;
+            } else {
+                too_many = middle;
             }
         }
         // One or two letters do not tell anything.
-        best.filter(|_| fits > 2)
+        if fits <= 2 {
+            return None;
+        }
+        candidate.clear();
+        candidate.extend(letters[..fits].iter());
+        let trimmed = candidate.trim_end().len();
+        candidate.truncate(trimmed);
+        candidate.push('…');
+        self.lay_out(&candidate, font)
     }
 
     fn lay_out(&mut self, name: &str, font: Font) -> Option<Text> {
+        let laid = self
+            .text
+            .as_mut()
+            .map(|text| text.lay_out(name, font.size, font.weight))?;
+        match laid {
+            Ok(shaped) => Some(Text {
+                drawn: Drawn::Path {
+                    path: shaped.path,
+                    color: font.color,
+                },
+                left: 0.0,
+                width: shaped.width,
+            }),
+            Err(text::Skip::Empty) => None,
+            Err(text::Skip::ColorGlyph) => self.lay_out_svg(name, font),
+        }
+    }
+
+    fn lay_out_svg(&mut self, name: &str, font: Font) -> Option<Text> {
         let name = name
             .replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -301,14 +351,23 @@ impl Painter {
         let place = tree.root().abs_bounding_box()?;
         let (left, width) = (f64::from(place.left()), f64::from(place.width()));
         // No font has any of the letters.
-        (width > 0.0 && !tree.root().children().is_empty()).then_some(Text { tree, left, width })
+        (width > 0.0 && !tree.root().children().is_empty()).then_some(Text {
+            drawn: Drawn::Tree(Box::new(tree)),
+            left,
+            width,
+        })
     }
+}
+
+enum Drawn {
+    Path { path: Path, color: [u8; 3] },
+    Tree(Box<Tree>),
 }
 
 /// A name that can be drawn.
 pub struct Text {
-    tree: Tree,
-    /// Where the first letter starts.
+    drawn: Drawn,
+    /// Where the first letter starts (used by the SVG color-glyph fallback).
     left: f64,
     /// In logical pixels.
     pub width: f64,
@@ -317,9 +376,23 @@ pub struct Text {
 impl Text {
     /// Draw it from `x` with its baseline at `y`, in logical pixels.
     pub fn draw(&self, canvas: &mut PixmapMut, x: f64, y: f64, scale: f64) {
-        let to = Transform::from_translate((x - self.left) as f32, y as f32)
-            .post_scale(scale as f32, scale as f32);
-        resvg::render(&self.tree, to, canvas);
+        match &self.drawn {
+            Drawn::Path { path, color } => {
+                let mut paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                paint.set_color_rgba8(color[0], color[1], color[2], 255);
+                let to = Transform::from_translate(x as f32, y as f32)
+                    .post_scale(scale as f32, scale as f32);
+                canvas.fill_path(path, &paint, FillRule::Winding, to, None);
+            }
+            Drawn::Tree(tree) => {
+                let to = Transform::from_translate((x - self.left) as f32, y as f32)
+                    .post_scale(scale as f32, scale as f32);
+                resvg::render(tree, to, canvas);
+            }
+        }
     }
 }
 
@@ -468,5 +541,79 @@ mod tests {
         assert!(paint_png(&huge, 48).is_none());
         assert!(paint_png(b"\x89PNG", 48).is_none());
         assert!(paint_svg(b"<svg", &Options::default(), 48).is_none());
+    }
+
+    #[test]
+    fn text_measure_draw_and_special_chars() {
+        let mut painter = Painter::new(Library::of(Vec::new()));
+        let font = Font {
+            size: 16,
+            weight: 400,
+            color: [12, 180, 240],
+        };
+        let wide = painter.measure("WWW", font);
+        let narrow = painter.measure("iii", font);
+        assert!(wide > narrow && narrow > 0.0, "{wide} vs {narrow}");
+
+        let text = painter.fit("A & B <C> D", font, f64::INFINITY).unwrap();
+        assert!(text.width > 0.0);
+        assert!((text.width - painter.measure("A & B <C> D", font)).abs() < 1e-6);
+
+        let mut canvas = Pixmap::new((text.width + 8.0).ceil() as u32, 32).unwrap();
+        text.draw(&mut canvas.as_mut(), 4.0, 22.0, 1.0);
+        // Visible anti-aliased pixels carry the requested RGB tint.
+        let lit = canvas
+            .pixels()
+            .iter()
+            .filter(|p| p.alpha() > 200)
+            .collect::<Vec<_>>();
+        assert!(!lit.is_empty());
+        assert!(lit
+            .iter()
+            .any(|p| p.blue() > p.green() && p.green() > p.red()));
+    }
+
+    #[test]
+    fn text_empty_control_weight_and_fallback() {
+        let mut painter = Painter::new(Library::of(Vec::new()));
+        let font = Font {
+            size: 14,
+            weight: 400,
+            color: [255; 3],
+        };
+        for empty in ["", "\u{0}", "\n\t\r"] {
+            assert_eq!(painter.measure(empty, font), 0.0, "{empty:?}");
+            assert!(painter.fit(empty, font, 100.0).is_none(), "{empty:?}");
+        }
+
+        // Ellipsis and CJK fallback (resilient if a VM lacks CJK fonts).
+        let ellipsis = painter.fit("Hello…", font, f64::INFINITY).unwrap();
+        assert!(ellipsis.width > painter.measure("Hello", font));
+
+        let cjk = "你好世界";
+        let cjk_w = painter.measure(cjk, font);
+        if cjk_w > 0.0 {
+            let mixed = painter.fit("App 你好", font, f64::INFINITY).unwrap();
+            assert!(mixed.width > painter.measure("App ", font));
+        }
+
+        let bold = Font {
+            weight: 700,
+            ..font
+        };
+        let bold_text = painter.fit("Settings", bold, f64::INFINITY).unwrap();
+        assert!(bold_text.width > 0.0);
+
+        // Truncation fits inside room and drops strings that would leave <= 2 chars.
+        let full = "A very long window title for testing";
+        let room = painter.measure("A very long…", font) + 1.0;
+        let cut = painter.fit(full, font, room).unwrap();
+        assert!(cut.width <= room && cut.width > 0.0);
+        assert!(painter.fit(full, font, 10.0).is_none());
+
+        // rest() trims text caches without dropping loaded font database.
+        painter.rest();
+        assert!(painter.fonts.is_some());
+        assert!(painter.measure("WWW", font) > 0.0);
     }
 }
