@@ -11,7 +11,7 @@ use smithay::{
     input::pointer::CursorImageStatus,
     reexports::calloop::timer::{TimeoutAction, Timer},
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     backend::Drawn,
@@ -67,6 +67,13 @@ impl App {
         self.arrange_overview(id, now);
         self.update_labels(id);
         self.update_problems(id);
+        let started = self.now();
+        let Some(monitor) = self.monitors.get(id) else {
+            return;
+        };
+        // For the log, to tell what makes a frame late.
+        let since_refresh = monitor.refreshed.map(|last| started.saturating_sub(last));
+        let next_refresh = monitor.next_refresh(now);
         let Some((backend, scene)) = self.scene(id, now) else {
             return;
         };
@@ -82,11 +89,14 @@ impl App {
                 return;
             }
         };
+        let took = self.now().saturating_sub(started);
+        debug!(monitor = ?id, ?since_refresh, ?took, is_queued, "drew a frame");
         let waiting = self.send_visible_frames(id, &drawn);
         let is_awaited = waiting.is_awaited;
         if let Some(monitor) = self.monitors.get_mut(id) {
             monitor.lock_screen.drawn = self.lock.is_covered();
             monitor.waiting = waiting;
+            monitor.drawn_for = next_refresh;
         }
         self.capture.drawn(id);
         if !is_queued {

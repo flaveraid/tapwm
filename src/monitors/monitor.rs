@@ -21,7 +21,7 @@ use crate::{
     lock::LockScreen,
     overview::Overview,
     panels::Panels,
-    presentation::Waiting,
+    presentation::{refresh_interval, Waiting},
     render::Separator,
     rotation::Rotation,
     state::{has_caught_up, set_size},
@@ -48,6 +48,8 @@ pub struct Monitor {
     pub waiting: Waiting,
     /// When the display last switched to a new frame, unless it has been off since.
     pub refreshed: Option<Duration>,
+    /// The refresh that the newest frame was meant for, if that could be told.
+    pub drawn_for: Option<Duration>,
     pub usable: Rectangle<i32, Logical>,
     pub strip: Strip<Window>,
     pub floats: Floats,
@@ -75,6 +77,7 @@ impl Monitor {
             frame_pending: false,
             waiting: Waiting::default(),
             refreshed: None,
+            drawn_for: None,
             usable: Rectangle::from_size((1, 1).into()),
             strip: Strip::new((1, 1), separator_width),
             floats: Floats::default(),
@@ -86,6 +89,13 @@ impl Monitor {
             rotation: Rotation::default(),
             lock_screen: LockScreen::default(),
         }
+    }
+
+    /// The first refresh after `now`, going by the last one and the refresh rate.
+    pub fn next_refresh(&self, now: Duration) -> Option<Duration> {
+        let interval = self.output.as_ref().and_then(refresh_interval)?;
+        self.refreshed
+            .map(|last| refresh_after(now, last, interval))
     }
 
     // ---- Size and place ----
@@ -432,5 +442,25 @@ impl Monitor {
         }
         self.needs_redraw = true;
         screenful
+    }
+}
+
+/// The first of the refreshes, one each `interval` from `last`, that is after `now`.
+fn refresh_after(now: Duration, last: Duration, interval: Duration) -> Duration {
+    let now = now.max(last);
+    let into = (now - last).as_nanos() % interval.as_nanos();
+    now + interval - Duration::from_nanos(into as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_for_the_refresh_after_it() {
+        let ms = Duration::from_millis;
+        for (now, next) in [(100, 116), (115, 116), (116, 132), (150, 164), (90, 116)] {
+            assert_eq!(refresh_after(ms(now), ms(100), ms(16)), ms(next));
+        }
     }
 }

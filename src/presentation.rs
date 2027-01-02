@@ -20,6 +20,7 @@ use smithay::{
         presentation::{PresentationFeedbackCachedState, Refresh},
     },
 };
+use tracing::debug;
 
 use crate::{
     layers::{ABOVE, BELOW},
@@ -144,6 +145,13 @@ impl App {
             return;
         };
         if shown.flags.contains(Kind::Vsync) {
+            let interval = monitor.output.as_ref().and_then(refresh_interval);
+            if let Some((due, interval)) = monitor.drawn_for.zip(interval) {
+                let late = shown.time.saturating_sub(due);
+                if late > interval / 2 {
+                    debug!(monitor = ?id, ?late, "a frame showed late");
+                }
+            }
             monitor.refreshed = Some(shown.time);
         }
         let waiting = mem::take(&mut monitor.waiting);

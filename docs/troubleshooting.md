@@ -33,3 +33,30 @@ To inspect gestures and keyboard state changes as notifications (requires `mako`
 startup = ["mako"]
 event-command = 'notify-send -t 3000 tapwm "$TAPWM_EVENT"'
 ```
+
+## Stutter
+
+To see which frames miss a refresh, run with debug logging and swipe between windows. A late frame gets an `a frame showed late` line.
+
+```sh
+TAPWM_LOG=warn,tapwm=debug tapwm -e foot 2> tapwm.log
+grep -E "drew a frame|showed late" tapwm.log
+```
+
+Every frame also gets a `drew a frame` line:
+
+| Field | Meaning |
+|---|---|
+| `since_refresh` | Time from the last refresh until drawing started. Long after the screen was still |
+| `took` | Time spent drawing |
+| `is_queued` | `false` if nothing on screen changed |
+| `late` | How long after its refresh a late frame showed |
+
+| What you see | Likely cause |
+|---|---|
+| Late frames, short `took`, in any animation | Overlay planes or a busy GPU |
+| Late frames only while one app draws | An app whose buffers are not ready in time |
+| Late frames, long `took` | Drawing itself is slow |
+| No late frames, but `since_refresh` varies | Animations are timed by drawing, not by display |
+
+> **Warning:** Ignore a single late frame right after the screen was still. It may have been drawn just before a refresh, with no time to make it.
