@@ -15,7 +15,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     backend::{Command as Request, ShowKeys, SurfaceRole},
     buffers::Buffers,
-    card::Cover,
+    card::{Cover, SurfaceGpu},
     clock::Now,
     config::{Config, Mode},
     draw::Canvas,
@@ -128,6 +128,7 @@ pub struct View {
 
     canvas: Option<Canvas>,
     buffers: Buffers,
+    gpu: SurfaceGpu,
     previews: Vec<(u32, Rect)>,
     region: Vec<Rect>,
     needs_draw: bool,
@@ -197,6 +198,7 @@ impl View {
             asks: Vec::new(),
             canvas: None,
             buffers: Buffers::default(),
+            gpu: SurfaceGpu::default(),
             previews: Vec::new(),
             region: Vec::new(),
             needs_draw: true,
@@ -212,6 +214,7 @@ impl View {
         self.surface.destroy();
         self.close_popup();
         self.buffers.destroy();
+        self.gpu.destroy();
         if self.output.version() >= 3 {
             self.output.release();
         }
@@ -349,6 +352,7 @@ impl View {
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
         self.buffers.released(buffer);
+        self.gpu.released(buffer);
         if let Some(cover) = &mut self.cover {
             cover.buffers.released(buffer);
         }
@@ -710,6 +714,8 @@ impl View {
         if let Some(canvas) = &mut self.canvas {
             canvas.trim();
         }
+        self.buffers.keep_last();
+        self.gpu.keep_last();
     }
 
     fn tick(&mut self, now: Duration) {

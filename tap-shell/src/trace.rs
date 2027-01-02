@@ -36,6 +36,7 @@ fn ms(duration: Duration) -> f64 {
 
 /// Log one surface's draw timings and dirty pixel area.
 pub fn frame(
+    backend: &str,
     part: impl std::fmt::Debug,
     size: (u32, u32),
     describe: Duration,
@@ -53,7 +54,7 @@ pub fn frame(
     let total_px = u64::from(size.0) * u64::from(size.1);
     let total = describe + paint + upload;
     eprintln!(
-        "tap-shell trace: {part:?} {}x{} describe={:.2}ms paint={:.2}ms upload={:.2}ms total={:.2}ms rects={} px={dirty_px}/{total_px}",
+        "tap-shell trace: {part:?} [{backend}] {}x{} describe={:.2}ms paint={:.2}ms upload={:.2}ms total={:.2}ms rects={} px={dirty_px}/{total_px}",
         size.0,
         size.1,
         ms(describe),

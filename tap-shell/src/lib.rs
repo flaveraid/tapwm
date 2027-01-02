@@ -8,6 +8,8 @@ mod bus;
 mod card;
 pub mod draw;
 pub mod finder;
+#[cfg(feature = "gpu")]
+mod gpu;
 pub mod home;
 mod launch;
 pub mod map;

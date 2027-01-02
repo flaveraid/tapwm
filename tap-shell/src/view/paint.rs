@@ -7,7 +7,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{Part, View};
 use crate::{
-    card::{damage_rects, Cover},
+    card::{has_free_buffer, paint_and_attach, Cover},
     config::Config,
     draw::{self, Canvas, Hover, Labels},
     map::{self, Look, Piece, Rect, RESERVED},
@@ -64,14 +64,17 @@ impl View {
         let Some(size) = self.canvas.as_ref().map(|canvas| canvas.size()) else {
             return Ok(());
         };
-        let Some(index) = self.buffers.free(size, self.id, &globals.shm, qh)? else {
+        if !has_free_buffer(&mut self.buffers, &mut self.gpu, size, self.id, globals, qh)? {
             // Try again when the compositor returns one.
             self.needs_draw = true;
             return Ok(());
-        };
+        }
         self.needs_draw = false;
-        self.paint(index, config, labels, globals, qh)?;
-        self.frame_pending = true;
+        if self.paint(config, labels, globals, qh)? {
+            self.frame_pending = true;
+        } else {
+            self.needs_draw = true;
+        }
         if self.open && self.cover.is_none() {
             self.cover = Some(self.new_cover(globals, qh));
         }
@@ -111,15 +114,14 @@ impl View {
         }
     }
 
-    /// Draw everything into a buffer, and show that.
+    /// Draw everything into a buffer, and show that. Returns `false` if no buffer was free.
     fn paint(
         &mut self,
-        index: usize,
         config: &Config,
         labels: &mut Labels,
         globals: &Globals,
         qh: &QueueHandle<State>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<bool, Box<dyn Error>> {
         let look = self.look(config);
         let pieces = self.pieces(&look);
         let places = self.preview.places(&look);
@@ -143,19 +145,26 @@ impl View {
             pressed: pressed.map(|(_, corner)| corner),
         };
         let Some(canvas) = &mut self.canvas else {
-            return Ok(());
+            return Ok(false);
         };
-        let size = canvas.size();
         let t = crate::trace::start();
         canvas.describe(|canvas| canvas.bar(labels, &scene));
         let describe = crate::trace::elapsed(t);
-        let t = crate::trace::start();
-        let changed = canvas.paint_damaged();
-        let paint = crate::trace::elapsed(t);
-        let t = crate::trace::start();
-        let buffer = self.buffers.write_rects(index, canvas, &changed)?;
-        let upload = crate::trace::elapsed(t);
-        crate::trace::frame(Part::Bar, size, describe, paint, upload, &changed);
+        let shown = paint_and_attach(
+            &self.surface,
+            Part::Bar,
+            self.id,
+            canvas,
+            &mut self.buffers,
+            &mut self.gpu,
+            &mut self.sent_scale,
+            describe,
+            globals,
+            qh,
+        )?;
+        if !shown {
+            return Ok(false);
+        }
 
         self.send_previews(
             &pieces,
@@ -168,15 +177,9 @@ impl View {
             self.layer.set_size(0, height);
             self.sent_size = Some(height);
         }
-        if self.sent_scale != Some(self.scale) {
-            self.surface.set_buffer_scale(self.scale as i32);
-            self.sent_scale = Some(self.scale);
-        }
-        self.surface.attach(Some(&buffer), 0, 0);
-        damage_rects(&self.surface, &changed);
         self.surface.frame(qh, (self.id, Part::Bar));
         self.surface.commit();
-        Ok(())
+        Ok(true)
     }
 
     /// Have the compositor put the pictures of windows in the holes.

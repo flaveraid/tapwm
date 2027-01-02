@@ -1,6 +1,8 @@
 //! The connection to tapwm: a bar for each screen, fingers and the mouse, and waiting
 //! for whatever comes next.
 
+#[cfg(feature = "gpu")]
+use std::cell::RefCell;
 use std::{
     collections::HashMap,
     error::Error,
@@ -29,6 +31,12 @@ use wayland_client::{
         wl_touch::{self, WlTouch},
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
+};
+#[cfg(feature = "gpu")]
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+    zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 use wayland_protocols::wp::{
     alpha_modifier::v1::client::{
@@ -71,6 +79,28 @@ pub struct Globals {
     pub viewporter: WpViewporter,
     pub single_pixel: Option<WpSinglePixelBufferManagerV1>,
     pub alpha_modifier: Option<WpAlphaModifierV1>,
+    #[cfg(feature = "gpu")]
+    dmabuf_feedback: RefCell<Option<crate::gpu::dmabuf::DmabufFeedback>>,
+    #[cfg(feature = "gpu")]
+    gpu: RefCell<crate::gpu::GpuState>,
+}
+
+impl Globals {
+    #[cfg(feature = "gpu")]
+    pub fn gpu_core(&self) -> Option<Rc<RefCell<crate::gpu::GpuCore>>> {
+        let feedback = self.dmabuf_feedback.borrow();
+        self.gpu.borrow_mut().ensure(feedback.as_ref())
+    }
+
+    #[cfg(feature = "gpu")]
+    pub fn disable_gpu(&self, reason: &str) {
+        self.gpu.borrow_mut().disable(reason);
+    }
+
+    pub fn trim_gpu_cache(&self) {
+        #[cfg(feature = "gpu")]
+        self.gpu.borrow().trim_cache();
+    }
 }
 
 pub struct State {
@@ -165,6 +195,27 @@ pub fn run(
     let qh = queue.handle();
     let missing =
         |what: &'static str| move |err| format!("this compositor does not offer {what} ({err})");
+    #[cfg(feature = "gpu")]
+    let force_shm = crate::gpu::env_forces_shm();
+    #[cfg(feature = "gpu")]
+    let dmabuf_feedback = if force_shm {
+        None
+    } else {
+        list.bind::<ZwpLinuxDmabufV1, _, _>(&qh, 4..=5, ())
+            .ok()
+            .map(|dmabuf| {
+                let feedback = dmabuf.get_default_feedback(&qh, ());
+                crate::gpu::dmabuf::DmabufFeedback::new(dmabuf, feedback)
+            })
+    };
+    #[cfg(feature = "gpu")]
+    let needs_dmabuf_roundtrip = dmabuf_feedback.is_some();
+    #[cfg(feature = "gpu")]
+    let gpu_state = if needs_dmabuf_roundtrip {
+        crate::gpu::GpuState::Waiting
+    } else {
+        crate::gpu::GpuState::Disabled
+    };
     let globals = Globals {
         compositor: list.bind(&qh, 4..=4, ()).map_err(missing("surfaces"))?,
         shm: list
@@ -178,6 +229,10 @@ pub fn run(
             .map_err(missing("the viewporter protocol"))?,
         single_pixel: list.bind(&qh, 1..=1, ()).ok(),
         alpha_modifier: list.bind(&qh, 1..=1, ()).ok(),
+        #[cfg(feature = "gpu")]
+        dmabuf_feedback: RefCell::new(dmabuf_feedback),
+        #[cfg(feature = "gpu")]
+        gpu: RefCell::new(gpu_state),
     };
     let seat: WlSeat = list.bind(&qh, 5..=5, ()).map_err(missing("a seat"))?;
     let bar_backend = TapwmBackend::bind(&list, &qh).map_err(missing("the tapwm bar protocol"))?;
@@ -215,6 +270,10 @@ pub fn run(
         is_untidy: false,
         started: Instant::now(),
     };
+    #[cfg(feature = "gpu")]
+    if needs_dmabuf_roundtrip {
+        queue.roundtrip(&mut state)?;
+    }
     if state.config.notifications {
         let sources = &state.sources;
         state.notices = Notices::start(sources.session_bus.as_deref(), sources.others)
@@ -463,6 +522,7 @@ impl State {
                 self.labels.rest();
                 self.pages.iter_mut().for_each(Page::rest);
                 self.views.iter_mut().for_each(View::rest);
+                self.globals.trim_gpu_cache();
             } else {
                 next = Some(next.map_or(rest, |next| next.min(rest)));
             }
@@ -929,3 +989,23 @@ delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
 delegate_noop!(State: WpAlphaModifierV1);
 delegate_noop!(State: WpAlphaModifierSurfaceV1);
+#[cfg(feature = "gpu")]
+delegate_noop!(State: ignore ZwpLinuxDmabufV1);
+#[cfg(feature = "gpu")]
+delegate_noop!(State: ignore ZwpLinuxBufferParamsV1);
+
+#[cfg(feature = "gpu")]
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufFeedbackV1,
+        event: zwp_linux_dmabuf_feedback_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let Some(feedback) = state.globals.dmabuf_feedback.borrow_mut().as_mut() {
+            feedback.handle_event(event);
+        }
+    }
+}

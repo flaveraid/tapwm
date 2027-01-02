@@ -204,6 +204,83 @@ struct Step {
     what: What,
 }
 
+/// Read-only view of what a [`DrawStep`] draws.
+pub enum DrawWhat<'a> {
+    Color(Ink),
+    Rounded {
+        place: Rect,
+        corners: [f64; 4],
+        color: Ink,
+    },
+    Shape {
+        path: &'a Path,
+        color: Ink,
+        mode: BlendMode,
+    },
+    Line {
+        path: &'a Path,
+        width: f32,
+        color: Ink,
+    },
+    Picture {
+        pixmap: &'a Rc<Pixmap>,
+        at: (f32, f32),
+        zoom: f32,
+        alpha: f32,
+        src: Option<IntRect>,
+    },
+}
+
+/// Read-only view of one step described on a [`Canvas`].
+pub struct DrawStep<'a> {
+    pub area: Damage,
+    pub what: DrawWhat<'a>,
+}
+
+impl Step {
+    fn as_draw_step(&self) -> DrawStep<'_> {
+        let what = match &self.what {
+            What::Color(color) => DrawWhat::Color(*color),
+            What::Rounded {
+                place,
+                corners,
+                color,
+            } => DrawWhat::Rounded {
+                place: *place,
+                corners: *corners,
+                color: *color,
+            },
+            What::Shape { path, color, mode } => DrawWhat::Shape {
+                path,
+                color: *color,
+                mode: *mode,
+            },
+            What::Line { path, width, color } => DrawWhat::Line {
+                path,
+                width: *width,
+                color: *color,
+            },
+            What::Picture {
+                picture,
+                at,
+                zoom,
+                alpha,
+                src,
+            } => DrawWhat::Picture {
+                pixmap: &picture.0,
+                at: *at,
+                zoom: *zoom,
+                alpha: *alpha,
+                src: *src,
+            },
+        };
+        DrawStep {
+            area: self.area,
+            what,
+        }
+    }
+}
+
 fn hash_ink(color: &Ink, h: &mut impl Hasher) {
     color.red().to_bits().hash(h);
     color.green().to_bits().hash(h);
@@ -604,6 +681,39 @@ impl Canvas {
         }
         self.painted = Some(new);
         changed
+    }
+
+    /// Commit described steps for an external renderer (such as GPU) without rasterizing on CPU.
+    /// Returns the 2D rectangles that changed since the previous committed description.
+    pub fn commit_described(&mut self) -> Vec<Damage> {
+        let (width, height) = self.size;
+        let all = Damage {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        let new = std::mem::take(&mut self.steps);
+        let changed = match &self.painted {
+            Some(old) => changed_rects(old, &new),
+            None => vec![all],
+        };
+        self.painted = Some(new);
+        changed
+    }
+
+    /// Read-only iterator over the currently described (not yet committed) steps.
+    pub fn described_steps(&self) -> impl Iterator<Item = DrawStep<'_>> {
+        self.steps.iter().map(Step::as_draw_step)
+    }
+
+    /// Read-only iterator over the last committed steps.
+    pub fn painted_steps(&self) -> impl Iterator<Item = DrawStep<'_>> {
+        self.painted
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(Step::as_draw_step)
     }
 
     /// Paint what was described. Returns the merged row spans that changed.

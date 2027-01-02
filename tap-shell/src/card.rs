@@ -156,6 +156,146 @@ pub fn damage_rects(surface: &WlSurface, changed: &[Damage]) {
     }
 }
 
+/// Optional GPU swapchain state for one surface (no-op when built without the `gpu` feature).
+#[derive(Default)]
+pub struct SurfaceGpu {
+    #[cfg(feature = "gpu")]
+    inner: crate::gpu::GpuSurface,
+}
+
+impl SurfaceGpu {
+    pub fn released(&mut self, _buffer: &WlBuffer) {
+        #[cfg(feature = "gpu")]
+        self.inner.released(_buffer);
+    }
+
+    pub fn keep_last(&mut self) {
+        #[cfg(feature = "gpu")]
+        self.inner.keep_last();
+    }
+
+    pub fn has_buffers(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.inner.has_buffers()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
+    pub fn destroy(&mut self) {
+        #[cfg(feature = "gpu")]
+        self.inner.destroy();
+    }
+}
+
+/// Whether at least one buffer (GPU if active, otherwise SHM) is free for `size`.
+pub fn has_free_buffer(
+    buffers: &mut Buffers,
+    gpu: &mut SurfaceGpu,
+    size: (u32, u32),
+    id: u32,
+    globals: &Globals,
+    qh: &QueueHandle<State>,
+) -> Result<bool, Box<dyn Error>> {
+    #[cfg(feature = "gpu")]
+    if let Some(core) = globals.gpu_core() {
+        match gpu.inner.acquire(&core, size, id, qh) {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) => return Ok(false),
+            Err(err) => globals.disable_gpu(&err),
+        }
+    }
+    let _ = gpu;
+    Ok(buffers.free(size, id, &globals.shm, qh)?.is_some())
+}
+
+/// Render described steps with GPU when available (falling back cleanly to SHM) and attach to `surface`.
+///
+/// Returns `Ok(false)` when all swapchain buffers are still busy with the compositor.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_and_attach(
+    surface: &WlSurface,
+    part: Part,
+    id: u32,
+    canvas: &mut Canvas,
+    buffers: &mut Buffers,
+    gpu: &mut SurfaceGpu,
+    sent_scale: &mut Option<u32>,
+    describe_time: std::time::Duration,
+    globals: &Globals,
+    qh: &QueueHandle<State>,
+) -> Result<bool, Box<dyn Error>> {
+    let size = canvas.size();
+    let scale = canvas.scale();
+    #[cfg(feature = "gpu")]
+    if let Some(core) = globals.gpu_core() {
+        match gpu.inner.acquire(&core, size, id, qh) {
+            Ok(None) => return Ok(false),
+            Ok(Some(index)) => {
+                let t = crate::trace::start();
+                match gpu
+                    .inner
+                    .render(&core, index, scale, canvas.described_steps())
+                {
+                    Ok((buffer, full_damage)) => {
+                        let changed = canvas.commit_described();
+                        let paint = crate::trace::elapsed(t);
+                        let reported = if full_damage {
+                            vec![Damage {
+                                x: 0,
+                                y: 0,
+                                w: size.0,
+                                h: size.1,
+                            }]
+                        } else {
+                            changed
+                        };
+                        crate::trace::frame(
+                            "gpu",
+                            part,
+                            size,
+                            describe_time,
+                            paint,
+                            std::time::Duration::ZERO,
+                            &reported,
+                        );
+                        if *sent_scale != Some(scale) {
+                            surface.set_buffer_scale(scale as i32);
+                            *sent_scale = Some(scale);
+                        }
+                        surface.attach(Some(&buffer), 0, 0);
+                        damage_rects(surface, &reported);
+                        return Ok(true);
+                    }
+                    Err(err) => globals.disable_gpu(&err),
+                }
+            }
+            Err(err) => globals.disable_gpu(&err),
+        }
+    }
+    let _ = gpu;
+    let Some(index) = buffers.free(size, id, &globals.shm, qh)? else {
+        return Ok(false);
+    };
+    let t = crate::trace::start();
+    let changed = canvas.paint_damaged();
+    let paint = crate::trace::elapsed(t);
+    let t = crate::trace::start();
+    let buffer = buffers.write_rects(index, canvas, &changed)?;
+    let upload = crate::trace::elapsed(t);
+    crate::trace::frame("shm", part, size, describe_time, paint, upload, &changed);
+    if *sent_scale != Some(scale) {
+        surface.set_buffer_scale(scale as i32);
+        *sent_scale = Some(scale);
+    }
+    surface.attach(Some(&buffer), 0, 0);
+    damage_rects(surface, &changed);
+    Ok(true)
+}
+
 /// Distances from the top, right, bottom and left.
 pub type Margins = [i32; 4];
 
@@ -173,6 +313,7 @@ pub struct Card {
     configured: bool,
     canvas: Option<Canvas>,
     buffers: Buffers,
+    gpu: SurfaceGpu,
     pub needs_draw: bool,
     /// The canvas has a picture that the compositor does not know yet.
     is_new: bool,
@@ -206,6 +347,7 @@ impl Card {
             configured: false,
             canvas: None,
             buffers: Buffers::default(),
+            gpu: SurfaceGpu::default(),
             needs_draw: true,
             is_new: false,
             frame_pending: false,
@@ -247,6 +389,7 @@ impl Card {
 
     pub fn buffer_released(&mut self, buffer: &WlBuffer) {
         self.buffers.released(buffer);
+        self.gpu.released(buffer);
     }
 
     /// The compositor knows the surface.
@@ -263,12 +406,15 @@ impl Card {
     pub fn rest(&mut self) {
         self.canvas.iter_mut().for_each(|canvas| canvas.rest());
         self.buffers.keep_last();
+        self.gpu.keep_last();
     }
 
     pub fn has_canvas(&self) -> bool {
-        self.canvas
-            .as_ref()
-            .is_some_and(|canvas| canvas.has_pixels())
+        self.gpu.has_buffers()
+            || self
+                .canvas
+                .as_ref()
+                .is_some_and(|canvas| canvas.has_pixels())
     }
 
     /// Describe the new picture. Returns whether it can be shown now. If not, the compositor
@@ -290,10 +436,7 @@ impl Card {
         self.describe_time = crate::trace::elapsed(t);
         let size = canvas.size();
         Ok(!self.is_new
-            || self
-                .buffers
-                .free(size, self.id, &globals.shm, qh)?
-                .is_some())
+            || has_free_buffer(&mut self.buffers, &mut self.gpu, size, self.id, globals, qh)?)
     }
 
     /// Have another frame, even if this one is as the last.
@@ -315,25 +458,21 @@ impl Card {
         qh: &QueueHandle<State>,
     ) -> Result<(), Box<dyn Error>> {
         if let Some(canvas) = self.canvas.as_mut().filter(|_| self.is_new) {
-            let size = canvas.size();
-            let free = self.buffers.free(size, self.id, &globals.shm, qh)?;
-            let Some(index) = free else {
+            let shown = paint_and_attach(
+                &self.surface,
+                self.part,
+                self.id,
+                canvas,
+                &mut self.buffers,
+                &mut self.gpu,
+                &mut self.sent_scale,
+                self.describe_time,
+                globals,
+                qh,
+            )?;
+            if !shown {
                 return Ok(());
-            };
-            let t = crate::trace::start();
-            let changed = canvas.paint_damaged();
-            let paint = crate::trace::elapsed(t);
-            let t = crate::trace::start();
-            let buffer = self.buffers.write_rects(index, canvas, &changed)?;
-            let upload = crate::trace::elapsed(t);
-            crate::trace::frame(self.part, size, self.describe_time, paint, upload, &changed);
-            let scale = canvas.scale();
-            if self.sent_scale != Some(scale) {
-                self.surface.set_buffer_scale(scale as i32);
-                self.sent_scale = Some(scale);
             }
-            self.surface.attach(Some(&buffer), 0, 0);
-            damage_rects(&self.surface, &changed);
             self.is_new = false;
             self.moved = true;
         }

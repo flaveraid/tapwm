@@ -26,7 +26,7 @@ pub use finder::PATIENCE;
 pub use icons::IconsReady;
 pub use labels::Labels;
 pub use note::BubbleText;
-pub use tapui::canvas::{Damage, Rows};
+pub use tapui::canvas::{Damage, DrawStep, DrawWhat, Rows};
 
 const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
 

@@ -176,6 +176,73 @@ struct Buffer {
 #[derive(Default)]
 pub struct ShmBuffers(Vec<Buffer>);
 
+/// Estimated byte-copy equivalent of one `pwrite` syscall on `memfd`.
+const SYSCALL_BYTES: u64 = 8 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WriteSpan {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+/// Group overlapping vertical bands and pick one full-width write over per-row syscalls when cheaper.
+fn plan_writes(rects: &[(u32, u32, u32, u32)], width: u32, height: u32) -> Vec<WriteSpan> {
+    let mut clipped: Vec<WriteSpan> = rects
+        .iter()
+        .filter_map(|&(x, y, w, h)| {
+            let x0 = x.min(width);
+            let y0 = y.min(height);
+            let x1 = x.saturating_add(w).min(width);
+            let y1 = y.saturating_add(h).min(height);
+            (x0 < x1 && y0 < y1).then_some(WriteSpan { x0, y0, x1, y1 })
+        })
+        .collect();
+    if clipped.is_empty() {
+        return Vec::new();
+    }
+    clipped.sort_by_key(|span| (span.y0, span.x0));
+    let stride = u64::from(width) * 4;
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < clipped.len() {
+        let band_y0 = clipped[start].y0;
+        let mut band_y1 = clipped[start].y1;
+        let mut end = start + 1;
+        while end < clipped.len() && clipped[end].y0 <= band_y1 {
+            band_y1 = band_y1.max(clipped[end].y1);
+            end += 1;
+        }
+        let band = &clipped[start..end];
+        let full_cost = u64::from(band_y1 - band_y0) * stride + SYSCALL_BYTES;
+        let tight_cost: u64 = band
+            .iter()
+            .map(|span| {
+                let rows = u64::from(span.y1 - span.y0);
+                if span.x0 == 0 && span.x1 == width {
+                    rows * stride + SYSCALL_BYTES
+                } else {
+                    let row_bytes = u64::from(span.x1 - span.x0) * 4;
+                    rows * (row_bytes + SYSCALL_BYTES)
+                }
+            })
+            .sum();
+        if full_cost <= tight_cost {
+            out.push(WriteSpan {
+                x0: 0,
+                y0: band_y0,
+                x1: width,
+                y1: band_y1,
+            });
+        } else {
+            out.extend_from_slice(band);
+        }
+        start = end;
+    }
+    out
+}
+
 impl ShmBuffers {
     pub fn released(&mut self, buffer: &WlBuffer) {
         for known in &mut self.0 {
@@ -247,24 +314,18 @@ impl ShmBuffers {
         let buffer = &mut self.0[index];
         let (width, height) = buffer.size;
         let stride = width as usize * 4;
-        for (x, y, w, h) in std::mem::take(&mut buffer.stale) {
-            let x0 = x.min(width);
-            let y0 = y.min(height);
-            let x1 = x.saturating_add(w).min(width);
-            let y1 = y.saturating_add(h).min(height);
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            if x0 == 0 && x1 == width {
-                let start = y0 as usize * stride;
-                let end = y1 as usize * stride;
+        let stale = std::mem::take(&mut buffer.stale);
+        for span in plan_writes(&stale, width, height) {
+            if span.x0 == 0 && span.x1 == width {
+                let start = span.y0 as usize * stride;
+                let end = span.y1 as usize * stride;
                 buffer
                     .file
                     .write_all_at(&pixels[start..end], start as u64)?;
             } else {
-                let left = x0 as usize * 4;
-                let right = x1 as usize * 4;
-                for row in y0..y1 {
+                let left = span.x0 as usize * 4;
+                let right = span.x1 as usize * 4;
+                for row in span.y0..span.y1 {
                     let row_start = row as usize * stride;
                     let start = row_start + left;
                     let end = row_start + right;
@@ -354,5 +415,75 @@ impl ShmBuffers {
         for buffer in &self.0 {
             buffer.buffer.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_writes_coalesces_wide_overlapping_scroll_rects() {
+        let rects = [
+            (100, 120, 420, 340),
+            (560, 120, 420, 340),
+            (1020, 120, 420, 340),
+            (1480, 120, 420, 340),
+            (100, 400, 420, 340),
+            (560, 400, 420, 340),
+            (1020, 400, 420, 340),
+            (1480, 400, 420, 340),
+        ];
+        assert_eq!(
+            plan_writes(&rects, 2736, 1712),
+            vec![WriteSpan {
+                x0: 0,
+                y0: 120,
+                x1: 2736,
+                y1: 740,
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_writes_keeps_tiny_narrow_rect_tight_on_wide_surface() {
+        let rects = [(1200, 40, 2, 24)];
+        assert_eq!(
+            plan_writes(&rects, 2736, 1712),
+            vec![WriteSpan {
+                x0: 1200,
+                y0: 40,
+                x1: 1202,
+                y1: 64,
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_writes_handles_separate_bands_and_clipping() {
+        let rects = [
+            (1200, 10, 4, 20),
+            (0, 500, 1000, 300),
+            (900, 520, 1000, 300),
+            (3000, 100, 50, 50),
+            (100, 100, 0, 50),
+        ];
+        assert_eq!(
+            plan_writes(&rects, 2736, 1000),
+            vec![
+                WriteSpan {
+                    x0: 1200,
+                    y0: 10,
+                    x1: 1204,
+                    y1: 30,
+                },
+                WriteSpan {
+                    x0: 0,
+                    y0: 500,
+                    x1: 2736,
+                    y1: 820,
+                },
+            ]
+        );
     }
 }
