@@ -236,12 +236,14 @@ pub fn paint_and_attach(
             Ok(None) => return Ok(false),
             Ok(Some(index)) => {
                 let t = crate::trace::start();
+                let changed = canvas.described_damage();
+                let coalesced = crate::gpu::coalesce_damage(&changed);
                 match gpu
                     .inner
-                    .render(&core, index, scale, canvas.described_steps())
+                    .render(&core, index, scale, &coalesced, canvas.described_steps())
                 {
                     Ok((buffer, full_damage)) => {
-                        let changed = canvas.commit_described();
+                        canvas.accept_described();
                         let paint = crate::trace::elapsed(t);
                         let reported = if full_damage {
                             vec![Damage {
@@ -251,7 +253,7 @@ pub fn paint_and_attach(
                                 h: size.1,
                             }]
                         } else {
-                            changed
+                            coalesced
                         };
                         crate::trace::frame(
                             "gpu",

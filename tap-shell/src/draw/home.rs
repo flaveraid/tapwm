@@ -25,6 +25,30 @@ impl Canvas {
 
         let list = places.list;
         self.with_vertical_clip(list, |canvas| {
+            // Tiles are separated by BETWEEN (8px) gaps and never overlap headings or each other,
+            // so emitting all tile backgrounds first lets the GPU batch them into one draw call.
+            for (item, place) in &places.items {
+                if place.y + place.h <= list.y || place.y >= list.y + list.h {
+                    continue;
+                }
+                let Item::Thing(thing) = *item else {
+                    continue;
+                };
+                let app_index = match thing {
+                    Thing::Pinned(index) => home.pins.get(index).and_then(|id| home.app(id)),
+                    Thing::App(index) => Some(index),
+                    Thing::Search | Thing::MenuAction => None,
+                };
+                if app_index.and_then(|index| home.apps.get(index)).is_none() {
+                    continue;
+                }
+                let bg = if home.is_lit(thing) {
+                    mix(colors.piece, colors.text, HIGHLIGHT)
+                } else {
+                    colors.piece
+                };
+                canvas.block(*place, [TILE_CORNER; 4], bg);
+            }
             for (item, place) in &places.items {
                 if place.y + place.h <= list.y || place.y >= list.y + list.h {
                     continue;
@@ -45,12 +69,6 @@ impl Canvas {
                         let Some(app) = app_index.and_then(|index| home.apps.get(index)) else {
                             continue;
                         };
-                        let bg = if home.is_lit(thing) {
-                            mix(colors.piece, colors.text, HIGHLIGHT)
-                        } else {
-                            colors.piece
-                        };
-                        canvas.block(*place, [TILE_CORNER; 4], bg);
                         let icon_y = place.y + (place.h - 22.0) / 2.0;
                         let at = (place.x + place.w / 2.0, icon_y);
                         canvas.listed(labels, (&app.id, icon_size), (at, icon_size), &mut patience);

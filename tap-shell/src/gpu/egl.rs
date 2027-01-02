@@ -3,6 +3,8 @@
 #![allow(unsafe_code)]
 
 use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
     ffi::{c_char, c_int, c_uint, c_void, CStr, CString},
     os::fd::AsRawFd,
     ptr,
@@ -10,14 +12,22 @@ use std::{
 };
 
 use libloading::Library;
-use tapdraw::tiny_skia::Pixmap;
+use tapdraw::tiny_skia::{BlendMode, Pixmap};
 
 use super::{
-    atlas::{AtlasSlot, TexLoc, TextureIndex, ATLAS_SIZE},
-    commands::{GpuBlend, GpuCmd, Scissor, TextureSource},
+    atlas::{AtlasSlot, TexLoc, TextureIndex, ATLAS_SIZE, MAX_ATLAS_SPRITE},
+    commands::{
+        path_fingerprint, picture_crop, rasterize_step, step_to_rounded, GpuBlend, RoundedQuad,
+        Scissor,
+    },
     dmabuf::ARGB8888_FOURCC,
-    shaders::{RECT_VERT, ROUNDED_FRAG, TEX_FRAG},
+    shaders::{
+        push_rounded_quad, push_texture_quad, ROUNDED_FLOATS, ROUNDED_FRAG, ROUNDED_VERT,
+        TEX_FLOATS, TEX_FRAG, TEX_VERT,
+    },
+    RedrawPlan,
 };
+use crate::draw::{DrawStep, DrawWhat};
 
 type EglDisplay = *mut c_void;
 type EglContext = *mut c_void;
@@ -88,7 +98,7 @@ const GL_RGBA: GLenum = 0x1908;
 const GL_UNSIGNED_BYTE: GLenum = 0x1401;
 const GL_UNPACK_ALIGNMENT: GLenum = 0x0CF5;
 const GL_ARRAY_BUFFER: GLenum = 0x8892;
-const GL_STATIC_DRAW: GLenum = 0x88E4;
+const GL_STREAM_DRAW: GLenum = 0x88E0;
 const GL_FRAMEBUFFER: GLenum = 0x8D40;
 const GL_COLOR_ATTACHMENT0: GLenum = 0x8CE0;
 const GL_FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5;
@@ -97,7 +107,7 @@ const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
 const GL_COMPILE_STATUS: GLenum = 0x8B81;
 const GL_LINK_STATUS: GLenum = 0x8B82;
 const GL_FLOAT: GLenum = 0x1406;
-const GL_TRIANGLE_STRIP: GLenum = 0x0005;
+const GL_TRIANGLES: GLenum = 0x0004;
 const GL_EXTENSIONS: GLenum = 0x1F03;
 
 /// One exported plane from a GBM buffer object ready for `EGL_LINUX_DMA_BUF_EXT` import.
@@ -198,10 +208,9 @@ struct GlFns {
     delete_program: unsafe extern "C" fn(GLuint),
     get_uniform_location: unsafe extern "C" fn(GLuint, *const c_char) -> GLint,
     uniform1i: unsafe extern "C" fn(GLint, GLint),
-    uniform1f: unsafe extern "C" fn(GLint, GLfloat),
     uniform2f: unsafe extern "C" fn(GLint, GLfloat, GLfloat),
-    uniform4f: unsafe extern "C" fn(GLint, GLfloat, GLfloat, GLfloat, GLfloat),
     enable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
+    disable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
     vertex_attrib_pointer:
         unsafe extern "C" fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void),
     draw_arrays: unsafe extern "C" fn(GLenum, GLint, GLsizei),
@@ -211,28 +220,74 @@ struct GlFns {
 struct RoundedProgram {
     program: GLuint,
     u_viewport: GLint,
-    u_rect: GLint,
-    u_uv: GLint,
-    u_half: GLint,
-    u_radii: GLint,
-    u_color: GLint,
 }
 
 struct TexProgram {
     program: GLuint,
     u_viewport: GLint,
-    u_rect: GLint,
-    u_uv: GLint,
     u_tex: GLint,
-    u_alpha: GLint,
 }
 
-/// Active EGL/GLES2 context with shaders, unit quad VBO, and shelf-packed texture atlas.
+#[derive(Default)]
+struct GlState {
+    bound_fbo: GLuint,
+    viewport: Option<(u32, u32)>,
+    program: GLuint,
+    blend: Option<GpuBlend>,
+    scissor_enabled: Option<bool>,
+    scissor: Option<Scissor>,
+    bound_tex: GLuint,
+    active_unit_zero: bool,
+    bound_vbo: GLuint,
+    rounded_viewport: Option<(f32, f32)>,
+    tex_viewport: Option<(f32, f32)>,
+    tex_sampler_bound: bool,
+    tex_filters: HashMap<GLuint, GLint>,
+    enabled_attribs: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    None,
+    Rounded(GpuBlend),
+    Texture {
+        tex: GLuint,
+        blend: GpuBlend,
+        filter: GLint,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum PreparedCmd {
+    Rounded {
+        scissor: Scissor,
+        geom: RoundedQuad,
+    },
+    Texture {
+        scissor: Scissor,
+        quad: [f32; 4],
+        uv: [f32; 4],
+        tex: TexRef,
+        alpha: f32,
+        filter: GLint,
+        blend: GpuBlend,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum TexRef {
+    Id(GLuint),
+    Fallback(usize),
+}
+
+/// Active EGL/GLES2 context with batched shaders, dynamic VBO, and shelf-packed texture atlas.
 pub struct EglRenderer {
     egl: EglFns,
     gl: GlFns,
     display: EglDisplay,
     context: EglContext,
+    is_current: Cell<bool>,
+    state: RefCell<GlState>,
     has_import_modifiers: bool,
     vbo: GLuint,
     rounded: RoundedProgram,
@@ -240,6 +295,10 @@ pub struct EglRenderer {
     atlas_tex: GLuint,
     textures: TextureIndex,
     scratch_tex: GLuint,
+    batch: BatchKind,
+    rounded_verts: Vec<f32>,
+    tex_verts: Vec<f32>,
+    prepared_buf: Vec<PreparedCmd>,
 }
 
 fn load_lib(names: &[&str]) -> Result<Library, String> {
@@ -316,7 +375,12 @@ fn compile_shader(gl: &GlFns, kind: GLenum, src: &str) -> Result<GLuint, String>
     }
 }
 
-fn link_program(gl: &GlFns, vert_src: &str, frag_src: &str) -> Result<GLuint, String> {
+fn link_program(
+    gl: &GlFns,
+    vert_src: &str,
+    frag_src: &str,
+    attribs: &[(GLuint, &str)],
+) -> Result<GLuint, String> {
     let vert = compile_shader(gl, GL_VERTEX_SHADER, vert_src)?;
     let frag = match compile_shader(gl, GL_FRAGMENT_SHADER, frag_src) {
         Ok(id) => id,
@@ -326,7 +390,20 @@ fn link_program(gl: &GlFns, vert_src: &str, frag_src: &str) -> Result<GLuint, St
             return Err(err);
         }
     };
-    let attr = CString::new("a_unit").map_err(|err| err.to_string())?;
+    let mut c_attribs = Vec::with_capacity(attribs.len());
+    for &(loc, name) in attribs {
+        match CString::new(name) {
+            Ok(cname) => c_attribs.push((loc, cname)),
+            Err(err) => {
+                // SAFETY: Deleting valid shader handles on the current EGL context.
+                unsafe {
+                    (gl.delete_shader)(vert);
+                    (gl.delete_shader)(frag);
+                }
+                return Err(err.to_string());
+            }
+        }
+    }
     // SAFETY: Both shader handles are compiled and attached to a newly created program handle.
     unsafe {
         let program = (gl.create_program)();
@@ -337,7 +414,9 @@ fn link_program(gl: &GlFns, vert_src: &str, frag_src: &str) -> Result<GLuint, St
         }
         (gl.attach_shader)(program, vert);
         (gl.attach_shader)(program, frag);
-        (gl.bind_attrib_location)(program, 0, attr.as_ptr());
+        for (loc, cname) in &c_attribs {
+            (gl.bind_attrib_location)(program, *loc, cname.as_ptr());
+        }
         (gl.link_program)(program);
         (gl.delete_shader)(vert);
         (gl.delete_shader)(frag);
@@ -560,10 +639,9 @@ impl EglRenderer {
                 delete_program: load_sym(&gl_lib, b"glDeleteProgram\0")?,
                 get_uniform_location: load_sym(&gl_lib, b"glGetUniformLocation\0")?,
                 uniform1i: load_sym(&gl_lib, b"glUniform1i\0")?,
-                uniform1f: load_sym(&gl_lib, b"glUniform1f\0")?,
                 uniform2f: load_sym(&gl_lib, b"glUniform2f\0")?,
-                uniform4f: load_sym(&gl_lib, b"glUniform4f\0")?,
                 enable_vertex_attrib_array: load_sym(&gl_lib, b"glEnableVertexAttribArray\0")?,
+                disable_vertex_attrib_array: load_sym(&gl_lib, b"glDisableVertexAttribArray\0")?,
                 vertex_attrib_pointer: load_sym(&gl_lib, b"glVertexAttribPointer\0")?,
                 draw_arrays: load_sym(&gl_lib, b"glDrawArrays\0")?,
                 image_target_texture_2d_oes,
@@ -600,42 +678,43 @@ impl EglRenderer {
             return Err("missing GL_OES_EGL_image".into());
         }
 
-        let rounded_prog = link_program(&gl, RECT_VERT, ROUNDED_FRAG)?;
+        let rounded_prog = link_program(
+            &gl,
+            ROUNDED_VERT,
+            ROUNDED_FRAG,
+            &[
+                (0, "a_pos"),
+                (1, "a_local"),
+                (2, "a_half"),
+                (3, "a_radii"),
+                (4, "a_color"),
+            ],
+        )?;
         let rounded = RoundedProgram {
             program: rounded_prog,
             u_viewport: uniform_loc(&gl, rounded_prog, "u_viewport")?,
-            u_rect: uniform_loc(&gl, rounded_prog, "u_rect")?,
-            u_uv: uniform_loc(&gl, rounded_prog, "u_uv")?,
-            u_half: uniform_loc(&gl, rounded_prog, "u_half")?,
-            u_radii: uniform_loc(&gl, rounded_prog, "u_radii")?,
-            u_color: uniform_loc(&gl, rounded_prog, "u_color")?,
         };
-        let tex_prog = link_program(&gl, RECT_VERT, TEX_FRAG)?;
+        let tex_prog = link_program(
+            &gl,
+            TEX_VERT,
+            TEX_FRAG,
+            &[(0, "a_pos"), (1, "a_uv"), (2, "a_alpha")],
+        )?;
         let textured = TexProgram {
             program: tex_prog,
             u_viewport: uniform_loc(&gl, tex_prog, "u_viewport")?,
-            u_rect: uniform_loc(&gl, tex_prog, "u_rect")?,
-            u_uv: uniform_loc(&gl, tex_prog, "u_uv")?,
             u_tex: uniform_loc(&gl, tex_prog, "u_tex")?,
-            u_alpha: uniform_loc(&gl, tex_prog, "u_alpha")?,
         };
 
-        let unit_quad: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let mut vbo: GLuint = 0;
         let mut atlas_tex: GLuint = 0;
         let mut scratch_tex: GLuint = 0;
         let zero_atlas = vec![0u8; ATLAS_SIZE as usize * ATLAS_SIZE as usize * 4];
-        // SAFETY: EGL context is current; creating unit quad VBO, atlas texture, and scratch texture.
+        // SAFETY: EGL context is current; creating dynamic batch VBO, atlas texture, and scratch texture.
         unsafe {
             (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
             (gl.gen_buffers)(1, &mut vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, vbo);
-            (gl.buffer_data)(
-                GL_ARRAY_BUFFER,
-                std::mem::size_of_val(&unit_quad) as GLsizeiptr,
-                unit_quad.as_ptr().cast(),
-                GL_STATIC_DRAW,
-            );
             (gl.gen_textures)(1, &mut atlas_tex);
             (gl.bind_texture)(GL_TEXTURE_2D, atlas_tex);
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -661,11 +740,23 @@ impl EglRenderer {
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
 
+        let mut tex_filters = HashMap::new();
+        tex_filters.insert(atlas_tex, GL_NEAREST);
+        tex_filters.insert(scratch_tex, GL_NEAREST);
+        let state = GlState {
+            bound_tex: scratch_tex,
+            bound_vbo: vbo,
+            tex_filters,
+            ..GlState::default()
+        };
+
         Ok(Self {
             egl,
             gl,
             display,
             context,
+            is_current: Cell::new(true),
+            state: RefCell::new(state),
             has_import_modifiers,
             vbo,
             rounded,
@@ -673,10 +764,17 @@ impl EglRenderer {
             atlas_tex,
             textures: TextureIndex::new(ATLAS_SIZE),
             scratch_tex,
+            batch: BatchKind::None,
+            rounded_verts: Vec::with_capacity(6 * ROUNDED_FLOATS * 32),
+            tex_verts: Vec::with_capacity(6 * TEX_FLOATS * 64),
+            prepared_buf: Vec::new(),
         })
     }
 
     fn make_current(&self) -> Result<(), String> {
+        if self.is_current.get() {
+            return Ok(());
+        }
         // SAFETY: `display` and `context` are live and owned by `self`.
         if unsafe {
             (self.egl.make_current)(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, self.context)
@@ -684,6 +782,7 @@ impl EglRenderer {
         {
             return Err("eglMakeCurrent failed".into());
         }
+        self.is_current.set(true);
         Ok(())
     }
 
@@ -770,14 +869,35 @@ impl EglRenderer {
                 (self.gl.delete_textures)(1, &tex);
                 (self.egl.destroy_image_khr)(self.display, image);
             }
+            let mut state = self.state.borrow_mut();
+            if state.bound_fbo == fbo {
+                state.bound_fbo = 0;
+            }
+            if state.bound_tex == tex {
+                state.bound_tex = 0;
+            }
             return Err(format!("FBO incomplete: {status:#x}"));
         }
+        let mut state = self.state.borrow_mut();
+        state.bound_fbo = fbo;
+        state.bound_tex = tex;
+        state.tex_filters.insert(tex, GL_NEAREST);
         Ok(GpuTarget { image, tex, fbo })
     }
 
     pub fn destroy_target(&self, target: &GpuTarget) {
         if self.make_current().is_err() {
             return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if state.bound_fbo == target.fbo {
+                state.bound_fbo = 0;
+            }
+            if state.bound_tex == target.tex {
+                state.bound_tex = 0;
+            }
+            state.tex_filters.remove(&target.tex);
         }
         // SAFETY: `target` handles were created on this context and are destroyed once.
         unsafe {
@@ -801,18 +921,136 @@ impl EglRenderer {
         if ids.is_empty() {
             return;
         }
+        {
+            let mut state = self.state.borrow_mut();
+            for &id in ids {
+                state.tex_filters.remove(&id);
+                if state.bound_tex == id {
+                    state.bound_tex = 0;
+                }
+            }
+        }
         // SAFETY: `ids` are valid standalone GL texture IDs from `TextureIndex`.
         unsafe {
             (self.gl.delete_textures)(ids.len() as GLsizei, ids.as_ptr());
         }
     }
 
+    fn bind_texture(&self, tex: GLuint) {
+        let mut state = self.state.borrow_mut();
+        if state.bound_tex == tex {
+            return;
+        }
+        state.bound_tex = tex;
+        // SAFETY: EGL context is current and `tex` is a valid GL texture handle.
+        unsafe {
+            (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
+        }
+    }
+
+    fn set_texture_filter(&self, tex: GLuint, filter: GLint) {
+        let needs_update = self.state.borrow().tex_filters.get(&tex).copied() != Some(filter);
+        if !needs_update {
+            return;
+        }
+        self.bind_texture(tex);
+        self.state.borrow_mut().tex_filters.insert(tex, filter);
+        // SAFETY: `tex` is currently bound on GL_TEXTURE_2D.
+        unsafe {
+            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        }
+    }
+
+    fn set_program(&self, program: GLuint) {
+        let mut state = self.state.borrow_mut();
+        if state.program == program {
+            return;
+        }
+        state.program = program;
+        // SAFETY: `program` is a valid linked program owned by `self`.
+        unsafe {
+            (self.gl.use_program)(program);
+        }
+    }
+
+    fn set_blend(&self, blend: GpuBlend) {
+        let mut state = self.state.borrow_mut();
+        if state.blend == Some(blend) {
+            return;
+        }
+        state.blend = Some(blend);
+        // SAFETY: EGL context is current.
+        unsafe {
+            match blend {
+                GpuBlend::Replace => (self.gl.disable)(GL_BLEND),
+                GpuBlend::SourceOver => {
+                    (self.gl.enable)(GL_BLEND);
+                    (self.gl.blend_func)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                }
+                GpuBlend::DestinationOut => {
+                    (self.gl.enable)(GL_BLEND);
+                    (self.gl.blend_func)(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                }
+            }
+        }
+    }
+
+    fn set_scissor_enabled(&self, enabled: bool) {
+        let mut state = self.state.borrow_mut();
+        if state.scissor_enabled == Some(enabled) {
+            return;
+        }
+        state.scissor_enabled = Some(enabled);
+        // SAFETY: EGL context is current.
+        unsafe {
+            if enabled {
+                (self.gl.enable)(GL_SCISSOR_TEST);
+            } else {
+                (self.gl.disable)(GL_SCISSOR_TEST);
+            }
+        }
+    }
+
+    fn set_scissor(&self, s: Scissor) {
+        let mut state = self.state.borrow_mut();
+        if state.scissor == Some(s) {
+            return;
+        }
+        state.scissor = Some(s);
+        // SAFETY: EGL context is current; `s` matches top-left FBO row-0 layout.
+        unsafe {
+            (self.gl.scissor)(s.x, s.y, s.w, s.h);
+        }
+    }
+
+    fn set_enabled_attribs(&self, count: u8) {
+        let mut state = self.state.borrow_mut();
+        let prev = state.enabled_attribs;
+        if prev == count {
+            return;
+        }
+        state.enabled_attribs = count;
+        // SAFETY: Enabling/disabling vertex attribute arrays `0..count` on the current context.
+        unsafe {
+            if count > prev {
+                for loc in prev..count {
+                    (self.gl.enable_vertex_attrib_array)(GLuint::from(loc));
+                }
+            } else {
+                for loc in count..prev {
+                    (self.gl.disable_vertex_attrib_array)(GLuint::from(loc));
+                }
+            }
+        }
+    }
+
     fn zero_atlas(&self) {
         let size = self.textures.atlas_size();
         let zero = vec![0u8; size as usize * size as usize * 4];
+        self.bind_texture(self.atlas_tex);
         // SAFETY: Uploading zeroed RGBA8 buffer matching `atlas_tex` dimensions.
         unsafe {
-            (self.gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
             (self.gl.tex_image_2d)(
                 GL_TEXTURE_2D,
                 0,
@@ -827,66 +1065,25 @@ impl EglRenderer {
         }
     }
 
-    fn upload_cached(&mut self, pixmap: &Rc<Pixmap>) -> (GLuint, Option<AtlasSlot>) {
-        let key = Rc::as_ptr(pixmap) as usize;
-        let weak = Rc::downgrade(pixmap);
-        if let Some(loc) = self.textures.get(key, &weak) {
-            return match loc {
-                TexLoc::Atlas(slot) => (self.atlas_tex, Some(slot)),
-                TexLoc::Standalone { tex, .. } => (tex, None),
-            };
+    fn upload_to_atlas(&self, slot: AtlasSlot, w: u32, h: u32, data: &[u8]) {
+        self.bind_texture(self.atlas_tex);
+        // SAFETY: `slot` fits inside `atlas_tex` and `data` has `w * h * 4` bytes.
+        unsafe {
+            (self.gl.tex_sub_image_2d)(
+                GL_TEXTURE_2D,
+                0,
+                slot.x as GLint,
+                slot.y as GLint,
+                w as GLsizei,
+                h as GLsizei,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                data.as_ptr().cast(),
+            );
         }
-        let (w, h) = (pixmap.width(), pixmap.height());
-        let data = pixmap.data();
-        if let Some(slot) = self.textures.alloc_slot(w, h) {
-            // SAFETY: `slot` fits inside `atlas_tex` and `data` has `w * h * 4` bytes.
-            unsafe {
-                (self.gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
-                (self.gl.tex_sub_image_2d)(
-                    GL_TEXTURE_2D,
-                    0,
-                    slot.x as GLint,
-                    slot.y as GLint,
-                    w as GLsizei,
-                    h as GLsizei,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    data.as_ptr().cast(),
-                );
-            }
-            if let Some(old) = self.textures.insert(key, weak, TexLoc::Atlas(slot)) {
-                self.delete_textures(&[old]);
-            }
-            return (self.atlas_tex, Some(slot));
-        }
+    }
 
-        // If atlas is full and sprite fits in a fresh atlas, reset atlas once and retry.
-        if w <= super::atlas::MAX_ATLAS_SPRITE && h <= super::atlas::MAX_ATLAS_SPRITE {
-            self.textures.reset_atlas();
-            self.zero_atlas();
-            if let Some(slot) = self.textures.alloc_slot(w, h) {
-                // SAFETY: `slot` fits inside freshly zeroed `atlas_tex`.
-                unsafe {
-                    (self.gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
-                    (self.gl.tex_sub_image_2d)(
-                        GL_TEXTURE_2D,
-                        0,
-                        slot.x as GLint,
-                        slot.y as GLint,
-                        w as GLsizei,
-                        h as GLsizei,
-                        GL_RGBA,
-                        GL_UNSIGNED_BYTE,
-                        data.as_ptr().cast(),
-                    );
-                }
-                if let Some(old) = self.textures.insert(key, weak, TexLoc::Atlas(slot)) {
-                    self.delete_textures(&[old]);
-                }
-                return (self.atlas_tex, Some(slot));
-            }
-        }
-
+    fn create_standalone_tex(&self, w: u32, h: u32, data: &[u8]) -> GLuint {
         let mut tex: GLuint = 0;
         // SAFETY: Creating standalone RGBA8 texture and uploading `data` (`w * h * 4` bytes).
         unsafe {
@@ -908,6 +1105,81 @@ impl EglRenderer {
                 data.as_ptr().cast(),
             );
         }
+        let mut state = self.state.borrow_mut();
+        state.bound_tex = tex;
+        state.tex_filters.insert(tex, GL_NEAREST);
+        tex
+    }
+
+    fn upload_scratch(&mut self, pixmap: &Pixmap, viewport: (f32, f32)) {
+        // Flush any queued batch referencing `scratch_tex` before replacing its storage.
+        if matches!(self.batch, BatchKind::Texture { tex, .. } if tex == self.scratch_tex) {
+            self.flush_batch(viewport);
+        }
+        self.bind_texture(self.scratch_tex);
+        // SAFETY: Uploading short-lived rasterized path patch to `scratch_tex`.
+        unsafe {
+            (self.gl.tex_image_2d)(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA as GLint,
+                pixmap.width() as GLsizei,
+                pixmap.height() as GLsizei,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                pixmap.data().as_ptr().cast(),
+            );
+        }
+    }
+
+    fn try_alloc_atlas(
+        &mut self,
+        w: u32,
+        h: u32,
+        allow_reset: bool,
+        flush_vp: Option<(f32, f32)>,
+    ) -> Option<AtlasSlot> {
+        if let Some(slot) = self.textures.alloc_slot(w, h) {
+            return Some(slot);
+        }
+        if allow_reset && w <= MAX_ATLAS_SPRITE && h <= MAX_ATLAS_SPRITE {
+            if let Some(vp) = flush_vp {
+                if matches!(self.batch, BatchKind::Texture { tex, .. } if tex == self.atlas_tex) {
+                    self.flush_batch(vp);
+                }
+            }
+            self.textures.reset_atlas();
+            self.zero_atlas();
+            return self.textures.alloc_slot(w, h);
+        }
+        None
+    }
+
+    fn upload_cached(
+        &mut self,
+        pixmap: &Rc<Pixmap>,
+        allow_atlas_reset: bool,
+        flush_vp: Option<(f32, f32)>,
+    ) -> (GLuint, Option<AtlasSlot>) {
+        let key = Rc::as_ptr(pixmap) as usize;
+        let weak = Rc::downgrade(pixmap);
+        if let Some(loc) = self.textures.get(key, &weak) {
+            return match loc {
+                TexLoc::Atlas(slot) => (self.atlas_tex, Some(slot)),
+                TexLoc::Standalone { tex, .. } => (tex, None),
+            };
+        }
+        let (w, h) = (pixmap.width(), pixmap.height());
+        let data = pixmap.data();
+        if let Some(slot) = self.try_alloc_atlas(w, h, allow_atlas_reset, flush_vp) {
+            self.upload_to_atlas(slot, w, h, data);
+            if let Some(old) = self.textures.insert(key, weak, TexLoc::Atlas(slot)) {
+                self.delete_textures(&[old]);
+            }
+            return (self.atlas_tex, Some(slot));
+        }
+        let tex = self.create_standalone_tex(w, h, data);
         if let Some(old) = self
             .textures
             .insert(key, weak, TexLoc::Standalone { tex, w, h })
@@ -917,177 +1189,592 @@ impl EglRenderer {
         (tex, None)
     }
 
-    fn apply_blend(&self, blend: GpuBlend) {
-        // SAFETY: EGL context is current.
-        unsafe {
-            match blend {
-                GpuBlend::Replace => (self.gl.disable)(GL_BLEND),
-                GpuBlend::SourceOver => {
-                    (self.gl.enable)(GL_BLEND);
-                    (self.gl.blend_func)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    fn upload_path_cached(
+        &mut self,
+        key: u64,
+        pixmap: &Pixmap,
+        allow_atlas_reset: bool,
+        flush_vp: Option<(f32, f32)>,
+    ) -> Option<(GLuint, [f32; 4])> {
+        let (w, h) = (pixmap.width(), pixmap.height());
+        if w > MAX_ATLAS_SPRITE || h > MAX_ATLAS_SPRITE {
+            return None;
+        }
+        let atlas_size = self.textures.atlas_size();
+        if let Some(slot) = self.try_alloc_atlas(w, h, allow_atlas_reset, flush_vp) {
+            self.upload_to_atlas(slot, w, h, pixmap.data());
+            let dead = self.textures.insert_path(key, TexLoc::Atlas(slot));
+            self.delete_textures(&dead);
+            return Some((self.atlas_tex, slot.uv(atlas_size, None)));
+        }
+        let tex = self.create_standalone_tex(w, h, pixmap.data());
+        let dead = self
+            .textures
+            .insert_path(key, TexLoc::Standalone { tex, w, h });
+        self.delete_textures(&dead);
+        Some((tex, [0.0, 0.0, 1.0, 1.0]))
+    }
+
+    fn flush_batch(&mut self, (vw, vh): (f32, f32)) {
+        match self.batch {
+            BatchKind::None => return,
+            BatchKind::Rounded(blend) => {
+                if self.rounded_verts.is_empty() {
+                    self.batch = BatchKind::None;
+                    return;
                 }
-                GpuBlend::DestinationOut => {
-                    (self.gl.enable)(GL_BLEND);
-                    (self.gl.blend_func)(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                self.set_program(self.rounded.program);
+                self.set_blend(blend);
+                if self.state.borrow().rounded_viewport != Some((vw, vh)) {
+                    self.state.borrow_mut().rounded_viewport = Some((vw, vh));
+                    // SAFETY: `self.rounded.program` is currently bound.
+                    unsafe {
+                        (self.gl.uniform2f)(self.rounded.u_viewport, vw, vh);
+                    }
                 }
+                let stride = (ROUNDED_FLOATS * std::mem::size_of::<f32>()) as GLsizei;
+                let bytes = std::mem::size_of_val(self.rounded_verts.as_slice()) as GLsizeiptr;
+                let count = (self.rounded_verts.len() / ROUNDED_FLOATS) as GLsizei;
+                self.set_enabled_attribs(5);
+                // SAFETY: Dynamic VBO is bound and holds `count` vertices of `ROUNDED_FLOATS` floats.
+                unsafe {
+                    (self.gl.buffer_data)(
+                        GL_ARRAY_BUFFER,
+                        bytes,
+                        self.rounded_verts.as_ptr().cast(),
+                        GL_STREAM_DRAW,
+                    );
+                    let fsz = std::mem::size_of::<f32>();
+                    (self.gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, GL_FALSE, stride, ptr::null());
+                    (self.gl.vertex_attrib_pointer)(
+                        1,
+                        2,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (2 * fsz) as *const c_void,
+                    );
+                    (self.gl.vertex_attrib_pointer)(
+                        2,
+                        2,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (4 * fsz) as *const c_void,
+                    );
+                    (self.gl.vertex_attrib_pointer)(
+                        3,
+                        4,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (6 * fsz) as *const c_void,
+                    );
+                    (self.gl.vertex_attrib_pointer)(
+                        4,
+                        4,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (10 * fsz) as *const c_void,
+                    );
+                    (self.gl.draw_arrays)(GL_TRIANGLES, 0, count);
+                }
+                self.rounded_verts.clear();
+            }
+            BatchKind::Texture { tex, blend, filter } => {
+                if self.tex_verts.is_empty() {
+                    self.batch = BatchKind::None;
+                    return;
+                }
+                self.set_program(self.textured.program);
+                self.set_blend(blend);
+                if self.state.borrow().tex_viewport != Some((vw, vh)) {
+                    self.state.borrow_mut().tex_viewport = Some((vw, vh));
+                    // SAFETY: `self.textured.program` is currently bound.
+                    unsafe {
+                        (self.gl.uniform2f)(self.textured.u_viewport, vw, vh);
+                    }
+                }
+                if !self.state.borrow().tex_sampler_bound {
+                    self.state.borrow_mut().tex_sampler_bound = true;
+                    // SAFETY: `self.textured.program` is bound and GL_TEXTURE0 is active.
+                    unsafe {
+                        (self.gl.uniform1i)(self.textured.u_tex, 0);
+                    }
+                }
+                self.bind_texture(tex);
+                self.set_texture_filter(tex, filter);
+                let stride = (TEX_FLOATS * std::mem::size_of::<f32>()) as GLsizei;
+                let bytes = std::mem::size_of_val(self.tex_verts.as_slice()) as GLsizeiptr;
+                let count = (self.tex_verts.len() / TEX_FLOATS) as GLsizei;
+                self.set_enabled_attribs(3);
+                // SAFETY: Dynamic VBO is bound and holds `count` vertices of `TEX_FLOATS` floats.
+                unsafe {
+                    (self.gl.buffer_data)(
+                        GL_ARRAY_BUFFER,
+                        bytes,
+                        self.tex_verts.as_ptr().cast(),
+                        GL_STREAM_DRAW,
+                    );
+                    let fsz = std::mem::size_of::<f32>();
+                    (self.gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, GL_FALSE, stride, ptr::null());
+                    (self.gl.vertex_attrib_pointer)(
+                        1,
+                        2,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (2 * fsz) as *const c_void,
+                    );
+                    (self.gl.vertex_attrib_pointer)(
+                        2,
+                        1,
+                        GL_FLOAT,
+                        GL_FALSE,
+                        stride,
+                        (4 * fsz) as *const c_void,
+                    );
+                    (self.gl.draw_arrays)(GL_TRIANGLES, 0, count);
+                }
+                self.tex_verts.clear();
+            }
+        }
+        self.batch = BatchKind::None;
+    }
+
+    fn queue_rounded(&mut self, viewport: (f32, f32), geom: RoundedQuad, scissor: Scissor) {
+        if self.batch != BatchKind::Rounded(geom.blend) {
+            self.flush_batch(viewport);
+            self.batch = BatchKind::Rounded(geom.blend);
+        }
+        push_rounded_quad(
+            &mut self.rounded_verts,
+            geom.quad,
+            geom.half,
+            geom.radii,
+            geom.color,
+            scissor,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_texture(
+        &mut self,
+        viewport: (f32, f32),
+        tex: GLuint,
+        quad: [f32; 4],
+        uv: [f32; 4],
+        alpha: f32,
+        filter: GLint,
+        blend: GpuBlend,
+        scissor: Scissor,
+    ) {
+        let want = BatchKind::Texture { tex, blend, filter };
+        if self.batch != want {
+            self.flush_batch(viewport);
+            self.batch = want;
+        }
+        push_texture_quad(&mut self.tex_verts, quad, uv, alpha, scissor);
+    }
+
+    fn resolve_picture(
+        &mut self,
+        pixmap: &Rc<Pixmap>,
+        src: Option<tapdraw::tiny_skia::IntRect>,
+        allow_atlas_reset: bool,
+        flush_vp: Option<(f32, f32)>,
+    ) -> Option<(GLuint, [f32; 4], f32, f32)> {
+        let atlas_size = self.textures.atlas_size();
+        let (sw, sh, crop) = picture_crop((pixmap.width(), pixmap.height()), src)?;
+        let (tex, slot) = self.upload_cached(pixmap, allow_atlas_reset, flush_vp);
+        let uv = match slot {
+            Some(slot) => slot.uv(atlas_size, crop),
+            None => {
+                let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
+                match crop {
+                    Some((sx, sy, cw, ch)) => [
+                        sx as f32 / pw,
+                        sy as f32 / ph,
+                        cw as f32 / pw,
+                        ch as f32 / ph,
+                    ],
+                    None => [0.0, 0.0, 1.0, 1.0],
+                }
+            }
+        };
+        Some((tex, uv, sw as f32, sh as f32))
+    }
+
+    fn emit_step_stream(
+        &mut self,
+        step: DrawStep<'_>,
+        scale: u32,
+        clip: Option<Scissor>,
+        vp: (f32, f32),
+    ) {
+        if step.area.w == 0 || step.area.h == 0 {
+            return;
+        }
+        let step_scissor = Scissor::from(step.area);
+        let scissor = match clip {
+            Some(c) => match step_scissor.intersect(c) {
+                Some(inter) => inter,
+                None => return,
+            },
+            None => step_scissor,
+        };
+        if let Some(geom) = step_to_rounded(&step, scale) {
+            self.queue_rounded(vp, geom, scissor);
+            return;
+        }
+        match step.what {
+            DrawWhat::Color(_) | DrawWhat::Rounded { .. } => {}
+            DrawWhat::Shape { .. } | DrawWhat::Line { .. } => {
+                let blend = match step.what {
+                    DrawWhat::Shape {
+                        mode: BlendMode::DestinationOut,
+                        ..
+                    } => GpuBlend::DestinationOut,
+                    _ => GpuBlend::SourceOver,
+                };
+                let quad = [
+                    step.area.x as f32,
+                    step.area.y as f32,
+                    step.area.w as f32,
+                    step.area.h as f32,
+                ];
+                let atlas_size = self.textures.atlas_size();
+                if let Some(key) = path_fingerprint(&step, scale) {
+                    if let Some(loc) = self.textures.get_path(key) {
+                        let (tex, uv) = match loc {
+                            TexLoc::Atlas(slot) => (self.atlas_tex, slot.uv(atlas_size, None)),
+                            TexLoc::Standalone { tex, .. } => (tex, [0.0, 0.0, 1.0, 1.0]),
+                        };
+                        self.queue_texture(vp, tex, quad, uv, 1.0, GL_NEAREST, blend, scissor);
+                        return;
+                    }
+                    let Some((pixmap, raster_blend)) = rasterize_step(&step, scale) else {
+                        return;
+                    };
+                    let (tex, uv) = match self.upload_path_cached(key, &pixmap, true, Some(vp)) {
+                        Some(pair) => pair,
+                        None => {
+                            self.upload_scratch(&pixmap, vp);
+                            (self.scratch_tex, [0.0, 0.0, 1.0, 1.0])
+                        }
+                    };
+                    self.queue_texture(vp, tex, quad, uv, 1.0, GL_NEAREST, raster_blend, scissor);
+                } else {
+                    let Some((pixmap, raster_blend)) = rasterize_step(&step, scale) else {
+                        return;
+                    };
+                    self.upload_scratch(&pixmap, vp);
+                    self.queue_texture(
+                        vp,
+                        self.scratch_tex,
+                        quad,
+                        [0.0, 0.0, 1.0, 1.0],
+                        1.0,
+                        GL_NEAREST,
+                        raster_blend,
+                        scissor,
+                    );
+                }
+            }
+            DrawWhat::Picture {
+                pixmap,
+                at: (left, top),
+                zoom,
+                alpha,
+                src,
+            } => {
+                if alpha <= 0.0 || zoom <= 0.0 {
+                    return;
+                }
+                let Some((tex, uv, sw, sh)) = self.resolve_picture(pixmap, src, true, Some(vp))
+                else {
+                    return;
+                };
+                let filter = if (zoom - 1.0).abs() >= f32::EPSILON {
+                    GL_LINEAR
+                } else {
+                    GL_NEAREST
+                };
+                self.queue_texture(
+                    vp,
+                    tex,
+                    [left, top, sw * zoom, sh * zoom],
+                    uv,
+                    alpha,
+                    filter,
+                    GpuBlend::SourceOver,
+                    scissor,
+                );
             }
         }
     }
 
-    fn apply_scissor(&self, s: Scissor) {
-        // SAFETY: EGL context is current; `s` matches top-left FBO row-0 layout.
-        unsafe {
-            (self.gl.scissor)(s.x, s.y, s.w, s.h);
-        }
-    }
-
-    /// Clear `target` and draw all `commands` into it, ending with `glFlush()`.
-    pub fn render<'a>(
-        &mut self,
-        target: &GpuTarget,
-        (width, height): (u32, u32),
-        commands: impl IntoIterator<Item = GpuCmd<'a>>,
-    ) -> Result<(), String> {
-        self.make_current()?;
+    fn begin_render(&mut self, target: &GpuTarget, (width, height): (u32, u32)) {
         self.textures.begin_frame();
         let dead = self.textures.prune_dead();
         self.delete_textures(&dead);
-
+        self.batch = BatchKind::None;
+        self.rounded_verts.clear();
+        self.tex_verts.clear();
+        let mut state = self.state.borrow_mut();
         // SAFETY: `target.fbo` and `self.vbo` are live on the current EGL context.
         unsafe {
-            (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, target.fbo);
-            (self.gl.viewport)(0, 0, width as GLsizei, height as GLsizei);
-            (self.gl.disable)(GL_SCISSOR_TEST);
+            if state.bound_fbo != target.fbo {
+                state.bound_fbo = target.fbo;
+                (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, target.fbo);
+            }
+            if state.viewport != Some((width, height)) {
+                state.viewport = Some((width, height));
+                (self.gl.viewport)(0, 0, width as GLsizei, height as GLsizei);
+            }
+            if state.bound_vbo != self.vbo {
+                state.bound_vbo = self.vbo;
+                (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.vbo);
+            }
+            if !state.active_unit_zero {
+                state.active_unit_zero = true;
+                (self.gl.active_texture)(GL_TEXTURE0);
+            }
             (self.gl.clear_color)(0.0, 0.0, 0.0, 0.0);
-            (self.gl.clear)(GL_COLOR_BUFFER_BIT);
-            (self.gl.enable)(GL_SCISSOR_TEST);
-            (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.vbo);
-            (self.gl.enable_vertex_attrib_array)(0);
-            (self.gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, GL_FALSE, 0, ptr::null());
-            (self.gl.active_texture)(GL_TEXTURE0);
         }
+    }
 
-        let (vw, vh) = (width as f32, height as f32);
-        let atlas_size = self.textures.atlas_size();
-        for cmd in commands {
-            match cmd {
-                GpuCmd::Rounded {
-                    scissor,
-                    quad,
-                    half,
-                    radii,
-                    color,
-                    blend,
-                } => {
-                    self.apply_scissor(scissor);
-                    self.apply_blend(blend);
-                    // SAFETY: `self.rounded.program` is linked and bound on the current context.
-                    unsafe {
-                        (self.gl.use_program)(self.rounded.program);
-                        (self.gl.uniform2f)(self.rounded.u_viewport, vw, vh);
-                        (self.gl.uniform4f)(
-                            self.rounded.u_rect,
-                            quad[0],
-                            quad[1],
-                            quad[2],
-                            quad[3],
-                        );
-                        (self.gl.uniform4f)(self.rounded.u_uv, 0.0, 0.0, 1.0, 1.0);
-                        (self.gl.uniform2f)(self.rounded.u_half, half[0], half[1]);
-                        (self.gl.uniform4f)(
-                            self.rounded.u_radii,
-                            radii[0],
-                            radii[1],
-                            radii[2],
-                            radii[3],
-                        );
-                        (self.gl.uniform4f)(
-                            self.rounded.u_color,
-                            color[0],
-                            color[1],
-                            color[2],
-                            color[3],
-                        );
-                        (self.gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
-                    }
+    /// Render `steps` into `target` according to `plan`, ending with `glFlush()`.
+    pub fn render_steps<'a>(
+        &mut self,
+        target: &GpuTarget,
+        size: (u32, u32),
+        scale: u32,
+        plan: &RedrawPlan,
+        steps: impl Iterator<Item = DrawStep<'a>>,
+    ) -> Result<(), String> {
+        if matches!(plan, RedrawPlan::None) {
+            return Ok(());
+        }
+        self.make_current()?;
+        self.begin_render(target, size);
+        let vp = (size.0 as f32, size.1 as f32);
+
+        match plan {
+            RedrawPlan::None => return Ok(()),
+            RedrawPlan::Full => {
+                self.set_scissor_enabled(false);
+                // SAFETY: `target.fbo` is bound and scissor is disabled for full-frame clear.
+                unsafe {
+                    (self.gl.clear)(GL_COLOR_BUFFER_BIT);
                 }
-                GpuCmd::Texture {
-                    scissor,
-                    quad,
-                    src,
-                    pixmap,
-                    alpha,
-                    linear,
-                    blend,
-                } => {
-                    let (tex, uv) = match &pixmap {
-                        TextureSource::Cached(rc) => {
-                            let (tex, slot) = self.upload_cached(rc);
-                            let uv = match slot {
-                                Some(slot) => slot.uv(atlas_size, src),
-                                None => {
-                                    let (pw, ph) = (rc.width() as f32, rc.height() as f32);
-                                    match src {
-                                        Some((sx, sy, sw, sh)) => [
-                                            sx as f32 / pw,
-                                            sy as f32 / ph,
-                                            sw as f32 / pw,
-                                            sh as f32 / ph,
-                                        ],
-                                        None => [0.0, 0.0, 1.0, 1.0],
+                for step in steps {
+                    self.emit_step_stream(step, scale, None, vp);
+                }
+                self.flush_batch(vp);
+            }
+            RedrawPlan::Partial(rects) if rects.len() == 1 => {
+                let sc = Scissor::from(rects[0]);
+                self.set_scissor_enabled(true);
+                self.set_scissor(sc);
+                // SAFETY: `target.fbo` is bound and scissor restricts clear to `sc`.
+                unsafe {
+                    (self.gl.clear)(GL_COLOR_BUFFER_BIT);
+                }
+                for step in steps {
+                    self.emit_step_stream(step, scale, Some(sc), vp);
+                }
+                self.flush_batch(vp);
+            }
+            RedrawPlan::Partial(rects) => {
+                let mut prepared = std::mem::take(&mut self.prepared_buf);
+                prepared.clear();
+                let mut fallback_pixmaps: Vec<Pixmap> = Vec::new();
+                let mut uses_atlas = false;
+
+                for step in steps {
+                    if step.area.w == 0 || step.area.h == 0 {
+                        continue;
+                    }
+                    if !rects.iter().any(|r| r.intersects(step.area)) {
+                        continue;
+                    }
+                    let scissor = Scissor::from(step.area);
+                    if let Some(geom) = step_to_rounded(&step, scale) {
+                        prepared.push(PreparedCmd::Rounded { scissor, geom });
+                        continue;
+                    }
+                    match step.what {
+                        DrawWhat::Color(_) | DrawWhat::Rounded { .. } => {}
+                        DrawWhat::Shape { .. } | DrawWhat::Line { .. } => {
+                            let quad = [
+                                step.area.x as f32,
+                                step.area.y as f32,
+                                step.area.w as f32,
+                                step.area.h as f32,
+                            ];
+                            let atlas_size = self.textures.atlas_size();
+                            if let Some(key) = path_fingerprint(&step, scale) {
+                                if let Some(loc) = self.textures.get_path(key) {
+                                    let (tex, uv) = match loc {
+                                        TexLoc::Atlas(slot) => {
+                                            uses_atlas = true;
+                                            (self.atlas_tex, slot.uv(atlas_size, None))
+                                        }
+                                        TexLoc::Standalone { tex, .. } => {
+                                            (tex, [0.0, 0.0, 1.0, 1.0])
+                                        }
+                                    };
+                                    let blend = match step.what {
+                                        DrawWhat::Shape {
+                                            mode: BlendMode::DestinationOut,
+                                            ..
+                                        } => GpuBlend::DestinationOut,
+                                        _ => GpuBlend::SourceOver,
+                                    };
+                                    prepared.push(PreparedCmd::Texture {
+                                        scissor,
+                                        quad,
+                                        uv,
+                                        tex: TexRef::Id(tex),
+                                        alpha: 1.0,
+                                        filter: GL_NEAREST,
+                                        blend,
+                                    });
+                                    continue;
+                                }
+                                let Some((pixmap, blend)) = rasterize_step(&step, scale) else {
+                                    continue;
+                                };
+                                match self.upload_path_cached(key, &pixmap, !uses_atlas, None) {
+                                    Some((tex, uv)) => {
+                                        if tex == self.atlas_tex {
+                                            uses_atlas = true;
+                                        }
+                                        prepared.push(PreparedCmd::Texture {
+                                            scissor,
+                                            quad,
+                                            uv,
+                                            tex: TexRef::Id(tex),
+                                            alpha: 1.0,
+                                            filter: GL_NEAREST,
+                                            blend,
+                                        });
+                                    }
+                                    None => {
+                                        let idx = fallback_pixmaps.len();
+                                        fallback_pixmaps.push(pixmap);
+                                        prepared.push(PreparedCmd::Texture {
+                                            scissor,
+                                            quad,
+                                            uv: [0.0, 0.0, 1.0, 1.0],
+                                            tex: TexRef::Fallback(idx),
+                                            alpha: 1.0,
+                                            filter: GL_NEAREST,
+                                            blend,
+                                        });
                                     }
                                 }
-                            };
-                            (tex, uv)
-                        }
-                        TextureSource::Owned(owned) => {
-                            // SAFETY: Uploading short-lived rasterized path patch to `scratch_tex`.
-                            unsafe {
-                                (self.gl.bind_texture)(GL_TEXTURE_2D, self.scratch_tex);
-                                (self.gl.tex_image_2d)(
-                                    GL_TEXTURE_2D,
-                                    0,
-                                    GL_RGBA as GLint,
-                                    owned.width() as GLsizei,
-                                    owned.height() as GLsizei,
-                                    0,
-                                    GL_RGBA,
-                                    GL_UNSIGNED_BYTE,
-                                    owned.data().as_ptr().cast(),
-                                );
+                            } else if let Some((pixmap, blend)) = rasterize_step(&step, scale) {
+                                let idx = fallback_pixmaps.len();
+                                fallback_pixmaps.push(pixmap);
+                                prepared.push(PreparedCmd::Texture {
+                                    scissor,
+                                    quad,
+                                    uv: [0.0, 0.0, 1.0, 1.0],
+                                    tex: TexRef::Fallback(idx),
+                                    alpha: 1.0,
+                                    filter: GL_NEAREST,
+                                    blend,
+                                });
                             }
-                            (self.scratch_tex, [0.0, 0.0, 1.0, 1.0])
                         }
-                    };
-                    let filter = if linear { GL_LINEAR } else { GL_NEAREST };
-                    self.apply_scissor(scissor);
-                    self.apply_blend(blend);
-                    // SAFETY: `tex` and `self.textured.program` are live on the current context.
-                    unsafe {
-                        (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
-                        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-                        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-                        (self.gl.use_program)(self.textured.program);
-                        (self.gl.uniform2f)(self.textured.u_viewport, vw, vh);
-                        (self.gl.uniform4f)(
-                            self.textured.u_rect,
-                            quad[0],
-                            quad[1],
-                            quad[2],
-                            quad[3],
-                        );
-                        (self.gl.uniform4f)(self.textured.u_uv, uv[0], uv[1], uv[2], uv[3]);
-                        (self.gl.uniform1i)(self.textured.u_tex, 0);
-                        (self.gl.uniform1f)(self.textured.u_alpha, alpha);
-                        (self.gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                        DrawWhat::Picture {
+                            pixmap,
+                            at: (left, top),
+                            zoom,
+                            alpha,
+                            src,
+                        } => {
+                            if alpha <= 0.0 || zoom <= 0.0 {
+                                continue;
+                            }
+                            let Some((tex, uv, sw, sh)) =
+                                self.resolve_picture(pixmap, src, !uses_atlas, None)
+                            else {
+                                continue;
+                            };
+                            if tex == self.atlas_tex {
+                                uses_atlas = true;
+                            }
+                            let filter = if (zoom - 1.0).abs() >= f32::EPSILON {
+                                GL_LINEAR
+                            } else {
+                                GL_NEAREST
+                            };
+                            prepared.push(PreparedCmd::Texture {
+                                scissor,
+                                quad: [left, top, sw * zoom, sh * zoom],
+                                uv,
+                                tex: TexRef::Id(tex),
+                                alpha,
+                                filter,
+                                blend: GpuBlend::SourceOver,
+                            });
+                        }
                     }
                 }
+
+                self.set_scissor_enabled(true);
+                for &rect in rects {
+                    let sc = Scissor::from(rect);
+                    self.set_scissor(sc);
+                    // SAFETY: `target.fbo` is bound and scissor restricts clear to `sc`.
+                    unsafe {
+                        (self.gl.clear)(GL_COLOR_BUFFER_BIT);
+                    }
+                    for &cmd in &prepared {
+                        match cmd {
+                            PreparedCmd::Rounded { scissor, geom } => {
+                                if let Some(inter) = scissor.intersect(sc) {
+                                    self.queue_rounded(vp, geom, inter);
+                                }
+                            }
+                            PreparedCmd::Texture {
+                                scissor,
+                                quad,
+                                uv,
+                                tex,
+                                alpha,
+                                filter,
+                                blend,
+                            } => {
+                                let Some(inter) = scissor.intersect(sc) else {
+                                    continue;
+                                };
+                                let tex_id = match tex {
+                                    TexRef::Id(id) => id,
+                                    TexRef::Fallback(idx) => {
+                                        self.upload_scratch(&fallback_pixmaps[idx], vp);
+                                        self.scratch_tex
+                                    }
+                                };
+                                self.queue_texture(
+                                    vp, tex_id, quad, uv, alpha, filter, blend, inter,
+                                );
+                            }
+                        }
+                    }
+                    self.flush_batch(vp);
+                }
+                prepared.clear();
+                self.prepared_buf = prepared;
             }
         }
 
         // SAFETY: Submits all queued GL commands so implicit DMA-BUF sync fences attach before commit.
         unsafe {
-            (self.gl.disable)(GL_SCISSOR_TEST);
             (self.gl.flush)();
         }
         Ok(())
@@ -1099,6 +1786,7 @@ impl Drop for EglRenderer {
         let _ = self.make_current();
         let dead = self.textures.clear();
         self.delete_textures(&dead);
+        self.is_current.set(false);
         // SAFETY: Releasing GL/EGL resources owned exclusively by `self`.
         unsafe {
             (self.gl.delete_textures)(1, &self.atlas_tex);

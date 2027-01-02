@@ -683,22 +683,31 @@ impl Canvas {
         changed
     }
 
+    /// Compute the 2D rectangles that changed since the previous committed description
+    /// without consuming or replacing the current steps.
+    pub fn described_damage(&self) -> Vec<Damage> {
+        let (width, height) = self.size;
+        match &self.painted {
+            Some(old) => changed_rects(old, &self.steps),
+            None => vec![Damage {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            }],
+        }
+    }
+
+    /// Accept the currently described steps as committed without rasterizing on CPU.
+    pub fn accept_described(&mut self) {
+        self.painted = Some(std::mem::take(&mut self.steps));
+    }
+
     /// Commit described steps for an external renderer (such as GPU) without rasterizing on CPU.
     /// Returns the 2D rectangles that changed since the previous committed description.
     pub fn commit_described(&mut self) -> Vec<Damage> {
-        let (width, height) = self.size;
-        let all = Damage {
-            x: 0,
-            y: 0,
-            w: width,
-            h: height,
-        };
-        let new = std::mem::take(&mut self.steps);
-        let changed = match &self.painted {
-            Some(old) => changed_rects(old, &new),
-            None => vec![all],
-        };
-        self.painted = Some(new);
+        let changed = self.described_damage();
+        self.accept_described();
         changed
     }
 

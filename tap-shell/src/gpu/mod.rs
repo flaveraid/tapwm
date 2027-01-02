@@ -23,13 +23,142 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 
 use self::{
-    commands::step_to_cmd,
     dmabuf::{find_render_node, DmabufFeedback, ARGB8888_FOURCC},
     egl::{DmaPlane, EglRenderer, GpuTarget},
 };
-use crate::draw::DrawStep;
+use crate::draw::{Damage, DrawStep};
 
 const BACKEND_ENV: &str = "TAP_SHELL_BACKEND";
+const MAX_DAMAGE_RECTS: usize = 8;
+const BAND_GAP_X: u32 = 32;
+const BAND_GAP_Y: u32 = 8;
+
+/// Coalesce dirty rectangles for `wl_surface.damage_buffer` and GPU stale tracking.
+///
+/// Reuses `tapdraw::wayland::join_rects` first so sparse edits stay tight. When more than
+/// `MAX_DAMAGE_RECTS` remain, merges nearby rectangles in overlapping vertical bands so a full
+/// icon grid collapses from ~60 rects to roughly one rect per row.
+pub(crate) fn coalesce_damage(rects: &[Damage]) -> Vec<Damage> {
+    if rects.is_empty() {
+        return Vec::new();
+    }
+    let tuples: Vec<_> = rects.iter().copied().map(Damage::to_tuple).collect();
+    let mut joined = tapdraw::wayland::join_rects(tuples);
+    if joined.len() <= MAX_DAMAGE_RECTS {
+        return joined
+            .into_iter()
+            .map(|(x, y, w, h)| Damage { x, y, w, h })
+            .collect();
+    }
+    joined.sort_by_key(|&(x, y, _, _)| (y, x));
+    let mut bands: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (x, y, w, h) in joined {
+        let (x0, y0, x1, y1) = (x, y, x.saturating_add(w), y.saturating_add(h));
+        let mut merged = false;
+        for b in bands.iter_mut().rev() {
+            if y0 > b.3.saturating_add(BAND_GAP_Y) {
+                continue;
+            }
+            let overlap_y = y0 < b.3 && b.1 < y1;
+            let near_x =
+                x0 <= b.2.saturating_add(BAND_GAP_X) && b.0 <= x1.saturating_add(BAND_GAP_X);
+            if overlap_y && near_x {
+                b.0 = b.0.min(x0);
+                b.1 = b.1.min(y0);
+                b.2 = b.2.max(x1);
+                b.3 = b.3.max(y1);
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            bands.push((x0, y0, x1, y1));
+        }
+    }
+    if bands.len() > MAX_DAMAGE_RECTS {
+        bands.sort_by_key(|&(x0, y0, _, _)| (y0, x0));
+        let mut rows: Vec<(u32, u32, u32, u32)> = Vec::new();
+        for b in bands {
+            match rows.last_mut() {
+                Some(last) if b.1 <= last.3 => {
+                    last.0 = last.0.min(b.0);
+                    last.1 = last.1.min(b.1);
+                    last.2 = last.2.max(b.2);
+                    last.3 = last.3.max(b.3);
+                }
+                _ => rows.push(b),
+            }
+        }
+        bands = rows;
+    }
+    let out = bands
+        .into_iter()
+        .map(|(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0))
+        .collect();
+    tapdraw::wayland::join_rects(out)
+        .into_iter()
+        .map(|(x, y, w, h)| Damage { x, y, w, h })
+        .collect()
+}
+
+/// Strategy for updating a GPU swapchain buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RedrawPlan {
+    /// Buffer already holds the exact frame; skip clearing and drawing.
+    None,
+    /// Clear and redraw only these scissored rectangles.
+    Partial(Vec<Damage>),
+    /// Clear and redraw the full surface.
+    Full,
+}
+
+fn clip_to_surface(rects: &[Damage], (width, height): (u32, u32)) -> Vec<Damage> {
+    let bounds = Damage {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
+    rects.iter().filter_map(|r| r.within(bounds)).collect()
+}
+
+/// Decide between no-op, scissored partial redraw, and full-surface redraw.
+pub(crate) fn plan_partial_redraw(stale: &[Damage], fresh: bool, size: (u32, u32)) -> RedrawPlan {
+    if fresh || size.0 == 0 || size.1 == 0 {
+        return RedrawPlan::Full;
+    }
+    let clipped = clip_to_surface(stale, size);
+    if clipped.is_empty() {
+        return RedrawPlan::None;
+    }
+    let merged = coalesce_damage(&clipped);
+    let total_px = u64::from(size.0) * u64::from(size.1);
+    let dirty_px: u64 = merged.iter().map(|r| u64::from(r.w) * u64::from(r.h)).sum();
+    if merged
+        .iter()
+        .any(|r| r.x == 0 && r.y == 0 && r.w == size.0 && r.h == size.1)
+        || dirty_px.saturating_mul(2) >= total_px
+    {
+        RedrawPlan::Full
+    } else {
+        RedrawPlan::Partial(merged)
+    }
+}
+
+/// Combine a buffer's existing stale rects with a newly committed frame's changed rects.
+pub(crate) fn merge_stale(
+    existing: &[Damage],
+    changed: &[Damage],
+    size: (u32, u32),
+) -> Vec<Damage> {
+    if existing.is_empty() && changed.is_empty() {
+        return Vec::new();
+    }
+    let mut combined = Vec::with_capacity(existing.len() + changed.len());
+    combined.extend_from_slice(existing);
+    combined.extend_from_slice(changed);
+    coalesce_damage(&clip_to_surface(&combined, size))
+}
 
 fn wants_shm_value(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("shm")
@@ -186,6 +315,12 @@ impl GpuCore {
             busy: 0,
             is_last: false,
             fresh: true,
+            stale: vec![Damage {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+            }],
         })
     }
 
@@ -250,6 +385,7 @@ struct GpuBuffer {
     busy: usize,
     is_last: bool,
     fresh: bool,
+    stale: Vec<Damage>,
 }
 
 impl GpuBuffer {
@@ -318,27 +454,49 @@ impl GpuSurface {
         Ok(Some(self.buffers.len() - 1))
     }
 
-    /// Render all `steps` into buffer `index`, mark it busy, and return `(WlBuffer, needs_full_damage)`.
+    /// Render `steps` into buffer `index`, reusing untouched regions on non-fresh buffers.
+    /// Returns `(WlBuffer, needs_full_damage)`.
     pub fn render<'a>(
         &mut self,
         core: &Rc<RefCell<GpuCore>>,
         index: usize,
         scale: u32,
+        changed: &[Damage],
         steps: impl Iterator<Item = DrawStep<'a>>,
     ) -> Result<(WlBuffer, bool), String> {
         let size = self.buffers[index].size;
-        let commands: Vec<_> = steps.filter_map(|step| step_to_cmd(step, scale)).collect();
-        core.borrow_mut()
-            .egl
-            .render(&self.buffers[index].target, size, commands)?;
-        for buffer in &mut self.buffers {
-            buffer.is_last = false;
+        let fresh = self.buffers[index].fresh;
+        let target_stale = if fresh {
+            Vec::new()
+        } else {
+            merge_stale(&self.buffers[index].stale, changed, size)
+        };
+        let plan = plan_partial_redraw(&target_stale, fresh, size);
+        core.borrow_mut().egl.render_steps(
+            &self.buffers[index].target,
+            size,
+            scale,
+            &plan,
+            steps,
+        )?;
+        let full_damage = std::mem::take(&mut self.buffers[index].fresh);
+        for (i, buffer) in self.buffers.iter_mut().enumerate() {
+            buffer.is_last = i == index;
+            if i == index {
+                buffer.stale.clear();
+                buffer.busy += 1;
+            } else if buffer.size == size && !buffer.fresh && !changed.is_empty() {
+                buffer.stale = merge_stale(&buffer.stale, changed, size);
+            } else if buffer.size != size {
+                buffer.stale = vec![Damage {
+                    x: 0,
+                    y: 0,
+                    w: buffer.size.0,
+                    h: buffer.size.1,
+                }];
+            }
         }
-        let buffer = &mut self.buffers[index];
-        let full_damage = std::mem::take(&mut buffer.fresh);
-        buffer.is_last = true;
-        buffer.busy += 1;
-        Ok((buffer.wl_buffer.clone(), full_damage))
+        Ok((self.buffers[index].wl_buffer.clone(), full_damage))
     }
 
     /// Destroy idle buffers except the one holding the most recent frame.
@@ -381,5 +539,108 @@ mod tests {
         assert!(wants_shm_value(" SHM "));
         assert!(!wants_shm_value("gpu"));
         assert!(!wants_shm_value(""));
+    }
+
+    #[test]
+    fn coalesce_damage_collapses_home_grid_and_keeps_sparse_edits_tight() {
+        assert!(coalesce_damage(&[]).is_empty());
+
+        // Sparse edits on opposite corners stay disjoint and tight.
+        let sparse = [
+            Damage {
+                x: 10,
+                y: 10,
+                w: 20,
+                h: 20,
+            },
+            Damage {
+                x: 2000,
+                y: 1500,
+                w: 40,
+                h: 40,
+            },
+        ];
+        assert_eq!(coalesce_damage(&sparse).len(), 2);
+
+        // Simulate 8 rows x 8 columns of tiles (64 rects) at 2736x1712 with 16px gaps.
+        let mut grid = Vec::new();
+        for row in 0..8 {
+            for col in 0..8 {
+                grid.push(Damage {
+                    x: 100 + col * (240 + 16),
+                    y: 140 + row * (180 + 16),
+                    w: 240,
+                    h: 180,
+                });
+            }
+        }
+        let coalesced = coalesce_damage(&grid);
+        assert_eq!(coalesced.len(), 8);
+        // Every original rect must be completely contained in some coalesced rect.
+        for orig in &grid {
+            assert!(coalesced.iter().any(|c| {
+                c.x <= orig.x
+                    && c.y <= orig.y
+                    && c.right() >= orig.right()
+                    && c.bottom() >= orig.bottom()
+            }));
+        }
+    }
+
+    #[test]
+    fn partial_redraw_plan_and_stale_merge_handle_thresholds_and_clipping() {
+        let size = (2736, 1712);
+        let small = Damage {
+            x: 100,
+            y: 200,
+            w: 200,
+            h: 100,
+        };
+        assert_eq!(plan_partial_redraw(&[], true, size), RedrawPlan::Full);
+        assert_eq!(plan_partial_redraw(&[], false, size), RedrawPlan::None);
+        assert_eq!(
+            plan_partial_redraw(&[small], false, size),
+            RedrawPlan::Partial(vec![small])
+        );
+
+        // Out-of-bounds stale rect gets clipped cleanly.
+        let oob = Damage {
+            x: 2700,
+            y: 1700,
+            w: 200,
+            h: 200,
+        };
+        assert_eq!(
+            plan_partial_redraw(&[oob], false, size),
+            RedrawPlan::Partial(vec![Damage {
+                x: 2700,
+                y: 1700,
+                w: 36,
+                h: 12,
+            }])
+        );
+
+        // >= 50% dirty area falls back to full redraw.
+        let half = Damage {
+            x: 0,
+            y: 0,
+            w: 2736,
+            h: 856,
+        };
+        assert_eq!(plan_partial_redraw(&[half], false, size), RedrawPlan::Full);
+
+        // Accumulating stale rects across frames covers both regions.
+        let other = Damage {
+            x: 1200,
+            y: 900,
+            w: 150,
+            h: 150,
+        };
+        let merged = merge_stale(&[small], &[other], size);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            plan_partial_redraw(&merged, false, size),
+            RedrawPlan::Partial(merged)
+        );
     }
 }

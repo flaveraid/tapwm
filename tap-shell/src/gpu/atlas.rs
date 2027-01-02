@@ -113,10 +113,19 @@ struct Entry {
     last_frame: u64,
 }
 
-/// Metadata table mapping live `Rc<Pixmap>` allocations to atlas slots or standalone GL textures.
+/// Maximum cached rasterized `Shape`/`Line` path patches kept simultaneously.
+pub const MAX_PATH_CACHE: usize = 64;
+
+struct PathEntry {
+    loc: TexLoc,
+    last_frame: u64,
+}
+
+/// Metadata table mapping live `Rc<Pixmap>` allocations and path fingerprints to atlas slots or standalone GL textures.
 pub struct TextureIndex {
     packer: ShelfPacker,
     entries: HashMap<usize, Entry>,
+    paths: HashMap<u64, PathEntry>,
     frame: u64,
 }
 
@@ -125,6 +134,7 @@ impl TextureIndex {
         Self {
             packer: ShelfPacker::new(atlas_size),
             entries: HashMap::new(),
+            paths: HashMap::new(),
             frame: 0,
         }
     }
@@ -147,6 +157,13 @@ impl TextureIndex {
         None
     }
 
+    /// Look up a cached rasterized path patch by fingerprint.
+    pub fn get_path(&mut self, key: u64) -> Option<TexLoc> {
+        let entry = self.paths.get_mut(&key)?;
+        entry.last_frame = self.frame;
+        Some(entry.loc)
+    }
+
     pub fn alloc_slot(&mut self, w: u32, h: u32) -> Option<AtlasSlot> {
         self.packer.alloc(w, h)
     }
@@ -167,6 +184,33 @@ impl TextureIndex {
         }
     }
 
+    /// Insert or replace a cached path patch, evicting the oldest entry if at capacity.
+    /// Returns any displaced or evicted standalone GL texture IDs for deletion.
+    pub fn insert_path(&mut self, key: u64, loc: TexLoc) -> Vec<u32> {
+        let mut dead = Vec::new();
+        if !self.paths.contains_key(&key) && self.paths.len() >= MAX_PATH_CACHE {
+            if let Some((&oldest_key, _)) = self.paths.iter().min_by_key(|(_, e)| e.last_frame) {
+                if let Some(evicted) = self.paths.remove(&oldest_key) {
+                    if let TexLoc::Standalone { tex, .. } = evicted.loc {
+                        dead.push(tex);
+                    }
+                }
+            }
+        }
+        if let Some(old) = self.paths.insert(
+            key,
+            PathEntry {
+                loc,
+                last_frame: self.frame,
+            },
+        ) {
+            if let TexLoc::Standalone { tex, .. } = old.loc {
+                dead.push(tex);
+            }
+        }
+        dead
+    }
+
     /// Remove entries whose `Rc<Pixmap>` has been dropped, returning dead standalone GL texture IDs.
     pub fn prune_dead(&mut self) -> Vec<u32> {
         let mut dead_tex = Vec::new();
@@ -182,10 +226,12 @@ impl TextureIndex {
         dead_tex
     }
 
-    /// Drop entries untouched since before `max_age` frames, or reset the whole atlas when full.
+    /// Reset the atlas shelf packer and drop all atlas-backed entries (keeping standalone textures).
     pub fn reset_atlas(&mut self) {
         self.packer.reset();
         self.entries
+            .retain(|_, entry| matches!(entry.loc, TexLoc::Standalone { .. }));
+        self.paths
             .retain(|_, entry| matches!(entry.loc, TexLoc::Standalone { .. }));
     }
 
@@ -198,12 +244,22 @@ impl TextureIndex {
                 tex.push(id);
             }
         }
+        for (_, entry) in self.paths.drain() {
+            if let TexLoc::Standalone { tex: id, .. } = entry.loc {
+                tex.push(id);
+            }
+        }
         tex
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn path_len(&self) -> usize {
+        self.paths.len()
     }
 }
 
@@ -300,5 +356,33 @@ mod tests {
             slot.uv(128, Some((16, 8, 16, 8))),
             [0.25, 0.3125, 0.125, 0.0625]
         );
+    }
+
+    #[test]
+    fn path_cache_evicts_oldest_and_clears_on_rest() {
+        let mut index = TextureIndex::new(256);
+        for i in 0..(MAX_PATH_CACHE as u64 + 4) {
+            index.begin_frame();
+            let dead = index.insert_path(
+                i + 1,
+                TexLoc::Standalone {
+                    tex: (i + 100) as u32,
+                    w: 16,
+                    h: 16,
+                },
+            );
+            if i < MAX_PATH_CACHE as u64 {
+                assert!(dead.is_empty());
+            } else {
+                assert_eq!(dead, vec![(i - MAX_PATH_CACHE as u64 + 100) as u32]);
+            }
+        }
+        assert_eq!(index.path_len(), MAX_PATH_CACHE);
+        assert!(index.get_path(1).is_none());
+        assert!(index.get_path(MAX_PATH_CACHE as u64 + 4).is_some());
+
+        let cleared = index.clear();
+        assert_eq!(cleared.len(), MAX_PATH_CACHE);
+        assert_eq!(index.path_len(), 0);
     }
 }

@@ -1,6 +1,9 @@
 //! Pure-Rust conversion from `Canvas` `DrawStep` values to GLES2 draw commands.
 
-use std::rc::Rc;
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
 
 use tapdraw::tiny_skia::{
     BlendMode, Color as Ink, FillRule, LineCap, Paint, Path, Pixmap, Stroke, Transform,
@@ -37,6 +40,28 @@ pub struct Scissor {
     pub h: i32,
 }
 
+impl Scissor {
+    /// Intersection with `other`, returning `None` if empty.
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self
+            .x
+            .saturating_add(self.w)
+            .min(other.x.saturating_add(other.w));
+        let y1 = self
+            .y
+            .saturating_add(self.h)
+            .min(other.y.saturating_add(other.h));
+        (x0 < x1 && y0 < y1).then_some(Self {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    }
+}
+
 impl From<Damage> for Scissor {
     fn from(area: Damage) -> Self {
         Self {
@@ -48,55 +73,112 @@ impl From<Damage> for Scissor {
     }
 }
 
-/// A single GPU draw command produced from a [`DrawStep`].
-pub enum GpuCmd<'a> {
-    Rounded {
-        scissor: Scissor,
-        /// Quad bounds `[x, y, w, h]` in physical pixels (expanded 1px for SDF AA).
-        quad: [f32; 4],
-        /// Half-size `[w/2, h/2]` of the exact rounded rectangle in physical pixels.
-        half: [f32; 2],
-        /// Corner radii `[tl, tr, br, bl]` in physical pixels, clamped to `min(w, h) / 2`.
-        radii: [f32; 4],
-        /// Premultiplied true RGBA color.
-        color: [f32; 4],
-        blend: GpuBlend,
-    },
-    Texture {
-        scissor: Scissor,
-        /// Destination quad `[x, y, w, h]` in physical pixels.
-        quad: [f32; 4],
-        /// Optional crop rectangle `(x, y, w, h)` in sprite pixels.
-        src: Option<(u32, u32, u32, u32)>,
-        pixmap: TextureSource<'a>,
-        alpha: f32,
-        linear: bool,
-        blend: GpuBlend,
-    },
+fn hash_f32(v: f32, h: &mut impl Hasher) {
+    // Normalize -0.0 to +0.0 so identical geometry hashes identically.
+    let bits = if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    };
+    bits.hash(h);
 }
 
-/// Either a borrowed cached `Rc<Pixmap>` or a freshly rasterized path patch.
-pub enum TextureSource<'a> {
-    Cached(&'a Rc<Pixmap>),
-    Owned(Pixmap),
+fn hash_ink(color: Ink, h: &mut impl Hasher) {
+    hash_f32(color.red(), h);
+    hash_f32(color.green(), h);
+    hash_f32(color.blue(), h);
+    hash_f32(color.alpha(), h);
 }
 
-/// Convert a [`DrawStep`] into a [`GpuCmd`], returning `None` if empty or degenerate.
-pub fn step_to_cmd<'a>(step: DrawStep<'a>, scale: u32) -> Option<GpuCmd<'a>> {
+fn hash_path(path: &Path, h: &mut impl Hasher) {
+    path.verbs().len().hash(h);
+    for verb in path.verbs() {
+        (*verb as u8).hash(h);
+    }
+    path.points().len().hash(h);
+    for pt in path.points() {
+        hash_f32(pt.x, h);
+        hash_f32(pt.y, h);
+    }
+}
+
+/// Stable fingerprint for a rasterized `Shape` or `Line` step (allocation-free).
+pub fn path_fingerprint(step: &DrawStep<'_>, scale: u32) -> Option<u64> {
     if step.area.w == 0 || step.area.h == 0 {
         return None;
     }
-    let scissor = Scissor::from(step.area);
+    let mut h = DefaultHasher::new();
+    match step.what {
+        DrawWhat::Shape { path, color, mode } => {
+            0_u8.hash(&mut h);
+            let is_cutout = matches!(mode, BlendMode::DestinationOut);
+            is_cutout.hash(&mut h);
+            let paint_color = if is_cutout { Ink::WHITE } else { color };
+            hash_ink(paint_color, &mut h);
+            step.area.to_tuple().hash(&mut h);
+            scale.hash(&mut h);
+            hash_path(path, &mut h);
+            Some(h.finish())
+        }
+        DrawWhat::Line { path, width, color } => {
+            1_u8.hash(&mut h);
+            hash_f32(width, &mut h);
+            hash_ink(color, &mut h);
+            step.area.to_tuple().hash(&mut h);
+            scale.hash(&mut h);
+            hash_path(path, &mut h);
+            Some(h.finish())
+        }
+        _ => None,
+    }
+}
+
+/// Rasterize a `Shape` or `Line` step to a tight `Pixmap` with its corresponding blend mode.
+pub fn rasterize_step(step: &DrawStep<'_>, scale: u32) -> Option<(Pixmap, GpuBlend)> {
+    if step.area.w == 0 || step.area.h == 0 {
+        return None;
+    }
+    match step.what {
+        DrawWhat::Shape { path, color, mode } => match mode {
+            BlendMode::DestinationOut => Some((
+                rasterize_fill(path, Ink::WHITE, step.area, scale as f32)?,
+                GpuBlend::DestinationOut,
+            )),
+            _ => Some((
+                rasterize_fill(path, color, step.area, scale as f32)?,
+                GpuBlend::SourceOver,
+            )),
+        },
+        DrawWhat::Line { path, width, color } => Some((
+            rasterize_stroke(path, width, color, step.area, scale as f32)?,
+            GpuBlend::SourceOver,
+        )),
+        _ => None,
+    }
+}
+
+/// Physical-pixel geometry and color for a `Color` or `Rounded` draw step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundedQuad {
+    pub quad: [f32; 4],
+    pub half: [f32; 2],
+    pub radii: [f32; 4],
+    pub color: [f32; 4],
+    pub blend: GpuBlend,
+}
+
+/// Convert a `Color` or `Rounded` step into snapped physical-pixel SDF parameters.
+pub fn step_to_rounded(step: &DrawStep<'_>, scale: u32) -> Option<RoundedQuad> {
+    if step.area.w == 0 || step.area.h == 0 {
+        return None;
+    }
     let factor = f64::from(scale);
     match step.what {
         DrawWhat::Color(color) => {
-            let x = step.area.x as f32;
-            let y = step.area.y as f32;
             let w = step.area.w as f32;
             let h = step.area.h as f32;
-            Some(GpuCmd::Rounded {
-                scissor,
-                quad: [x, y, w, h],
+            Some(RoundedQuad {
+                quad: [step.area.x as f32, step.area.y as f32, w, h],
                 half: [w * 0.5, h * 0.5],
                 radii: [0.0; 4],
                 color: ink_to_premul_rgba(color),
@@ -120,8 +202,7 @@ pub fn step_to_cmd<'a>(step: DrawStep<'a>, scale: u32) -> Option<GpuCmd<'a>> {
             }
             let max_r = w.min(h) * 0.5;
             let radii = corners.map(|r| ((r * factor) as f32).clamp(0.0, max_r));
-            Some(GpuCmd::Rounded {
-                scissor,
+            Some(RoundedQuad {
                 quad: [x0 as f32, y0 as f32, w, h],
                 half: [w * 0.5, h * 0.5],
                 radii,
@@ -129,86 +210,32 @@ pub fn step_to_cmd<'a>(step: DrawStep<'a>, scale: u32) -> Option<GpuCmd<'a>> {
                 blend: GpuBlend::SourceOver,
             })
         }
-        DrawWhat::Shape { path, color, mode } => {
-            let (pixmap, blend) = match mode {
-                BlendMode::DestinationOut => (
-                    rasterize_fill(path, Ink::WHITE, step.area, scale as f32)?,
-                    GpuBlend::DestinationOut,
-                ),
-                _ => (
-                    rasterize_fill(path, color, step.area, scale as f32)?,
-                    GpuBlend::SourceOver,
-                ),
-            };
-            Some(GpuCmd::Texture {
-                scissor,
-                quad: [
-                    step.area.x as f32,
-                    step.area.y as f32,
-                    step.area.w as f32,
-                    step.area.h as f32,
-                ],
-                src: None,
-                pixmap: TextureSource::Owned(pixmap),
-                alpha: 1.0,
-                linear: false,
-                blend,
-            })
-        }
-        DrawWhat::Line { path, width, color } => {
-            let pixmap = rasterize_stroke(path, width, color, step.area, scale as f32)?;
-            Some(GpuCmd::Texture {
-                scissor,
-                quad: [
-                    step.area.x as f32,
-                    step.area.y as f32,
-                    step.area.w as f32,
-                    step.area.h as f32,
-                ],
-                src: None,
-                pixmap: TextureSource::Owned(pixmap),
-                alpha: 1.0,
-                linear: false,
-                blend: GpuBlend::SourceOver,
-            })
-        }
-        DrawWhat::Picture {
-            pixmap,
-            at: (left, top),
-            zoom,
-            alpha,
-            src,
-        } => {
-            if alpha <= 0.0 || zoom <= 0.0 {
+        _ => None,
+    }
+}
+
+/// Source pixel crop rectangle `(x, y, w, h)`.
+pub type CropRect = (u32, u32, u32, u32);
+
+/// Resolve optional sprite crop rectangle to `(src_w, src_h, crop_xywh)`.
+pub fn picture_crop(
+    pixmap_size: (u32, u32),
+    src: Option<tapdraw::tiny_skia::IntRect>,
+) -> Option<(u32, u32, Option<CropRect>)> {
+    match src {
+        Some(rect) => {
+            let w = rect.width();
+            let h = rect.height();
+            if w == 0 || h == 0 {
                 return None;
             }
-            let (sw, sh, crop) = match src {
-                Some(rect) => {
-                    let w = rect.width();
-                    let h = rect.height();
-                    if w == 0 || h == 0 {
-                        return None;
-                    }
-                    (
-                        w,
-                        h,
-                        Some((rect.x().max(0) as u32, rect.y().max(0) as u32, w, h)),
-                    )
-                }
-                None => (pixmap.width(), pixmap.height(), None),
-            };
-            let w = sw as f32 * zoom;
-            let h = sh as f32 * zoom;
-            Some(GpuCmd::Texture {
-                scissor,
-                quad: [left, top, w, h],
-                src: crop,
-                pixmap: TextureSource::Cached(pixmap),
-                alpha,
-                linear: (zoom - 1.0).abs() >= f32::EPSILON,
-                blend: GpuBlend::SourceOver,
-            })
+            Some((
+                w,
+                h,
+                Some((rect.x().max(0) as u32, rect.y().max(0) as u32, w, h)),
+            ))
         }
+        None => Some((pixmap_size.0, pixmap_size.1, None)),
     }
 }
 
@@ -293,31 +320,23 @@ mod tests {
         let _ = canvas.commit_described();
         let steps: Vec<_> = canvas.painted_steps().collect();
         assert_eq!(steps.len(), 1);
-        let Some(GpuCmd::Rounded {
-            scissor,
-            quad,
-            radii,
-            color,
-            blend,
-            ..
-        }) = step_to_cmd(steps.into_iter().next().unwrap(), 2)
-        else {
-            panic!("expected Rounded command");
-        };
+        let step = &steps[0];
+        let scissor = Scissor::from(step.area);
+        let r = step_to_rounded(step, 2).expect("expected RoundedQuad");
         // Clipped y range is [20*2, 60*2] = [40, 120]; rect bottom is 35*2+1 = 71.
         assert_eq!(scissor.y, 40);
         assert_eq!(scissor.h, 31);
-        assert_eq!(quad, [20.0, 30.0, 80.0, 40.0]);
+        assert_eq!(r.quad, [20.0, 30.0, 80.0, 40.0]);
         // Max radius clamped to min(80, 40) / 2 = 20.
-        assert_eq!(radii, [20.0, 8.0, 0.0, 4.0]);
-        assert_eq!(color, [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(blend, GpuBlend::SourceOver);
+        assert_eq!(r.radii, [20.0, 8.0, 0.0, 4.0]);
+        assert_eq!(r.color, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(r.blend, GpuBlend::SourceOver);
     }
 
     #[test]
     fn cutout_and_cropped_picture_map_to_expected_blend_and_crop() {
         let mut canvas = Canvas::new(40.0, 40.0, 1);
-        let pic = Rc::new(Pixmap::new(20, 10).unwrap());
+        let pic = std::rc::Rc::new(Pixmap::new(20, 10).unwrap());
         let crop = IntRect::from_xywh(5, 2, 10, 6).unwrap();
         canvas.describe(|c| {
             let mut pb = PathBuilder::new();
@@ -327,29 +346,126 @@ mod tests {
         });
         let _ = canvas.commit_described();
         let mut iter = canvas.painted_steps();
-        let cut = step_to_cmd(iter.next().unwrap(), 1).unwrap();
-        assert!(matches!(
-            cut,
-            GpuCmd::Texture {
-                blend: GpuBlend::DestinationOut,
-                ..
-            }
-        ));
-        let pic_cmd = step_to_cmd(iter.next().unwrap(), 1).unwrap();
-        match pic_cmd {
-            GpuCmd::Texture {
-                src,
-                alpha,
-                linear,
-                blend,
-                ..
+        let cut_step = iter.next().unwrap();
+        let (_, blend) = rasterize_step(&cut_step, 1).unwrap();
+        assert_eq!(blend, GpuBlend::DestinationOut);
+
+        let pic_step = iter.next().unwrap();
+        match pic_step.what {
+            DrawWhat::Picture {
+                pixmap, alpha, src, ..
             } => {
-                assert_eq!(src, Some((5, 2, 10, 6)));
+                assert_eq!(
+                    picture_crop((pixmap.width(), pixmap.height()), src),
+                    Some((10, 6, Some((5, 2, 10, 6))))
+                );
                 assert!((alpha - 0.75).abs() < 1e-6);
-                assert!(!linear);
-                assert_eq!(blend, GpuBlend::SourceOver);
             }
-            _ => panic!("expected Texture command"),
+            _ => panic!("expected Picture step"),
         }
+    }
+
+    #[test]
+    fn path_fingerprint_distinguishes_color_width_offset_and_mode() {
+        let mut pb = PathBuilder::new();
+        pb.push_circle(10.0, 10.0, 5.0);
+        let path = pb.finish().unwrap();
+        let area_a = Damage {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 20,
+        };
+        let area_b = Damage {
+            x: 4,
+            y: 0,
+            w: 20,
+            h: 20,
+        };
+        let red = ink([255, 0, 0], 1.0);
+        let blue = ink([0, 0, 255], 1.0);
+
+        let shape = |area, color, mode| DrawStep {
+            area,
+            what: DrawWhat::Shape {
+                path: &path,
+                color,
+                mode,
+            },
+        };
+        let line = |area, width, color| DrawStep {
+            area,
+            what: DrawWhat::Line {
+                path: &path,
+                width,
+                color,
+            },
+        };
+
+        let fp_base = path_fingerprint(&shape(area_a, red, BlendMode::SourceOver), 2).unwrap();
+        assert_eq!(
+            fp_base,
+            path_fingerprint(&shape(area_a, red, BlendMode::SourceOver), 2).unwrap()
+        );
+        assert_ne!(
+            fp_base,
+            path_fingerprint(&shape(area_a, blue, BlendMode::SourceOver), 2).unwrap()
+        );
+        assert_ne!(
+            fp_base,
+            path_fingerprint(&shape(area_b, red, BlendMode::SourceOver), 2).unwrap()
+        );
+        assert_ne!(
+            fp_base,
+            path_fingerprint(&shape(area_a, red, BlendMode::DestinationOut), 2).unwrap()
+        );
+        assert_ne!(
+            fp_base,
+            path_fingerprint(&shape(area_a, red, BlendMode::SourceOver), 1).unwrap()
+        );
+        // Cutouts always rasterize with Ink::WHITE regardless of input color.
+        assert_eq!(
+            path_fingerprint(&shape(area_a, red, BlendMode::DestinationOut), 2),
+            path_fingerprint(&shape(area_a, blue, BlendMode::DestinationOut), 2)
+        );
+
+        let fp_line = path_fingerprint(&line(area_a, 2.0, red), 2).unwrap();
+        assert_ne!(fp_line, fp_base);
+        assert_ne!(
+            fp_line,
+            path_fingerprint(&line(area_a, 3.0, red), 2).unwrap()
+        );
+
+        // Scissor intersection.
+        let s1 = Scissor {
+            x: 10,
+            y: 10,
+            w: 20,
+            h: 20,
+        };
+        let s2 = Scissor {
+            x: 20,
+            y: 15,
+            w: 30,
+            h: 10,
+        };
+        assert_eq!(
+            s1.intersect(s2),
+            Some(Scissor {
+                x: 20,
+                y: 15,
+                w: 10,
+                h: 10
+            })
+        );
+        assert_eq!(
+            s1.intersect(Scissor {
+                x: 30,
+                y: 10,
+                w: 10,
+                h: 10
+            }),
+            None
+        );
     }
 }
