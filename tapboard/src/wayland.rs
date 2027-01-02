@@ -19,7 +19,7 @@ use rustix::{
 };
 use tapdraw::{
     portal::watch_color_scheme,
-    wayland::{new_shm_buffer, poll_queue, ShmBuffers},
+    wayland::{poll_queue, ShmBuffers},
 };
 use wayland_client::{
     delegate_noop,
@@ -42,6 +42,13 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -54,8 +61,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::{
     board::{Board, Output},
     config::{Colors, Config, Theme, Watch},
-    draw::{Canvas, MenuPainter},
-    layout::Layouts,
+    draw::{scale_pixels, Canvas, MenuPainter},
+    layout::{Layouts, Part},
     menu::Menu,
 };
 
@@ -71,30 +78,47 @@ enum Touch {
     Mouse,
 }
 
+#[derive(Clone, Copy)]
+enum BufferOwner {
+    Main,
+    Menu,
+}
+
 /// The menu of a held key. It is a surface of its own, because it can reach above the keyboard.
 struct MenuSurface {
     surface: WlSurface,
     subsurface: WlSubsurface,
+    viewport: Option<WpViewport>,
     painter: MenuPainter,
     /// As it is on the screen.
-    shown: Menu,
-    /// Those that the compositor may still be reading.
-    buffers: Vec<WlBuffer>,
+    shown: Option<Menu>,
+    /// Reusable SHM buffers for the menu surface.
+    buffers: ShmBuffers,
 }
 
 impl MenuSurface {
     fn destroy(self) {
+        if let Some(viewport) = self.viewport {
+            viewport.destroy();
+        }
         self.subsurface.destroy();
         self.surface.destroy();
-        for buffer in self.buffers {
-            buffer.destroy();
-        }
+        self.buffers.destroy();
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct Regions {
+    cards: Vec<(i32, i32, i32)>,
+    corner: i32,
 }
 
 struct State {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
+    viewporter: Option<WpViewporter>,
+    viewport: Option<WpViewport>,
+    fractional_scale: Option<WpFractionalScaleV1>,
     shm: WlShm,
     seat: WlSeat,
     surface: WlSurface,
@@ -106,6 +130,11 @@ struct State {
     outputs: Vec<(WlOutput, u32)>,
     /// The screen the keyboard is on.
     shown_on: Option<WlOutput>,
+    /// Preferred fractional scale in 1/120ths from `wp_fractional_scale_v1`.
+    scale_120: Option<u32>,
+    last_dest: Option<(u32, u32)>,
+    last_buffer_scale: Option<u32>,
+    last_regions: Option<Regions>,
 
     board: Board<Touch>,
     /// Fingers on keys that offer more, and when they were there for long enough.
@@ -149,6 +178,9 @@ pub fn run(
     let subcompositor: WlSubcompositor = globals
         .bind(&qh, 1..=1, ())
         .map_err(missing("surfaces on others"))?;
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
     let shm: WlShm = globals
         .bind(&qh, 1..=1, ())
         .map_err(missing("shared memory"))?;
@@ -173,6 +205,14 @@ pub fn run(
     use_keymap(&keyboard, &config.layouts[config.layout_in_use])?;
 
     let surface = compositor.create_surface(&qh, ());
+    let viewport = viewporter
+        .as_ref()
+        .map(|viewporter| viewporter.get_viewport(&surface, &qh, ()));
+    // Only request fractional scales when a viewport is available to scale buffers cleanly.
+    let fractional_scale = fractional_scale_manager
+        .as_ref()
+        .filter(|_| viewport.is_some())
+        .map(|manager| manager.get_fractional_scale(&surface, &qh, ()));
     let layer = layer_shell.get_layer_surface(
         &surface,
         None,
@@ -204,6 +244,9 @@ pub fn run(
     let mut state = State {
         compositor,
         subcompositor,
+        viewporter,
+        viewport,
+        fractional_scale,
         shm,
         seat,
         surface,
@@ -213,11 +256,15 @@ pub fn run(
         pointer_at: (0.0, 0.0),
         outputs,
         shown_on: None,
+        scale_120: None,
+        last_dest: None,
+        last_buffer_scale: None,
+        last_regions: None,
         board,
         holds: Vec::new(),
         hold_delay: config.hold_delay,
         menu: None,
-        canvas: Canvas::new(colors.clone(), config.side_margin, config.split_width),
+        canvas: Canvas::new(colors.clone(), config.width, config.split_width),
         height: config.height,
         split_over_windows: config.split_over_windows,
         settings_file,
@@ -250,6 +297,22 @@ pub fn run(
     let released = state.board.cancel();
     state.send(&released);
     state.draw_menu(&qh)?;
+    if let Some(menu) = state.menu.take() {
+        menu.destroy();
+    }
+    state.buffers.destroy();
+    if let Some(fractional_scale) = state.fractional_scale.take() {
+        fractional_scale.destroy();
+    }
+    if let Some(viewport) = state.viewport.take() {
+        viewport.destroy();
+    }
+    if let Some(manager) = fractional_scale_manager {
+        manager.destroy();
+    }
+    if let Some(viewporter) = state.viewporter.take() {
+        viewporter.destroy();
+    }
     // Only the compositor knows when windows have filled the space, so covering it until then is
     // up to that. Waiting here would be a guess, and would hold up the next start.
     layer.destroy();
@@ -325,7 +388,7 @@ struct NewSettings {
     layouts: Option<(Vec<Layouts>, usize)>,
     split_width: u32,
     split_over_windows: bool,
-    side_margin: u32,
+    width: u32,
     hold_keys: bool,
     hold_delay: Duration,
     slide_on_space: bool,
@@ -364,7 +427,7 @@ fn follow_files(mut watch: Watch, connection: &Connection, qh: &QueueHandle<Stat
                 .then_some((config.layouts, config.layout_in_use)),
             split_width: config.split_width,
             split_over_windows: config.split_over_windows,
-            side_margin: config.side_margin,
+            width: config.width,
             hold_keys: config.hold_keys,
             hold_delay: config.hold_delay,
             slide_on_space: config.slide_on_space,
@@ -438,7 +501,7 @@ impl State {
 
     /// Pixels per logical pixel on the screen the keyboard is on. Until that is
     /// known, assume the sharpest one.
-    fn scale(&self) -> u32 {
+    fn integer_scale(&self) -> u32 {
         let shown = self.shown_on.as_ref();
         self.outputs
             .iter()
@@ -446,6 +509,15 @@ impl State {
             .map(|(_, scale)| *scale)
             .max()
             .unwrap_or(1)
+    }
+
+    fn scale_120(&self) -> u32 {
+        if self.viewport.is_some() {
+            if let Some(scale) = self.scale_120 {
+                return scale;
+            }
+        }
+        self.integer_scale() * 120
     }
 
     fn send(&mut self, keys: &[Output]) {
@@ -531,8 +603,11 @@ impl State {
         if !self.needs_draw || self.frame_pending {
             return Ok(());
         }
-        let scale = self.scale();
-        let wanted = (size.0 * scale, size.1 * scale);
+        let scale_120 = self.scale_120();
+        let wanted = (
+            scale_pixels(size.0, scale_120),
+            scale_pixels(size.1, scale_120),
+        );
         // Buffers of an old size are no use once they are free.
         let Some(index) = self.buffers.free(
             &self.shm,
@@ -540,7 +615,7 @@ impl State {
             wl_shm::Format::Argb8888,
             wanted,
             qh,
-            (),
+            BufferOwner::Main,
         )?
         else {
             // Try again when the compositor returns one.
@@ -549,18 +624,35 @@ impl State {
         self.needs_draw = false;
         let damage = self
             .canvas
-            .draw(&self.board, size, scale, self.started.elapsed());
-        if !damage.is_empty() {
-            let mut spans = Vec::with_capacity(damage.len());
-            for part in &damage {
-                spans.push((part.y as u32, (part.y + part.height) as u32));
-                self.surface
-                    .damage_buffer(part.x, part.y, part.width, part.height);
+            .draw(&self.board, size, scale_120, self.started.elapsed());
+        let mut rects = Vec::with_capacity(damage.len());
+        for part in &damage {
+            let x0 = part.x.clamp(0, wanted.0 as i32);
+            let y0 = part.y.clamp(0, wanted.1 as i32);
+            let x1 = part.x.saturating_add(part.width).clamp(0, wanted.0 as i32);
+            let y1 = part.y.saturating_add(part.height).clamp(0, wanted.1 as i32);
+            let (w, h) = (x1 - x0, y1 - y0);
+            if w > 0 && h > 0 {
+                rects.push((x0 as u32, y0 as u32, w as u32, h as u32));
+                self.surface.damage_buffer(x0, y0, w, h);
             }
+        }
+        if !rects.is_empty() {
             let buffer = self
                 .buffers
-                .write_rows(index, self.canvas.pixels(), &spans)?;
-            self.surface.set_buffer_scale(scale as i32);
+                .write_rects(index, self.canvas.pixels(), &rects)?;
+            if let Some(viewport) = &self.viewport {
+                if self.last_dest != Some(size) {
+                    viewport.set_destination(size.0 as i32, size.1 as i32);
+                    self.last_dest = Some(size);
+                }
+            } else {
+                let integer_scale = self.integer_scale();
+                if self.last_buffer_scale != Some(integer_scale) {
+                    self.surface.set_buffer_scale(integer_scale as i32);
+                    self.last_buffer_scale = Some(integer_scale);
+                }
+            }
             self.surface.attach(Some(&buffer), 0, 0);
             self.say_what_is_solid(size, qh);
         } else if !self.canvas.is_fading() {
@@ -580,13 +672,16 @@ impl State {
             }
             return Ok(());
         };
-        if self.menu.as_ref().is_some_and(|on| on.shown == *menu) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|on| on.shown.as_ref() == Some(menu))
+        {
             return Ok(());
         }
-        let scale = self.scale();
-        if let Some(on) = &mut self.menu {
-            on.shown = menu.clone();
-        } else {
+        let scale_120 = self.scale_120();
+        let integer_scale = self.integer_scale();
+        if self.menu.is_none() {
             let surface = self.compositor.create_surface(qh, ());
             let subsurface = self
                 .subcompositor
@@ -598,56 +693,103 @@ impl State {
             let nothing = self.compositor.create_region(qh, ());
             surface.set_input_region(Some(&nothing));
             nothing.destroy();
-            surface.set_buffer_scale(scale as i32);
+            let viewport = self
+                .viewporter
+                .as_ref()
+                .map(|viewporter| viewporter.get_viewport(&surface, qh, ()));
+            if let Some(viewport) = &viewport {
+                let logical_w = menu.area.width.round().max(1.0) as i32;
+                let logical_h = menu.area.height.round().max(1.0) as i32;
+                viewport.set_destination(logical_w, logical_h);
+            } else {
+                surface.set_buffer_scale(integer_scale as i32);
+            }
             // This is what puts it in its place.
             self.surface.commit();
             self.menu = Some(MenuSurface {
                 surface,
                 subsurface,
-                painter: self.canvas.menu_painter(menu, scale),
-                shown: menu.clone(),
-                buffers: Vec::new(),
+                viewport,
+                painter: self.canvas.menu_painter(menu, scale_120),
+                shown: None,
+                buffers: ShmBuffers::default(),
             });
         }
         let Some(on) = &mut self.menu else {
             return Ok(());
         };
-        let picture = on.painter.draw(&on.shown, self.canvas.colors());
+        let picture = on.painter.draw(menu, self.canvas.colors());
         let (width, height) = picture.size();
-        let (file, buffer) = new_shm_buffer(
+        let Some(index) = on.buffers.free(
             &self.shm,
-            "tapboard",
-            (width, height),
+            "tapboard-menu",
             wl_shm::Format::Argb8888,
+            (width, height),
             qh,
-            (),
-        )?;
-        file.write_all_at(picture.pixels(), 0)?;
+            BufferOwner::Menu,
+        )?
+        else {
+            return Ok(());
+        };
+        let buffer = on
+            .buffers
+            .write_rects(index, picture.pixels(), &[(0, 0, width, height)])?;
         on.surface.attach(Some(&buffer), 0, 0);
         on.surface.damage_buffer(0, 0, width as i32, height as i32);
         on.surface.commit();
-        on.buffers.push(buffer);
+        on.shown = Some(menu.clone());
         Ok(())
     }
 
-    /// Spare the compositor from drawing what is behind the keyboard, except at its round corners,
-    /// and let touches between the halves go to the window there.
-    fn say_what_is_solid(&self, size: (u32, u32), qh: &QueueHandle<Self>) {
-        let corner = self.canvas.corner().ceil() as i32;
+    /// Spare the compositor from drawing what is behind the keyboard, except at the inner top
+    /// corners of split halves, and keep side margins inside the input region so hands resting
+    /// beside keys do not touch windows behind.
+    fn say_what_is_solid(&mut self, size: (u32, u32), qh: &QueueHandle<Self>) {
+        let corner = self.canvas.corner().ceil().max(0.0) as i32;
+        let parts = self.board.layout().parts();
+        let key_space = self.canvas.key_space(size);
+        let cards: Vec<_> = parts
+            .iter()
+            .map(|part| {
+                let card = key_space.card(*part);
+                (card.x as i32, card.width as i32, card.height as i32)
+            })
+            .collect();
+        let regions = Regions { cards, corner };
+        if self.last_regions.as_ref() == Some(&regions) {
+            return;
+        }
         let solid = self.compositor.create_region(qh, ());
         let touched = self.compositor.create_region(qh, ());
-        for part in self.board.layout().parts() {
-            let card = self.canvas.key_space(size).card(*part);
-            let (x, width) = (card.x as i32, card.width as i32);
-            let height = card.height as i32;
-            solid.add(x, corner, width, height - 2 * corner);
-            solid.add(x + corner, 0, width - 2 * corner, height);
+        for (part, &(x, width, height)) in parts.iter().zip(&regions.cards) {
+            match part {
+                Part::Whole => solid.add(x, 0, width, height),
+                Part::Left => {
+                    let c = corner.min(width).min(height);
+                    if width > c {
+                        solid.add(x, 0, width - c, height);
+                    }
+                    if height > c {
+                        solid.add(x, c, width, height - c);
+                    }
+                }
+                Part::Right => {
+                    let c = corner.min(width).min(height);
+                    if width > c {
+                        solid.add(x + c, 0, width - c, height);
+                    }
+                    if height > c {
+                        solid.add(x, c, width, height - c);
+                    }
+                }
+            }
             touched.add(x, 0, width, height);
         }
         self.surface.set_opaque_region(Some(&solid));
         self.surface.set_input_region(Some(&touched));
         solid.destroy();
         touched.destroy();
+        self.last_regions = Some(regions);
     }
 }
 
@@ -808,21 +950,42 @@ impl Dispatch<WlOutput, ()> for State {
     }
 }
 
-impl Dispatch<WlBuffer, ()> for State {
+impl Dispatch<WlBuffer, BufferOwner> for State {
     fn event(
         state: &mut Self,
         buffer: &WlBuffer,
         event: wl_buffer::Event,
-        _: &(),
+        owner: &BufferOwner,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
-            state.buffers.released(buffer);
-            if let Some(menu) = &mut state.menu {
-                if let Some(index) = menu.buffers.iter().position(|known| known == buffer) {
-                    menu.buffers.swap_remove(index).destroy();
+            match owner {
+                BufferOwner::Main => state.buffers.released(buffer),
+                BufferOwner::Menu => {
+                    if let Some(menu) = &mut state.menu {
+                        menu.buffers.released(buffer);
+                    }
                 }
+            }
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let scale = scale.max(1);
+            if state.scale_120 != Some(scale) {
+                state.scale_120 = Some(scale);
+                state.needs_draw = true;
             }
         }
     }
@@ -874,7 +1037,7 @@ impl Dispatch<WlCallback, NewSettings> for State {
         state.update_size();
         state
             .canvas
-            .set_widths(settings.side_margin, settings.split_width);
+            .set_widths(settings.width, settings.split_width);
         state.use_colors();
     }
 }
@@ -913,6 +1076,9 @@ delegate_noop!(State: WlShmPool);
 delegate_noop!(State: WlSubcompositor);
 delegate_noop!(State: WlSubsurface);
 delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: WpViewporter);
+delegate_noop!(State: WpViewport);
+delegate_noop!(State: WpFractionalScaleManagerV1);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: ZwpVirtualKeyboardV1);

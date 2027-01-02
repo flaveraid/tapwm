@@ -397,7 +397,7 @@ pub(super) fn key(config: &tapboard::config::Config, name: &str) -> (f64, f64) {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
-        side_margin: f64::from(config.side_margin),
+        key_width: f64::from(config.width),
         half: f64::from(config.split_width),
     };
     let (x, y) = key.area(size).center();

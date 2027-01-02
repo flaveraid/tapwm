@@ -42,7 +42,7 @@ tapboard --print-config > ~/.config/tapboard/config.toml
 ```
 
 - **Theme:** `"auto"` follows the system light or dark preference reported by `xdg-desktop-portal`, and falls back to dark if no portal is running.
-- **Side margins:** Ignore touches along the left and right edges of the screen so you can grip the tablet without typing.
+- **Width:** `width` sets the centered keyboard area width in logical pixels (`0` or anything wider than the screen fills it). Touches beside the keys do nothing so you can hold the tablet without typing. `split-width` sets each half's width when split.
 - **Split mode:** When split into two halves, the keyboard floats over windows by default. Set `split-over-windows = false` to resize windows so they sit above it instead.
 - **Colors:** Set `key`, `text`, `active`, and `active-text`. The remaining colors are calculated from those four automatically. Colors can also [follow the wallpaper](../docs/themes.md#colors-from-the-wallpaper).
 
