@@ -14,7 +14,7 @@ serde.workspace = true
 tapdraw = { workspace = true, features = ["portal", "wayland"] }
 toml.workspace = true
 wayland-client.workspace = true
-wayland-protocols.workspace = true
+wayland-protocols = { workspace = true, features = ["staging"] }
 wayland-protocols-misc.workspace = true
 wayland-protocols-wlr.workspace = true
 

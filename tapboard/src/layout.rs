@@ -152,8 +152,6 @@ pub const RIM: f64 = 4.0;
 /// How far beside the keys a touch still counts for the nearest one, in logical pixels.
 /// Further away, hands that hold the tablet can rest on the screen.
 const NEAR: f64 = 12.0;
-/// The keys get at least this part of the width, also on narrow screens.
-const LEAST_KEYS: f64 = 0.5;
 /// A half gets at most this part of the width, so that there is always a gap.
 const MOST_HALF: f64 = 0.44;
 /// Between the halves of a split layout in the settings.
@@ -168,8 +166,8 @@ const NEXT_LAYOUT: &str = "next-layout";
 pub struct Size {
     pub width: f64,
     pub height: f64,
-    /// Empty space at the left and at the right.
-    pub side_margin: f64,
+    /// How wide the keyboard area is when not split; 0 fills the width.
+    pub key_width: f64,
     /// How wide the keys of each half are when it is split.
     pub half: f64,
 }
@@ -185,8 +183,7 @@ pub enum Part {
 impl Size {
     /// The rectangle that is drawn behind the keys of a part.
     pub fn card(&self, part: Part) -> Area {
-        let half = self.half + self.margin(part) + 2.0 * RIM;
-        let half = half.min(self.width * MOST_HALF).round();
+        let half = (self.half + 2.0 * RIM).min(self.width * MOST_HALF).round();
         let (x, width) = match part {
             Part::Whole => (0.0, self.width),
             Part::Left => (0.0, half),
@@ -200,29 +197,20 @@ impl Size {
         }
     }
 
-    /// The margin as far as there is room for it.
-    fn margin(&self, part: Part) -> f64 {
-        let most = match part {
-            Part::Whole => self.width * (1.0 - LEAST_KEYS) / 2.0,
-            _ => self.width * MOST_HALF * (1.0 - LEAST_KEYS),
-        };
-        self.side_margin.min(most).max(0.0)
-    }
-
     /// The rectangle that the keys of a part fill.
     fn inner(&self, part: Part) -> Area {
         let card = self.card(part);
-        let margin = self.margin(part);
-        let (left, right) = match part {
-            Part::Whole => (margin, margin),
-            Part::Left => (margin, 0.0),
-            Part::Right => (0.0, margin),
+        let available = (card.width - 2.0 * RIM).max(0.0);
+        let width = match part {
+            Part::Whole if self.key_width > 0.0 => self.key_width.min(available),
+            _ => available,
         };
+        let x = card.x + (card.width - width) / 2.0;
         Area {
-            x: card.x + RIM + left,
+            x,
             y: RIM,
-            width: card.width - left - right - 2.0 * RIM,
-            height: self.height - 2.0 * RIM,
+            width,
+            height: (self.height - 2.0 * RIM).max(0.0),
         }
     }
 }
@@ -554,7 +542,7 @@ mod tests {
         let size = Size {
             width: 400.0 + 2.0 * RIM,
             height: 100.0 + 2.0 * RIM,
-            side_margin: 0.0,
+            key_width: 0.0,
             half: 0.0,
         };
         assert_eq!(
@@ -581,7 +569,7 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
-            side_margin: 100.0,
+            key_width: 800.0 - 2.0 * RIM,
             half: 0.0,
         };
         let a = l.keys[0].area(size);
@@ -593,10 +581,15 @@ mod tests {
         assert_eq!(l.at((a.x - 10.0, 50.0), size), Some(0));
         assert_eq!(l.at((b.x + b.width + 10.0, 50.0), size), Some(1));
 
-        // There are always keys, however narrow the screen is.
+        // Wider than the screen, or 0, fills the width.
         size.width = 150.0;
-        assert_eq!(l.keys[0].area(size).x, RIM + 37.5);
-        assert!(l.keys[0].area(size).width > 30.0);
+        let a = l.keys[0].area(size);
+        let b = l.keys[1].area(size);
+        assert_eq!((a.x, b.x + b.width), (RIM, 150.0 - RIM));
+        size.key_width = 0.0;
+        let a = l.keys[0].area(size);
+        let b = l.keys[1].area(size);
+        assert_eq!((a.x, b.x + b.width), (RIM, 150.0 - RIM));
     }
 
     #[test]
@@ -606,25 +599,22 @@ mod tests {
         let mut size = Size {
             width: 1000.0,
             height: 100.0,
-            side_margin: 30.0,
+            key_width: 0.0,
             half: 200.0,
         };
         let area = |name: &str, size| l.find(name).unwrap().area(size);
-        assert_eq!(
-            (area("a", size).x, area("a", size).width),
-            (30.0 + RIM, 100.0)
-        );
+        assert_eq!((area("a", size).x, area("a", size).width), (RIM, 100.0));
         assert_eq!(
             (area("e", size).x, area("e", size).width),
-            (770.0 - RIM, 150.0)
+            (800.0 - RIM, 150.0)
         );
         let at = |x| l.at((x, 20.0), size).map(|i| l.keys[i].name.as_str());
         assert_eq!(
             (at(10.0), at(150.0), at(900.0)),
-            (None, Some("b"), Some("c"))
+            (Some("a"), Some("b"), Some("c"))
         );
         // Just missed, and the window between the halves.
-        assert_eq!((at(240.0), at(500.0)), (Some("b"), None));
+        assert_eq!((at(204.0 + 10.0), at(500.0)), (Some("b"), None));
 
         size.width = 400.0;
         let left = size.card(Part::Left);

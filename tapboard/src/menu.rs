@@ -69,7 +69,7 @@ mod tests {
     const SIZE: Size = Size {
         width: 1000.0,
         height: 300.0,
-        side_margin: 0.0,
+        key_width: 0.0,
         half: 0.0,
     };
 

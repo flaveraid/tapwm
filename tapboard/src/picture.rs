@@ -37,6 +37,31 @@ pub struct Damage {
     pub height: i32,
 }
 
+/// Which corners of a rectangle are rounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Corners {
+    pub top_left: bool,
+    pub top_right: bool,
+    pub bottom_left: bool,
+    pub bottom_right: bool,
+}
+
+impl Corners {
+    pub const ALL: Self = Self {
+        top_left: true,
+        top_right: true,
+        bottom_left: true,
+        bottom_right: true,
+    };
+
+    pub const NONE: Self = Self {
+        top_left: false,
+        top_right: false,
+        bottom_left: false,
+        bottom_right: false,
+    };
+}
+
 /// Rows of blue, green, red and alpha.
 #[derive(Debug, Default)]
 pub struct Picture {
@@ -78,27 +103,58 @@ impl Picture {
     }
 
     pub fn fill_rounded(&mut self, r: Damage, radius: f64, color: Color) {
+        self.fill_rounded_corners(r, radius, Corners::ALL, color);
+    }
+
+    pub fn fill_rounded_corners(&mut self, r: Damage, radius: f64, corners: Corners, color: Color) {
+        if r.width <= 0 || r.height <= 0 {
+            return;
+        }
         let radius = radius.min(f64::from(r.width.min(r.height)) / 2.0).max(0.0);
-        // Distance into the corner square, if in one.
-        let inset = |at: i32, length: i32| {
+        if radius <= 0.0 || corners == Corners::NONE {
+            for y in 0..r.height {
+                self.fill_row(r.y + y, r.x..r.x + r.width, color);
+            }
+            return;
+        }
+        // Distance into the corner square along X, if in one.
+        let inset_x = |at: i32| {
             let at = f64::from(at) + 0.5;
             (radius - at)
-                .max(at - (f64::from(length) - radius))
+                .max(at - (f64::from(r.width) - radius))
                 .max(0.0)
         };
         for y in 0..r.height {
-            let down = inset(y, r.height);
-            // How far a circle with the center of the corner is from the side in this row.
-            let gap = |of: f64| match down {
-                0.0 => 0.0,
-                _ => radius - (of * of - down * down).max(0.0).sqrt(),
+            let py = f64::from(y) + 0.5;
+            let (down, left_rounded, right_rounded) = if py < radius {
+                (radius - py, corners.top_left, corners.top_right)
+            } else if py > f64::from(r.height) - radius {
+                (
+                    py - (f64::from(r.height) - radius),
+                    corners.bottom_left,
+                    corners.bottom_right,
+                )
+            } else {
+                (0.0, false, false)
             };
+            if !left_rounded && !right_rounded {
+                self.fill_row(r.y + y, r.x..r.x + r.width, color);
+                continue;
+            }
+            // How far a circle with the center of the corner is from the side in this row.
+            let gap = |of: f64| radius - (of * of - down * down).max(0.0).sqrt();
             // Only pixels on the curve are covered in part, so only those need a closer look.
-            let start = (gap(radius + 0.5) - 1.0).max(0.0) as i32;
             let end = (gap((radius - 0.5).max(0.0)).ceil() as i32).min(r.width / 2);
-            self.fill_row(r.y + y, r.x + end..r.x + r.width - end, color);
-            for x in (start..end).chain(r.width - end..r.width - start) {
-                let distance = inset(x, r.width).hypot(down);
+            let start = ((gap(radius + 0.5) - 1.0).max(0.0) as i32).min(end);
+            let (left_start, left_end) = if left_rounded { (start, end) } else { (0, 0) };
+            let (right_start, right_end) = if right_rounded {
+                (r.width - end, r.width - start)
+            } else {
+                (r.width, r.width)
+            };
+            self.fill_row(r.y + y, r.x + left_end..r.x + right_start, color);
+            for x in (left_start..left_end).chain(right_start..right_end) {
+                let distance = inset_x(x).hypot(down);
                 let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
                 self.blend(r.x + x, r.y + y, color, cover as f32);
             }
@@ -159,4 +215,128 @@ pub fn paint_text(painter: &mut Painter, text: &str, size: u32, room: f64) -> Op
     let line = height / 2.0 + size * 0.35;
     label.draw(&mut picture.as_mut(), 1.0, line, 1.0);
     Some(picture.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHITE: Color = [255, 255, 255, 255];
+
+    fn pixel_at(pic: &Picture, x: u32, y: u32) -> [u8; 4] {
+        let idx = (y as usize * pic.size().0 as usize + x as usize) * 4;
+        let p = &pic.pixels()[idx..idx + 4];
+        [p[0], p[1], p[2], p[3]]
+    }
+
+    #[test]
+    fn corners_none_fills_all_corners_opaque() {
+        let mut pic = Picture::new((20, 20));
+        let r = Damage {
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 20,
+        };
+        pic.fill_rounded_corners(r, 8.0, Corners::NONE, WHITE);
+        for &(x, y) in &[(0, 0), (19, 0), (0, 19), (19, 19)] {
+            assert_eq!(pixel_at(&pic, x, y), WHITE);
+        }
+    }
+
+    #[test]
+    fn only_top_right_rounded() {
+        let mut pic = Picture::new((20, 20));
+        let r = Damage {
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 20,
+        };
+        let corners = Corners {
+            top_right: true,
+            ..Corners::NONE
+        };
+        pic.fill_rounded_corners(r, 8.0, corners, WHITE);
+        assert_eq!(pixel_at(&pic, 0, 0), WHITE);
+        assert_eq!(pixel_at(&pic, 0, 19), WHITE);
+        assert_eq!(pixel_at(&pic, 19, 19), WHITE);
+        assert_eq!(pixel_at(&pic, 19, 0)[3], 0);
+    }
+
+    #[test]
+    fn only_top_left_rounded() {
+        let mut pic = Picture::new((20, 20));
+        let r = Damage {
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 20,
+        };
+        let corners = Corners {
+            top_left: true,
+            ..Corners::NONE
+        };
+        pic.fill_rounded_corners(r, 8.0, corners, WHITE);
+        assert_eq!(pixel_at(&pic, 19, 0), WHITE);
+        assert_eq!(pixel_at(&pic, 0, 19), WHITE);
+        assert_eq!(pixel_at(&pic, 19, 19), WHITE);
+        assert_eq!(pixel_at(&pic, 0, 0)[3], 0);
+    }
+
+    #[test]
+    fn corners_all_matches_symmetric_rounding() {
+        let r = Damage {
+            x: 0,
+            y: 0,
+            width: 11,
+            height: 11,
+        };
+        let mut all = Picture::new((11, 11));
+        let mut deleg = Picture::new((11, 11));
+        all.fill_rounded_corners(r, 10.0, Corners::ALL, WHITE);
+        deleg.fill_rounded(r, 10.0, WHITE);
+        assert_eq!(all.pixels(), deleg.pixels());
+
+        for y in 0..11u32 {
+            for x in 0..11u32 {
+                let p = pixel_at(&all, x, y);
+                assert_eq!(p, pixel_at(&all, 10 - x, y));
+                assert_eq!(p, pixel_at(&all, x, 10 - y));
+                assert_eq!(p, pixel_at(&all, 10 - x, 10 - y));
+            }
+        }
+        // Center column at top and bottom rows stays opaque for odd width with clamped radius.
+        assert_eq!(pixel_at(&all, 5, 0), WHITE);
+        assert_eq!(pixel_at(&all, 5, 10), WHITE);
+    }
+
+    #[test]
+    fn empty_damage_does_not_panic() {
+        let mut pic = Picture::new((10, 10));
+        for r in [
+            Damage {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 10,
+            },
+            Damage {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 0,
+            },
+            Damage {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            },
+        ] {
+            pic.fill_rounded_corners(r, 4.0, Corners::ALL, WHITE);
+            pic.fill_rounded_corners(r, 4.0, Corners::NONE, WHITE);
+        }
+        assert!(pic.pixels().iter().all(|&b| b == 0));
+    }
 }

@@ -10,8 +10,13 @@ use crate::{
     config::{mix, Color, Colors},
     layout::{Action, Area, Key, Modifier, Page, Part, Size},
     menu::Menu,
-    picture::{paint_text, Damage, Picture, Shape},
+    picture::{paint_text, Corners, Damage, Picture, Shape},
 };
+
+/// Convert a logical pixel length into physical pixels at a `scale / 120` factor.
+pub fn scale_pixels(length: u32, scale_120: u32) -> u32 {
+    ((u64::from(length) * u64::from(scale_120) + 60) / 120).max(1) as u32
+}
 
 /// For systems without fonts, and for what theirs do not have.
 const SPARE_FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
@@ -112,10 +117,10 @@ pub struct Canvas {
     colors: Colors,
     /// Logical size.
     size: (u32, u32),
-    side_margin: u32,
+    width: u32,
     /// How wide the keys of a half are.
     half: u32,
-    scale: u32,
+    scale_120: u32,
     picture: Picture,
     /// How each key was last drawn.
     looks: Vec<Look>,
@@ -129,13 +134,13 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(colors: Colors, side_margin: u32, half: u32) -> Self {
+    pub fn new(colors: Colors, width: u32, half: u32) -> Self {
         Self {
             colors,
             size: (0, 0),
-            side_margin,
+            width,
             half,
-            scale: 1,
+            scale_120: 120,
             picture: Picture::default(),
             looks: Vec::new(),
             lights: Vec::new(),
@@ -143,6 +148,10 @@ impl Canvas {
             shapes: HashMap::new(),
             painter: None,
         }
+    }
+
+    fn scale(&self) -> f64 {
+        f64::from(self.scale_120) / 120.0
     }
 
     fn take_painter(&mut self) -> Painter {
@@ -156,9 +165,9 @@ impl Canvas {
     }
 
     /// Paint the characters of a menu.
-    pub fn menu_painter(&mut self, menu: &Menu, scale: u32) -> MenuPainter {
+    pub fn menu_painter(&mut self, menu: &Menu, scale_120: u32) -> MenuPainter {
         let mut painter = self.take_painter();
-        let painted = MenuPainter::new(&mut painter, menu, scale);
+        let painted = MenuPainter::new(&mut painter, menu, scale_120);
         self.keep_painter(painter);
         painted
     }
@@ -182,9 +191,9 @@ impl Canvas {
     }
 
     /// Use other widths from the next drawing on.
-    pub fn set_widths(&mut self, side_margin: u32, half: u32) {
-        if (self.side_margin, self.half) != (side_margin, half) {
-            (self.side_margin, self.half) = (side_margin, half);
+    pub fn set_widths(&mut self, width: u32, half: u32) {
+        if (self.width, self.half) != (width, half) {
+            (self.width, self.half) = (width, half);
             // Labels can have to shrink, so this has it paint those again as well.
             self.size = (0, 0);
         }
@@ -195,14 +204,17 @@ impl Canvas {
         Size {
             width: f64::from(width),
             height: f64::from(height),
-            side_margin: f64::from(self.side_margin),
+            key_width: f64::from(self.width),
             half: f64::from(self.half),
         }
     }
 
     /// Size in physical pixels.
     pub fn physical_size(&self) -> (u32, u32) {
-        (self.size.0 * self.scale, self.size.1 * self.scale)
+        (
+            scale_pixels(self.size.0, self.scale_120),
+            scale_pixels(self.size.1, self.scale_120),
+        )
     }
 
     /// Rows of blue, green, red and alpha.
@@ -231,13 +243,13 @@ impl Canvas {
         &mut self,
         board: &Board<P>,
         size: (u32, u32),
-        scale: u32,
+        scale_120: u32,
         now: Duration,
     ) -> Vec<Damage> {
-        let is_new_size = (self.size, self.scale) != (size, scale);
+        let is_new_size = (self.size, self.scale_120) != (size, scale_120);
         let is_other_part = self.page.has_other_keys(&board.page());
         if is_new_size || is_other_part {
-            (self.size, self.scale) = (size, scale);
+            (self.size, self.scale_120) = (size, scale_120);
             self.paint_shapes(board);
         }
         self.update_lights(board, now);
@@ -405,32 +417,58 @@ impl Canvas {
     }
 
     fn fit(&self, size: f64, area: Area) -> Fit {
-        let pixels = |length: f64| (length * f64::from(self.scale)).round().max(1.0) as u32;
+        let scale = self.scale();
+        let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
         (pixels(size), pixels(inside(area).width * ROOM))
     }
 
     /// The keyboard without its keys. What is beside the halves stays clear.
     fn draw_cards(&mut self, parts: &[Part]) {
-        let (width, height) = self.physical_size();
-        self.picture = Picture::new((width, height));
-        let scale = f64::from(self.scale);
+        let (width_px, height_px) = self.physical_size();
+        self.picture = Picture::new((width_px, height_px));
+        let scale = self.scale();
         let radius = self.corner() * scale;
         for part in parts {
             let area = self.key_space(self.size).card(*part);
+            let (x, width, corners) = match part {
+                Part::Whole => (0, width_px as i32, Corners::NONE),
+                Part::Left => {
+                    let right = ((area.x + area.width) * scale).round() as i32;
+                    (
+                        0,
+                        right.clamp(0, width_px as i32),
+                        Corners {
+                            top_right: true,
+                            ..Corners::NONE
+                        },
+                    )
+                }
+                Part::Right => {
+                    let x = ((area.x * scale).round() as i32).clamp(0, width_px as i32);
+                    (
+                        x,
+                        width_px as i32 - x,
+                        Corners {
+                            top_left: true,
+                            ..Corners::NONE
+                        },
+                    )
+                }
+            };
             let card = Damage {
-                x: (area.x * scale).round() as i32,
+                x,
                 y: 0,
-                width: (area.width * scale).round() as i32,
-                height: height as i32,
+                width,
+                height: height_px as i32,
             };
             self.picture
-                .fill_rounded(card, radius, self.colors.background());
+                .fill_rounded_corners(card, radius, corners, self.colors.background());
         }
     }
 
     /// Where something is in physical pixels.
     fn pixels_of(&self, area: Area) -> Damage {
-        let scale = f64::from(self.scale);
+        let scale = self.scale();
         let (x, y) = ((area.x * scale).round(), (area.y * scale).round());
         Damage {
             x: x as i32,
@@ -477,22 +515,28 @@ fn hint(first: char, shift: bool) -> Face {
 pub struct MenuPainter {
     shapes: Vec<Option<Shape>>,
     size: (u32, u32),
-    scale: u32,
+    scale_120: u32,
 }
 
 impl MenuPainter {
-    fn new(painter: &mut Painter, menu: &Menu, scale: u32) -> Self {
-        let pixels = |length: f64| (length * f64::from(scale)).round().max(1.0) as u32;
+    fn new(painter: &mut Painter, menu: &Menu, scale_120: u32) -> Self {
+        let scale = f64::from(scale_120) / 120.0;
+        let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
         let area = inside(menu.area);
-        let room = menu.area.width / menu.characters.len() as f64 * ROOM * f64::from(scale);
+        let room = menu.area.width / menu.characters.len() as f64 * ROOM * scale;
         let paint = |c: &char| {
             let text = c.to_string();
             paint_text(painter, &text, pixels(area.height * CHARACTER), room)
         };
+        let logical_w = menu.area.width.round().max(1.0) as u32;
+        let logical_h = menu.area.height.round().max(1.0) as u32;
         Self {
             shapes: menu.characters.iter().map(paint).collect(),
-            size: (pixels(menu.area.width), pixels(menu.area.height)),
-            scale,
+            size: (
+                scale_pixels(logical_w, scale_120),
+                scale_pixels(logical_h, scale_120),
+            ),
+            scale_120,
         }
     }
 
@@ -505,14 +549,15 @@ impl MenuPainter {
             width,
             height,
         };
+        let scale = f64::from(self.scale_120) / 120.0;
         let corner = CORNER * f64::from(height);
         // A thin edge sets it apart from the keys, which can have a similar color.
-        let edge = self.scale as i32;
+        let edge = scale.round().max(1.0) as i32;
         picture.fill_rounded(whole, corner, mix(colors.key, colors.active, MENU_EDGE));
         let fill = mix(colors.key, colors.active, MENU);
         picture.fill_rounded(shrunk(whole, edge), corner - f64::from(edge), fill);
         let count = self.shapes.len() as i32;
-        let gap = (MARGIN * f64::from(self.scale)) as i32;
+        let gap = (MARGIN * scale).round() as i32;
         for (index, shape) in self.shapes.iter().enumerate() {
             let left = width * index as i32 / count;
             let cell = Damage {
@@ -571,50 +616,43 @@ mod tests {
     fn only_changed_keys_are_redrawn() {
         let config = Config::default();
         let mut board: Board<u32> = Board::new(config.layouts, 0, config.split);
-        let mut canvas = Canvas::new(
-            config.colors.clone(),
-            config.side_margin,
-            config.split_width,
-        );
+        let mut canvas = Canvas::new(config.colors.clone(), config.width, config.split_width);
         let size = (1250, 300);
-        let all = canvas.draw(&board, size, 2, START);
+        let all = canvas.draw(&board, size, 240, START);
         assert_eq!((all.len(), all[0].width, all[0].height), (1, 2500, 600));
         assert_eq!(canvas.pixels().len(), 2500 * 600 * 4);
-        assert_eq!(canvas.draw(&board, size, 2, START), []);
+        assert_eq!(canvas.draw(&board, size, 240, START), []);
 
         board.press(0, find(&board, "q"), 0.0);
-        let changed = canvas.draw(&board, size, 2, START);
+        let changed = canvas.draw(&board, size, 240, START);
         assert_eq!(changed.len(), 1);
         let start = ((changed[0].y + 50) * 2500 + changed[0].x + 20) as usize * 4;
         let at = |canvas: &Canvas| canvas.pixels()[start..start + 4].to_vec();
         assert_eq!(at(&canvas), config.colors.pressed());
 
         canvas.set_colors(config.light_colors.clone());
-        assert_eq!(canvas.draw(&board, size, 2, START), all);
+        assert_eq!(canvas.draw(&board, size, 240, START), all);
         assert_eq!(at(&canvas), config.light_colors.pressed());
         canvas.set_colors(config.light_colors);
-        assert_eq!(canvas.draw(&board, size, 2, START), []);
+        assert_eq!(canvas.draw(&board, size, 240, START), []);
 
-        canvas.set_widths(200, 470);
-        assert_eq!(canvas.draw(&board, size, 2, START), all);
+        // 850 on 1250 leaves a 200px margin on each side, so physical x=300 at 2x is background.
+        canvas.set_widths(850, 470);
+        assert_eq!(canvas.draw(&board, size, 240, START), all);
         let beside = (300 * 2500 + 300) * 4;
         let pixel = &canvas.pixels()[beside..beside + 4];
         assert_eq!(pixel, canvas.colors.background());
-        assert_eq!(canvas.draw(&board, size, 2, START), []);
+        assert_eq!(canvas.draw(&board, size, 240, START), []);
     }
 
     #[test]
     fn the_light_on_a_key_fades_and_then_everything_rests() {
         let config = Config::default();
         let mut board: Board<u32> = Board::new(config.layouts, 0, config.split);
-        let mut canvas = Canvas::new(
-            config.colors.clone(),
-            config.side_margin,
-            config.split_width,
-        );
+        let mut canvas = Canvas::new(config.colors.clone(), config.width, config.split_width);
         let q = find(&board, "q");
         let mut draw = |board: &Board<u32>, now: u64| {
-            let changed = canvas.draw(board, (1250, 300), 1, Duration::from_millis(now));
+            let changed = canvas.draw(board, (1250, 300), 120, Duration::from_millis(now));
             (changed.len(), canvas.is_fading(), canvas.looks[q].fill)
         };
         draw(&board, 0);
@@ -633,38 +671,109 @@ mod tests {
     #[test]
     fn the_corners_are_round() {
         let config = Config::default();
-        let board: Board<u32> = Board::new(config.layouts, 0, config.split);
-        let mut canvas = Canvas::new(
-            config.colors.clone(),
-            config.side_margin,
-            config.split_width,
-        );
-        canvas.draw(&board, (1250, 300), 1, START);
-        let at = |x: usize, y: usize| canvas.pixels()[(y * 1250 + x) * 4..][..4].to_vec();
-        for x in [0, 1249] {
-            assert_eq!(at(x, 0), [0; 4]);
-            assert_eq!(at(x, 299), [0; 4]);
+        let mut board: Board<u32> = Board::new(config.layouts, 0, false);
+        let mut canvas = Canvas::new(config.colors.clone(), config.width, 400);
+        let bg = config.colors.background().to_vec();
+        canvas.draw(&board, (1250, 300), 120, START);
+        let at = |canvas: &Canvas, x: usize, y: usize| {
+            canvas.pixels()[(y * 1250 + x) * 4..][..4].to_vec()
+        };
+        for &(x, y) in &[(0, 0), (1249, 0), (0, 299), (1249, 299), (625, 0)] {
+            assert_eq!(at(&canvas, x, y), bg, "whole ({x}, {y})");
         }
-        assert_eq!(at(625, 0), config.colors.background());
+
+        // In split mode, only the inner top corners are rounded.
+        board.set_split(true);
+        canvas.draw(&board, (1250, 300), 120, START);
+        // Left card: 0..408 (400 + 2 * RIM). Right card: 842..1250.
+        let left_edge = 407;
+        let right_edge = 1250 - 408;
+        for &(x, y) in &[
+            (0, 0),
+            (0, 299),
+            (left_edge, 299),
+            (1249, 0),
+            (1249, 299),
+            (right_edge, 299),
+        ] {
+            assert_eq!(at(&canvas, x, y), bg, "split outer ({x}, {y})");
+        }
+        assert_eq!(at(&canvas, left_edge, 0), [0; 4]);
+        assert_eq!(at(&canvas, right_edge, 0), [0; 4]);
         // What the compositor is told to be solid has to be.
         let corner = canvas.corner().ceil() as usize;
-        assert_eq!((at(corner, 0)[3], at(0, corner)[3]), (255, 255));
+        assert_eq!(
+            (
+                at(&canvas, left_edge - corner, 0)[3],
+                at(&canvas, left_edge, corner)[3]
+            ),
+            (255, 255)
+        );
+        assert_eq!(
+            (
+                at(&canvas, right_edge + corner, 0)[3],
+                at(&canvas, right_edge, corner)[3]
+            ),
+            (255, 255)
+        );
     }
 
     #[test]
     fn it_is_clear_between_the_halves() {
         let config = Config::default();
         let mut board: Board<u32> = Board::new(config.layouts, 0, true);
-        let mut canvas = Canvas::new(config.colors.clone(), 30, 400);
-        let all = canvas.draw(&board, (1250, 300), 1, START);
-        let at = |canvas: &Canvas, x: usize| canvas.pixels()[(2 * 1250 + x) * 4..][..4].to_vec();
+        let mut canvas = Canvas::new(config.colors.clone(), config.width, 400);
+        let all = canvas.draw(&board, (1250, 300), 120, START);
+        let at = |canvas: &Canvas, x: usize| canvas.pixels()[(299 * 1250 + x) * 4..][..4].to_vec();
         let solid = config.colors.background().to_vec();
-        for (x, wanted) in [(200, &solid), (625, &vec![0; 4]), (1050, &solid)] {
+        // Each half card is 400 + 2 * RIM = 408px wide, flush to the outer edge.
+        for (x, wanted) in [
+            (0, &solid),
+            (407, &solid),
+            (408, &vec![0; 4]),
+            (625, &vec![0; 4]),
+            (841, &vec![0; 4]),
+            (842, &solid),
+            (1249, &solid),
+        ] {
             assert_eq!(&at(&canvas, x), wanted, "{x}");
         }
         board.set_split(false);
-        assert_eq!(canvas.draw(&board, (1250, 300), 1, START), all);
+        assert_eq!(canvas.draw(&board, (1250, 300), 120, START), all);
         assert_eq!(at(&canvas, 625), solid);
+    }
+
+    #[test]
+    fn fractional_scale_sizes_and_aligns_split_cards() {
+        let config = Config::default();
+        let bg = config.colors.background().to_vec();
+        let size = (1250, 300);
+        for scale_120 in [150, 180] {
+            let mut board: Board<u32> = Board::new(config.layouts.clone(), 0, false);
+            let mut canvas = Canvas::new(config.colors.clone(), config.width, 400);
+            canvas.draw(&board, size, scale_120, START);
+            let (w, h) = (
+                scale_pixels(size.0, scale_120),
+                scale_pixels(size.1, scale_120),
+            );
+            assert_eq!(canvas.physical_size(), (w, h));
+            let at = |canvas: &Canvas, x: u32, y: u32| {
+                canvas.pixels()[((y * w + x) * 4) as usize..][..4].to_vec()
+            };
+            for &(x, y) in &[(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                assert_eq!(at(&canvas, x, y), bg, "scale {scale_120} whole ({x}, {y})");
+            }
+
+            board.set_split(true);
+            canvas.draw(&board, size, scale_120, START);
+            assert_eq!(at(&canvas, 0, h - 1), bg, "scale {scale_120} left edge");
+            assert_eq!(
+                at(&canvas, w - 1, h - 1),
+                bg,
+                "scale {scale_120} right edge"
+            );
+            assert_eq!(at(&canvas, w / 2, 0), [0; 4], "scale {scale_120} gap");
+        }
     }
 
     #[test]
@@ -673,19 +782,15 @@ mod tests {
         let red = [0, 0, 255, 255];
         config.colors.special_text = Some(red);
         let mut board: Board<u32> = Board::new(config.layouts, 0, config.split);
-        let mut canvas = Canvas::new(
-            config.colors.clone(),
-            config.side_margin,
-            config.split_width,
-        );
+        let mut canvas = Canvas::new(config.colors.clone(), config.width, config.split_width);
         let (q, tab) = (find(&board, "q"), find(&board, "tab"));
-        canvas.draw(&board, (1250, 300), 1, START);
+        canvas.draw(&board, (1250, 300), 120, START);
         assert_eq!(canvas.looks[tab].text, red);
         assert_eq!(canvas.looks[q].text, config.colors.text);
         assert!(canvas.pixels().chunks(4).any(|pixel| pixel == red));
         // While pressed, a key has the text of pressed keys.
         board.press(0, tab, 0.0);
-        canvas.draw(&board, (1250, 300), 1, START);
+        canvas.draw(&board, (1250, 300), 120, START);
         assert_eq!(canvas.looks[tab].text, config.colors.text);
     }
 
@@ -697,13 +802,9 @@ mod tests {
         let sizes = [(1250, 300), (400, 300), (1250, 100)];
         for (size, split) in sizes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
             board.set_split(split);
-            let mut canvas = Canvas::new(
-                config.colors.clone(),
-                config.side_margin,
-                config.split_width,
-            );
+            let mut canvas = Canvas::new(config.colors.clone(), config.width, config.split_width);
             for _side in 0..2 {
-                canvas.draw(&board, size, 1, START);
+                canvas.draw(&board, size, 120, START);
                 for (key, look) in board.layout().keys.iter().zip(&canvas.looks) {
                     for shift in [false, true] {
                         let face = Face::of(key, shift, shift);
@@ -727,18 +828,21 @@ mod tests {
         let config = Config::default();
         let colors = config.colors.clone();
         let mut board: Board<u32> = Board::new(config.layouts, 0, config.split);
-        let mut canvas = Canvas::new(colors.clone(), config.side_margin, config.split_width);
+        let mut canvas = Canvas::new(colors.clone(), config.width, config.split_width);
         let size = (1250, 300);
-        canvas.draw(&board, size, 1, START);
+        canvas.draw(&board, size, 120, START);
         let (e, space) = (find(&board, "e"), find(&board, "space"));
         assert!(canvas.looks[e].hint.is_some() && canvas.looks[space].hint.is_none());
 
         board.press(0, e, 0.0);
         board.hold(0, canvas.key_space(size));
         let menu = board.menu().unwrap();
-        let picture = canvas.menu_painter(menu, 2).draw(menu, &colors);
+        let picture = canvas.menu_painter(menu, 240).draw(menu, &colors);
         let (width, height) = picture.size();
-        assert_eq!(f64::from(height), (menu.area.height * 2.0).round());
+        assert_eq!(
+            height,
+            scale_pixels(menu.area.height.round().max(1.0) as u32, 240)
+        );
         let across = width as usize / menu.characters.len();
         for column in 0..menu.characters.len() {
             // To the left of the character.
@@ -750,12 +854,12 @@ mod tests {
 
         // Without them there is nothing in the corners either.
         board.set_extras(false, true);
-        canvas.draw(&board, size, 1, START);
+        canvas.draw(&board, size, 120, START);
         assert!(canvas.looks[e].hint.is_none());
 
         board.press(0, space, 0.0);
         board.slide(0, (100.0, 0.0));
-        canvas.draw(&board, size, 1, START);
+        canvas.draw(&board, size, 120, START);
         assert_eq!(canvas.looks[space].face, Face::Symbol(SLIDE));
         assert_eq!(canvas.looks[space].text, colors.active);
     }

@@ -17,9 +17,10 @@ layout-in-use = "en"
 # Height in logical pixels.
 height = 300
 
-# Empty space at the left and at the right of the keys, in logical pixels. The keys always
-# keep half of the width. Touches there do nothing, so hands that hold the tablet can rest on it.
-side-margin = 30
+# Width of the keyboard area in logical pixels, centered. Use 0 for full width.
+# Wider than the screen fills it. Touches beside the keys do nothing, so hands
+# that hold the tablet can rest there.
+width = 1200
 
 # Two halves at the edges, for typing with the thumbs. The split key changes this.
 split = false

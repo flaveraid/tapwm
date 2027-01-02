@@ -50,8 +50,8 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub height: u32,
-    /// Empty space at the left and at the right of the keys.
-    pub side_margin: u32,
+    /// Width of the keyboard area; 0 fills the width.
+    pub width: u32,
     /// Two halves for thumbs.
     pub split: bool,
     /// How wide the keys of each half are.
@@ -78,7 +78,7 @@ pub struct Config {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct File {
     height: Option<u32>,
-    side_margin: Option<u32>,
+    width: Option<u32>,
     split: Option<bool>,
     split_width: Option<u32>,
     split_over_windows: Option<bool>,
@@ -88,6 +88,9 @@ struct File {
     theme: Option<Theme>,
     layouts: Option<Vec<String>>,
     layout_in_use: Option<String>,
+    /// Files from when the width was set as margins can still have this.
+    #[serde(rename = "side-margin")]
+    _side_margin: Option<IgnoredAny>,
     /// Files from when there were word suggestions can still have this.
     #[serde(rename = "suggestions")]
     _suggestions: Option<IgnoredAny>,
@@ -164,12 +167,12 @@ impl Config {
             }
             height => height.or(defaults.height),
         };
-        let side_margin = match file.side_margin {
-            Some(margin) if margin > 1000 => {
-                problems.push(format!("side-margin must be from 0 to 1000, not {margin}"));
-                defaults.side_margin
+        let width = match file.width {
+            Some(width) if width != 0 && !(200..=4000).contains(&width) => {
+                problems.push(format!("width must be 0 or from 200 to 4000, not {width}"));
+                defaults.width
             }
-            margin => margin.or(defaults.side_margin),
+            width => width.or(defaults.width),
         };
         let split_width = match file.split_width {
             Some(width) if !(200..=1000).contains(&width) => {
@@ -225,7 +228,7 @@ impl Config {
         problems.retain(|problem| known.insert(problem.clone()));
         let config = Self {
             height: height.unwrap_or(300),
-            side_margin: side_margin.unwrap_or(0),
+            width: width.unwrap_or(1200),
             split: file.split.or(defaults.split).unwrap_or_default(),
             split_width: split_width.unwrap_or(470),
             split_over_windows: file
@@ -656,13 +659,17 @@ mod tests {
         assert_eq!(config.light_colors, Config::default().light_colors);
         assert_eq!(config.layouts, Config::default().layouts);
         assert_eq!(config.height, 300);
-        assert_eq!(config.side_margin, 30);
-        assert_eq!(Config::parse("side-margin = 0").0.side_margin, 0);
-        let (config, problems) = Config::parse("side-margin = 1001");
-        assert_eq!((config.side_margin, problems.len()), (30, 1));
+        assert_eq!(config.width, 1200);
+        assert_eq!(Config::parse("width = 0").0.width, 0);
+        assert_eq!(Config::parse("width = 800").0.width, 800);
+        for bad in ["width = 100", "width = 4001"] {
+            let (config, problems) = Config::parse(bad);
+            assert_eq!((config.width, problems.len()), (1200, 1), "{bad}");
+        }
         assert_eq!(Config::parse("heigth = 5").1.len(), 1);
         // From older versions.
-        let (config, problems) = Config::parse("suggestions = false\nheight = 250");
+        let (config, problems) =
+            Config::parse("side-margin = 30\nsuggestions = false\nheight = 250");
         assert_eq!((config.height, problems.len()), (250, 0));
         let (config, problems) = Config::parse("hold-delay = 1");
         assert_eq!((config.hold_delay.as_millis(), problems.len()), (400, 1));

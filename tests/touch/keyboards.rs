@@ -21,12 +21,8 @@ fn tapboard_takes_new_settings_while_it_shows() {
 
     // The left end of a key with nothing written there.
     assert_ne!(rig.color_at(45, 265), 0xffffff);
-    std::fs::write(
-        &settings,
-        "height = 150\ntheme = 'light'\nside-margin = 100",
-    )
-    .unwrap();
-    rig.until("the new margins", |rig| {
+    std::fs::write(&settings, "height = 150\ntheme = 'light'\nwidth = 400").unwrap();
+    rig.until("the new width", |rig| {
         rig.color_at(45, 265) == 0xffffff && rig.color_at(115, 265) != 0xffffff
     });
 }
@@ -173,7 +169,7 @@ fn split_tapboard_leaves_the_window_between_its_halves() {
     let size = tapboard::layout::Size {
         width: f64::from(WIDTH),
         height: 200.0,
-        side_margin: f64::from(config.side_margin),
+        key_width: f64::from(config.width),
         half: f64::from(config.split_width),
     };
     let split = config.layouts[0].split_letters.find("split").unwrap();
