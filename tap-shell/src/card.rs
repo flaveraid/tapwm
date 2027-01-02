@@ -177,6 +177,7 @@ pub struct Card {
     /// The canvas has a picture that the compositor does not know yet.
     is_new: bool,
     frame_pending: bool,
+    describe_time: std::time::Duration,
 }
 
 impl Card {
@@ -208,6 +209,7 @@ impl Card {
             needs_draw: true,
             is_new: false,
             frame_pending: false,
+            describe_time: std::time::Duration::ZERO,
         }
     }
 
@@ -283,7 +285,9 @@ impl Card {
         let own = self.canvas.take();
         let is_usable = |own: &Canvas| own.size() == new.size() && own.scale() == scale;
         let canvas = self.canvas.insert(own.filter(is_usable).unwrap_or(new));
+        let t = crate::trace::start();
         self.is_new = canvas.describe(draw);
+        self.describe_time = crate::trace::elapsed(t);
         let size = canvas.size();
         Ok(!self.is_new
             || self
@@ -316,8 +320,13 @@ impl Card {
             let Some(index) = free else {
                 return Ok(());
             };
+            let t = crate::trace::start();
             let changed = canvas.paint_damaged();
+            let paint = crate::trace::elapsed(t);
+            let t = crate::trace::start();
             let buffer = self.buffers.write_rects(index, canvas, &changed)?;
+            let upload = crate::trace::elapsed(t);
+            crate::trace::frame(self.part, size, self.describe_time, paint, upload, &changed);
             let scale = canvas.scale();
             if self.sent_scale != Some(scale) {
                 self.surface.set_buffer_scale(scale as i32);

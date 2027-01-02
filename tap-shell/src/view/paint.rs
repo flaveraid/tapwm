@@ -145,9 +145,17 @@ impl View {
         let Some(canvas) = &mut self.canvas else {
             return Ok(());
         };
+        let size = canvas.size();
+        let t = crate::trace::start();
         canvas.describe(|canvas| canvas.bar(labels, &scene));
+        let describe = crate::trace::elapsed(t);
+        let t = crate::trace::start();
         let changed = canvas.paint_damaged();
+        let paint = crate::trace::elapsed(t);
+        let t = crate::trace::start();
         let buffer = self.buffers.write_rects(index, canvas, &changed)?;
+        let upload = crate::trace::elapsed(t);
+        crate::trace::frame(Part::Bar, size, describe, paint, upload, &changed);
 
         self.send_previews(
             &pieces,

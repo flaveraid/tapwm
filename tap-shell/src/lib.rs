@@ -24,6 +24,7 @@ mod show_keys;
 pub mod sound;
 pub mod system;
 mod touch;
+mod trace;
 mod view;
 mod wayland;
 pub mod wifi;

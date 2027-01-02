@@ -112,6 +112,7 @@ fn finish_app_icon(icon: &mut Pixmap, icons: Icons, colors: Colors, active: bool
 fn run_worker(library: Library, inbox: mpsc::Receiver<IconJob>, outbox: bus::Outbox<IconDone>) {
     let mut painter = Painter::new(library);
     while let Ok(job) = inbox.recv() {
+        let started = crate::trace::start();
         let result = match job {
             IconJob::Listed {
                 generation,
@@ -125,6 +126,7 @@ fn run_worker(library: Library, inbox: mpsc::Receiver<IconJob>, outbox: bus::Out
                 if let Some(icon) = &mut icon {
                     finish_app_icon(icon, icons, colors, false);
                 }
+                crate::trace::icon("listed", &app_id, size, crate::trace::elapsed(started));
                 IconDone::Listed {
                     generation,
                     key: (app_id, size),
@@ -144,6 +146,7 @@ fn run_worker(library: Library, inbox: mpsc::Receiver<IconJob>, outbox: bus::Out
                 if let Some(icon) = &mut icon {
                     finish_app_icon(icon, icons, colors, active);
                 }
+                crate::trace::icon("window", &app_id, size, crate::trace::elapsed(started));
                 IconDone::Window {
                     key: (app_id, sent, size, active),
                     icon,
@@ -169,6 +172,7 @@ fn run_worker(library: Library, inbox: mpsc::Receiver<IconJob>, outbox: bus::Out
                     }
                     swap(painted);
                 }
+                crate::trace::icon("loose", &icon.name, size, crate::trace::elapsed(started));
                 IconDone::Loose {
                     key: (icon, size),
                     icon: painted,
