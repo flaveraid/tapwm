@@ -4,7 +4,9 @@ mod atlas;
 mod commands;
 pub mod dmabuf;
 mod egl;
+mod gl_api;
 mod shaders;
+mod texture;
 
 use std::{
     cell::RefCell,

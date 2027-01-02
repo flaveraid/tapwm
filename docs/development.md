@@ -53,10 +53,12 @@ cargo test -q --workspace --locked
 `unsafe_code = "deny"` across the workspace. Every `#[allow(unsafe_code)]` exception must explain why it is sound in a `// SAFETY:` comment and appear here:
 
 - `src/state.rs`, `src/backend/tty/mod.rs`: calls required by Smithay and calloop
-- `src/capture/mod.rs`: copies screenshots into shared memory
+- `src/capture/record.rs`: copies screenshots into shared memory
 - `src/window_icon.rs`: copies window icons out of shared memory
 - `tap-shell/src/gpu/dmabuf.rs`: maps the read-only `zwp_linux_dmabuf_feedback_v1` format table with `mmap(PROT_READ, MAP_PRIVATE)`
-- `tap-shell/src/gpu/egl.rs`: loads EGL/GLES2 symbols via `libloading` and invokes EGL/GLES2 C functions for DMA-BUF FBO rendering
+- `tap-shell/src/gpu/gl_api.rs`: loads EGL/GLES2 symbols via `libloading` and compiles/links GLSL programs
+- `tap-shell/src/gpu/egl.rs`: invokes EGL/GLES2 C functions for context lifecycle, DMA-BUF FBO targets, state changes, and batched drawing
+- `tap-shell/src/gpu/texture.rs`: invokes GLES2 texture upload, binding, filter, and deletion calls
 
 ## Protocols
 

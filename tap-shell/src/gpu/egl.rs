@@ -5,110 +5,39 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::{c_char, c_int, c_uint, c_void, CStr, CString},
+    ffi::{c_int, c_void, CStr},
     os::fd::AsRawFd,
     ptr,
-    rc::Rc,
 };
 
-use libloading::Library;
 use tapdraw::tiny_skia::{BlendMode, Pixmap};
 
 use super::{
-    atlas::{AtlasSlot, TexLoc, TextureIndex, ATLAS_SIZE, MAX_ATLAS_SPRITE},
-    commands::{
-        path_fingerprint, picture_crop, rasterize_step, step_to_rounded, GpuBlend, RoundedQuad,
-        Scissor,
-    },
+    atlas::{TexLoc, TextureIndex, ATLAS_SIZE},
+    commands::{path_fingerprint, rasterize_step, step_to_rounded, GpuBlend, RoundedQuad, Scissor},
     dmabuf::ARGB8888_FOURCC,
+    gl_api::{
+        egl_extensions, has_ext, link_program, uniform_loc, EglConfig, EglContext, EglDisplay,
+        EglFns, EglImage, GLint, GLsizei, GLsizeiptr, GLuint, GlFns, DRM_FORMAT_MOD_INVALID,
+        EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_GREEN_SIZE, EGL_HEIGHT,
+        EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT, EGL_NONE, EGL_NO_CONFIG_KHR,
+        EGL_NO_CONTEXT, EGL_NO_DISPLAY, EGL_NO_IMAGE_KHR, EGL_NO_SURFACE, EGL_OPENGL_ES2_BIT,
+        EGL_OPENGL_ES_API, EGL_PLATFORM_GBM_KHR, EGL_RED_SIZE, EGL_RENDERABLE_TYPE,
+        EGL_SURFACE_TYPE, EGL_TRUE, EGL_WIDTH, GL_ARRAY_BUFFER, GL_BLEND, GL_CLAMP_TO_EDGE,
+        GL_COLOR_ATTACHMENT0, GL_COLOR_BUFFER_BIT, GL_EXTENSIONS, GL_FALSE, GL_FLOAT,
+        GL_FRAMEBUFFER, GL_FRAMEBUFFER_COMPLETE, GL_LINEAR, GL_NEAREST, GL_ONE,
+        GL_ONE_MINUS_SRC_ALPHA, GL_RGBA, GL_SCISSOR_TEST, GL_STREAM_DRAW, GL_TEXTURE0,
+        GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S,
+        GL_TEXTURE_WRAP_T, GL_TRIANGLES, GL_UNPACK_ALIGNMENT, GL_UNSIGNED_BYTE, GL_ZERO,
+        PLANE_ATTRS,
+    },
     shaders::{
         push_rounded_quad, push_texture_quad, ROUNDED_FLOATS, ROUNDED_FRAG, ROUNDED_VERT,
         TEX_FLOATS, TEX_FRAG, TEX_VERT,
     },
     RedrawPlan,
 };
-use crate::draw::{DrawStep, DrawWhat};
-
-type EglDisplay = *mut c_void;
-type EglContext = *mut c_void;
-type EglSurface = *mut c_void;
-type EglConfig = *mut c_void;
-type EglImage = *mut c_void;
-
-type GLenum = c_uint;
-type GLint = c_int;
-type GLuint = c_uint;
-type GLsizei = c_int;
-type GLsizeiptr = isize;
-type GLbitfield = c_uint;
-type GLboolean = u8;
-type GLfloat = f32;
-
-const EGL_NO_DISPLAY: EglDisplay = ptr::null_mut();
-const EGL_NO_CONTEXT: EglContext = ptr::null_mut();
-const EGL_NO_SURFACE: EglSurface = ptr::null_mut();
-const EGL_NO_IMAGE_KHR: EglImage = ptr::null_mut();
-const EGL_NO_CONFIG_KHR: EglConfig = ptr::null_mut();
-
-const EGL_TRUE: c_uint = 1;
-const EGL_NONE: c_int = 0x3038;
-const EGL_RED_SIZE: c_int = 0x3024;
-const EGL_GREEN_SIZE: c_int = 0x3023;
-const EGL_BLUE_SIZE: c_int = 0x3022;
-const EGL_ALPHA_SIZE: c_int = 0x3021;
-const EGL_SURFACE_TYPE: c_int = 0x3033;
-const EGL_RENDERABLE_TYPE: c_int = 0x3040;
-const EGL_OPENGL_ES2_BIT: c_int = 0x0004;
-const EGL_OPENGL_ES_API: c_uint = 0x30A0;
-const EGL_CONTEXT_CLIENT_VERSION: c_int = 0x3098;
-const EGL_EXTENSIONS: c_int = 0x3055;
-const EGL_PLATFORM_GBM_KHR: c_uint = 0x31D7;
-
-const EGL_LINUX_DMA_BUF_EXT: c_uint = 0x3270;
-const EGL_WIDTH: c_int = 0x3057;
-const EGL_HEIGHT: c_int = 0x3056;
-const EGL_LINUX_DRM_FOURCC_EXT: c_int = 0x3271;
-
-const PLANE_ATTRS: [(c_int, c_int, c_int, c_int, c_int); 4] = [
-    (0x3272, 0x3273, 0x3274, 0x3443, 0x3444),
-    (0x3275, 0x3276, 0x3277, 0x3445, 0x3446),
-    (0x3278, 0x3279, 0x327A, 0x3447, 0x3448),
-    (0x3440, 0x3441, 0x3442, 0x3449, 0x344A),
-];
-
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-
-const GL_FALSE: GLboolean = 0;
-const GL_COLOR_BUFFER_BIT: GLbitfield = 0x4000;
-const GL_BLEND: GLenum = 0x0BE2;
-const GL_SCISSOR_TEST: GLenum = 0x0C11;
-const GL_ZERO: GLenum = 0;
-const GL_ONE: GLenum = 1;
-const GL_ONE_MINUS_SRC_ALPHA: GLenum = 0x0303;
-const GL_TEXTURE_2D: GLenum = 0x0DE1;
-const GL_TEXTURE0: GLenum = 0x84C0;
-const GL_TEXTURE_MAG_FILTER: GLenum = 0x2800;
-const GL_TEXTURE_MIN_FILTER: GLenum = 0x2801;
-const GL_TEXTURE_WRAP_S: GLenum = 0x2802;
-const GL_TEXTURE_WRAP_T: GLenum = 0x2803;
-const GL_NEAREST: GLint = 0x2600;
-const GL_LINEAR: GLint = 0x2601;
-const GL_CLAMP_TO_EDGE: GLint = 0x812F;
-const GL_RGBA: GLenum = 0x1908;
-const GL_UNSIGNED_BYTE: GLenum = 0x1401;
-const GL_UNPACK_ALIGNMENT: GLenum = 0x0CF5;
-const GL_ARRAY_BUFFER: GLenum = 0x8892;
-const GL_STREAM_DRAW: GLenum = 0x88E0;
-const GL_FRAMEBUFFER: GLenum = 0x8D40;
-const GL_COLOR_ATTACHMENT0: GLenum = 0x8CE0;
-const GL_FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5;
-const GL_VERTEX_SHADER: GLenum = 0x8B31;
-const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
-const GL_COMPILE_STATUS: GLenum = 0x8B81;
-const GL_LINK_STATUS: GLenum = 0x8B82;
-const GL_FLOAT: GLenum = 0x1406;
-const GL_TRIANGLES: GLenum = 0x0004;
-const GL_EXTENSIONS: GLenum = 0x1F03;
+use crate::draw::{Damage, DrawStep, DrawWhat};
 
 /// One exported plane from a GBM buffer object ready for `EGL_LINUX_DMA_BUF_EXT` import.
 pub struct DmaPlane<'a> {
@@ -125,98 +54,6 @@ pub struct GpuTarget {
     fbo: GLuint,
 }
 
-struct EglFns {
-    _lib: Library,
-    get_proc_address: unsafe extern "C" fn(*const c_char) -> *mut c_void,
-    get_display: unsafe extern "C" fn(*mut c_void) -> EglDisplay,
-    initialize: unsafe extern "C" fn(EglDisplay, *mut c_int, *mut c_int) -> c_uint,
-    terminate: unsafe extern "C" fn(EglDisplay) -> c_uint,
-    query_string: unsafe extern "C" fn(EglDisplay, c_int) -> *const c_char,
-    bind_api: unsafe extern "C" fn(c_uint) -> c_uint,
-    choose_config:
-        unsafe extern "C" fn(EglDisplay, *const c_int, *mut EglConfig, c_int, *mut c_int) -> c_uint,
-    create_context:
-        unsafe extern "C" fn(EglDisplay, EglConfig, EglContext, *const c_int) -> EglContext,
-    destroy_context: unsafe extern "C" fn(EglDisplay, EglContext) -> c_uint,
-    make_current: unsafe extern "C" fn(EglDisplay, EglSurface, EglSurface, EglContext) -> c_uint,
-    get_platform_display_ext:
-        Option<unsafe extern "C" fn(c_uint, *mut c_void, *const c_int) -> EglDisplay>,
-    create_image_khr:
-        unsafe extern "C" fn(EglDisplay, EglContext, c_uint, *mut c_void, *const c_int) -> EglImage,
-    destroy_image_khr: unsafe extern "C" fn(EglDisplay, EglImage) -> c_uint,
-}
-
-struct GlFns {
-    _lib: Library,
-    get_string: unsafe extern "C" fn(GLenum) -> *const u8,
-    viewport: unsafe extern "C" fn(GLint, GLint, GLsizei, GLsizei),
-    scissor: unsafe extern "C" fn(GLint, GLint, GLsizei, GLsizei),
-    enable: unsafe extern "C" fn(GLenum),
-    disable: unsafe extern "C" fn(GLenum),
-    blend_func: unsafe extern "C" fn(GLenum, GLenum),
-    clear_color: unsafe extern "C" fn(GLfloat, GLfloat, GLfloat, GLfloat),
-    clear: unsafe extern "C" fn(GLbitfield),
-    flush: unsafe extern "C" fn(),
-    pixel_storei: unsafe extern "C" fn(GLenum, GLint),
-    gen_textures: unsafe extern "C" fn(GLsizei, *mut GLuint),
-    delete_textures: unsafe extern "C" fn(GLsizei, *const GLuint),
-    bind_texture: unsafe extern "C" fn(GLenum, GLuint),
-    active_texture: unsafe extern "C" fn(GLenum),
-    tex_parameteri: unsafe extern "C" fn(GLenum, GLenum, GLint),
-    tex_image_2d: unsafe extern "C" fn(
-        GLenum,
-        GLint,
-        GLint,
-        GLsizei,
-        GLsizei,
-        GLint,
-        GLenum,
-        GLenum,
-        *const c_void,
-    ),
-    tex_sub_image_2d: unsafe extern "C" fn(
-        GLenum,
-        GLint,
-        GLint,
-        GLint,
-        GLsizei,
-        GLsizei,
-        GLenum,
-        GLenum,
-        *const c_void,
-    ),
-    gen_buffers: unsafe extern "C" fn(GLsizei, *mut GLuint),
-    delete_buffers: unsafe extern "C" fn(GLsizei, *const GLuint),
-    bind_buffer: unsafe extern "C" fn(GLenum, GLuint),
-    buffer_data: unsafe extern "C" fn(GLenum, GLsizeiptr, *const c_void, GLenum),
-    gen_framebuffers: unsafe extern "C" fn(GLsizei, *mut GLuint),
-    delete_framebuffers: unsafe extern "C" fn(GLsizei, *const GLuint),
-    bind_framebuffer: unsafe extern "C" fn(GLenum, GLuint),
-    framebuffer_texture_2d: unsafe extern "C" fn(GLenum, GLenum, GLenum, GLuint, GLint),
-    check_framebuffer_status: unsafe extern "C" fn(GLenum) -> GLenum,
-    create_shader: unsafe extern "C" fn(GLenum) -> GLuint,
-    shader_source: unsafe extern "C" fn(GLuint, GLsizei, *const *const c_char, *const GLint),
-    compile_shader: unsafe extern "C" fn(GLuint),
-    get_shaderiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
-    delete_shader: unsafe extern "C" fn(GLuint),
-    create_program: unsafe extern "C" fn() -> GLuint,
-    attach_shader: unsafe extern "C" fn(GLuint, GLuint),
-    bind_attrib_location: unsafe extern "C" fn(GLuint, GLuint, *const c_char),
-    link_program: unsafe extern "C" fn(GLuint),
-    get_programiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
-    use_program: unsafe extern "C" fn(GLuint),
-    delete_program: unsafe extern "C" fn(GLuint),
-    get_uniform_location: unsafe extern "C" fn(GLuint, *const c_char) -> GLint,
-    uniform1i: unsafe extern "C" fn(GLint, GLint),
-    uniform2f: unsafe extern "C" fn(GLint, GLfloat, GLfloat),
-    enable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
-    disable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
-    vertex_attrib_pointer:
-        unsafe extern "C" fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void),
-    draw_arrays: unsafe extern "C" fn(GLenum, GLint, GLsizei),
-    image_target_texture_2d_oes: unsafe extern "C" fn(GLenum, EglImage),
-}
-
 struct RoundedProgram {
     program: GLuint,
     u_viewport: GLint,
@@ -229,25 +66,25 @@ struct TexProgram {
 }
 
 #[derive(Default)]
-struct GlState {
+pub(super) struct GlState {
     bound_fbo: GLuint,
     viewport: Option<(u32, u32)>,
     program: GLuint,
     blend: Option<GpuBlend>,
     scissor_enabled: Option<bool>,
     scissor: Option<Scissor>,
-    bound_tex: GLuint,
+    pub(super) bound_tex: GLuint,
     active_unit_zero: bool,
     bound_vbo: GLuint,
     rounded_viewport: Option<(f32, f32)>,
     tex_viewport: Option<(f32, f32)>,
     tex_sampler_bound: bool,
-    tex_filters: HashMap<GLuint, GLint>,
+    pub(super) tex_filters: HashMap<GLuint, GLint>,
     enabled_attribs: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BatchKind {
+pub(super) enum BatchKind {
     None,
     Rounded(GpuBlend),
     Texture {
@@ -283,185 +120,149 @@ enum TexRef {
 /// Active EGL/GLES2 context with batched shaders, dynamic VBO, and shelf-packed texture atlas.
 pub struct EglRenderer {
     egl: EglFns,
-    gl: GlFns,
+    pub(super) gl: GlFns,
     display: EglDisplay,
     context: EglContext,
     is_current: Cell<bool>,
-    state: RefCell<GlState>,
+    pub(super) state: RefCell<GlState>,
     has_import_modifiers: bool,
     vbo: GLuint,
     rounded: RoundedProgram,
     textured: TexProgram,
-    atlas_tex: GLuint,
-    textures: TextureIndex,
-    scratch_tex: GLuint,
-    batch: BatchKind,
+    pub(super) atlas_tex: GLuint,
+    pub(super) textures: TextureIndex,
+    pub(super) scratch_tex: GLuint,
+    pub(super) batch: BatchKind,
     rounded_verts: Vec<f32>,
     tex_verts: Vec<f32>,
     prepared_buf: Vec<PreparedCmd>,
 }
 
-fn load_lib(names: &[&str]) -> Result<Library, String> {
-    let mut last = String::new();
-    for name in names {
-        // SAFETY: Loading standard system EGL/GLES2 shared libraries by soname.
-        match unsafe { Library::new(name) } {
-            Ok(lib) => return Ok(lib),
-            Err(err) => last = format!("{name}: {err}"),
+fn choose_egl_config(
+    egl: &EglFns,
+    display: EglDisplay,
+    dpy_exts: &str,
+) -> Result<EglConfig, String> {
+    if has_ext(dpy_exts, "EGL_KHR_no_config_context") {
+        return Ok(EGL_NO_CONFIG_KHR);
+    }
+    let mut chosen: EglConfig = ptr::null_mut();
+    let mut count: c_int = 0;
+    let attrs = [
+        EGL_SURFACE_TYPE,
+        0,
+        EGL_RENDERABLE_TYPE,
+        EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE,
+        8,
+        EGL_GREEN_SIZE,
+        8,
+        EGL_BLUE_SIZE,
+        8,
+        EGL_ALPHA_SIZE,
+        8,
+        EGL_NONE,
+    ];
+    let fallback_attrs = [
+        EGL_RENDERABLE_TYPE,
+        EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE,
+        8,
+        EGL_GREEN_SIZE,
+        8,
+        EGL_BLUE_SIZE,
+        8,
+        EGL_ALPHA_SIZE,
+        8,
+        EGL_NONE,
+    ];
+    // SAFETY: Attribute arrays are EGL_NONE-terminated and `chosen` holds 1 entry.
+    let ok = unsafe { (egl.choose_config)(display, attrs.as_ptr(), &mut chosen, 1, &mut count) };
+    if ok != EGL_TRUE || count == 0 {
+        // SAFETY: Fallback attribute array is EGL_NONE-terminated and `chosen` holds 1 entry.
+        let ok = unsafe {
+            (egl.choose_config)(display, fallback_attrs.as_ptr(), &mut chosen, 1, &mut count)
+        };
+        if ok != EGL_TRUE || count == 0 {
+            return Err("eglChooseConfig failed".into());
         }
     }
-    Err(last)
+    Ok(chosen)
 }
 
-fn load_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
-    // SAFETY: Caller specifies the exact C ABI function pointer type for the named EGL/GL symbol.
-    let sym = unsafe { lib.get::<T>(name) }
-        .map_err(|err| format!("{}: {err}", String::from_utf8_lossy(name)))?;
-    Ok(*sym)
-}
-
-fn egl_proc<T: Copy>(
-    get_proc: unsafe extern "C" fn(*const c_char) -> *mut c_void,
-    name: &'static [u8],
-) -> Option<T> {
-    if std::mem::size_of::<T>() != std::mem::size_of::<*mut c_void>() {
-        return None;
-    }
-    let cname = CStr::from_bytes_with_nul(name).ok()?;
-    // SAFETY: `cname` is a valid NUL-terminated static byte literal.
-    let ptr = unsafe { get_proc(cname.as_ptr()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: `size_of::<T>() == size_of::<*mut c_void>()`, and `ptr` is a non-null EGL/GL entry
-    // point whose signature matches `T`.
-    Some(unsafe { std::mem::transmute_copy(&ptr) })
-}
-
-fn has_ext(exts: &str, wanted: &str) -> bool {
-    exts.split_whitespace().any(|ext| ext == wanted)
-}
-
-fn egl_extensions(egl: &EglFns, display: EglDisplay) -> String {
-    // SAFETY: `display` is either `EGL_NO_DISPLAY` (client extensions) or an initialized display.
-    let ptr = unsafe { (egl.query_string)(display, EGL_EXTENSIONS) };
-    if ptr.is_null() {
-        return String::new();
-    }
-    // SAFETY: EGL returns a static NUL-terminated ASCII string when non-null.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn compile_shader(gl: &GlFns, kind: GLenum, src: &str) -> Result<GLuint, String> {
-    let csrc = CString::new(src).map_err(|err| err.to_string())?;
-    let ptr = csrc.as_ptr();
-    // SAFETY: `csrc` outlives `shader_source`, and `gl` calls run on the current EGL context.
-    unsafe {
-        let shader = (gl.create_shader)(kind);
-        if shader == 0 {
-            return Err("glCreateShader returned 0".into());
-        }
-        (gl.shader_source)(shader, 1, &ptr, ptr::null());
-        (gl.compile_shader)(shader);
-        let mut ok: GLint = 0;
-        (gl.get_shaderiv)(shader, GL_COMPILE_STATUS, &mut ok);
-        if ok == 0 {
-            (gl.delete_shader)(shader);
-            return Err(format!("shader compile failed (kind {kind:#x})"));
-        }
-        Ok(shader)
-    }
-}
-
-fn link_program(
-    gl: &GlFns,
-    vert_src: &str,
-    frag_src: &str,
-    attribs: &[(GLuint, &str)],
-) -> Result<GLuint, String> {
-    let vert = compile_shader(gl, GL_VERTEX_SHADER, vert_src)?;
-    let frag = match compile_shader(gl, GL_FRAGMENT_SHADER, frag_src) {
-        Ok(id) => id,
-        Err(err) => {
-            // SAFETY: Deleting valid shader handle on the current EGL context.
-            unsafe { (gl.delete_shader)(vert) };
-            return Err(err);
-        }
+fn create_programs(gl: &GlFns) -> Result<(RoundedProgram, TexProgram), String> {
+    let rounded_prog = link_program(
+        gl,
+        ROUNDED_VERT,
+        ROUNDED_FRAG,
+        &[
+            (0, "a_pos"),
+            (1, "a_local"),
+            (2, "a_half"),
+            (3, "a_radii"),
+            (4, "a_color"),
+            (5, "a_border"),
+        ],
+    )?;
+    let rounded = RoundedProgram {
+        program: rounded_prog,
+        u_viewport: uniform_loc(gl, rounded_prog, "u_viewport")?,
     };
-    let mut c_attribs = Vec::with_capacity(attribs.len());
-    for &(loc, name) in attribs {
-        match CString::new(name) {
-            Ok(cname) => c_attribs.push((loc, cname)),
-            Err(err) => {
-                // SAFETY: Deleting valid shader handles on the current EGL context.
-                unsafe {
-                    (gl.delete_shader)(vert);
-                    (gl.delete_shader)(frag);
-                }
-                return Err(err.to_string());
-            }
-        }
-    }
-    // SAFETY: Both shader handles are compiled and attached to a newly created program handle.
-    unsafe {
-        let program = (gl.create_program)();
-        if program == 0 {
-            (gl.delete_shader)(vert);
-            (gl.delete_shader)(frag);
-            return Err("glCreateProgram returned 0".into());
-        }
-        (gl.attach_shader)(program, vert);
-        (gl.attach_shader)(program, frag);
-        for (loc, cname) in &c_attribs {
-            (gl.bind_attrib_location)(program, *loc, cname.as_ptr());
-        }
-        (gl.link_program)(program);
-        (gl.delete_shader)(vert);
-        (gl.delete_shader)(frag);
-        let mut ok: GLint = 0;
-        (gl.get_programiv)(program, GL_LINK_STATUS, &mut ok);
-        if ok == 0 {
-            (gl.delete_program)(program);
-            return Err("program link failed".into());
-        }
-        Ok(program)
-    }
+    let tex_prog = link_program(
+        gl,
+        TEX_VERT,
+        TEX_FRAG,
+        &[(0, "a_pos"), (1, "a_uv"), (2, "a_alpha")],
+    )?;
+    let textured = TexProgram {
+        program: tex_prog,
+        u_viewport: uniform_loc(gl, tex_prog, "u_viewport")?,
+        u_tex: uniform_loc(gl, tex_prog, "u_tex")?,
+    };
+    Ok((rounded, textured))
 }
 
-fn uniform_loc(gl: &GlFns, program: GLuint, name: &str) -> Result<GLint, String> {
-    let cname = CString::new(name).map_err(|err| err.to_string())?;
-    // SAFETY: `program` is a linked program on the current EGL context and `cname` is NUL-terminated.
-    Ok(unsafe { (gl.get_uniform_location)(program, cname.as_ptr()) })
+fn create_initial_buffers(gl: &GlFns) -> (GLuint, GLuint, GLuint) {
+    let mut vbo: GLuint = 0;
+    let mut atlas_tex: GLuint = 0;
+    let mut scratch_tex: GLuint = 0;
+    let zero_atlas = vec![0u8; ATLAS_SIZE as usize * ATLAS_SIZE as usize * 4];
+    // SAFETY: EGL context is current; creating dynamic batch VBO, atlas texture, and scratch texture.
+    unsafe {
+        (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
+        (gl.gen_buffers)(1, &mut vbo);
+        (gl.bind_buffer)(GL_ARRAY_BUFFER, vbo);
+        (gl.gen_textures)(1, &mut atlas_tex);
+        (gl.bind_texture)(GL_TEXTURE_2D, atlas_tex);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        (gl.tex_image_2d)(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA as GLint,
+            ATLAS_SIZE as GLsizei,
+            ATLAS_SIZE as GLsizei,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            zero_atlas.as_ptr().cast(),
+        );
+        (gl.gen_textures)(1, &mut scratch_tex);
+        (gl.bind_texture)(GL_TEXTURE_2D, scratch_tex);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    (vbo, atlas_tex, scratch_tex)
 }
 
 impl EglRenderer {
     /// Initialize EGL + GLES2 on a raw `gbm_device` pointer.
     pub fn new(gbm_device_ptr: *mut c_void) -> Result<Self, String> {
-        let egl_lib = load_lib(&["libEGL.so.1", "libEGL.so"])?;
-        let get_proc_address = load_sym(&egl_lib, b"eglGetProcAddress\0")?;
-        let create_image_khr = egl_proc(get_proc_address, b"eglCreateImageKHR\0")
-            .ok_or("missing eglCreateImageKHR")?;
-        let destroy_image_khr = egl_proc(get_proc_address, b"eglDestroyImageKHR\0")
-            .ok_or("missing eglDestroyImageKHR")?;
-        let get_platform_display_ext = egl_proc(get_proc_address, b"eglGetPlatformDisplayEXT\0");
-        let egl = EglFns {
-            get_proc_address,
-            get_display: load_sym(&egl_lib, b"eglGetDisplay\0")?,
-            initialize: load_sym(&egl_lib, b"eglInitialize\0")?,
-            terminate: load_sym(&egl_lib, b"eglTerminate\0")?,
-            query_string: load_sym(&egl_lib, b"eglQueryString\0")?,
-            bind_api: load_sym(&egl_lib, b"eglBindAPI\0")?,
-            choose_config: load_sym(&egl_lib, b"eglChooseConfig\0")?,
-            create_context: load_sym(&egl_lib, b"eglCreateContext\0")?,
-            destroy_context: load_sym(&egl_lib, b"eglDestroyContext\0")?,
-            make_current: load_sym(&egl_lib, b"eglMakeCurrent\0")?,
-            get_platform_display_ext,
-            create_image_khr,
-            destroy_image_khr,
-            _lib: egl_lib,
-        };
+        let egl = EglFns::load()?;
 
         let client_exts = egl_extensions(&egl, EGL_NO_DISPLAY);
         // SAFETY: `gbm_device_ptr` is a live `gbm_device` outliving `EglRenderer`.
@@ -487,86 +288,39 @@ impl EglRenderer {
         }
 
         let dpy_exts = egl_extensions(&egl, display);
-        let init_err = |msg: &str| {
+        let init_err = |msg: String| {
             // SAFETY: Terminating the initialized display before returning error.
             unsafe { (egl.terminate)(display) };
-            Err(msg.to_string())
+            Err(msg)
         };
         if !has_ext(&dpy_exts, "EGL_KHR_surfaceless_context") {
-            return init_err("missing EGL_KHR_surfaceless_context");
+            return init_err("missing EGL_KHR_surfaceless_context".into());
         }
         if !has_ext(&dpy_exts, "EGL_EXT_image_dma_buf_import") {
-            return init_err("missing EGL_EXT_image_dma_buf_import");
+            return init_err("missing EGL_EXT_image_dma_buf_import".into());
         }
         let has_import_modifiers = has_ext(&dpy_exts, "EGL_EXT_image_dma_buf_import_modifiers");
 
         // SAFETY: Valid initialized EGL display requesting OpenGL ES 2.0 context.
         if unsafe { (egl.bind_api)(EGL_OPENGL_ES_API) } != EGL_TRUE {
-            return init_err("eglBindAPI(GLES) failed");
+            return init_err("eglBindAPI(GLES) failed".into());
         }
-        let config = if has_ext(&dpy_exts, "EGL_KHR_no_config_context") {
-            EGL_NO_CONFIG_KHR
-        } else {
-            let mut chosen: EglConfig = ptr::null_mut();
-            let mut count: c_int = 0;
-            let attrs = [
-                EGL_SURFACE_TYPE,
-                0,
-                EGL_RENDERABLE_TYPE,
-                EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE,
-                8,
-                EGL_GREEN_SIZE,
-                8,
-                EGL_BLUE_SIZE,
-                8,
-                EGL_ALPHA_SIZE,
-                8,
-                EGL_NONE,
-            ];
-            let fallback_attrs = [
-                EGL_RENDERABLE_TYPE,
-                EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE,
-                8,
-                EGL_GREEN_SIZE,
-                8,
-                EGL_BLUE_SIZE,
-                8,
-                EGL_ALPHA_SIZE,
-                8,
-                EGL_NONE,
-            ];
-            // SAFETY: Attribute arrays are EGL_NONE-terminated and `chosen` holds 1 entry.
-            let ok =
-                unsafe { (egl.choose_config)(display, attrs.as_ptr(), &mut chosen, 1, &mut count) };
-            if ok != EGL_TRUE || count == 0 {
-                let ok = unsafe {
-                    (egl.choose_config)(
-                        display,
-                        fallback_attrs.as_ptr(),
-                        &mut chosen,
-                        1,
-                        &mut count,
-                    )
-                };
-                if ok != EGL_TRUE || count == 0 {
-                    return init_err("eglChooseConfig failed");
-                }
-            }
-            chosen
+        let config = match choose_egl_config(&egl, display, &dpy_exts) {
+            Ok(config) => config,
+            Err(err) => return init_err(err),
         };
         let ctx_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
         // SAFETY: `display` is initialized, `config` is valid or `EGL_NO_CONFIG_KHR`.
         let context =
             unsafe { (egl.create_context)(display, config, EGL_NO_CONTEXT, ctx_attrs.as_ptr()) };
         if context == EGL_NO_CONTEXT {
-            return init_err("eglCreateContext(GLES2) failed");
+            return init_err("eglCreateContext(GLES2) failed".into());
         }
         // SAFETY: Making the newly created surfaceless context current.
         if unsafe { (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context) }
             != EGL_TRUE
         {
+            // SAFETY: Destroying context and display created above before returning error.
             unsafe {
                 (egl.destroy_context)(display, context);
                 (egl.terminate)(display);
@@ -574,90 +328,18 @@ impl EglRenderer {
             return Err("eglMakeCurrent failed".into());
         }
 
-        let gl_lib = match load_lib(&["libGLESv2.so.2", "libGLESv2.so"]) {
-            Ok(lib) => lib,
-            Err(err) => {
-                unsafe {
-                    (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                    (egl.destroy_context)(display, context);
-                    (egl.terminate)(display);
-                }
-                return Err(err);
+        let tear_down = |err: String| {
+            // SAFETY: Detaching and releasing the context and display created above.
+            unsafe {
+                (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                (egl.destroy_context)(display, context);
+                (egl.terminate)(display);
             }
+            Err(err)
         };
-        let image_target_texture_2d_oes =
-            match egl_proc(egl.get_proc_address, b"glEGLImageTargetTexture2DOES\0") {
-                Some(f) => f,
-                None => {
-                    unsafe {
-                        (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                        (egl.destroy_context)(display, context);
-                        (egl.terminate)(display);
-                    }
-                    return Err("missing glEGLImageTargetTexture2DOES".into());
-                }
-            };
-        let gl = (|| -> Result<GlFns, String> {
-            Ok(GlFns {
-                get_string: load_sym(&gl_lib, b"glGetString\0")?,
-                viewport: load_sym(&gl_lib, b"glViewport\0")?,
-                scissor: load_sym(&gl_lib, b"glScissor\0")?,
-                enable: load_sym(&gl_lib, b"glEnable\0")?,
-                disable: load_sym(&gl_lib, b"glDisable\0")?,
-                blend_func: load_sym(&gl_lib, b"glBlendFunc\0")?,
-                clear_color: load_sym(&gl_lib, b"glClearColor\0")?,
-                clear: load_sym(&gl_lib, b"glClear\0")?,
-                flush: load_sym(&gl_lib, b"glFlush\0")?,
-                pixel_storei: load_sym(&gl_lib, b"glPixelStorei\0")?,
-                gen_textures: load_sym(&gl_lib, b"glGenTextures\0")?,
-                delete_textures: load_sym(&gl_lib, b"glDeleteTextures\0")?,
-                bind_texture: load_sym(&gl_lib, b"glBindTexture\0")?,
-                active_texture: load_sym(&gl_lib, b"glActiveTexture\0")?,
-                tex_parameteri: load_sym(&gl_lib, b"glTexParameteri\0")?,
-                tex_image_2d: load_sym(&gl_lib, b"glTexImage2D\0")?,
-                tex_sub_image_2d: load_sym(&gl_lib, b"glTexSubImage2D\0")?,
-                gen_buffers: load_sym(&gl_lib, b"glGenBuffers\0")?,
-                delete_buffers: load_sym(&gl_lib, b"glDeleteBuffers\0")?,
-                bind_buffer: load_sym(&gl_lib, b"glBindBuffer\0")?,
-                buffer_data: load_sym(&gl_lib, b"glBufferData\0")?,
-                gen_framebuffers: load_sym(&gl_lib, b"glGenFramebuffers\0")?,
-                delete_framebuffers: load_sym(&gl_lib, b"glDeleteFramebuffers\0")?,
-                bind_framebuffer: load_sym(&gl_lib, b"glBindFramebuffer\0")?,
-                framebuffer_texture_2d: load_sym(&gl_lib, b"glFramebufferTexture2D\0")?,
-                check_framebuffer_status: load_sym(&gl_lib, b"glCheckFramebufferStatus\0")?,
-                create_shader: load_sym(&gl_lib, b"glCreateShader\0")?,
-                shader_source: load_sym(&gl_lib, b"glShaderSource\0")?,
-                compile_shader: load_sym(&gl_lib, b"glCompileShader\0")?,
-                get_shaderiv: load_sym(&gl_lib, b"glGetShaderiv\0")?,
-                delete_shader: load_sym(&gl_lib, b"glDeleteShader\0")?,
-                create_program: load_sym(&gl_lib, b"glCreateProgram\0")?,
-                attach_shader: load_sym(&gl_lib, b"glAttachShader\0")?,
-                bind_attrib_location: load_sym(&gl_lib, b"glBindAttribLocation\0")?,
-                link_program: load_sym(&gl_lib, b"glLinkProgram\0")?,
-                get_programiv: load_sym(&gl_lib, b"glGetProgramiv\0")?,
-                use_program: load_sym(&gl_lib, b"glUseProgram\0")?,
-                delete_program: load_sym(&gl_lib, b"glDeleteProgram\0")?,
-                get_uniform_location: load_sym(&gl_lib, b"glGetUniformLocation\0")?,
-                uniform1i: load_sym(&gl_lib, b"glUniform1i\0")?,
-                uniform2f: load_sym(&gl_lib, b"glUniform2f\0")?,
-                enable_vertex_attrib_array: load_sym(&gl_lib, b"glEnableVertexAttribArray\0")?,
-                disable_vertex_attrib_array: load_sym(&gl_lib, b"glDisableVertexAttribArray\0")?,
-                vertex_attrib_pointer: load_sym(&gl_lib, b"glVertexAttribPointer\0")?,
-                draw_arrays: load_sym(&gl_lib, b"glDrawArrays\0")?,
-                image_target_texture_2d_oes,
-                _lib: gl_lib,
-            })
-        })();
-        let gl = match gl {
+        let gl = match GlFns::load(&egl) {
             Ok(gl) => gl,
-            Err(err) => {
-                unsafe {
-                    (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                    (egl.destroy_context)(display, context);
-                    (egl.terminate)(display);
-                }
-                return Err(err);
-            }
+            Err(err) => return tear_down(err),
         };
 
         // SAFETY: EGL context is current; reading GL_EXTENSIONS string if non-null.
@@ -670,76 +352,11 @@ impl EglRenderer {
             }
         };
         if !has_ext(&gl_exts, "GL_OES_EGL_image") {
-            unsafe {
-                (egl.make_current)(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-                (egl.destroy_context)(display, context);
-                (egl.terminate)(display);
-            }
-            return Err("missing GL_OES_EGL_image".into());
+            return tear_down("missing GL_OES_EGL_image".into());
         }
 
-        let rounded_prog = link_program(
-            &gl,
-            ROUNDED_VERT,
-            ROUNDED_FRAG,
-            &[
-                (0, "a_pos"),
-                (1, "a_local"),
-                (2, "a_half"),
-                (3, "a_radii"),
-                (4, "a_color"),
-                (5, "a_border"),
-            ],
-        )?;
-        let rounded = RoundedProgram {
-            program: rounded_prog,
-            u_viewport: uniform_loc(&gl, rounded_prog, "u_viewport")?,
-        };
-        let tex_prog = link_program(
-            &gl,
-            TEX_VERT,
-            TEX_FRAG,
-            &[(0, "a_pos"), (1, "a_uv"), (2, "a_alpha")],
-        )?;
-        let textured = TexProgram {
-            program: tex_prog,
-            u_viewport: uniform_loc(&gl, tex_prog, "u_viewport")?,
-            u_tex: uniform_loc(&gl, tex_prog, "u_tex")?,
-        };
-
-        let mut vbo: GLuint = 0;
-        let mut atlas_tex: GLuint = 0;
-        let mut scratch_tex: GLuint = 0;
-        let zero_atlas = vec![0u8; ATLAS_SIZE as usize * ATLAS_SIZE as usize * 4];
-        // SAFETY: EGL context is current; creating dynamic batch VBO, atlas texture, and scratch texture.
-        unsafe {
-            (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
-            (gl.gen_buffers)(1, &mut vbo);
-            (gl.bind_buffer)(GL_ARRAY_BUFFER, vbo);
-            (gl.gen_textures)(1, &mut atlas_tex);
-            (gl.bind_texture)(GL_TEXTURE_2D, atlas_tex);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            (gl.tex_image_2d)(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA as GLint,
-                ATLAS_SIZE as GLsizei,
-                ATLAS_SIZE as GLsizei,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                zero_atlas.as_ptr().cast(),
-            );
-            (gl.gen_textures)(1, &mut scratch_tex);
-            (gl.bind_texture)(GL_TEXTURE_2D, scratch_tex);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        }
+        let (rounded, textured) = create_programs(&gl)?;
+        let (vbo, atlas_tex, scratch_tex) = create_initial_buffers(&gl);
 
         let mut tex_filters = HashMap::new();
         tex_filters.insert(atlas_tex, GL_NEAREST);
@@ -918,51 +535,6 @@ impl EglRenderer {
         self.zero_atlas();
     }
 
-    fn delete_textures(&self, ids: &[GLuint]) {
-        if ids.is_empty() {
-            return;
-        }
-        {
-            let mut state = self.state.borrow_mut();
-            for &id in ids {
-                state.tex_filters.remove(&id);
-                if state.bound_tex == id {
-                    state.bound_tex = 0;
-                }
-            }
-        }
-        // SAFETY: `ids` are valid standalone GL texture IDs from `TextureIndex`.
-        unsafe {
-            (self.gl.delete_textures)(ids.len() as GLsizei, ids.as_ptr());
-        }
-    }
-
-    fn bind_texture(&self, tex: GLuint) {
-        let mut state = self.state.borrow_mut();
-        if state.bound_tex == tex {
-            return;
-        }
-        state.bound_tex = tex;
-        // SAFETY: EGL context is current and `tex` is a valid GL texture handle.
-        unsafe {
-            (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
-        }
-    }
-
-    fn set_texture_filter(&self, tex: GLuint, filter: GLint) {
-        let needs_update = self.state.borrow().tex_filters.get(&tex).copied() != Some(filter);
-        if !needs_update {
-            return;
-        }
-        self.bind_texture(tex);
-        self.state.borrow_mut().tex_filters.insert(tex, filter);
-        // SAFETY: `tex` is currently bound on GL_TEXTURE_2D.
-        unsafe {
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-        }
-    }
-
     fn set_program(&self, program: GLuint) {
         let mut state = self.state.borrow_mut();
         if state.program == program {
@@ -1046,177 +618,7 @@ impl EglRenderer {
         }
     }
 
-    fn zero_atlas(&self) {
-        let size = self.textures.atlas_size();
-        let zero = vec![0u8; size as usize * size as usize * 4];
-        self.bind_texture(self.atlas_tex);
-        // SAFETY: Uploading zeroed RGBA8 buffer matching `atlas_tex` dimensions.
-        unsafe {
-            (self.gl.tex_image_2d)(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA as GLint,
-                size as GLsizei,
-                size as GLsizei,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                zero.as_ptr().cast(),
-            );
-        }
-    }
-
-    fn upload_to_atlas(&self, slot: AtlasSlot, w: u32, h: u32, data: &[u8]) {
-        self.bind_texture(self.atlas_tex);
-        // SAFETY: `slot` fits inside `atlas_tex` and `data` has `w * h * 4` bytes.
-        unsafe {
-            (self.gl.tex_sub_image_2d)(
-                GL_TEXTURE_2D,
-                0,
-                slot.x as GLint,
-                slot.y as GLint,
-                w as GLsizei,
-                h as GLsizei,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                data.as_ptr().cast(),
-            );
-        }
-    }
-
-    fn create_standalone_tex(&self, w: u32, h: u32, data: &[u8]) -> GLuint {
-        let mut tex: GLuint = 0;
-        // SAFETY: Creating standalone RGBA8 texture and uploading `data` (`w * h * 4` bytes).
-        unsafe {
-            (self.gl.gen_textures)(1, &mut tex);
-            (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            (self.gl.tex_image_2d)(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA as GLint,
-                w as GLsizei,
-                h as GLsizei,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                data.as_ptr().cast(),
-            );
-        }
-        let mut state = self.state.borrow_mut();
-        state.bound_tex = tex;
-        state.tex_filters.insert(tex, GL_NEAREST);
-        tex
-    }
-
-    fn upload_scratch(&mut self, pixmap: &Pixmap, viewport: (f32, f32)) {
-        // Flush any queued batch referencing `scratch_tex` before replacing its storage.
-        if matches!(self.batch, BatchKind::Texture { tex, .. } if tex == self.scratch_tex) {
-            self.flush_batch(viewport);
-        }
-        self.bind_texture(self.scratch_tex);
-        // SAFETY: Uploading short-lived rasterized path patch to `scratch_tex`.
-        unsafe {
-            (self.gl.tex_image_2d)(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA as GLint,
-                pixmap.width() as GLsizei,
-                pixmap.height() as GLsizei,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                pixmap.data().as_ptr().cast(),
-            );
-        }
-    }
-
-    fn try_alloc_atlas(
-        &mut self,
-        w: u32,
-        h: u32,
-        allow_reset: bool,
-        flush_vp: Option<(f32, f32)>,
-    ) -> Option<AtlasSlot> {
-        if let Some(slot) = self.textures.alloc_slot(w, h) {
-            return Some(slot);
-        }
-        if allow_reset && w <= MAX_ATLAS_SPRITE && h <= MAX_ATLAS_SPRITE {
-            if let Some(vp) = flush_vp {
-                if matches!(self.batch, BatchKind::Texture { tex, .. } if tex == self.atlas_tex) {
-                    self.flush_batch(vp);
-                }
-            }
-            self.textures.reset_atlas();
-            self.zero_atlas();
-            return self.textures.alloc_slot(w, h);
-        }
-        None
-    }
-
-    fn upload_cached(
-        &mut self,
-        pixmap: &Rc<Pixmap>,
-        allow_atlas_reset: bool,
-        flush_vp: Option<(f32, f32)>,
-    ) -> (GLuint, Option<AtlasSlot>) {
-        let key = Rc::as_ptr(pixmap) as usize;
-        let weak = Rc::downgrade(pixmap);
-        if let Some(loc) = self.textures.get(key, &weak) {
-            return match loc {
-                TexLoc::Atlas(slot) => (self.atlas_tex, Some(slot)),
-                TexLoc::Standalone { tex, .. } => (tex, None),
-            };
-        }
-        let (w, h) = (pixmap.width(), pixmap.height());
-        let data = pixmap.data();
-        if let Some(slot) = self.try_alloc_atlas(w, h, allow_atlas_reset, flush_vp) {
-            self.upload_to_atlas(slot, w, h, data);
-            if let Some(old) = self.textures.insert(key, weak, TexLoc::Atlas(slot)) {
-                self.delete_textures(&[old]);
-            }
-            return (self.atlas_tex, Some(slot));
-        }
-        let tex = self.create_standalone_tex(w, h, data);
-        if let Some(old) = self
-            .textures
-            .insert(key, weak, TexLoc::Standalone { tex, w, h })
-        {
-            self.delete_textures(&[old]);
-        }
-        (tex, None)
-    }
-
-    fn upload_path_cached(
-        &mut self,
-        key: u64,
-        pixmap: &Pixmap,
-        allow_atlas_reset: bool,
-        flush_vp: Option<(f32, f32)>,
-    ) -> Option<(GLuint, [f32; 4])> {
-        let (w, h) = (pixmap.width(), pixmap.height());
-        if w > MAX_ATLAS_SPRITE || h > MAX_ATLAS_SPRITE {
-            return None;
-        }
-        let atlas_size = self.textures.atlas_size();
-        if let Some(slot) = self.try_alloc_atlas(w, h, allow_atlas_reset, flush_vp) {
-            self.upload_to_atlas(slot, w, h, pixmap.data());
-            let dead = self.textures.insert_path(key, TexLoc::Atlas(slot));
-            self.delete_textures(&dead);
-            return Some((self.atlas_tex, slot.uv(atlas_size, None)));
-        }
-        let tex = self.create_standalone_tex(w, h, pixmap.data());
-        let dead = self
-            .textures
-            .insert_path(key, TexLoc::Standalone { tex, w, h });
-        self.delete_textures(&dead);
-        Some((tex, [0.0, 0.0, 1.0, 1.0]))
-    }
-
-    fn flush_batch(&mut self, (vw, vh): (f32, f32)) {
+    pub(super) fn flush_batch(&mut self, (vw, vh): (f32, f32)) {
         match self.batch {
             BatchKind::None => return,
             BatchKind::Rounded(blend) => {
@@ -1388,34 +790,6 @@ impl EglRenderer {
         push_texture_quad(&mut self.tex_verts, quad, uv, alpha, scissor);
     }
 
-    fn resolve_picture(
-        &mut self,
-        pixmap: &Rc<Pixmap>,
-        src: Option<tapdraw::tiny_skia::IntRect>,
-        allow_atlas_reset: bool,
-        flush_vp: Option<(f32, f32)>,
-    ) -> Option<(GLuint, [f32; 4], f32, f32)> {
-        let atlas_size = self.textures.atlas_size();
-        let (sw, sh, crop) = picture_crop((pixmap.width(), pixmap.height()), src)?;
-        let (tex, slot) = self.upload_cached(pixmap, allow_atlas_reset, flush_vp);
-        let uv = match slot {
-            Some(slot) => slot.uv(atlas_size, crop),
-            None => {
-                let (pw, ph) = (pixmap.width() as f32, pixmap.height() as f32);
-                match crop {
-                    Some((sx, sy, cw, ch)) => [
-                        sx as f32 / pw,
-                        sy as f32 / ph,
-                        cw as f32 / pw,
-                        ch as f32 / ph,
-                    ],
-                    None => [0.0, 0.0, 1.0, 1.0],
-                }
-            }
-        };
-        Some((tex, uv, sw as f32, sh as f32))
-    }
-
     fn emit_step_stream(
         &mut self,
         step: DrawStep<'_>,
@@ -1555,6 +929,193 @@ impl EglRenderer {
         }
     }
 
+    fn render_partial_multi<'a>(
+        &mut self,
+        rects: &[Damage],
+        scale: u32,
+        vp: (f32, f32),
+        steps: impl Iterator<Item = DrawStep<'a>>,
+    ) {
+        let mut prepared = std::mem::take(&mut self.prepared_buf);
+        prepared.clear();
+        let mut fallback_pixmaps: Vec<Pixmap> = Vec::new();
+        let mut uses_atlas = false;
+
+        for step in steps {
+            if step.area.w == 0 || step.area.h == 0 {
+                continue;
+            }
+            if !rects.iter().any(|r| r.intersects(step.area)) {
+                continue;
+            }
+            let scissor = Scissor::from(step.area);
+            if let Some(geom) = step_to_rounded(&step, scale) {
+                prepared.push(PreparedCmd::Rounded { scissor, geom });
+                continue;
+            }
+            match step.what {
+                DrawWhat::Color(_) | DrawWhat::Rounded { .. } => {}
+                DrawWhat::Shape { .. } | DrawWhat::Line { .. } => {
+                    let quad = [
+                        step.area.x as f32,
+                        step.area.y as f32,
+                        step.area.w as f32,
+                        step.area.h as f32,
+                    ];
+                    let atlas_size = self.textures.atlas_size();
+                    if let Some(key) = path_fingerprint(&step, scale) {
+                        if let Some(loc) = self.textures.get_path(key) {
+                            let (tex, uv) = match loc {
+                                TexLoc::Atlas(slot) => {
+                                    uses_atlas = true;
+                                    (self.atlas_tex, slot.uv(atlas_size, None))
+                                }
+                                TexLoc::Standalone { tex, .. } => (tex, [0.0, 0.0, 1.0, 1.0]),
+                            };
+                            let blend = match step.what {
+                                DrawWhat::Shape {
+                                    mode: BlendMode::DestinationOut,
+                                    ..
+                                } => GpuBlend::DestinationOut,
+                                _ => GpuBlend::SourceOver,
+                            };
+                            prepared.push(PreparedCmd::Texture {
+                                scissor,
+                                quad,
+                                uv,
+                                tex: TexRef::Id(tex),
+                                alpha: 1.0,
+                                filter: GL_NEAREST,
+                                blend,
+                            });
+                            continue;
+                        }
+                        let Some((pixmap, blend)) = rasterize_step(&step, scale) else {
+                            continue;
+                        };
+                        match self.upload_path_cached(key, &pixmap, !uses_atlas, None) {
+                            Some((tex, uv)) => {
+                                if tex == self.atlas_tex {
+                                    uses_atlas = true;
+                                }
+                                prepared.push(PreparedCmd::Texture {
+                                    scissor,
+                                    quad,
+                                    uv,
+                                    tex: TexRef::Id(tex),
+                                    alpha: 1.0,
+                                    filter: GL_NEAREST,
+                                    blend,
+                                });
+                            }
+                            None => {
+                                let idx = fallback_pixmaps.len();
+                                fallback_pixmaps.push(pixmap);
+                                prepared.push(PreparedCmd::Texture {
+                                    scissor,
+                                    quad,
+                                    uv: [0.0, 0.0, 1.0, 1.0],
+                                    tex: TexRef::Fallback(idx),
+                                    alpha: 1.0,
+                                    filter: GL_NEAREST,
+                                    blend,
+                                });
+                            }
+                        }
+                    } else if let Some((pixmap, blend)) = rasterize_step(&step, scale) {
+                        let idx = fallback_pixmaps.len();
+                        fallback_pixmaps.push(pixmap);
+                        prepared.push(PreparedCmd::Texture {
+                            scissor,
+                            quad,
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            tex: TexRef::Fallback(idx),
+                            alpha: 1.0,
+                            filter: GL_NEAREST,
+                            blend,
+                        });
+                    }
+                }
+                DrawWhat::Picture {
+                    pixmap,
+                    at: (left, top),
+                    zoom,
+                    alpha,
+                    src,
+                } => {
+                    if alpha <= 0.0 || zoom <= 0.0 {
+                        continue;
+                    }
+                    let Some((tex, uv, sw, sh)) =
+                        self.resolve_picture(pixmap, src, !uses_atlas, None)
+                    else {
+                        continue;
+                    };
+                    if tex == self.atlas_tex {
+                        uses_atlas = true;
+                    }
+                    let filter = if (zoom - 1.0).abs() >= f32::EPSILON {
+                        GL_LINEAR
+                    } else {
+                        GL_NEAREST
+                    };
+                    prepared.push(PreparedCmd::Texture {
+                        scissor,
+                        quad: [left, top, sw * zoom, sh * zoom],
+                        uv,
+                        tex: TexRef::Id(tex),
+                        alpha,
+                        filter,
+                        blend: GpuBlend::SourceOver,
+                    });
+                }
+            }
+        }
+
+        self.set_scissor_enabled(true);
+        for &rect in rects {
+            let sc = Scissor::from(rect);
+            self.set_scissor(sc);
+            // SAFETY: `target.fbo` is bound and scissor restricts clear to `sc`.
+            unsafe {
+                (self.gl.clear)(GL_COLOR_BUFFER_BIT);
+            }
+            for &cmd in &prepared {
+                match cmd {
+                    PreparedCmd::Rounded { scissor, geom } => {
+                        if let Some(inter) = scissor.intersect(sc) {
+                            self.queue_rounded(vp, geom, inter);
+                        }
+                    }
+                    PreparedCmd::Texture {
+                        scissor,
+                        quad,
+                        uv,
+                        tex,
+                        alpha,
+                        filter,
+                        blend,
+                    } => {
+                        let Some(inter) = scissor.intersect(sc) else {
+                            continue;
+                        };
+                        let tex_id = match tex {
+                            TexRef::Id(id) => id,
+                            TexRef::Fallback(idx) => {
+                                self.upload_scratch(&fallback_pixmaps[idx], vp);
+                                self.scratch_tex
+                            }
+                        };
+                        self.queue_texture(vp, tex_id, quad, uv, alpha, filter, blend, inter);
+                    }
+                }
+            }
+            self.flush_batch(vp);
+        }
+        prepared.clear();
+        self.prepared_buf = prepared;
+    }
+
     /// Render `steps` into `target` according to `plan`, ending with `glFlush()`.
     pub fn render_steps<'a>(
         &mut self,
@@ -1597,190 +1158,7 @@ impl EglRenderer {
                 }
                 self.flush_batch(vp);
             }
-            RedrawPlan::Partial(rects) => {
-                let mut prepared = std::mem::take(&mut self.prepared_buf);
-                prepared.clear();
-                let mut fallback_pixmaps: Vec<Pixmap> = Vec::new();
-                let mut uses_atlas = false;
-
-                for step in steps {
-                    if step.area.w == 0 || step.area.h == 0 {
-                        continue;
-                    }
-                    if !rects.iter().any(|r| r.intersects(step.area)) {
-                        continue;
-                    }
-                    let scissor = Scissor::from(step.area);
-                    if let Some(geom) = step_to_rounded(&step, scale) {
-                        prepared.push(PreparedCmd::Rounded { scissor, geom });
-                        continue;
-                    }
-                    match step.what {
-                        DrawWhat::Color(_) | DrawWhat::Rounded { .. } => {}
-                        DrawWhat::Shape { .. } | DrawWhat::Line { .. } => {
-                            let quad = [
-                                step.area.x as f32,
-                                step.area.y as f32,
-                                step.area.w as f32,
-                                step.area.h as f32,
-                            ];
-                            let atlas_size = self.textures.atlas_size();
-                            if let Some(key) = path_fingerprint(&step, scale) {
-                                if let Some(loc) = self.textures.get_path(key) {
-                                    let (tex, uv) = match loc {
-                                        TexLoc::Atlas(slot) => {
-                                            uses_atlas = true;
-                                            (self.atlas_tex, slot.uv(atlas_size, None))
-                                        }
-                                        TexLoc::Standalone { tex, .. } => {
-                                            (tex, [0.0, 0.0, 1.0, 1.0])
-                                        }
-                                    };
-                                    let blend = match step.what {
-                                        DrawWhat::Shape {
-                                            mode: BlendMode::DestinationOut,
-                                            ..
-                                        } => GpuBlend::DestinationOut,
-                                        _ => GpuBlend::SourceOver,
-                                    };
-                                    prepared.push(PreparedCmd::Texture {
-                                        scissor,
-                                        quad,
-                                        uv,
-                                        tex: TexRef::Id(tex),
-                                        alpha: 1.0,
-                                        filter: GL_NEAREST,
-                                        blend,
-                                    });
-                                    continue;
-                                }
-                                let Some((pixmap, blend)) = rasterize_step(&step, scale) else {
-                                    continue;
-                                };
-                                match self.upload_path_cached(key, &pixmap, !uses_atlas, None) {
-                                    Some((tex, uv)) => {
-                                        if tex == self.atlas_tex {
-                                            uses_atlas = true;
-                                        }
-                                        prepared.push(PreparedCmd::Texture {
-                                            scissor,
-                                            quad,
-                                            uv,
-                                            tex: TexRef::Id(tex),
-                                            alpha: 1.0,
-                                            filter: GL_NEAREST,
-                                            blend,
-                                        });
-                                    }
-                                    None => {
-                                        let idx = fallback_pixmaps.len();
-                                        fallback_pixmaps.push(pixmap);
-                                        prepared.push(PreparedCmd::Texture {
-                                            scissor,
-                                            quad,
-                                            uv: [0.0, 0.0, 1.0, 1.0],
-                                            tex: TexRef::Fallback(idx),
-                                            alpha: 1.0,
-                                            filter: GL_NEAREST,
-                                            blend,
-                                        });
-                                    }
-                                }
-                            } else if let Some((pixmap, blend)) = rasterize_step(&step, scale) {
-                                let idx = fallback_pixmaps.len();
-                                fallback_pixmaps.push(pixmap);
-                                prepared.push(PreparedCmd::Texture {
-                                    scissor,
-                                    quad,
-                                    uv: [0.0, 0.0, 1.0, 1.0],
-                                    tex: TexRef::Fallback(idx),
-                                    alpha: 1.0,
-                                    filter: GL_NEAREST,
-                                    blend,
-                                });
-                            }
-                        }
-                        DrawWhat::Picture {
-                            pixmap,
-                            at: (left, top),
-                            zoom,
-                            alpha,
-                            src,
-                        } => {
-                            if alpha <= 0.0 || zoom <= 0.0 {
-                                continue;
-                            }
-                            let Some((tex, uv, sw, sh)) =
-                                self.resolve_picture(pixmap, src, !uses_atlas, None)
-                            else {
-                                continue;
-                            };
-                            if tex == self.atlas_tex {
-                                uses_atlas = true;
-                            }
-                            let filter = if (zoom - 1.0).abs() >= f32::EPSILON {
-                                GL_LINEAR
-                            } else {
-                                GL_NEAREST
-                            };
-                            prepared.push(PreparedCmd::Texture {
-                                scissor,
-                                quad: [left, top, sw * zoom, sh * zoom],
-                                uv,
-                                tex: TexRef::Id(tex),
-                                alpha,
-                                filter,
-                                blend: GpuBlend::SourceOver,
-                            });
-                        }
-                    }
-                }
-
-                self.set_scissor_enabled(true);
-                for &rect in rects {
-                    let sc = Scissor::from(rect);
-                    self.set_scissor(sc);
-                    // SAFETY: `target.fbo` is bound and scissor restricts clear to `sc`.
-                    unsafe {
-                        (self.gl.clear)(GL_COLOR_BUFFER_BIT);
-                    }
-                    for &cmd in &prepared {
-                        match cmd {
-                            PreparedCmd::Rounded { scissor, geom } => {
-                                if let Some(inter) = scissor.intersect(sc) {
-                                    self.queue_rounded(vp, geom, inter);
-                                }
-                            }
-                            PreparedCmd::Texture {
-                                scissor,
-                                quad,
-                                uv,
-                                tex,
-                                alpha,
-                                filter,
-                                blend,
-                            } => {
-                                let Some(inter) = scissor.intersect(sc) else {
-                                    continue;
-                                };
-                                let tex_id = match tex {
-                                    TexRef::Id(id) => id,
-                                    TexRef::Fallback(idx) => {
-                                        self.upload_scratch(&fallback_pixmaps[idx], vp);
-                                        self.scratch_tex
-                                    }
-                                };
-                                self.queue_texture(
-                                    vp, tex_id, quad, uv, alpha, filter, blend, inter,
-                                );
-                            }
-                        }
-                    }
-                    self.flush_batch(vp);
-                }
-                prepared.clear();
-                self.prepared_buf = prepared;
-            }
+            RedrawPlan::Partial(rects) => self.render_partial_multi(rects, scale, vp, steps),
         }
 
         // SAFETY: Submits all queued GL commands so implicit DMA-BUF sync fences attach before commit.
